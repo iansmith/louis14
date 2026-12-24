@@ -59,6 +59,7 @@ func TestSupportsDeclaration_ValueIsParsed(t *testing.T) {
 		{"columns", "normal", false},
 		{"width", "10px", true},
 		{"margin", "0", true},
+		{"font-variant-emoji", "emoji", true},
 	} {
 		if got := isSupportedDeclaration(tt.property, tt.value); got != tt.want {
 			t.Errorf("@supports (%s: %s) = %v, want %v", tt.property, tt.value, got, tt.want)

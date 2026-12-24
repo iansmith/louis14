@@ -38,7 +38,9 @@ func TestEffectiveViewportForUnits_NoScrollbar(t *testing.T) {
 }
 
 // TestEffectiveViewportForUnits_OverflowScroll verifies that vw is
-// reduced by the classic scrollbar width (17 px) when the root <html>
+// reduced by the classic scrollbar width (15 px, NativeThemeBase::
+// GetVerticalScrollbarButtonSize, ui/native_theme/native_theme_base.cc:
+// 269-271 @ feb46ee808abee961e9321277b70b55697d3f8ad) when the root <html>
 // has overflow:scroll. Mirrors Blink's small-viewport vw resolution at
 // 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 func TestEffectiveViewportForUnits_OverflowScroll(t *testing.T) {
@@ -48,8 +50,8 @@ func TestEffectiveViewportForUnits_OverflowScroll(t *testing.T) {
 		<body><div></div></body>
 		</html>
 	`, 800, 600)
-	if got != 783 {
-		t.Errorf("100vw with overflow:scroll on root: got %v, want 783 (= 800 - 17)", got)
+	if got != 785 {
+		t.Errorf("100vw with overflow:scroll on root: got %v, want 785 (= 800 - 15)", got)
 	}
 }
 
@@ -64,8 +66,8 @@ func TestEffectiveViewportForUnits_OverflowAutoOversized(t *testing.T) {
 		<body><div></div></body>
 		</html>
 	`, 800, 600)
-	if got != 783 {
-		t.Errorf("100vw with overflow:auto + width:200%% on root: got %v, want 783 (= 800 - 17)", got)
+	if got != 785 {
+		t.Errorf("100vw with overflow:auto + width:200%% on root: got %v, want 785 (= 800 - 15)", got)
 	}
 }
 

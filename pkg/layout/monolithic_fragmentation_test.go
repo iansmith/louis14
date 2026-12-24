@@ -118,12 +118,13 @@ func TestMonolithic_ScrollContainerNotFragmented(t *testing.T) {
 	if scrollFrag == nil {
 		t.Fatal("no scroll-container child fragment placed")
 	}
-	// 217 = 200px content + 17px reserved horizontal scrollbar
-	// (overflow:scroll on both axes; classic scrollbar width, see
-	// fragment_geometry.go). The load-bearing part is that it is NOT
-	// sliced at the 50px fragmentainer boundary.
-	if got := scrollFrag.Size.HeightF64(); got != 217 {
-		t.Errorf("scroll container fragment height = %v, want 217 (unfragmented)", got)
+	// 215 = 200px content + 15px reserved horizontal scrollbar
+	// (overflow:scroll on both axes; NativeThemeBase::
+	// GetVerticalScrollbarButtonSize, ui/native_theme/native_theme_base.cc:
+	// 269-271 @ feb46ee808abee961e9321277b70b55697d3f8ad). The load-bearing
+	// part is that it is NOT sliced at the 50px fragmentainer boundary.
+	if got := scrollFrag.Size.HeightF64(); got != 215 {
+		t.Errorf("scroll container fragment height = %v, want 215 (unfragmented)", got)
 	}
 	if !scrollFrag.IsMonolithic {
 		t.Error("scroll container fragment must be tagged IsMonolithic")

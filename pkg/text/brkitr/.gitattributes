@@ -1,0 +1,2 @@
+# The tries are bytes: no end-of-line conversion, no text diff.
+*.dict binary

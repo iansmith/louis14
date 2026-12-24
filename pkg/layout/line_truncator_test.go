@@ -122,6 +122,25 @@ func TestLineTruncator_TruncateLine(t *testing.T) {
 			body: `pp<span style="color:red">pp</span>pp`,
 			want: `"pp"@0+200 "p"@200+100 "…"@300+100 ellipsis`,
 		},
+		{
+			// LineInfo::HasOverflow leaves out the preserved trailing spaces
+			// (inline/line_info.h:182-183 @ a9f50e52, :176-177 @ feb46ee8).
+			name:  "spaces that hang do not overflow the line",
+			style: "white-space:pre-wrap",
+			body:  "pppp  ",
+			want:  `"pppp  "@0+600`,
+		},
+		{
+			name:  "U+3000 that hangs does not overflow the line",
+			style: "white-space:normal",
+			body:  "pppp\u3000",
+			want:  `"pppp\u3000"@0+500`,
+		},
+		{
+			name: "U+3000 does not hang in white-space:pre",
+			body: "pppp\u3000",
+			want: `"ppp"@0+300 "…"@300+100 ellipsis`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

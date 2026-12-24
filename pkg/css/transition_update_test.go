@@ -93,6 +93,24 @@ func (f *transitionFixture) recalc() map[*html.Node]*Style {
 	return styles
 }
 
+// recalcBefore runs the style recalc of n's ::before with its transitions, as
+// LayoutTreeBuilder.createPseudoElement does, and returns the style. parent is
+// n's.
+func (f *transitionFixture) recalcBefore(n *html.Node, parent *Style) *Style {
+	sheets := ActiveDocumentStylesheets(f.doc, 800, 600)
+	style := ComputePseudoElementStyle(n, "before", sheets, 800, 600, parent)
+	if content, _ := style.GetContentValues(); len(content) == 0 {
+		n.ClearPseudoElement("before")
+		return style
+	}
+	afterChangeStyle := style
+	if parentAfterChangeStyle := parent.AfterChangeStyle(); parentAfterChangeStyle != nil {
+		afterChangeStyle = ComputePseudoElementStyle(n, "before", sheets, 800, 600, parentAfterChangeStyle)
+	}
+	UpdatePseudoElementTransitions(f.doc, n, "before", style, afterChangeStyle, parent)
+	return style
+}
+
 // frames runs n animation frames as the script engine does: the current frame
 // ends with a style recalc and PendingAnimations::Update, the clock advances
 // and the animations are serviced at the new time.

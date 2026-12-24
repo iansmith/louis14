@@ -437,6 +437,29 @@ func TestComputedLengths_MixedCalcKeepsPercentOnly(t *testing.T) {
 	}
 }
 
+// TestComputedLengths_LargeLengthsHaveNoExponent: a computed length of
+// 1000000px or more is written in plain notation, both as a whole component
+// and as a term of a math function. A component in exponent form is still read
+// as a length; a term of a nested function is not.
+func TestComputedLengths_LargeLengthsHaveNoExponent(t *testing.T) {
+	styles := cascadeHTML(t, `<div id="c" style="text-indent: 100000em; border-spacing: 1000000px 2000000px; outline-offset: 1000000px"></div>
+		<div id="m" style="text-indent: max(10%, 1000000px); letter-spacing: min(100%, 100000em)"></div>`, nil)
+	for _, c := range []struct{ id, property, want string }{
+		{"c", "text-indent", "1600000px"},
+		{"c", "border-spacing", "1000000px 2000000px"},
+		{"c", "outline-offset", "1000000px"},
+		{"m", "text-indent", "max(10%, 1000000px)"},
+		{"m", "letter-spacing", "min(100%, 1600000px)"},
+	} {
+		if got, _ := styleByID(t, styles, c.id).Get(c.property); got != c.want {
+			t.Errorf("#%s %s = %q, want %q", c.id, c.property, got, c.want)
+		}
+	}
+	if got, ok := styleByID(t, styles, "c").GetLengthForVal("1.6e+06px"); !ok || got != 1600000 {
+		t.Errorf("GetLengthForVal(1.6e+06px) = %v, %v; want 1600000, true", got, ok)
+	}
+}
+
 // TestTabSize_NegativeMathClampedToZero: tab-size is parsed as a
 // non-negative number (TabSize::ParseSingleValue, kNonNegative,
 // core/css/properties/longhands/longhands_custom.cc:9892-9905), and a math

@@ -296,7 +296,8 @@ func defaultFontsDir() string {
 	return filepath.Join(filepath.Dir(thisFile), "..", "..", "fonts")
 }
 
-// DefaultFontConfig returns a FontConfig using the bundled Atkinson Hyperlegible fonts.
+// DefaultFontConfig returns a FontConfig using the bundled Atkinson Hyperlegible
+// fonts, and Liberation Mono for monospace (resolveBuiltinFamily).
 func DefaultFontConfig() FontConfig {
 	dir := defaultFontsDir()
 	return FontConfig{
@@ -304,8 +305,8 @@ func DefaultFontConfig() FontConfig {
 		Bold:       filepath.Join(dir, "AtkinsonHyperlegible-Bold.ttf"),
 		Italic:     filepath.Join(dir, "AtkinsonHyperlegible-Italic.ttf"),
 		BoldItalic: filepath.Join(dir, "AtkinsonHyperlegible-BoldItalic.ttf"),
-		Monospace:  filepath.Join(dir, "AtkinsonHyperlegibleMono-Regular.otf"),
-		MonoBold:   filepath.Join(dir, "AtkinsonHyperlegibleMono-Bold.otf"),
+		Monospace:  liberationPath(dir, "Mono", false, false),
+		MonoBold:   liberationPath(dir, "Mono", true, false),
 		Ahem:       filepath.Join(dir, "Ahem.ttf"),
 	}
 }
@@ -333,8 +334,8 @@ var bundledFaceCapabilities = func() (faces [4]fontselection.FontSelectionCapabi
 //
 // no Blink analog: for a family that is not @font-face Blink hands the
 // request to the platform font manager; louis14's bundled families are
-// files, each with these four faces (Noto Sans CJK with the two upright
-// ones: notoSansCJKPath).
+// files, each with these four faces (a Noto family with the upright ones:
+// notoPath).
 func bundledFaceFor(request fontselection.FontSelectionRequest) (bold, italic bool) {
 	face := fontselection.BestMatch(request, bundledFaceCapabilities[:])
 	return face&1 != 0, face&2 != 0
@@ -482,8 +483,41 @@ func (fc FontConfig) resolveBuiltinFamily(family string, bold, italic bool) stri
 		// The Simplified Chinese faces are bundled, which have the
 		// characters of the others.
 		return notoSansCJKPath(dir, bold)
+	// A family for each script: those fontconfig finds for the script on the
+	// wpt.fyi runners, which have fonts-noto (see fallbackFonts). Some
+	// have no row there yet: these names still find them.
+	case "noto kufi arabic":
+		return notoPath(dir, "KufiArabic", ".ttf", bold)
+	case "noto sans devanagari":
+		return notoPath(dir, "SansDevanagari", ".ttf", bold)
+	case "noto serif tibetan":
+		return notoPath(dir, "SerifTibetan", ".ttf", bold)
+	case "noto sans thai":
+		return notoPath(dir, "SansThai", ".ttf", bold)
+	case "noto sans lao":
+		return notoPath(dir, "SansLao", ".ttf", bold)
+	case "noto sans khmer":
+		return notoPath(dir, "SansKhmer", ".ttf", bold)
+	case "noto sans myanmar":
+		return notoPath(dir, "SansMyanmar", ".ttf", bold)
+	case "noto sans tai le":
+		return notoPath(dir, "SansTaiLe", ".ttf", false) // it has no bold face
 	case "courier", "courier new", "liberation mono", "monospace":
-		return atkinsonMonoPath(dir, bold, italic)
+		// Chrome's Linux fixed font is the family "Monospace"
+		// (IDS_FIXED_FONT_FAMILY, chrome/app/resources/
+		// locale_settings_linux.grd:159-161; kWebKitFixedFontFamily,
+		// chrome/browser/ui/prefs/prefs_tab_helper.cc:149;
+		// FontSelector::FamilyNameFromSettings, platform/fonts/
+		// font_selector.cc:84-85; all @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		//
+		// no Blink analog: which face that is, is fontconfig's answer. Chrome
+		// 159 on the wpt.fyi runners draws it in DejaVu Sans Mono, which is
+		// not bundled; Liberation Mono stands in for it, 0.6em wide for
+		// DejaVu's 0.602em, with other line metrics. Courier New is Liberation
+		// Mono to fontconfig (30-metric-aliases.conf), and Courier has no
+		// face of its own here.
+		return liberationPath(dir, "Mono", bold, italic)
 	}
 	// CSSTest vendored faces (pkg/text/csstest). Each registered family is
 	// matched case-insensitively per CSS Fonts 3 §3.1 ("Font family names are
@@ -500,14 +534,21 @@ func (fc FontConfig) resolveBuiltinFamily(family string, bold, italic bool) stri
 	return ""
 }
 
-// notoSansCJKPath names a Noto Sans CJK face file. The family has no
-// italic face: an italic request takes the upright face of its weight, as
-// fontconfig's match does, and that face is drawn slanted (SyntheticItalic).
+// notoSansCJKPath names a Noto Sans CJK face file.
 func notoSansCJKPath(dir string, bold bool) string {
+	return notoPath(dir, "SansCJKsc", ".otf", bold)
+}
+
+// notoPath names a face file of the Noto family whose files are called name
+// after "Noto". The families have no italic face: an italic request takes the
+// upright face of its weight, as fontconfig's match does, and that face is
+// drawn slanted (SyntheticItalic).
+func notoPath(dir, name, extension string, bold bool) string {
+	variant := "Regular"
 	if bold {
-		return filepath.Join(dir, "NotoSansCJKsc-Bold.otf")
+		variant = "Bold"
 	}
-	return filepath.Join(dir, "NotoSansCJKsc-Regular.otf")
+	return filepath.Join(dir, "Noto"+name+"-"+variant+extension)
 }
 
 func latinModernRomanPath(dir string, bold, italic bool) string {
@@ -523,7 +564,8 @@ func latinModernRomanPath(dir string, bold, italic bool) string {
 	}
 }
 
-// liberationPath names a Liberation face file; style is "Sans" or "Serif".
+// liberationPath names a Liberation face file; style is "Sans", "Serif" or
+// "Mono".
 func liberationPath(dir, style string, bold, italic bool) string {
 	variant := "Regular"
 	switch {
@@ -535,19 +577,6 @@ func liberationPath(dir, style string, bold, italic bool) string {
 		variant = "Italic"
 	}
 	return filepath.Join(dir, "Liberation"+style+"-"+variant+".ttf")
-}
-
-func atkinsonMonoPath(dir string, bold, italic bool) string {
-	switch {
-	case bold && italic:
-		return filepath.Join(dir, "AtkinsonHyperlegibleMono-BoldItalic.otf")
-	case bold:
-		return filepath.Join(dir, "AtkinsonHyperlegibleMono-Bold.otf")
-	case italic:
-		return filepath.Join(dir, "AtkinsonHyperlegibleMono-RegularItalic.otf")
-	default:
-		return filepath.Join(dir, "AtkinsonHyperlegibleMono-Regular.otf")
-	}
 }
 
 // measureWidth returns the advance width of text for a given font path+size,
@@ -569,7 +598,7 @@ func measureWidth(text string, fontSize float64, fontPath string, features []tex
 		return w
 	}
 	adv, err := getLayout().MeasureText(textshape.ShapingParams{
-		Text:     text,
+		Text:     SeparatorsAsSpaces(text),
 		FontID:   m.FontID,
 		Features: features,
 	})

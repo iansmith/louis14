@@ -2,7 +2,6 @@ package layout
 
 import (
 	"sort"
-	"strings"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
@@ -1522,13 +1521,19 @@ func assignColumnIndices(rows []tableRow) int {
 // is nil or the block size is not a length. No Blink analog: louis14
 // synthesizes row and section fragments without a row/section algorithm whose
 // ChildAvailableSize (CalculateChildAvailableSize, length_utils.cc) would carry
-// this; it is the basis for the chromium bug 1227884 relative insets.
+// this; it is the basis for the chromium bug 1227884 relative insets, a
+// LayoutUnit like the row it stands for. A negative length is zero, as Blink
+// clamps a calc() to its property's range
+// (CSSMathFunctionValue::ComputeLengthPx and ClampToPermittedRange,
+// core/css/css_math_function_value.cc:80-86, :190-204 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); unclamped, -1px would read as
+// Indefinite.
 func specifiedBlockSize(style *css.Style, wdm WritingDirectionMode) float64 {
 	if style == nil {
 		return Indefinite
 	}
 	if v, ok := style.GetLength(logicalBlockSizeProperty(wdm)); ok {
-		return v
+		return max(0, truncateLength(v))
 	}
 	return Indefinite
 }
@@ -1651,8 +1656,6 @@ func cellCSSBlockSize(style *css.Style, wdm WritingDirectionMode, frag *Physical
 		return 0, false
 	}
 	borderPadding := fragmentBorderPadding(frag, wdm).BlockSum()
-	// Snap the length to a LayoutUnit, as ResolveBlockSize does.
-	size = layoutunit.FromFloat64Round(size).Float64()
 	if style.GetBoxSizing() == "border-box" {
 		return max(borderPadding, size), true
 	}
@@ -1714,13 +1717,17 @@ func cellExplicitInlineSize(cell tableCell, tableWD WritingDirectionMode) (float
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A calculation with a
 // percentage is not one, though GetLength resolves it against 0: the
 // table reads it as a percentage at most (cellPercentageInlineSize), else
-// as auto.
+// as auto. The length is a LayoutUnit (LayoutUnit(length.Pixels()),
+// table/table_layout_algorithm_types.cc:39-53 and
+// table/table_layout_utils.cc:275 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func cellFixedLength(style *css.Style, prop string) (float64, bool) {
 	v, ok := style.Get(prop)
 	if !ok || css.IsMathFunctionWithPercent(v) {
 		return 0, false
 	}
-	return style.GetLengthForVal(v)
+	length, ok := style.GetLengthForVal(v)
+	return truncateLength(length), ok
 }
 
 // computeColumnConstraints returns the table's column constraints: each
@@ -2072,7 +2079,7 @@ func (tla *TableLayoutAlgorithm) computeColumnWidths(
 	content := func() MinMaxSizes {
 		return MinMaxSizes{MinContent: grid.MinContent + spacing, MaxContent: grid.MaxContent + spacing}
 	}
-	sizes := computeMinMaxInlineSizes(tla.style, wdm, tla.space, geom, minProp, maxProp, content, fitContentModeNormal, true)
+	sizes := computeMinMaxInlineSizes(tla.style, wdm, tla.space, geom, minProp, maxProp, content, fitContentModeNormal, Indefinite, true)
 	used := sizes.ClampSizeToMinAndMax(extent + spacing)
 	// Never below the captions' min-content contributions (border-box),
 	// taken against the table's content box (:248-250).
@@ -2167,26 +2174,11 @@ func (tla *TableLayoutAlgorithm) addCaptionResult(builder *BoxFragmentBuilder, w
 // the second to the block dimension across all writing modes.
 //
 // Lengths resolve through the table style's conversion data (its font for
-// em / ch / ex, etc.).
+// em / ch / ex, etc.) and are LayoutUnits (ComputedStyle::TableBorderSpacing,
+// core/style/computed_style.h:2105-2111 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (tla *TableLayoutAlgorithm) logicalBorderSpacing() (inlineSpacing, blockSpacing float64) {
-	val, ok := tla.style.Get("border-spacing")
-	if !ok {
-		return 0, 0
-	}
-	parts := strings.Fields(val)
-	if len(parts) >= 1 {
-		if v, ok := tla.style.GetLengthForVal(parts[0]); ok {
-			inlineSpacing = v
-		}
-	}
-	if len(parts) >= 2 {
-		if v, ok := tla.style.GetLengthForVal(parts[1]); ok {
-			blockSpacing = v
-		}
-	} else {
-		blockSpacing = inlineSpacing // single value applies to both
-	}
-	return
+	return truncateLength(tla.style.GetBorderSpacing()), truncateLength(tla.style.GetBorderSpacingV())
 }
 
 // parseIntAttr parses an integer from an HTML attribute value.
@@ -2311,13 +2303,13 @@ func computeRows(intrinsics []tableRowIntrinsic, wdm WritingDirectionMode) Table
 			if pct, ok := s.GetPercentage(prop); ok && pct > 0 {
 				row.Percent = pct
 			}
-			// A fixed specified block size is a floor on the row's
-			// block size, whatever its cells measure. Mirrors Blink's
+			// A fixed specified block size, a LayoutUnit, is a floor on the
+			// row's block size, whatever its cells measure. Mirrors Blink's
 			// "Apply row's CSS block size" step in
 			// ComputeMinimumRowBlockSize
-			// (third_party/blink/renderer/core/layout/table/table_layout_utils.cc:305-315
-			// @ d4ecdfed88f962439247c2ad36b8fe47805b1520).
-			if v, ok := s.GetLength(prop); ok {
+			// (third_party/blink/renderer/core/layout/table/table_layout_utils.cc:305-316
+			// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			if v := specifiedBlockSize(s, wdm); v != Indefinite {
 				row.IsConstrained = true
 				row.BlockSize = max(row.BlockSize, v)
 			}

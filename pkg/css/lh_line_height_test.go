@@ -65,8 +65,8 @@ func TestLineHeight_InheritsComputedLength(t *testing.T) {
 }
 
 // TestLineHeight_VarFontShorthandInheritsComputedLength: a line-height set by
-// a var() `font` shorthand (pending substitution, resolved in
-// resolvePendingSubstitutions) is absolutized too.
+// a var() `font` shorthand, which the cascade expands after substitution, is
+// absolutized too.
 func TestLineHeight_VarFontShorthandInheritsComputedLength(t *testing.T) {
 	doc, _ := html.Parse(`<style>div { --f: 10px/2em serif; font: var(--f); }
 		span { font-size: 40px; }</style><div><span>x</span></div>`)
@@ -139,6 +139,36 @@ func TestLineHeight_ExWithoutFontSelectorInheritsComputedLength(t *testing.T) {
 			if got := style.GetLineHeight(); got != 15 {
 				t.Errorf("span line-height = %v, want 15 (div's 10px + 0.5em ex)", got)
 			}
+		}
+	}
+}
+
+// TestLineHeight_NumberTruncatesToLayoutUnit (LOU-516): a number line-height is
+// a percent Length (ConvertLineHeight,
+// core/css/resolver/style_builder_converter.cc:2205-2209), which
+// ComputedStyle::ComputedLineHeightAsFixed evaluates against the font size
+// rounded to a LayoutUnit, truncating the product (computed_style.cc:2451-2452;
+// MinimumValueForLengthInternal, platform/geometry/length_functions.cc:60-69),
+// all @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+func TestLineHeight_NumberTruncatesToLayoutUnit(t *testing.T) {
+	for _, tc := range []struct {
+		fontSize, lineHeight string
+		want                 float64
+	}{
+		{"16px", "1.2", 1228 / 64.0}, // 19.2
+		// 16.01px rounds to 1025/64, four times that is 4100/64. The float
+		// product is 4098.6/64, and a truncated font size gives 4096/64.
+		{"16.01px", "4", 4100 / 64.0},
+		// The other forms are fixed Lengths, rounded where layout reads them.
+		{"16px", "19.2px", 19.2},
+		{"16px", "120%", 19.2},
+		{"16px", "1.2em", 19.2},
+	} {
+		s := NewStyle()
+		s.Set("font-size", tc.fontSize)
+		s.Set("line-height", tc.lineHeight)
+		if got := s.GetLineHeight(); got != tc.want {
+			t.Errorf("font-size %s line-height %s = %v, want %v", tc.fontSize, tc.lineHeight, got, tc.want)
 		}
 	}
 }

@@ -220,3 +220,50 @@ func TestIsMathFunction(t *testing.T) {
 		}
 	}
 }
+
+// extractNestedMathCall rebuilds a comparison function found inside calc()
+// from its tokens; a function among its arguments must come out as one.
+func TestEvalMathFunction_FunctionInArgumentInsideCalc(t *testing.T) {
+	cases := []struct {
+		expr string
+		want float64
+	}{
+		{"calc(min(30px, calc(10px)) * 0.5)", 5},
+		{"calc(min(max(10%, 30px), 40px) * 0.5)", 15},
+		{"calc(min(10px + max(1px, 2px), 40px) * 0.5)", 6},
+		{"calc(min(10px, 2 * (3px + 4px)) * 0.5)", 5},
+		{"calc(min(40px, abs(-10px)) * 0.5)", 5},
+		{"calc(min(sign(-3px), sign(2px)) * 10px)", -10},
+		// A sign after `(` or `,` belongs to the number that follows.
+		{"calc(min(50px, -1px) * 0.5)", -0.5},
+		{"calc(max(10%, -5px) * 0.5)", 10},
+		{"calc(min(10px, +5px) * 0.5)", 2.5},
+		{"calc(min(+5px, 10px) * 0.5)", 2.5},
+	}
+	ctx := calcContext{fontSize: 16, percentBase: 200, chScale: 0.5}
+	for _, c := range cases {
+		if got, ok := EvalMathFunction(c.expr, ctx); !ok || got != c.want {
+			t.Errorf("EvalMathFunction(%q) = %v, %v; want %v, true", c.expr, got, ok, c.want)
+		}
+	}
+}
+
+// A NaN math length is censored to 0 (see parseLengthFullWithCh), including
+// one nested in calc().
+func TestMathFunction_NaNLengthIsZero(t *testing.T) {
+	for _, val := range []string{
+		"calc(0px * infinity)",
+		"calc(5px + calc(0px * infinity))",
+		"min(calc(0px * infinity), 1px)",
+	} {
+		s := NewStyle()
+		s.Set("width", val)
+		if got, ok := s.GetLength("width"); !ok || got != 0 {
+			t.Errorf("GetLength(%s) = %v, %v, want 0, true", val, got, ok)
+		}
+	}
+	styles := cascadeHTML(t, `<style>#d { letter-spacing: calc(0px * infinity) }</style><div id="d"></div>`, nil)
+	if got, _ := styleByID(t, styles, "d").Get("letter-spacing"); got != "0px" {
+		t.Errorf("computed letter-spacing = %q, want 0px", got)
+	}
+}

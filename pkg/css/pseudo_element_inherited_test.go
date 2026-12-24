@@ -45,7 +45,7 @@ func TestPseudoElementInheritsEveryInheritedProperty(t *testing.T) {
 	if node == nil {
 		t.Fatal("originating element not found")
 	}
-	pseudo := computePseudoElementStyle(node, "before", nil, 800, 600, nil, parent)
+	pseudo := computePseudoElementStyle(node, "before", nil, 800, 600, nil, nil, parent)
 	for prop, val := range want {
 		if got, _ := pseudo.Get(prop); got != val {
 			t.Errorf("::before %s = %q, want %q (inherited from originating element)", prop, got, val)
@@ -56,17 +56,18 @@ func TestPseudoElementInheritsEveryInheritedProperty(t *testing.T) {
 // TestInheritedSetFollowsBlink pins properties Blink marks `inherited: true`
 // in css_properties.json5 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b
 // (caption-side :2994, fill :3496, stroke-width :6072, text-align-last
-// :6142, font-variant-caps :1608, image-rendering :4025) that louis14's
-// hand-kept inheritableProperties map omitted, so a child fell back to the
-// initial value instead of its parent's.
+// :6142, font-variant-caps :1608, font-variant-emoji :1818, image-rendering
+// :4025) that louis14's hand-kept inheritableProperties map omitted, so a
+// child fell back to the initial value instead of its parent's.
 func TestInheritedSetFollowsBlink(t *testing.T) {
 	want := map[string]string{
-		"caption-side":      "bottom",
-		"fill":              "red",
-		"stroke-width":      "4px",
-		"text-align-last":   "center",
-		"font-variant-caps": "small-caps",
-		"image-rendering":   "pixelated",
+		"caption-side":       "bottom",
+		"fill":               "red",
+		"stroke-width":       "4px",
+		"text-align-last":    "center",
+		"font-variant-caps":  "small-caps",
+		"font-variant-emoji": "emoji",
+		"image-rendering":    "pixelated",
 	}
 	decls := ""
 	for prop, val := range want {

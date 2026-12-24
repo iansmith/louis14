@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -47,10 +48,6 @@ func textHasBidiControls(text string) bool {
 // (inline_node.cc:1361-1430 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b);
 // RuneLevels stay per TextContent rune.
 func resolveBidiParagraphs(itemsData *InlineItemsData, baseLevelFn func(content []rune) int) {
-	if len(itemsData.TextContent) == 0 {
-		return
-	}
-
 	text := itemsData.TextContent
 	runeAtByte := runeIndexByByte(text)
 	original := []rune(text)
@@ -75,12 +72,15 @@ func resolveBidiParagraphs(itemsData *InlineItemsData, baseLevelFn func(content 
 		runes = append(runes, original[next:at]...)
 		next = at
 		neutrals = append(neutrals, neutral{item, len(runes)})
-		runes = append(runes, '\uFFFC')
+		runes = append(runes, objectReplacementCharacter)
 	}
 	if len(neutrals) > 0 {
 		runes = append(runes, original[next:]...)
 	}
 
+	if len(runes) == 0 {
+		return
+	}
 	allLevels, paraLevels := resolveBidiRunes(runes, baseLevelFn)
 
 	// Drop the neutrals from the per-rune levels.
@@ -100,7 +100,12 @@ func resolveBidiParagraphs(itemsData *InlineItemsData, baseLevelFn func(content 
 	} else {
 		itemsData.RuneLevels, itemsData.ParagraphLevels = allLevels, paraLevels
 	}
-	assignItemBidiLevels(itemsData, runeAtByte, itemsData.RuneLevels, itemsData.ParagraphLevels)
+	// What follows a last line feed is a paragraph of its own, without text.
+	endLevel := paraLevels[len(paraLevels)-1]
+	if strings.HasSuffix(text, "\n") {
+		endLevel = baseLevelFn(nil)
+	}
+	assignItemBidiLevels(itemsData, runeAtByte, itemsData.RuneLevels, itemsData.ParagraphLevels, endLevel)
 	for _, n := range neutrals {
 		n.item.BidiLevel = allLevels[n.at]
 		n.item.ParagraphLevel = paraLevels[n.at]
@@ -149,8 +154,35 @@ func resolveBidiRunes(runes []rune, baseLevelFn func(content []rune) int) (allLe
 		copy(paraClasses, allClasses[paraStart:paraEnd])
 
 		embLevels := computeEmbeddingLevels(paraRunes, baseLevel, paraClasses)
-		levels := resolveAllLevels(paraClasses, embLevels, baseLevel)
+		// X9: the boundary neutrals and the controls of embeddings and
+		// overrides take no part in the rules after it.
+		ignored := func(i int) bool { return isIgnoredByBidi(allClasses[paraStart+i]) }
+		keptClasses := make([]xbidi.Class, 0, len(paraRunes))
+		keptLevels := make([]int, 0, len(paraRunes))
+		for i, class := range paraClasses {
+			if !ignored(i) {
+				keptClasses = append(keptClasses, class)
+				keptLevels = append(keptLevels, embLevels[i])
+			}
+		}
+		resolved := resolveAllLevels(keptClasses, keptLevels, baseLevel)
+		levels := embLevels
+		for i, k := 0, 0; i < len(levels); i++ {
+			if !ignored(i) {
+				levels[i] = resolved[k]
+				k++
+			}
+		}
 		applyL1(levels, paraRunes, baseLevel)
+		// They get the level of the character after them, those at the end the
+		// paragraph's from applyL1 (adjustWSLevels, third_party/icu/source/
+		// common/ubidi.cpp:2288-2330 @
+		// d3c612f4414600bd06a68db89944df130b5bc248).
+		for i := len(levels) - 2; i >= 0; i-- {
+			if ignored(i) {
+				levels[i] = levels[i+1]
+			}
+		}
 
 		copy(allLevels[paraStart:paraEnd], levels)
 		for i := paraStart; i < paraEnd; i++ {
@@ -162,20 +194,29 @@ func resolveBidiRunes(runes []rune, baseLevelFn func(content []rune) int) (allLe
 	return allLevels, paraLevels
 }
 
+// isIgnoredByBidi reports whether characters of a class are removed before the
+// levels are resolved (UAX#9 X9; MASK_BN_EXPLICIT, which the runs of one level
+// skip, third_party/icu/source/common/ubidi.cpp:2775-2777 @
+// d3c612f4414600bd06a68db89944df130b5bc248).
+func isIgnoredByBidi(class xbidi.Class) bool {
+	switch class {
+	case xbidi.BN, xbidi.LRE, xbidi.RLE, xbidi.LRO, xbidi.RLO, xbidi.PDF:
+		return true
+	}
+	return false
+}
+
 // assignItemBidiLevels stamps each InlineItem's BidiLevel and ParagraphLevel
-// from the resolved per-rune levels. Items past the end of TextContent take the
-// last paragraph's embedding level, matching ICU's ubidi_getLevelAt().
-func assignItemBidiLevels(itemsData *InlineItemsData, runeAtByte []int, levels, paraLevels []int) {
+// from the resolved per-rune levels. Items past the end of TextContent take
+// endLevel, the base level of the paragraph there.
+func assignItemBidiLevels(itemsData *InlineItemsData, runeAtByte []int, levels, paraLevels []int, endLevel int) {
 	text := itemsData.TextContent
 	nRunes := len(levels)
 
 	for _, item := range itemsData.Items {
 		offset := item.StartOffset
 		if offset >= len(text) {
-			if nRunes > 0 {
-				item.BidiLevel = paraLevels[nRunes-1]
-				item.ParagraphLevel = paraLevels[nRunes-1]
-			}
+			item.BidiLevel, item.ParagraphLevel = endLevel, endLevel
 			continue
 		}
 		runeIdx := runeAtByte[offset]
@@ -194,11 +235,7 @@ func assignItemBidiLevels(itemsData *InlineItemsData, runeAtByte []int, levels, 
 // levels and each item's BidiLevel is set from the level at its start offset
 // (a float or out-of-flow item's from its neutral, resolveBidiParagraphs).
 func ResolveBidiLevels(itemsData *InlineItemsData, baseDir Direction) {
-	baseLevel := 0
-	if baseDir == DirectionRTL {
-		baseLevel = 1
-	}
-	resolveBidiParagraphs(itemsData, func([]rune) int { return baseLevel })
+	resolveBidiParagraphs(itemsData, func([]rune) int { return baseDir.level() })
 }
 
 // ResolveBidiLevelsPlaintext resolves bidi levels for unicode-bidi: plaintext
@@ -478,7 +515,7 @@ func resolveNeutralTypes(types []xbidi.Class, level int, sos, eos xbidi.Class) {
 	isNeutral := func(c xbidi.Class) bool {
 		switch c {
 		case xbidi.WS, xbidi.ON, xbidi.B, xbidi.S,
-			xbidi.RLI, xbidi.LRI, xbidi.FSI, xbidi.PDI, xbidi.BN:
+			xbidi.RLI, xbidi.LRI, xbidi.FSI, xbidi.PDI:
 			return true
 		}
 		return false
@@ -572,13 +609,10 @@ func applyL1(levels []int, runes []rune, paraLevel int) {
 		props, _ := xbidi.LookupRune(r)
 		cls := props.Class()
 		switch cls {
-		case xbidi.WS, xbidi.FSI, xbidi.LRI, xbidi.RLI, xbidi.PDI, xbidi.BN:
-			return true
-		// Also include bidi control characters that are treated like WS for L1.
-		case xbidi.LRE, xbidi.RLE, xbidi.LRO, xbidi.RLO, xbidi.PDF:
+		case xbidi.WS, xbidi.FSI, xbidi.LRI, xbidi.RLI, xbidi.PDI:
 			return true
 		}
-		return false
+		return isIgnoredByBidi(cls)
 	}
 
 	// L1 clauses 1-3: Reset levels for B, S types and preceding whitespace.
@@ -666,21 +700,21 @@ func computeEmbeddingLevels(runes []rune, baseLevel int, classes []xbidi.Class) 
 				stack = stack[:len(stack)-1]
 			}
 
-		case '\u2066': // LRI — next even level, isolate
+		case leftToRightIsolate: // LRI — next even level, isolate
 			levels[i] = cur.level
 			newLevel := (cur.level | 1) + 1
 			if newLevel <= maxDepth && len(stack) < maxDepth+2 {
 				stack = append(stack, dirEntry{level: newLevel, isolate: true})
 			}
 
-		case '\u2067': // RLI — next odd level, isolate
+		case rightToLeftIsolate: // RLI — next odd level, isolate
 			levels[i] = cur.level
 			newLevel := (cur.level + 1) | 1
 			if newLevel <= maxDepth && len(stack) < maxDepth+2 {
 				stack = append(stack, dirEntry{level: newLevel, isolate: true})
 			}
 
-		case '\u2068': // FSI
+		case firstStrongIsolate:
 			levels[i] = cur.level
 			dir := determineFSIDirection(runes[i+1:])
 			var newLevel int
@@ -693,7 +727,7 @@ func computeEmbeddingLevels(runes []rune, baseLevel int, classes []xbidi.Class) 
 				stack = append(stack, dirEntry{level: newLevel, isolate: true})
 			}
 
-		case '\u2069': // PDI
+		case popDirectionalIsolate:
 			for len(stack) > 1 {
 				top := stack[len(stack)-1]
 				stack = stack[:len(stack)-1]
@@ -722,9 +756,9 @@ func determineFSIDirection(runes []rune) int {
 	isolateDepth := 0
 	for _, r := range runes {
 		switch r {
-		case '\u2066', '\u2067', '\u2068':
+		case leftToRightIsolate, rightToLeftIsolate, firstStrongIsolate:
 			isolateDepth++
-		case '\u2069':
+		case popDirectionalIsolate:
 			if isolateDepth > 0 {
 				isolateDepth--
 			} else {
@@ -749,11 +783,12 @@ func determineFSIDirection(runes []rune) int {
 // isBidiControlChar returns true for Unicode bidi formatting characters.
 func isBidiControlChar(r rune) bool {
 	return (r >= '\u202A' && r <= '\u202E') || // LRE, RLE, PDF, LRO, RLO
-		(r >= '\u2066' && r <= '\u2069') // LRI, RLI, FSI, PDI
+		(r >= leftToRightIsolate && r <= popDirectionalIsolate) // LRI, RLI, FSI, PDI
 }
 
 // StripBidiControls removes bidi control characters from TextContent,
-// remaps all item byte offsets, and strips RuneLevels entries.
+// remaps all item byte offsets, and strips RuneLevels entries. The controls
+// that belong to no item are recorded on the item before them.
 func StripBidiControls(itemsData *InlineItemsData) {
 	text := itemsData.TextContent
 	if len(text) == 0 {
@@ -801,6 +836,12 @@ func StripBidiControls(itemsData *InlineItemsData) {
 	}
 	offsetMap[len(text)] = newOff
 
+	for i, item := range itemsData.Items {
+		item.bidiControlAfter = itemsData.startOfItem(i+1) > item.EndOffset
+	}
+	setBidiControlLevels(itemsData)
+	setBidiControlNext(itemsData)
+
 	itemsData.TextContent = stripped.String()
 	itemsData.RuneLevels = strippedLevels
 	itemsData.ParagraphLevels = strippedParaLevels
@@ -808,6 +849,107 @@ func StripBidiControls(itemsData *InlineItemsData) {
 	for _, item := range itemsData.Items {
 		item.StartOffset = offsetMap[item.StartOffset]
 		item.EndOffset = offsetMap[item.EndOffset]
+	}
+}
+
+// startOfItem returns the offset item i starts at, the end of the text after the
+// last one.
+func (d *InlineItemsData) startOfItem(i int) int {
+	if i < len(d.Items) {
+		return d.Items[i].StartOffset
+	}
+	return len(d.TextContent)
+}
+
+// opensAnnotatedColumn reports whether item i opens a ruby column with
+// ruby-text.
+func (d *InlineItemsData) opensAnnotatedColumn(i int) bool {
+	return i < len(d.Items) && d.Items[i].Type == InlineItemOpenRubyColumn && ParseRubyInInlineItems(d.Items, i).HasAnnotation()
+}
+
+// setBidiControlLevels sets bidiControlOnLine and bidiControlLevel on the
+// items, whose offsets still count the controls. The control that opens a ruby
+// column with an annotation is not on Blink's line, which has the column's base
+// and annotation there; the one that closes it is, as both are of a column
+// without an annotation (LogicalLineBuilder::PlaceRubyColumn and CreateLine,
+// core/layout/inline/logical_line_builder.cc:550-635, :337-338 @ a9f50e52,
+// :555-640, :342-343 @ feb46ee8).
+func setBidiControlLevels(itemsData *InlineItemsData) {
+	if itemsData.RuneLevels == nil {
+		return
+	}
+	items := itemsData.Items
+	runeAtByte := runeIndexByByte(itemsData.TextContent)
+	// holder is the last item with a result on the line being built. A column
+	// with an annotation has one result, of the item that opens it.
+	var holder *InlineItem
+	var columns []*InlineItem // the open columns, nil without an annotation
+	for i, item := range items {
+		switch item.Type {
+		case InlineItemOpenRubyColumn:
+			var column *InlineItem
+			if itemsData.opensAnnotatedColumn(i) {
+				column = item
+			}
+			columns = append(columns, column)
+		case InlineItemRubyLinePlaceholder:
+			// The base and the annotation are lines of their own.
+			if n := len(columns); n > 0 && columns[n-1] != nil {
+				holder = nil
+			}
+		case InlineItemCloseRubyColumn:
+			if n := len(columns); n > 0 {
+				if columns[n-1] != nil {
+					holder = columns[n-1]
+				}
+				columns = columns[:n-1]
+			}
+		default:
+			holder = item
+		}
+		first, end := runeAtByte[item.EndOffset], runeAtByte[itemsData.startOfItem(i+1)]
+		if first < end && itemsData.opensAnnotatedColumn(i+1) {
+			end--
+		}
+		if holder == nil || first >= end {
+			continue
+		}
+		level := slices.Min(itemsData.RuneLevels[first:end])
+		if holder.bidiControlOnLine {
+			level = min(level, holder.bidiControlLevel)
+		}
+		holder.bidiControlOnLine, holder.bidiControlLevel = true, level
+	}
+}
+
+// setBidiControlNext sets bidiControlNext on the items, whose offsets still
+// count the controls.
+func setBidiControlNext(itemsData *InlineItemsData) {
+	items := itemsData.Items
+	next, controlNext := len(itemsData.TextContent), false
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if item.EndOffset < next {
+			// The control before a ruby column, and the one after it, are part
+			// of the column's own items in Blink (kOpenRubyColumn and
+			// kCloseRubyColumn, core/layout/inline/inline_items_builder.cc:1624
+			// and :1669 @ a9f50e52, :1620 and :1665 @ feb46ee8).
+			start, end := item.EndOffset, next
+			if item.Type == InlineItemCloseRubyColumn {
+				_, size := utf8.DecodeRuneInString(itemsData.TextContent[start:])
+				start += size
+			}
+			if i+1 < len(items) && items[i+1].Type == InlineItemOpenRubyColumn {
+				_, size := utf8.DecodeLastRuneInString(itemsData.TextContent[:end])
+				end -= size
+			}
+			controlNext = start < end
+		}
+		item.bidiControlNext = controlNext
+		if item.StartOffset < item.EndOffset || item.Type == InlineItemOpenRubyColumn || item.Type == InlineItemCloseRubyColumn {
+			controlNext = false
+		}
+		next = item.StartOffset
 	}
 }
 
@@ -828,17 +970,20 @@ func SplitItemsAtLevelBoundaries(itemsData *InlineItemsData) {
 		if item.Type != InlineItemText {
 			// Non-text items other than floats and out-of-flow items (which
 			// keep their neutral's level, resolveBidiParagraphs): update the
-			// level from RuneLevels if within text, otherwise keep the level
-			// already assigned by ResolveBidiLevels (which uses the paragraph
-			// embedding level for end-of-text items).
-			if item.StartOffset < len(text) && !isBidiNeutralObject(item) {
+			// level from RuneLevels. Other than close tags, items at the end
+			// of the text have no rune there and keep the level already
+			// assigned by ResolveBidiLevels (the paragraph embedding level).
+			if !isBidiNeutralObject(item) {
 				rIdx := runeAtByte[item.StartOffset]
 				if item.Type == InlineItemCloseTag && rIdx > 0 {
 					// CloseTag: use the level of the rune BEFORE the offset
 					// (the last rune of the content being closed). This ensures
 					// the close tag stays with its content during L2 reordering,
-					// matching Blink's behavior where inline boundaries move
-					// with their content in bidi reordering.
+					// as Blink gives trailing close tags the level of the
+					// previous item (InlineItem::SetBidiLevel,
+					// core/layout/inline/inline_item.cc:238-251 @
+					// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, the same
+					// lines @ feb46ee808abee961e9321277b70b55697d3f8ad).
 					if rIdx-1 < len(itemsData.RuneLevels) {
 						item.BidiLevel = itemsData.RuneLevels[rIdx-1]
 					}
@@ -846,7 +991,6 @@ func SplitItemsAtLevelBoundaries(itemsData *InlineItemsData) {
 					item.BidiLevel = itemsData.RuneLevels[rIdx]
 				}
 			}
-			// Items past end of text keep their BidiLevel from ResolveBidiLevels.
 			newItems = append(newItems, item)
 			continue
 		}
@@ -883,13 +1027,116 @@ func SplitItemsAtLevelBoundaries(itemsData *InlineItemsData) {
 
 // splitTextItem returns a copy of the text item covering [start, end) at
 // bidi level. Copying the whole struct carries every collection-time
-// annotation (EnclosingPaintGroup, inAnonymousInline, ...) to the pieces.
+// annotation (EnclosingPaintGroup, inAnonymousInline, ...) to the pieces;
+// a bidi control or a collapsed text after the item comes after its last piece
+// only.
 func splitTextItem(item *InlineItem, start, end, level int) *InlineItem {
 	piece := *item
 	piece.StartOffset = start
 	piece.EndOffset = end
 	piece.BidiLevel = level
+	piece.bidiControlAfter = item.bidiControlAfter && end == item.EndOffset
+	piece.bidiControlOnLine = item.bidiControlOnLine && end == item.EndOffset
+	piece.bidiControlNext = item.bidiControlNext && end == item.EndOffset
+	piece.collapsedTextAfter = item.collapsedTextAfter && end == item.EndOffset
 	return &piece
+}
+
+// isBidiTrailingSpace reports whether UAX#9 L1 resets c at the end of a line:
+// bidi class WS (IsBidiTrailingSpace, core/layout/inline/line_breaker.cc:202-204
+// @ a9f50e52, :203-205 @ feb46ee8).
+func isBidiTrailingSpace(c rune) bool {
+	props, _ := xbidi.LookupRune(c)
+	return c == '\t' || props.Class() == xbidi.WS
+}
+
+// level is the bidi embedding level of text in direction d in a paragraph of
+// that direction: DirectionFromLevel(d.level()) == d.
+func (d Direction) level() int {
+	if d == DirectionRTL {
+		return 1
+	}
+	return 0
+}
+
+// opaqueBidiLevel marks the items of a line that are opaque to reordering
+// (kOpaqueBidiLevel, core/layout/inline/logical_line_builder.cc:703
+// @ a9f50e52, :708 @ feb46ee8).
+const opaqueBidiLevel = 0xff
+
+// isOpaqueToBidiReordering reports whether r is an inline box's tag, or a text
+// without characters, which has no place on Blink's line
+// (LogicalLineItem::IsOpaqueToBidiReordering, core/layout/inline/
+// logical_line_item.h:181-195 @ a9f50e52; LogicalLineBuilder::
+// HandleItemResults, logical_line_builder.cc:219-227 @ feb46ee8).
+func (r *InlineItemResult) isOpaqueToBidiReordering() bool {
+	return r.isInlineBoxTag() || r.isEmptyText()
+}
+
+// isInlineBoxTag reports whether r is the open or close tag of an inline box.
+func (r *InlineItemResult) isInlineBoxTag() bool {
+	return r.Item.Type == InlineItemOpenTag || r.Item.Type == InlineItemCloseTag
+}
+
+// isRTLInlineBox reports whether r is a tag of an inline box whose own direction
+// is RTL.
+func (r *InlineItemResult) isRTLInlineBox() bool {
+	return r.isInlineBoxTag() && r.Item.Style != nil && inlineBoxWritingDirection(r.Item.Style, WritingModeHorizontalTB).IsRTL()
+}
+
+// isEmptyText reports whether r is a text without characters, or whose
+// characters all collapsed.
+func (r *InlineItemResult) isEmptyText() bool {
+	return r.Item.Type == InlineItemText && r.TextEnd <= r.TextStart
+}
+
+// reorderRubyBases reorders the base lines of the line's ruby columns to visual
+// order. Blink reorders their items with the line's, which they are items of
+// (LogicalLineBuilder::PlaceRubyColumn, core/layout/inline/
+// logical_line_builder.cc:550-635 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :555-640 @ feb46ee808abee961e9321277b70b55697d3f8ad). A base line with an
+// inline box keeps its order: subLineEmitter reads a box as what is between its
+// tags.
+func (line *LineInfo) reorderRubyBases() {
+	for i := range line.Results {
+		column := line.Results[i].RubyColumn
+		if column == nil {
+			continue
+		}
+		base := column.BaseLine
+		if slices.ContainsFunc(base.Results, func(r InlineItemResult) bool { return r.isInlineBoxTag() }) {
+			exchangeRTLBoxEdges(base.Results)
+		} else {
+			ReorderLineVisual(base.Results, base.BaseDirection.level())
+		}
+		base.reorderRubyBases()
+	}
+}
+
+// exchangeRTLBoxEdges gives the open tag of each inline box whose own direction
+// is RTL, which starts the box on a line in logical order, the room of the
+// box's line-left edge, and its close tag that of the line-right one
+// (placeInlineBoxEdges).
+func exchangeRTLBoxEdges(results []InlineItemResult) {
+	var open []*InlineItemResult
+	for i := range results {
+		r := &results[i]
+		switch r.Item.Type {
+		case InlineItemOpenTag:
+			open = append(open, r)
+		case InlineItemCloseTag:
+			n := len(open)
+			if n == 0 {
+				continue
+			}
+			tag := open[n-1]
+			open = open[:n-1]
+			if tag.isRTLInlineBox() {
+				tag.InlineSize, r.InlineSize = r.InlineSize, tag.InlineSize
+				tag.Margins.InlineStart, r.Margins.InlineEnd = r.Margins.InlineEnd, tag.Margins.InlineStart
+			}
+		}
+	}
 }
 
 // ReorderLineVisual reorders a line's InlineItemResults from logical order
@@ -905,15 +1152,41 @@ func ReorderLineVisual(results []InlineItemResult, paragraphLevel int) {
 		return
 	}
 
+	// The bidi controls the builder wrote are items of the line too, without
+	// room, and keep what is on either side of them apart
+	// (LogicalLineBuilder::CreateLine, core/layout/inline/
+	// logical_line_builder.cc:337-338 @ a9f50e52, :342-343 @ feb46ee8).
+	const control = -1
+	type reorderedItem struct{ result, level int }
+	items := make([]reorderedItem, 0, len(results))
+	for i := range results {
+		r := &results[i]
+		level := r.Item.BidiLevel
+		switch {
+		case r.isOpaqueToBidiReordering():
+			level = opaqueBidiLevel
+		case r.hasOnlyBidiTrailingSpaces:
+			level = paragraphLevel
+		}
+		items = append(items, reorderedItem{i, level})
+		if r.Item.bidiControlOnLine && (r.Item.Type != InlineItemText || r.TextEnd == r.Item.EndOffset) {
+			items = append(items, reorderedItem{control, r.Item.bidiControlLevel})
+		}
+	}
+	// Opaque items take the level of what comes next, and the paragraph's at
+	// the end of the line (LogicalLineBuilder::BidiReorder, core/layout/inline/
+	// logical_line_builder.cc:738-750 @ feb46ee8).
 	maxLevel := 0
 	minOdd := 256
-	for _, r := range results {
-		lvl := r.Item.BidiLevel
-		if lvl > maxLevel {
-			maxLevel = lvl
+	nextLevel := paragraphLevel
+	for i := range slices.Backward(items) {
+		if items[i].level == opaqueBidiLevel {
+			items[i].level = nextLevel
 		}
-		if lvl%2 == 1 && lvl < minOdd {
-			minOdd = lvl
+		nextLevel = items[i].level
+		maxLevel = max(maxLevel, nextLevel)
+		if nextLevel%2 == 1 {
+			minOdd = min(minOdd, nextLevel)
 		}
 	}
 
@@ -928,24 +1201,147 @@ func ReorderLineVisual(results []InlineItemResult, paragraphLevel int) {
 		return
 	}
 
-	for i := range results {
-		results[i].logicalIndex = i
-	}
 	for lvl := maxLevel; lvl >= minOdd; lvl-- {
-		for i := 0; i < len(results); {
-			if results[i].Item.BidiLevel >= lvl {
+		for i := 0; i < len(items); {
+			if items[i].level >= lvl {
 				j := i + 1
-				for j < len(results) && results[j].Item.BidiLevel >= lvl {
+				for j < len(items) && items[j].level >= lvl {
 					j++
 				}
-				for a, b := i, j-1; a < b; a, b = a+1, b-1 {
-					results[a], results[b] = results[b], results[a]
-				}
+				slices.Reverse(items[i:j])
 				i = j
 			} else {
 				i++
 			}
 		}
+	}
+	logical := slices.Clone(results)
+	place := 0
+	for _, item := range items {
+		if item.result != control {
+			results[place] = logical[item.result]
+			results[place].logicalIndex = item.result
+			place++
+		}
+	}
+}
+
+// lineInlineBox is an inline box of a line: the logical places of its tags on
+// the line, -1 for one that is on another line, and of its contents, [start,
+// end).
+type lineInlineBox struct {
+	openTag, closeTag int
+	start, end        int
+}
+
+// lineInlineBoxes returns the inline boxes of a line in the order they open:
+// first the entering boxes still open from earlier lines, outermost first.
+// order is the line's logicalOrder.
+func lineInlineBoxes(results []InlineItemResult, order []int, entering int) []lineInlineBox {
+	boxes := make([]lineInlineBox, entering)
+	open := make([]int, entering)
+	for i := range boxes {
+		boxes[i] = lineInlineBox{openTag: -1, closeTag: -1, end: len(results)}
+		open[i] = i
+	}
+	for li, i := range order {
+		switch results[i].Item.Type {
+		case InlineItemOpenTag:
+			open = append(open, len(boxes))
+			boxes = append(boxes, lineInlineBox{openTag: li, closeTag: -1, start: li + 1, end: len(results)})
+		case InlineItemCloseTag:
+			if n := len(open); n > 0 {
+				box := &boxes[open[n-1]]
+				box.closeTag, box.end = li, li
+				open = open[:n-1]
+			}
+		}
+	}
+	return boxes
+}
+
+// placeInlineBoxEdges puts the tags of a line in visual order at the ends of
+// their inline boxes: for a box whose own direction is LTR the open tag, which
+// holds the box's line-left margin, border and padding, before the leftmost of
+// the box's contents and the close tag after the rightmost, and the other way
+// round for an RTL one. entering is the number of boxes open from earlier
+// lines.
+//
+// Blink reorders no tags: it gives a box its line-left and line-right edges
+// by the direction of the box's style, whatever the line's
+// (InlineLayoutStateStack::AddBoxData, core/layout/inline/
+// inline_box_state.cc:595-600 @ feb46ee8) and, where the reordering splits
+// it, moves the line-right edge to its last fragment
+// (BoxData::UpdateFragmentEdges, the same file :837-853 @ feb46ee8).
+func placeInlineBoxEdges(results []InlineItemResult, entering int) {
+	order := logicalOrder(results)
+	if slices.IsSorted(order) && !slices.ContainsFunc(results, func(r InlineItemResult) bool { return r.isRTLInlineBox() }) {
+		return
+	}
+	// before and after hold the tags that go around each place of the line;
+	// content is false for a tag that is put elsewhere.
+	before := make([][]int, len(results))
+	after := make([][]int, len(results))
+	content := make([]bool, len(results))
+	for i := range results {
+		content[i] = !results[i].isOpaqueToBidiReordering()
+	}
+	boxes := lineInlineBoxes(results, order, entering)
+	for _, box := range slices.Backward(boxes) {
+		left, right := box.openTag, box.closeTag
+		if left < 0 && right < 0 {
+			continue
+		}
+		if results[order[max(left, right)]].isRTLInlineBox() {
+			left, right = right, left
+		}
+		first, last := len(results), -1
+		for _, i := range order[box.start:box.end] {
+			if content[i] {
+				first, last = min(first, i), max(last, i)
+			}
+		}
+		if last < 0 {
+			// An empty box takes the place of its open tag. One without
+			// edges is nothing to the boxes around it: Blink has no
+			// placeholder for it on the line (InlineLayoutStateStack::
+			// OnOpenTag, core/layout/inline/inline_box_state.cc:385-387
+			// @ a9f50e52).
+			first = order[max(box.openTag, 0)]
+			if box.openTag < 0 {
+				first = order[box.closeTag]
+			}
+			last = first
+			hasEdge := func(tag int) bool { return tag >= 0 && results[order[tag]].InlineSize != 0 }
+			content[first] = hasEdge(left) || hasEdge(right)
+		}
+		if left >= 0 {
+			before[first] = append(before[first], order[left])
+		}
+		if right >= 0 {
+			after[last] = append(after[last], order[right])
+		}
+	}
+	placed := make([]InlineItemResult, 0, len(results))
+	place := func(i int) {
+		placed = append(placed, results[i])
+	}
+	for li, i := range order {
+		results[i].logicalIndex = li
+	}
+	for i := range results {
+		for _, tag := range slices.Backward(before[i]) {
+			place(tag)
+		}
+		if !results[i].isInlineBoxTag() {
+			place(i)
+		}
+		for _, tag := range after[i] {
+			place(tag)
+		}
+	}
+	if len(placed) == len(results) {
+		copy(results, placed)
 	}
 }
 

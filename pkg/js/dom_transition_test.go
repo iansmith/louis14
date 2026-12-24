@@ -581,3 +581,34 @@ func TestUnfinishedFrameLeavesNoCallbackBehind(t *testing.T) {
 		t.Errorf("a callback of the unfinished frame ran in a later one")
 	}
 }
+
+// LOU-1330: script sees a custom property's transition where layout does.
+// getComputedStyle and the boxes agree on the element, on a shorthand and on
+// a descendant, and forcing layout again does not move the value. Every value
+// is Chrome 158's.
+func TestCustomPropertyTransitionReachesScriptAndLayout(t *testing.T) {
+	const css = `<style>
+@property --w { syntax: "<length>"; inherits: true; initial-value: 0px; }
+#t { --w: 100px; width: var(--w); height: 20px;
+  transition: --w 100s steps(2, start); }
+#t.on { --w: 200px; }
+#c { padding: 0 var(--w); width: 10px; height: 10px; }
+</style>`
+	doc, _ := runLayoutScripts(t, css, ``, `<div id="t"><div id="c"></div></div>`, `
+		var t = document.getElementById("t"), c = document.getElementById("c");
+		t.offsetWidth;
+		t.className = "on";
+		var read = function () {
+			return [getComputedStyle(t).getPropertyValue("--w"), getComputedStyle(t).width, t.offsetWidth,
+				getComputedStyle(c).paddingLeft, c.offsetWidth].join(" ");
+		};
+		document.body.setAttribute("data-first", read());
+		document.body.setAttribute("data-again", read());
+	`)
+	const want = "150px 150px 150 150px 310"
+	for _, name := range []string{"data-first", "data-again"} {
+		if got := bodyAttr(t, doc, name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}

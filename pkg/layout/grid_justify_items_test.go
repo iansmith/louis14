@@ -82,7 +82,7 @@ func TestGridLayout_JustifyItemsStart_PlainText(t *testing.T) {
 	}
 }
 
-// TestGridLayout_JustifyItemsStart_WrapsAtMaxContent verifies that a grid item
+// TestGridLayout_JustifyItemsStart_SizesToMaxContent verifies that a grid item
 // with justify-self != stretch is sized to its max-content (fit-content), not
 // to the full column track width.
 //
@@ -92,23 +92,18 @@ func TestGridLayout_JustifyItemsStart_PlainText(t *testing.T) {
 //   - wrapperSpan: display:inline, margin-right:-1px, line-height:0
 //   - child2: inline-block 30×30px
 //
-// The wrapperSpan's margin-right:-1px makes the effective advance of the
-// (child1 + wrapperSpan{child2}) sequence = 60 + 30 - 1 = 89px.  line-height:0
-// on the item and wrapperSpan drives the strut descent to ≤0, so each line
-// box height = exactly 30px (the inline-block height).
+// The wrapperSpan's margin-right:-1px makes the max-content width
+// 60 + 30 - 1 = 89px.  line-height:0 on the item and wrapperSpan drives the
+// strut descent to ≤0, so each line box height = exactly 30px (the
+// inline-block height).
 //
-// The line-breaker checks `totalInlineSize > remaining` (strict >).
-//
-// With the bug (item laid out at column width = 90px):
-//
-//	position after child1 = 60; remaining = 90-60 = 30; 30 > 30 = FALSE → no break.
-//	Both children fit on one line → item height = 30px → grid height = 30px.
-//
-// With the fix (item laid out at max-content = 89px, fit-content):
-//
-//	position after child1 = 60; remaining = 89-60 = 29; 30 > 29 = TRUE → break.
-//	child2 wraps to line 2 → item height = 60px → grid height = 60px.
-func TestGridLayout_JustifyItemsStart_WrapsAtMaxContent(t *testing.T) {
+// In the item's 89px, child2 reaches 1px over the end of the line, but the end
+// edge of wrapperSpan takes that back: the line does not overflow, and it all
+// stays on one line.  Chrome 159.0.8154.59 lays the item out 89px wide and 30px
+// high (LineBreaker::HandleCloseTag, core/layout/inline/
+// line_breaker.cc:4000-4064 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :4069-4133 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestGridLayout_JustifyItemsStart_SizesToMaxContent(t *testing.T) {
 	child1 := makeNode("span")
 	child2 := makeNode("span")
 	wrapperSpan := makeNode("span", child2)
@@ -120,8 +115,7 @@ func TestGridLayout_JustifyItemsStart_WrapsAtMaxContent(t *testing.T) {
 	//     OpenTag/CloseTag pair (inline wrapper), not an AtomicInline (block).
 	//     GetDisplay() falls back to DisplayBlock when the property is absent, so
 	//     not setting it makes wrapperSpan behave as a block atomic-inline —
-	//     the margin-right:-1px would then NOT affect the line-breaker's wrapping
-	//     check for child2.
+	//     the margin-right:-1px would then NOT take back child2's overflow.
 	//   - makeStyle sets properties directly (no shorthand expansion), so
 	//     margin-right:-1px is the correct form (not margin-inline-end).
 	//   - line-height:0 on item and wrapperSpan drives the strut descent ≤ 0, so
@@ -146,11 +140,14 @@ func TestGridLayout_JustifyItemsStart_WrapsAtMaxContent(t *testing.T) {
 
 	result := layoutElement(ctx, layoutRoot, space)
 
-	// With justify-items:start the item must be sized to its max-content (89px).
-	// At 89px, child2's inline-size (30px) exceeds remaining (29px) → wrap.
-	// Grid height must be 60px (2 × 30px lines), not 30px (1 line, the bug).
-	if result.Fragment.Size.HeightF64() != 60 {
-		t.Errorf("grid height: got %.1f, want 60 (justify-items:start item must be sized to max-content 89px so child2 wraps to line 2; at column 90px it fits: 30 > 30 = false)",
+	if result.Fragment.Size.HeightF64() != 30 {
+		t.Errorf("grid height: got %.1f, want 30 (the item's content fits on one line)",
 			result.Fragment.Size.HeightF64())
+	}
+	if len(result.Fragment.Children) != 1 {
+		t.Fatalf("grid: got %d child fragments, want 1", len(result.Fragment.Children))
+	}
+	if width := result.Fragment.Children[0].Fragment.Size.WidthF64(); width != 89 {
+		t.Errorf("item width: got %.1f, want its max-content 89, not the column's 90", width)
 	}
 }

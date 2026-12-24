@@ -1,6 +1,9 @@
 package layout
 
 import (
+	"math"
+	"strings"
+
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
 )
@@ -158,7 +161,7 @@ func ComputePadding(node *LayoutInputNode, style *css.Style, wdm WritingDirectio
 	} else {
 		p = style.GetPadding()
 	}
-	return ToLogicalEdges(physicalEdges(p), wdm)
+	return ToLogicalEdges(lengthEdges(p), wdm)
 }
 
 // computeScrollbarsForNode is node's scrollbars and scrollbar gutters
@@ -176,20 +179,11 @@ func computeScrollbarsForNode(node *LayoutInputNode, style *css.Style, wdm Writi
 	return ToLogicalEdges(computeScrollbarsInternal(node, style, wdm, IncludeScrollbarGutter), wdm)
 }
 
-// classicScrollbarWidth returns the per-edge width of the classic scrollbar.
-// Per CSS Scrollbars Styling Module Level 1, scrollbar-width: auto uses the
-// platform-default classic scrollbar width (17 px). thin uses 10 px; none
-// uses 0. This is an intentional shift from overlay (0 px) to classic scrollbar
-// sizing for the "auto" case.
+// classicScrollbarWidth returns the per-edge width of the classic scrollbar
+// a box with style has: css.ScrollbarThickness of its scrollbar-width.
+// Louis14 has classic scrollbars only, never overlay ones.
 func classicScrollbarWidth(style *css.Style) float64 {
-	switch style.GetScrollbarWidth() {
-	case "thin":
-		return 10
-	case "none":
-		return 0
-	default: // "auto" and any unknown value
-		return 17
-	}
+	return css.ScrollbarThickness(style.GetScrollbarWidth())
 }
 
 // placeVerticalScrollbarOnLeft mirrors Blink's
@@ -214,6 +208,42 @@ func IsIntrinsicKeyword(val string) bool {
 		return true
 	}
 	return false
+}
+
+// isBareSizingKeyword reports whether val is an unprefixed intrinsic sizing
+// keyword, the ones flex layout limits its items by.
+func isBareSizingKeyword(val string) bool {
+	switch val {
+	case "min-content", "max-content", "fit-content":
+		return true
+	}
+	return false
+}
+
+// isAutoSizeValue reports whether the computed value of the sizing property
+// prop is auto: it holds no length, no percentage (on its own or in a math
+// function) and no intrinsic keyword. The cascade keeps `AUTO` and an invalid
+// value as written; Blink's parser matches keywords whatever their case and
+// drops a declaration it cannot parse (CssValueKeywordID and
+// CSSPropertyParser::ParseValue, css/parser/css_property_parser.cc:388-406,
+// :75-98 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :432-450, :75-98 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func isAutoSizeValue(style *css.Style, prop string) bool {
+	if _, ok := style.GetLength(prop); ok {
+		return false
+	}
+	if _, ok := style.GetPercentage(prop); ok {
+		return false
+	}
+	v, _ := style.Get(prop)
+	return !isKeywordOrPercentMath(v)
+}
+
+// isKeywordOrPercentMath reports whether the sizing value v is an intrinsic
+// keyword or a math function holding a percentage.
+func isKeywordOrPercentMath(v string) bool {
+	v = strings.ToLower(strings.TrimSpace(v))
+	return IsIntrinsicKeyword(v) || css.IsMathFunctionWithPercent(v)
 }
 
 // ResolveIntrinsicInlineSize resolves an intrinsic sizing keyword for inline-size
@@ -340,7 +370,11 @@ func ResolveMargins(style *css.Style, wdm WritingDirectionMode, containingBlockI
 		return LogicalEdges{}
 	}
 
-	return ToLogicalEdges(physicalEdges(style.GetAllMarginsForWidth(containingBlockInlineSize)), wdm)
+	// A percentage of an indefinite inline-size is a percentage of zero
+	// (ComputePhysicalMargins, length_utils.h:465-481 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :466-482 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	return ToLogicalEdges(lengthEdges(style.GetAllMarginsForWidth(max(0, containingBlockInlineSize))), wdm)
 }
 
 // resolveInlineAutoMargins resolves a laid-out box's `auto` inline margins
@@ -368,12 +402,49 @@ func resolveInlineAutoMargins(style *css.Style, wdm WritingDirectionMode, availa
 	return margins
 }
 
+// truncateLength is a resolved fixed, percentage or calc() length cut to
+// LayoutUnit precision, as every such length is before layout uses it:
+// Blink's Length holds a float, and LayoutUnit(float) truncates it toward
+// zero, saturates, and makes NaN 0. The float32 step also absorbs float64
+// noise (8.2em at 50px is 409.99999999999994 here and 410 in float).
+// Mirrors MinimumValueForLength (platform/geometry/length_functions.h:52-60,
+// length_functions.cc:60-86) and FixedPoint(float)
+// (platform/geometry/layout_unit.h:127-128, :98-100) @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, same lines @
+// feb46ee808abee961e9321277b70b55697d3f8ad.
+func truncateLength(v float64) float64 {
+	f := float64(float32(v))
+	if math.IsNaN(f) {
+		return 0
+	}
+	f = max(layoutunit.MinValue.Float64(), min(f, layoutunit.MaxValue.Float64()))
+	return layoutunit.FromFloat64Trunc(f).Float64()
+}
+
+// lengthEdges is physicalEdges of margin or padding lengths, each cut by
+// truncateLength (ComputePhysicalMargins and ComputePadding,
+// length_utils.cc:1443-1457, :1514-1541 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func lengthEdges(e css.BoxEdge) PhysicalEdges {
+	return PhysicalEdges{
+		Top:    truncateLength(e.Top),
+		Right:  truncateLength(e.Right),
+		Bottom: truncateLength(e.Bottom),
+		Left:   truncateLength(e.Left),
+	}
+}
+
 // applyBoxSizingInline converts a user-declared inline size into a content-box
 // inline size, honoring box-sizing and scrollbar reservation. Per CSS Overflow
 // §3.3 the classic scrollbar reduces the content area without enlarging the
 // border-box, so for content-box sizing the scrollbar reservation steals from
-// the declared content (matching Blink).
+// the declared content (matching Blink). declared is cut to LayoutUnit
+// precision first: box-sizing works on the length's LayoutUnit
+// (ResolveInlineLengthInternal and ResolveBlockLengthInternal,
+// length_utils.cc:79-107, :221-246 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func applyBoxSizingInline(style *css.Style, geom FragmentGeometry, declared float64) float64 {
+	declared = truncateLength(declared)
 	if style.GetBoxSizing() == "border-box" {
 		declared -= geom.InlineBorderPadding()
 	} else {
@@ -387,6 +458,7 @@ func applyBoxSizingInline(style *css.Style, geom FragmentGeometry, declared floa
 
 // applyBoxSizingBlock is the block-direction counterpart of applyBoxSizingInline.
 func applyBoxSizingBlock(style *css.Style, geom FragmentGeometry, declared float64) float64 {
+	declared = truncateLength(declared)
 	if style.GetBoxSizing() == "border-box" {
 		declared -= geom.BlockBorderPadding()
 	} else {
@@ -424,16 +496,10 @@ func isIndefinitePercentageInlineLength(val string, space ConstraintSpace) bool 
 // Returns the content inline-size and whether it was explicitly set.
 // If not explicit (auto), the caller should use the available inline-size.
 //
-// Returns LayoutUnit at the boundary (Phase 13e′). Internal arithmetic
-// stays float64 — `applyBoxSizingInline` consumes float64 from the CSS
-// length / calc / percentage paths. The boundary uses `FromFloat64Round`
-// (round-half-away-from-zero) rather than Blink's truncating
-// `LayoutUnit(value)` ctor: louis14 stores `Length.value` as float64
-// (Blink uses float32), so em-times-fontSize products like `8.2 * 50` land
-// at `409.999999999...` in IEEE 754 — Trunc would amplify the rounding
-// error to 409.984 (off by 1/64 raw), Round snaps to 410.0 exact. Already
-// 1/64-clean values (the dominant case: percentages from `ResolvePercent`,
-// integer pixel values from CSS) round-trip identically under either mode.
+// Returns LayoutUnit at the boundary (Phase 13e′). applyBoxSizingInline has
+// cut the length to LayoutUnit precision (truncateLength), so the
+// FromFloat64Round here only converts the type; it rounds only what a
+// border width off the 1/64 grid leaves.
 func ResolveInlineSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) (layoutunit.LayoutUnit, bool) {
 	if style == nil {
 		return layoutunit.LayoutUnit{}, false
@@ -485,8 +551,7 @@ func ResolveInlineSize(style *css.Style, wdm WritingDirectionMode, space Constra
 // ResolveMinInlineSize resolves min-width/min-height as min-inline-size.
 // Returns 0 if not set (CSS 2.1 §10.4: min-width defaults to 0).
 //
-// Returns LayoutUnit at the boundary (Phase 13e′.2) — see ResolveInlineSize
-// for the FromFloat64Round rounding-mode rationale.
+// Returns LayoutUnit at the boundary (Phase 13e′.2); see ResolveInlineSize.
 func ResolveMinInlineSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) layoutunit.LayoutUnit {
 	if style == nil {
 		return layoutunit.LayoutUnit{}
@@ -521,8 +586,7 @@ func ResolveMinInlineSize(style *css.Style, wdm WritingDirectionMode, space Cons
 // ResolveMaxInlineSize resolves max-width/max-height as max-inline-size.
 // Returns (value, true) if set; (0, false) if "none" or not specified.
 //
-// Returns LayoutUnit at the boundary (Phase 13e′.2) — see ResolveInlineSize
-// for the FromFloat64Round rounding-mode rationale.
+// Returns LayoutUnit at the boundary (Phase 13e′.2); see ResolveInlineSize.
 func ResolveMaxInlineSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) (layoutunit.LayoutUnit, bool) {
 	if style == nil {
 		return layoutunit.LayoutUnit{}, false
@@ -569,8 +633,7 @@ func ResolveMaxInlineSize(style *css.Style, wdm WritingDirectionMode, space Cons
 
 // ResolveMinBlockSize resolves min-height/min-width as min-block-size.
 //
-// Returns LayoutUnit at the boundary (Phase 13e′.3) — see ResolveInlineSize
-// for the FromFloat64Round rounding-mode rationale.
+// Returns LayoutUnit at the boundary (Phase 13e′.3); see ResolveInlineSize.
 func ResolveMinBlockSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) layoutunit.LayoutUnit {
 	if style == nil {
 		return layoutunit.LayoutUnit{}
@@ -603,8 +666,7 @@ func ResolveMinBlockSize(style *css.Style, wdm WritingDirectionMode, space Const
 // ResolveMaxBlockSize resolves max-height/max-width as max-block-size.
 // Returns (value, true) if set; (0, false) if "none" or not specified.
 //
-// Returns LayoutUnit at the boundary (Phase 13e′.3) — see ResolveInlineSize
-// for the FromFloat64Round rounding-mode rationale.
+// Returns LayoutUnit at the boundary (Phase 13e′.3); see ResolveInlineSize.
 func ResolveMaxBlockSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) (layoutunit.LayoutUnit, bool) {
 	if style == nil {
 		return layoutunit.LayoutUnit{}, false
@@ -643,8 +705,7 @@ func ResolveMaxBlockSize(style *css.Style, wdm WritingDirectionMode, space Const
 // ResolveBlockSize resolves the element's block-size from CSS.
 // Returns the content block-size and whether it was explicitly set.
 //
-// Returns LayoutUnit at the boundary (Phase 13e′) — see ResolveInlineSize
-// for the FromFloat64Round rounding-mode rationale.
+// Returns LayoutUnit at the boundary (Phase 13e′); see ResolveInlineSize.
 func ResolveBlockSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) (layoutunit.LayoutUnit, bool) {
 	if style == nil {
 		return layoutunit.LayoutUnit{}, false
@@ -656,9 +717,12 @@ func ResolveBlockSize(style *css.Style, wdm WritingDirectionMode, space Constrai
 	// CSS Values 4 §10: math functions (calc/min/max/clamp) with a %
 	// term: resolve against the containing block's block-size. GetLength
 	// alone resolves percentages with base=0, so calc(100% - 16px) or
-	// max(100%, 50px) would lose the percentage term. The %-against-
-	// indefinite-CB gate matches the bare-percentage branch below.
-	if css.IsMathFunctionWithPercent(val) && !space.IsBlockSizeIndefinite() {
+	// max(100%, 50px) would lose the percentage term. Against an indefinite
+	// CB they are auto, like a bare percentage below.
+	if css.IsMathFunctionWithPercent(val) {
+		if space.IsBlockSizeIndefinite() {
+			return layoutunit.LayoutUnit{}, false
+		}
 		if result, calcOK := style.EvalMathWithBase(val,
 			space.PercentageResolutionSize.BlockSize.Float64(),
 		); calcOK {
@@ -729,11 +793,6 @@ func CalculateInitialFragmentGeometry(
 	// its room out of the content box afterwards.
 	lengthGeom := geom.borderPadding()
 	inlineScrollbar := geom.InlineScrollbarSum()
-
-	// Lazy cache for content-based MinMaxSizes — used by min/max-inline-size
-	// intrinsic keyword resolution (which must bypass the explicit-inline-size
-	// short-circuit) and computed at most once per element.
-	var contentMinMaxCache *MinMaxSizes
 
 	// --- Resolve inline-size (produces border-box) ---
 	var borderBoxInline float64
@@ -822,64 +881,70 @@ func CalculateInitialFragmentGeometry(
 	if wdm.IsVertical() {
 		maxInlineProp = "max-height"
 	}
-	if maxInlineVal, ok := style.Get(maxInlineProp); ok && IsIntrinsicKeyword(maxInlineVal) {
-		// Intrinsic keyword min/max constraints must see the element's
-		// CONTENT intrinsic sizes (its children's contributions), not the
-		// element's clamped explicit inline-size. ComputeMinMaxSizes's fast
-		// path returns explicitInline for both min/max when width is set,
-		// which would defeat the constraint.
-		minMax := computeContentMinMaxOnce(ctx, node, space, &contentMinMaxCache)
-		available := space.AvailableSize.InlineSize.Float64() - geom.InlineBorderPadding()
-		if available < 0 {
-			available = 0
-		}
-		maxInline := ResolveIntrinsicInlineSize(maxInlineVal, minMax, available)
-		if contentInline > maxInline {
-			contentInline = maxInline
-		}
-	} else if ok && css.IsFitContentFunction(maxInlineVal) {
-		// fit-content(<length-percentage>) as max-inline-size.
-		// Must use content-based MinMaxSizes (same reason as bare intrinsic keywords above).
-		minMax := computeContentMinMaxOnce(ctx, node, space, &contentMinMaxCache)
-		cbInline := space.PercentageResolutionSize.InlineSize.Float64()
-		maxInline := ResolveFitContentInlineSize(maxInlineVal, style, minMax, cbInline)
-		if contentInline > maxInline {
-			contentInline = maxInline
-		}
-	} else if maxInline, ok := ResolveMaxInlineSize(style, wdm, space, lengthGeom); ok {
-		mi := maxInline.Float64() - inlineScrollbar
-		if contentInline > mi {
-			contentInline = mi
-		}
-	}
-
-	// Resolve min-inline-size second (min wins over max per CSS 2.1 §10.4).
 	minInlineProp := "min-width"
 	if wdm.IsVertical() {
 		minInlineProp = "min-height"
 	}
-	minInline := ResolveMinInlineSize(style, wdm, space, lengthGeom).Float64() - inlineScrollbar
-	if minInlineVal, ok := style.Get(minInlineProp); ok && IsIntrinsicKeyword(minInlineVal) {
-		// Intrinsic keyword min/max constraints must see the element's
-		// CONTENT intrinsic sizes (its children's contributions), not the
-		// element's clamped explicit inline-size. ComputeMinMaxSizes's fast
-		// path returns explicitInline for both min/max when width is set,
-		// which would defeat the constraint.
-		minMax := computeContentMinMaxOnce(ctx, node, space, &contentMinMaxCache)
-		available := space.AvailableSize.InlineSize.Float64() - geom.InlineBorderPadding()
-		if available < 0 {
-			available = 0
+	// Blink returns a flex item's fixed inline size as it is
+	// (ComputeInlineSizeForFragment, length_utils.cc:606-608 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :608-610 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad): flex layout has limited it
+	// already, by lengths and by min-content, max-content and fit-content, an
+	// aspect-ratio box's from its ratio. Limiting it again here would undo
+	// that: a length max-width alone would cut down an item its larger keyword
+	// min-width holds wider. Only a limit flex layout does not read is still
+	// applied here.
+	flexLimited := space.IsFixedInlineSize && space.IsInsideFlexibleBox
+	for _, prop := range []string{minInlineProp, maxInlineProp} {
+		val, _ := style.Get(prop)
+		if css.IsFitContentFunction(val) || IsIntrinsicKeyword(val) && !isBareSizingKeyword(val) {
+			flexLimited = false
 		}
-		minInline = ResolveIntrinsicInlineSize(minInlineVal, minMax, available)
-	} else if ok && css.IsFitContentFunction(minInlineVal) {
-		// fit-content(<length-percentage>) as min-inline-size.
-		// Must use content-based MinMaxSizes (same reason as bare intrinsic keywords above).
-		minMax := computeContentMinMaxOnce(ctx, node, space, &contentMinMaxCache)
-		cbInline := space.PercentageResolutionSize.InlineSize.Float64()
-		minInline = ResolveFitContentInlineSize(minInlineVal, style, minMax, cbInline)
 	}
-	if contentInline < minInline {
-		contentInline = minInline
+	if !flexLimited {
+		// Keyword limits resolve against the box's content sizes, not its
+		// explicit inline-size: min_max_sizes_func(kContent)
+		// (ResolveInlineLengthInternal, length_utils.cc:110-114 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and @
+		// feb46ee808abee961e9321277b70b55697d3f8ad), which
+		// BlockNode::ComputeMinMaxSizes answers with the ratio's size for an
+		// aspect-ratio box with a definite block size (block_node.cc:1030-1041
+		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1027-1038 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad). They are the sizes the
+		// box's contribution is limited by (lazyContentSizes).
+		var contentSizes *MinMaxSizes
+		keywordLimit := func(val string) (float64, bool) {
+			isKeyword := IsIntrinsicKeyword(val)
+			if !isKeyword && !css.IsFitContentFunction(val) {
+				return 0, false
+			}
+			if contentSizes == nil {
+				_, keywordSizes := lazyContentSizes(ctx, node, space, geom, false)
+				sizes := keywordSizes()
+				contentSizes = &sizes
+			}
+			if isKeyword {
+				available := max(0, space.AvailableSize.InlineSize.Float64()-geom.InlineBorderPadding())
+				return ResolveIntrinsicInlineSize(val, *contentSizes, available), true
+			}
+			cbInline := space.PercentageResolutionSize.InlineSize.Float64()
+			return ResolveFitContentInlineSize(val, style, *contentSizes, cbInline), true
+		}
+
+		maxInlineVal, _ := style.Get(maxInlineProp)
+		if limit, ok := keywordLimit(maxInlineVal); ok {
+			contentInline = min(contentInline, limit)
+		} else if maxInline, ok := ResolveMaxInlineSize(style, wdm, space, lengthGeom); ok {
+			contentInline = min(contentInline, maxInline.Float64()-inlineScrollbar)
+		}
+
+		// Resolve min-inline-size second (min wins over max per CSS 2.1 §10.4).
+		minInline := ResolveMinInlineSize(style, wdm, space, lengthGeom).Float64() - inlineScrollbar
+		minInlineVal, _ := style.Get(minInlineProp)
+		if limit, ok := keywordLimit(minInlineVal); ok {
+			minInline = limit
+		}
+		contentInline = max(contentInline, minInline)
 	}
 	borderBoxInline = contentInline + geom.InlineBorderPadding()
 
@@ -903,7 +968,13 @@ func CalculateInitialFragmentGeometry(
 	// if box-sizing: content-box (default), it applies to the content-box.
 	if ar := style.GetAspectRatio(); ar.IsSet && ar.Width > 0 && ar.Height > 0 {
 		ratio := ar.Width / ar.Height
-		if borderBoxBlock == Indefinite {
+		// While a flex item's content size is measured its block size is
+		// indefinite, so its ratio gives its content no percentage base
+		// (ComputeInitialBlockSizeForFragment with
+		// IsInitialBlockSizeIndefinite, length_utils.cc:929-941 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :931-943 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		if borderBoxBlock == Indefinite && !space.IsContentSuggestionLayout {
 			var resolvedBlock float64
 			if style.GetBoxSizing() == "border-box" {
 				// Ratio applies to border-box dimensions directly.
@@ -927,7 +998,7 @@ func CalculateInitialFragmentGeometry(
 				resolvedBlock = contentBlock + geom.BlockBorderPadding()
 			}
 			borderBoxBlock = resolvedBlock
-		} else if inlineSizeIsAuto && mayTransferAspectRatioToInline(blockVal, space) {
+		} else if borderBoxBlock != Indefinite && inlineSizeIsAuto && mayTransferAspectRatioToInline(blockVal, space) {
 			// CSS Sizing 4 §5.1: reverse direction — derive inline from block
 			// when inline-size is auto and block-size is definite.
 			if style.GetBoxSizing() == "border-box" {
@@ -1013,21 +1084,6 @@ func mayTransferAspectRatioToInline(blockVal string, space ConstraintSpace) bool
 	return true
 }
 
-// computeContentMinMaxOnce lazily computes content-based MinMaxSizes (bypassing
-// the explicit-inline-size short-circuit), caching the result. Used by min/max
-// inline-size intrinsic-keyword resolution, which must see the element's
-// children's intrinsic sizes — the standard ComputeMinMaxSizes fast-path would
-// clamp both ends to the element's own explicit inline-size and the constraint
-// would have no effect.
-func computeContentMinMaxOnce(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace, cache **MinMaxSizes) MinMaxSizes {
-	if *cache != nil {
-		return **cache
-	}
-	mm := computeContentMinMaxSizes(ctx, node, space)
-	*cache = &mm
-	return mm
-}
-
 // resolveFitContentArgInline resolves the argument of a fit-content(<L>) value
 // against the containing block's inline-size. Returns (resolvedPx, true) on
 // success; (0, false) if the argument cannot be resolved (e.g. a percentage
@@ -1039,13 +1095,13 @@ func resolveFitContentArgInline(argStr string, style *css.Style, cbInlineSize fl
 	// A math function (calc / min / max / clamp) with percentage terms
 	if css.IsMathFunctionWithPercent(argStr) {
 		if result, ok := style.EvalMathWithBase(argStr, cbInlineSize); ok {
-			return result, true
+			return truncateLength(result), true
 		}
 		return 0, false
 	}
 	// Plain length (px, em, rem, vw, etc.)
 	if v, ok := style.GetLengthForVal(argStr); ok {
-		return v, true
+		return truncateLength(v), true
 	}
 	// Percentage
 	if pct, ok := css.ParsePercentage(argStr); ok {
@@ -1053,7 +1109,7 @@ func resolveFitContentArgInline(argStr string, style *css.Style, cbInlineSize fl
 			// Indefinite CB: percentage is unresolvable → treat as max-content.
 			return 0, false
 		}
-		return pct / 100.0 * cbInlineSize, true
+		return truncateLength(pct / 100.0 * cbInlineSize), true
 	}
 	return 0, false
 }

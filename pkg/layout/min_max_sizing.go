@@ -2,6 +2,8 @@ package layout
 
 import (
 	"louis14/pkg/css"
+	"louis14/pkg/geometry/layoutunit"
+	"louis14/pkg/html"
 	"math"
 	"slices"
 	"strings"
@@ -30,16 +32,38 @@ func computeMinMaxSizesImpl(ctx *LayoutContext, node *LayoutInputNode, space Con
 	if style == nil {
 		return MinMaxSizes{}
 	}
+	geom := NodeFragmentGeometry(node, style, space.WritingDirection)
+	_, contentSizes := lazyContentSizes(ctx, node, space, geom, isInColumnBfc)
+	return computeMinMaxSizesOfGeometry(ctx, node, space, geom, contentSizes)
+}
 
+// computeMinMaxSizesOfGeometry is computeMinMaxSizesImpl over the border,
+// padding and scrollbar geom its caller adds back to the content-box sizes.
+// contentSizes is the box's keyword sizes from lazyContentSizes.
+func computeMinMaxSizesOfGeometry(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace, geom FragmentGeometry, contentSizes func() MinMaxSizes) MinMaxSizes {
+	style := node.Style()
 	wdm := space.WritingDirection
-	geom := NodeFragmentGeometry(node, style, wdm)
 
 	// A replaced box contributes its replaced size, which accounts for its
 	// lengths, aspect ratio and size containment itself
 	// (ComputeMinAndMaxContentContribution, length_utils.cc:468-469 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :470-471 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad). A form control, which
+	// Blink does not lay out as LayoutReplaced, takes the other boxes' path
+	// under a percentage inline-size: its content sizes answer for that
+	// (contentMinimumInlineSize).
 	if node.IsReplaced() {
-		return ComputeMinAndMaxContentContributionForReplaced(ctx, node, space)
+		if compressesAsReplaced(node.DOMNode) || !hasPercentLogicalWidth(style, wdm) {
+			return ComputeMinAndMaxContentContributionForReplaced(ctx, node, space)
+		}
+		// A percentage min or max inline-size beside it does not resolve: a
+		// child's contribution has no percentage resolution inline-size
+		// (MinMaxConstraintSpaceBuilder::SetPercentageResolutionBlockSize,
+		// constraint_space_builder.h:743-745 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :764-766, used at
+		// block_layout_algorithm.cc:443-447, @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		space.PercentageResolutionSize.InlineSize = layoutunit.IndefiniteSize
 	}
 
 	// A resolvable main length is the contribution, clamped by the min and
@@ -48,97 +72,17 @@ func computeMinMaxSizesImpl(ctx *LayoutContext, node *LayoutInputNode, space Con
 	// length_utils.cc:396-455 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	// A percentage main length does not resolve: CSS Sizing 3 §5.1 treats
 	// it as auto for intrinsic sizing.
-	contentSizes := func() MinMaxSizes {
-		return measureNodeContentMinMax(node, ctx, style, wdm, space, isInColumnBfc)
-	}
 	if !hasPercentLogicalWidth(style, wdm) {
 		if explicitInlineLU, ok := ResolveInlineSize(style, wdm, space, geom); ok {
 			explicitInline := explicitInlineLU.Float64()
 			result := MinMaxSizes{MinContent: explicitInline, MaxContent: explicitInline}
-			applyMinMaxInlineSizes(node, wdm, space, geom, &result, contentSizes)
+			applyMinMaxInlineSizes(ctx, node, wdm, space, geom, &result, contentSizes)
 			return result
 		}
 	}
 
-	// Compute intrinsic sizes based on children (content-box); size
-	// containment is applied by the measurement itself
-	// (measureNodeContentMinMax).
-	result := measureNodeContentMinMax(node, ctx, style, wdm, space, isInColumnBfc)
-
-	// CSS Sizing 4: aspect-ratio on non-replaced elements.
-	// When an element has a preferred aspect ratio and definite block-size
-	// constraints, those transfer through the ratio to affect intrinsic
-	// inline sizes. This mirrors Blink's NGBlockNode::ComputeMinMaxSizes
-	// which accounts for aspect-ratio before applying min/max inline constraints.
-	if ar := style.GetAspectRatio(); ar.IsSet && ar.Width > 0 && ar.Height > 0 {
-		isBorderBox := style.GetBoxSizing() == "border-box"
-		bp := geom.InlineBorderPadding()
-
-		// Helper to convert an aspect-ratio transfer from block to inline.
-		// The ratio applies to the content-box unless box-sizing: border-box,
-		// in which case it applies to the border-box.
-		transferBlockToInline := func(blockVal float64, blockBP float64) float64 {
-			if isBorderBox {
-				// border-box: ratio applies to the border-box
-				return blockVal * ar.Width / ar.Height
-			}
-			// content-box: ratio applies to content, blockVal is content-box
-			return blockVal * ar.Width / ar.Height
-		}
-
-		// Check for definite block-size (height).
-		if blockSizeLU, ok := ResolveBlockSize(style, wdm, space, geom); ok {
-			blockSize := blockSizeLU.Float64()
-			inlineFromRatio := transferBlockToInline(blockSize, geom.BlockBorderPadding())
-			if isBorderBox {
-				// blockSize from ResolveBlockSize with border-box already had BP subtracted.
-				// Add it back for the ratio, then subtract inline BP.
-				inlineFromRatio = (blockSize+geom.BlockBorderPadding())*ar.Width/ar.Height - bp
-				if inlineFromRatio < 0 {
-					inlineFromRatio = 0
-				}
-			}
-			result.MinContent = inlineFromRatio
-			result.MaxContent = inlineFromRatio
-		}
-
-		// Check for min-block-size (min-height) transferring to min-inline-size.
-		minBlock := ResolveMinBlockSize(style, wdm, space, geom).Float64()
-		if minBlock > 0 {
-			minInlineFromRatio := transferBlockToInline(minBlock, geom.BlockBorderPadding())
-			if isBorderBox {
-				// minBlock from ResolveMinBlockSize with border-box already had BP subtracted.
-				minInlineFromRatio = (minBlock+geom.BlockBorderPadding())*ar.Width/ar.Height - bp
-				if minInlineFromRatio < 0 {
-					minInlineFromRatio = 0
-				}
-			}
-			if minInlineFromRatio > result.MinContent {
-				result.MinContent = minInlineFromRatio
-			}
-			if minInlineFromRatio > result.MaxContent {
-				result.MaxContent = minInlineFromRatio
-			}
-		}
-
-		// Check for max-block-size (max-height) transferring to max-inline-size.
-		if maxBlockLU, hasMax := ResolveMaxBlockSize(style, wdm, space, geom); hasMax {
-			maxBlock := maxBlockLU.Float64()
-			maxInlineFromRatio := transferBlockToInline(maxBlock, geom.BlockBorderPadding())
-			if isBorderBox {
-				maxInlineFromRatio = (maxBlock+geom.BlockBorderPadding())*ar.Width/ar.Height - bp
-				if maxInlineFromRatio < 0 {
-					maxInlineFromRatio = 0
-				}
-			}
-			if maxInlineFromRatio < result.MinContent {
-				result.MinContent = maxInlineFromRatio
-			}
-			if maxInlineFromRatio < result.MaxContent {
-				result.MaxContent = maxInlineFromRatio
-			}
-		}
-	}
+	// Compute intrinsic sizes based on children (content-box).
+	result := contentSizes()
 
 	// The content sizes the min and max lengths resolve intrinsic keywords
 	// against (min_max_sizes_func(kContent)).
@@ -152,11 +96,8 @@ func computeMinMaxSizesImpl(ctx *LayoutContext, node *LayoutInputNode, space Con
 	//   • max-content contribution: treat % as ∞  → result = content max-content
 	// In both cases the raw content {MinContent, MaxContent} is correct — no
 	// clamping is applied. Only non-percentage lengths are clamped.
-	inlinePropForFitContent := "width"
-	if wdm.IsVertical() {
-		inlinePropForFitContent = "height"
-	}
-	if inlineVal, ok := style.Get(inlinePropForFitContent); ok && css.IsFitContentFunction(inlineVal) && !css.FitContentArgHasPercent(inlineVal) {
+	inlineVal, _ := style.Get(logicalInlineSizeProperty(wdm))
+	if css.IsFitContentFunction(inlineVal) && !css.FitContentArgHasPercent(inlineVal) {
 		// Non-cyclic fixed-length argument: apply formula to both min and max contributions.
 		cbInline := space.PercentageResolutionSize.InlineSize.Float64()
 		clamped := ResolveFitContentInlineSize(inlineVal, style, result, cbInline)
@@ -164,8 +105,222 @@ func computeMinMaxSizesImpl(ctx *LayoutContext, node *LayoutInputNode, space Con
 		result.MaxContent = clamped
 	}
 
-	applyMinMaxInlineSizes(node, wdm, space, geom, &result, func() MinMaxSizes { return content })
+	applyMinMaxInlineSizes(ctx, node, wdm, space, geom, &result, func() MinMaxSizes { return content })
 	return result
+}
+
+// lazyContentSizes returns two sizes of a box over space, each computed at
+// most once and only when called. measured is its measureNodeContentMinMax;
+// keyword is the content sizes its min-content and max-content lengths resolve
+// against (min_max_sizes_func(kContent)): a replaced box's natural ones, else
+// the measured ones, or those its preferred aspect ratio transfers.
+// isInColumnBfc: see computeMinMaxSizesImpl.
+func lazyContentSizes(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace, geom FragmentGeometry, isInColumnBfc bool) (measured, keyword func() MinMaxSizes) {
+	style := node.Style()
+	wdm := space.WritingDirection
+	measured = lazyOnce(func() MinMaxSizes {
+		// Size containment is applied by the measurement itself.
+		return measureNodeContentMinMax(node, ctx, style, wdm, space, isInColumnBfc)
+	})
+	keyword = lazyOnce(func() MinMaxSizes {
+		if node.IsReplaced() {
+			return computeContentMinMaxSizes(ctx, node, space)
+		}
+		sizes := measured()
+		transferAspectRatioSizes(style, wdm, space, geom, &sizes)
+		return sizes
+	})
+	return measured, keyword
+}
+
+// transferAspectRatioSizes replaces or clamps a non-replaced box's content
+// sizes with those its preferred aspect ratio transfers from its block-size,
+// min-block-size and max-block-size. This mirrors Blink's
+// BlockNode::ComputeMinMaxSizes (block_node.cc:1025-1042 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1022-1039 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), which accounts for aspect-ratio
+// before the min and max inline constraints apply.
+func transferAspectRatioSizes(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, sizes *MinMaxSizes) {
+	if !isUsableAspectRatio(style.GetAspectRatio()) {
+		return
+	}
+	if blockSize, ok := resolveRatioBlockSize(style, wdm, space, geom); ok {
+		inline := transferBlockContentSize(style, wdm, geom, blockSize.Float64())
+		*sizes = MinMaxSizes{MinContent: inline, MaxContent: inline}
+	}
+	clampToRatioTransferredLimits(style, wdm, space, geom, sizes)
+}
+
+// replacedContentSizes are the content-box min-content and max-content inline
+// sizes of a replaced box in space, its inline lengths ignored
+// (BlockNode::ComputeMinMaxSizes, block_node.cc:1023-1026 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1020-1023 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A control under a percentage
+// inline-size takes its min-content from contentMinimumInlineSize.
+func replacedContentSizes(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace, geom FragmentGeometry) MinMaxSizes {
+	size := ComputeReplacedSize(ctx, node, space, ReplacedSizeModeIgnoreInlineLengths)
+	sizes := singleMinMaxSize(max(0, size.InlineSize-geom.InlineBorderPadding()))
+	if minSize, ok := contentMinimumInlineSize(node, space.WritingDirection, geom); ok {
+		sizes.MinContent = minSize
+	}
+	return sizes
+}
+
+// resolveRatioBlockSize is the content-box block-size a box's preferred
+// aspect ratio transfers from. Content suggestion layout leaves the box's own
+// block-size out, as in resolveInitialBorderBoxBlockSize.
+func resolveRatioBlockSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) (layoutunit.LayoutUnit, bool) {
+	if space.IsContentSuggestionLayout {
+		return layoutunit.LayoutUnit{}, false
+	}
+	return ResolveBlockSize(style, wdm, space, geom)
+}
+
+// transferBlockContentSize is the content-box inline-size a box's preferred
+// aspect ratio transfers from a content-box block-size.
+func transferBlockContentSize(style *css.Style, wdm WritingDirectionMode, geom FragmentGeometry, blockSize float64) float64 {
+	return ratioContentSize(style, wdm, geom, style.GetAspectRatio(), true, blockSize+geom.BlockBorderPadding())
+}
+
+// clampToRatioTransferredLimits holds a non-replaced box's content-box inline
+// sizes to the limits its preferred aspect ratio transfers from
+// min-block-size and max-block-size, the minimum winning
+// (ComputeMinMaxInlineSizesFromAspectRatio, length_utils.cc:736-757 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :739-758 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func clampToRatioTransferredLimits(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, sizes *MinMaxSizes) {
+	if !isUsableAspectRatio(style.GetAspectRatio()) {
+		return
+	}
+	if maxBlock, ok := ResolveMaxBlockSize(style, wdm, space, geom); ok {
+		sizes.Constrain(transferBlockContentSize(style, wdm, geom, maxBlock.Float64()))
+	}
+	if minBlock := ResolveMinBlockSize(style, wdm, space, geom).Float64(); minBlock > 0 {
+		sizes.Encompass(transferBlockContentSize(style, wdm, geom, minBlock))
+	}
+}
+
+// isUsableAspectRatio reports whether ar is set with both terms positive.
+func isUsableAspectRatio(ar css.AspectRatio) bool {
+	return ar.IsSet && ar.Width > 0 && ar.Height > 0
+}
+
+// ratioContentSize is the content-box size, in the axis toInline names, that
+// the preferred aspect ratio ar (physical width / height) transfers from the
+// border-box size of the other axis. The ratio is turned into wdm's logical
+// axes (ComputedStyle::LogicalAspectRatio, computed_style.h:2618-2621 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :2629-2632 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) and relates the border boxes
+// where box-sizing applies to it (boxSizingForAspectRatio).
+func ratioContentSize(style *css.Style, wdm WritingDirectionMode, geom FragmentGeometry, ar css.AspectRatio, toInline bool, otherBorderBox float64) float64 {
+	bp := geom.BorderBoxPadding()
+	ratio := logicalAspectRatio(ar.Width, ar.Height, wdm)
+	borderBox := boxSizingForAspectRatio(style)
+	if toInline {
+		return InlineSizeFromAspectRatio(bp, ratio, borderBox, otherBorderBox) - bp.InlineSum()
+	}
+	return BlockSizeFromAspectRatio(bp, ratio, borderBox, otherBorderBox) - bp.BlockSum()
+}
+
+// hasAutoMinInlineSize reports whether the min inline-size is auto.
+func hasAutoMinInlineSize(style *css.Style, wdm WritingDirectionMode) bool {
+	return isAutoSizeValue(style, "min-"+logicalInlineSizeProperty(wdm))
+}
+
+// ratioAutomaticMinInlineSize is the content-box automatic minimum inline-size
+// of a box with a preferred aspect ratio: its content's min-content, no more
+// than its max inline-size (css-sizing-4 #aspect-ratio-minimum). measured and
+// contentSizes are lazyContentSizes', and whether the box has the minimum at
+// all is the caller's to decide.
+func ratioAutomaticMinInlineSize(ctx *LayoutContext, node *LayoutInputNode, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, measured, contentSizes func() MinMaxSizes) float64 {
+	floor := singleMinMaxSize(measured().MinContent)
+	applyMinMaxInlineSizes(ctx, node, wdm, space, geom, &floor, contentSizes)
+	return floor.MinContent
+}
+
+// flexItemContribution is the content-box min/max-content contribution of a
+// flex item whose inline axis is the container's. stretchAvailable is the
+// container's content cross size for an item that stretches to it (a
+// single-line row container's), else Indefinite. Mirrors
+// ComputeMinAndMaxContentContribution as
+// FlexLayoutAlgorithm::ComputeMinMaxSizeOfRowContainer calls it
+// (flex/flex_layout_algorithm.cc:2843-2844), over the space of
+// BuildSpaceForIntrinsicInlineSize (:672-683), where such an item's auto
+// block-size is stretch-explicit (@ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// :2963-2966, :693-704 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// It also returns the item's keyword sizes over space, which the
+// contribution's own steps share: lazyContentSizes, except for an item that
+// takes its inline-size from a stretched block-size.
+func flexItemContribution(ctx *LayoutContext, child *LayoutInputNode, space ConstraintSpace, geom FragmentGeometry, stretchAvailable float64) (MinMaxSizes, func() MinMaxSizes) {
+	style := child.Style()
+	wdm := space.WritingDirection
+	measured, contentSizes := lazyContentSizes(ctx, child, space, geom, false)
+
+	stretched := stretchAvailable != Indefinite
+	if child.IsReplaced() {
+		replacedSpace := space
+		if stretched {
+			// ComputeReplacedSize takes the margins off the available size.
+			replacedSpace.BlockAutoBehavior = AutoSizeBehaviorStretchExplicit
+			replacedSpace.AvailableSize.BlockSize = layoutunit.FromFloat64Round(stretchAvailable)
+		}
+		return ComputeMinMaxSizes(ctx, child, replacedSpace), contentSizes
+	}
+
+	// Whether the inline-size is the one the aspect ratio transfers from a
+	// definite block-size, stretched or specified.
+	fromRatio := false
+	_, hasBlock := resolveRatioBlockSize(style, wdm, space, geom)
+	if isUsableAspectRatio(style.GetAspectRatio()) && (hasBlock || stretched) {
+		_, hasInline := ResolveInlineSize(style, wdm, space, geom)
+		fromRatio = !hasInline || hasPercentLogicalWidth(style, wdm)
+	}
+
+	// A stretched ratio box's content sizes are the ones its stretched
+	// block-size transfers, whatever its own inline-size
+	// (BlockNode::ComputeMinMaxSizes, block_node.cc:1029-1043 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1026-1040 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad), so a min-content,
+	// max-content or fit-content min or max inline-size resolves to it.
+	if stretched && !hasBlock && isUsableAspectRatio(style.GetAspectRatio()) {
+		// The item's own percentage min and max block-sizes resolve against
+		// the container's cross size.
+		own := space
+		own.PercentageResolutionSize.BlockSize = layoutunit.FromFloat64Round(stretchAvailable)
+		margins := ResolveMargins(style, wdm, 0)
+		borderBoxBlock := clampDefiniteBorderBoxBlock(style, wdm, own, geom,
+			max(geom.BlockBorderPadding(), stretchAvailable-margins.BlockSum()))
+		transferred := singleMinMaxSize(ratioContentSize(style, wdm, geom, style.GetAspectRatio(), true, borderBoxBlock))
+		contentSizes = func() MinMaxSizes { return transferred }
+	}
+
+	var sizes MinMaxSizes
+	if fromRatio && !hasBlock {
+		sizes = contentSizes()
+		applyMinMaxInlineSizes(ctx, child, wdm, space, geom, &sizes, contentSizes)
+	} else {
+		sizes = computeMinMaxSizesOfGeometry(ctx, child, space, geom, contentSizes)
+		// A min-content or max-content inline-size is that content size for
+		// both contributions (ResolveInlineLengthInternal,
+		// length_utils.cc:117-147 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b and @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		inlineVal, _ := style.Get(logicalInlineSizeProperty(wdm))
+		switch strings.TrimSpace(inlineVal) {
+		case "min-content":
+			sizes.MaxContent = sizes.MinContent
+		case "max-content":
+			sizes.MinContent = sizes.MaxContent
+		}
+	}
+
+	// The automatic minimum of a ratio box
+	// (ComputeMinAndMaxContentContributionInternal, length_utils.cc:429-432 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :431-434 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	if fromRatio && hasAutoMinInlineSize(style, wdm) && !isOverflowValueScrollableAlong(style, wdm.IsHorizontal()) {
+		sizes.Encompass(ratioAutomaticMinInlineSize(ctx, child, wdm, space, geom, measured, contentSizes))
+	}
+	return sizes, contentSizes
 }
 
 // fitContentMode is Blink's FitContentMode (length_utils.h:68-73 @
@@ -191,7 +346,7 @@ const (
 // content min/max-content sizes, is called only when a min or max length
 // needs it. Mirrors the tail of ComputeMinAndMaxContentContributionInternal
 // (length_utils.cc:436-453 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func applyMinMaxInlineSizes(node *LayoutInputNode, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, sizes *MinMaxSizes, contentSizes func() MinMaxSizes) {
+func applyMinMaxInlineSizes(ctx *LayoutContext, node *LayoutInputNode, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, sizes *MinMaxSizes, contentSizes func() MinMaxSizes) {
 	style := node.Style()
 	minProp, maxProp := "min-width", "max-width"
 	if wdm.IsVertical() {
@@ -199,34 +354,60 @@ func applyMinMaxInlineSizes(node *LayoutInputNode, wdm WritingDirectionMode, spa
 	}
 	content := lazyOnce(contentSizes)
 	resolve := func(mode fitContentMode) MinMaxSizes {
-		return computeMinMaxInlineSizes(style, wdm, space, geom, minProp, maxProp, content, mode, node.IsTable())
+		return computeMinMaxInlineSizes(style, wdm, space, geom, minProp, maxProp, content, mode, Indefinite, false)
 	}
 	if isFitContentKeyword(style, minProp) || isFitContentKeyword(style, maxProp) {
 		minSizes := resolve(fitContentModeMinContribution)
 		maxSizes := resolve(fitContentModeMaxContribution)
 		sizes.MinContent = minSizes.ClampSizeToMinAndMax(sizes.MinContent)
 		sizes.MaxContent = maxSizes.ClampSizeToMinAndMax(sizes.MaxContent)
-		return
+	} else {
+		minMax := resolve(fitContentModeNormal)
+		sizes.Constrain(minMax.MaxContent)
+		sizes.Encompass(minMax.MinContent)
 	}
-	minMax := resolve(fitContentModeNormal)
-	sizes.Constrain(minMax.MaxContent)
-	sizes.Encompass(minMax.MinContent)
+	// A table never shrinks below its min-intrinsic size
+	// (length_utils.cc:793-796 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+	// :795-798 @ feb46ee808abee961e9321277b70b55697d3f8ad), the content
+	// min-content no aspect ratio transfers into (block_node.cc:1030 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1027 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad). computeMinMaxInlineSizes
+	// floors on content, so resolve above tells it this is no table.
+	if node.IsTable() {
+		intrinsic := content
+		if isUsableAspectRatio(style.GetAspectRatio()) {
+			intrinsic = func() MinMaxSizes {
+				return measureNodeContentMinMax(node, ctx, style, wdm, space, false)
+			}
+		}
+		sizes.Encompass(intrinsic().MinContent)
+	}
 }
 
 // computeMinMaxInlineSizes resolves a box's min and max inline lengths,
 // minProp and maxProp (content-box; an unset max is +Inf), max floored at
 // min. Mirrors ComputeMinMaxInlineSizes (length_utils.cc:758-799 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) with the available inline-size
-// indefinite, as in an intrinsic contribution. A table never shrinks below
-// its min-intrinsic size, its content min-content (:793-796). Not ported
-// here: the aspect-ratio transfer (louis14 applies it in
-// computeMinMaxSizesImpl), LOU-827.
-func computeMinMaxInlineSizes(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, minProp, maxProp string, content func() MinMaxSizes, mode fitContentMode, isTable bool) MinMaxSizes {
-	minSize, ok := resolveIntrinsicInlineLength(style, minProp, content, mode, true)
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :760-801 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). available is the content-box
+// size a fit-content min or max length shrinks to (:122-147), Indefinite in
+// an intrinsic contribution, where mode decides instead. A table never
+// shrinks below its min-intrinsic size, its content min-content (:793-796 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :795-798 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+// Not ported here: the aspect-ratio transfer (louis14 transfers it into the content
+// sizes, transferAspectRatioSizes), LOU-827.
+func computeMinMaxInlineSizes(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, minProp, maxProp string, content func() MinMaxSizes, mode fitContentMode, available float64, isTable bool) MinMaxSizes {
+	resolve := func(prop string, isMin bool) (float64, bool) {
+		if available != Indefinite && isFitContentKeyword(style, prop) {
+			return content().ShrinkToFit(available), true
+		}
+		return resolveIntrinsicInlineLength(style, prop, content, mode, isMin)
+	}
+	minSize, ok := resolve(minProp, true)
 	if !ok {
 		minSize = ResolveMinInlineSize(style, wdm, space, geom).Float64()
 	}
-	maxSize, ok := resolveIntrinsicInlineLength(style, maxProp, content, mode, false)
+	maxSize, ok := resolve(maxProp, false)
 	if !ok {
 		maxSize = math.Inf(1)
 		if v, hasMax := ResolveMaxInlineSize(style, wdm, space, geom); hasMax {
@@ -400,7 +581,7 @@ func measureMulticolMinMax(node *LayoutInputNode, ctx *LayoutContext, space Cons
 	}
 
 	// 2. column-width min/max rules (cla.cc:458-471).
-	colWidth := style.GetColumnWidth() // 0 means auto
+	colWidth := columnWidth(style) // 0 means auto
 	hasAutoColumnWidth := colWidth == 0
 	if !hasAutoColumnWidth {
 		result.MinContent = math.Min(result.MinContent, colWidth)
@@ -415,7 +596,7 @@ func measureMulticolMinMax(node *LayoutInputNode, ctx *LayoutContext, space Cons
 	}
 	// cla.cc:477 ResolveColumnGapForMulticol(Style(), LayoutUnit()):
 	// percentage gaps resolve against a zero base during intrinsic sizing.
-	gap := style.GetColumnGapMulticolWithBase(0)
+	gap := columnGapForMulticol(style, 0)
 	gapExtra := gap * float64(count-1)
 	// column-count (and therefore column-gap) is ignored for min-content when
 	// column-width is specified (cla.cc:480-486).
@@ -662,6 +843,31 @@ func floatsMaxSizeForLine(floats []inlineFloat, cbDirection css.Direction, lineI
 	return math.Max(maxInlineSize, lineInlineSize+floatsInlineSize)
 }
 
+// contentMinimumInlineSize is the content-box min-content size a percentage
+// inline-size gives a text control, <select>, file input or range input in
+// place of its content's: the percentage resolved against zero, which a
+// calc() can leave above zero. A percentage max inline-size gives none.
+// Mirrors Blink's ContentMinimumInlineSize (block_node.cc:269-315, applied
+// at :1079 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :271-317 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Its ApplyControlFixedSize
+// always holds here, louis14 having no field-sizing, and its horizontal
+// <marquee> arm has no louis14 layout to serve.
+func contentMinimumInlineSize(node *LayoutInputNode, wdm WritingDirectionMode, geom FragmentGeometry) (float64, bool) {
+	style, domNode := node.Style(), node.DOMNode
+	if domNode == nil || !hasPercentLogicalWidth(style, wdm) {
+		return 0, false
+	}
+	inputType := ""
+	if domNode.TagName == "input" {
+		inputType = html.InputTypeName(domNode)
+	}
+	if !html.IsTextControl(domNode) && domNode.TagName != "select" && inputType != "file" && inputType != "range" {
+		return 0, false
+	}
+	size, _ := style.ResolveLengthPercentage(logicalInlineSizeProperty(wdm), 0)
+	return applyBoxSizingInline(style, geom, max(0, size)), true
+}
+
 // computeContentMinMaxSizes is like ComputeMinMaxSizes but does NOT
 // short-circuit on an explicit inline-size. Used by flex §4.5 to compute
 // the content-based minimum size independent of the CSS width property.
@@ -679,9 +885,7 @@ func computeContentMinMaxSizes(ctx *LayoutContext, node *LayoutInputNode, space 
 		// block_node.cc:1020-1027; CalculateInitialFragmentGeometry with
 		// is_intrinsic, length_utils.cc:1702-1706 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		bp := replacedFragmentGeometry(style, wdm, space).BorderBoxPadding()
-		inlineSize := ComputeReplacedSize(ctx, node, space, ReplacedSizeModeIgnoreInlineLengths).InlineSize - bp.InlineSum()
-		return MinMaxSizes{MinContent: inlineSize, MaxContent: inlineSize}
+		return replacedContentSizes(ctx, node, space, replacedFragmentGeometry(style, wdm, space))
 	}
 
 	// CSS Contain 1 §4.2: size containment treats the element as if it had
@@ -693,7 +897,7 @@ func computeContentMinMaxSizes(ctx *LayoutContext, node *LayoutInputNode, space 
 	// Apply the min/max inline-size constraints (but NOT the explicit
 	// inline-size).
 	content := result
-	applyMinMaxInlineSizes(node, wdm, space, geom, &result, func() MinMaxSizes { return content })
+	applyMinMaxInlineSizes(ctx, node, wdm, space, geom, &result, func() MinMaxSizes { return content })
 	return result
 }
 
@@ -709,7 +913,7 @@ func computeContentMinMaxSizes(ctx *LayoutContext, node *LayoutInputNode, space 
 func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space ConstraintSpace) MinMaxSizes {
 	// An orthogonal item is measured against the flex container's own
 	// available and percentage block size (BuildSpaceForIntrinsicInlineSize,
-	// flex_layout_algorithm.cc:672-682 @
+	// flex_layout_algorithm.cc:672-683 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	flexChildAvail, flexChildPct := nodeChildBlockSizes(node, space)
 	style := node.Style()
@@ -743,11 +947,8 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 		}
 	}
 
-	// Resolve container align-items for stretch detection.
-	alignItems := "stretch"
-	if v, ok := style.Get("align-items"); ok {
-		alignItems = strings.TrimSpace(v)
-	}
+	// The layout algorithm's own item rules: stretch and automatic minimum.
+	fla := NewFlexLayoutAlgorithm(ctx, node, space)
 
 	// Resolve main-axis gap for intrinsic sizing.
 	// Percentages resolve against an indefinite base, 0.
@@ -755,7 +956,7 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 	if isRow {
 		gapProp = "column-gap"
 	}
-	mainGap, _ := style.ResolveGap(gapProp, Indefinite)
+	mainGap := resolveGap(style, gapProp, Indefinite)
 
 	var sumMin, sumMax float64
 	var maxMin, maxMax float64
@@ -789,12 +990,14 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 		}
 
 		childWDM := NewWritingDirectionMode(childStyle)
-		csb := NewConstraintSpaceBuilder(wdm, childWDM, false).
-			SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
-			SetOrthogonalFallbackInlineSize(orthogonalFallbackSize(childWDM, ctx)).
-			SetOrthogonalFallbackBlockSize(space.OrthogonalFallbackBlockSize).
-			SetAvailableSize(geomLogicalToOld(space.AvailableSize)).
-			SetPercentageResolutionInlineSize(space.PercentageResolutionInlineSize)
+		// The container's inline size is what is being computed, so an
+		// item's percentage inline lengths cannot resolve: a percentage
+		// max-width is none (MinMaxConstraintSpaceBuilder leaves the
+		// percentage inline size indefinite; BuildSpaceForIntrinsicInlineSize,
+		// flex/flex_layout_algorithm.cc:672-683 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :693-704 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		childPct := LogicalSize{InlineSize: Indefinite, BlockSize: Indefinite}
 		// CSS Flexbox §9.8 / CSS Sizing 4 §3.4: when the row flex container has
 		// a definite cross-size (height for row), propagate it as the percentage
 		// resolution block-size so replaced items with aspect-ratio + height:100%
@@ -805,12 +1008,15 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 		// wrong (it would use the img's natural width instead of the
 		// height-transferred-via-ratio value).
 		if isRow && hasDefiniteCross && containerCrossContent > 0 {
-			csb.SetPercentageResolutionSize(LogicalSize{
-				InlineSize: space.PercentageResolutionInlineSize,
-				BlockSize:  containerCrossContent,
-			})
+			childPct.BlockSize = containerCrossContent
 		}
-		childSpace := csb.Build()
+		childSpace := NewConstraintSpaceBuilder(wdm, childWDM, false).
+			SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
+			SetOrthogonalFallbackInlineSize(orthogonalFallbackSize(childWDM, ctx)).
+			SetOrthogonalFallbackBlockSize(space.OrthogonalFallbackBlockSize).
+			SetAvailableSize(geomLogicalToOld(space.AvailableSize)).
+			SetPercentageResolutionSize(childPct).
+			Build()
 
 		// Item padding and margin percentages resolve against the flex
 		// container's inline size, which is indefinite while the container
@@ -824,28 +1030,27 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 		childBP := childGeom.InlineBorderPadding()
 		childMargins := ResolveMargins(childStyle, childWDM, 0)
 
-		// Determine if this item will stretch in the cross axis.
-		willStretch := false
-		if isRow && hasDefiniteCross {
-			alignSelf := alignItems
-			if v, ok := childStyle.Get("align-self"); ok {
-				v = strings.TrimSpace(v)
-				if v != "" && v != "auto" {
-					alignSelf = v
-				}
-			}
-			if alignSelf == "stretch" {
-				if _, ok := ResolveBlockSize(childStyle, childWDM, childSpace, childGeom); !ok {
-					willStretch = true
-				}
-			}
-		}
+		// Determine if this item will stretch in the cross axis, as layout
+		// does (doesItemStretch).
+		crossSize := logicalBlockSizeValue(childStyle, wdm)
+		willStretch := isRow && hasDefiniteCross && fla.doesItemStretch(childStyle, isRow)
 
 		// CSS Flexbox §9.8: When a stretched flex item's cross-size is definite,
 		// descendants with percentage heights should resolve against it.
 		// Rebuild the constraint space with the stretched cross-size as the
 		// percentage resolution block-size.
-		if willStretch {
+		// A replaced item has no descendants: its own percentages keep
+		// resolving against the container's cross size.
+		// A wrapping container stretches nothing here
+		// (BuildSpaceForIntrinsicInlineSize, flex/
+		// flex_layout_algorithm.cc:672-683 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :693-704 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad), so a ratio item's own
+		// percentage block lengths, which its ratio turns into its
+		// contribution, keep the container's cross size as their base. Other
+		// items pass the stretched size on to their descendants, as their
+		// flex base size does.
+		if willStretch && !child.IsReplaced() && !(canWrap && isUsableAspectRatio(childStyle.GetAspectRatio())) {
 			crossContent := containerCrossContent - childGeom.BlockBorderPadding() - childMargins.BlockSum()
 			if crossContent < 0 {
 				crossContent = 0
@@ -859,32 +1064,33 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 					BlockSize:  crossContent,
 				}).
 				SetPercentageResolutionSize(LogicalSize{
-					InlineSize: space.PercentageResolutionInlineSize,
+					InlineSize: Indefinite,
 					BlockSize:  crossContent,
 				}).
-				SetPercentageResolutionInlineSize(space.PercentageResolutionInlineSize).
 				Build()
 		}
 
-		// Check for aspect-ratio transfer from definite cross-size.
-		// For row flex with definite height, items with aspect-ratio that
-		// will stretch get their inline size from cross × ratio.
+		// A single-line row container stretches an item's auto block-size
+		// before its contribution is taken.
+		stretchAvailable := float64(Indefinite)
+		if willStretch && !canWrap {
+			stretchAvailable = containerCrossContent
+		}
+
+		// An orthogonal item that stretches to a definite cross-size takes
+		// its inline contribution from its aspect ratio.
 		transferred := false
 		var childMin, childMax float64
-		if willStretch && isRow && hasDefiniteCross {
+		_, hasMainSize := ResolveBlockSize(childStyle, childWDM, childSpace, childGeom)
+		if stretchAvailable != Indefinite && !hasMainSize && wdm.IsOrthogonalTo(childWDM) {
 			// A replaced item's natural ratio wins over `auto && <ratio>`.
 			ar := boxAspectRatio(ctx, child, childStyle)
-			hasAR := ar.IsSet && ar.Width > 0 && ar.Height > 0
-
-			if hasAR {
-				// Cross content size = container cross - item cross border/padding/margins.
-				crossContent := containerCrossContent - childGeom.BlockBorderPadding() - childMargins.BlockSum()
-				if crossContent < 0 {
-					crossContent = 0
-				}
-				// Transfer: inline = cross × (width/height).
-				inlineContent := crossContent * ar.Width / ar.Height
-				childMin = inlineContent + childBP + childMargins.InlineSum()
+			if isUsableAspectRatio(ar) {
+				// The item is orthogonal: the container's cross axis is its
+				// inline one, and the contribution is its block-size.
+				crossContent := max(0, containerCrossContent-childGeom.InlineBorderPadding()-childMargins.InlineSum())
+				childMin = itemRatioMainSize(childStyle, childWDM, childGeom, ar, false, crossContent) +
+					childGeom.BlockBorderPadding() + childMargins.BlockSum()
 				childMax = childMin
 				transferred = true
 			}
@@ -892,7 +1098,7 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 
 		if !transferred {
 			// CSS Flexbox §9.9.3 + Blink's conservative algorithm (csswg-drafts #8884):
-			// For row flex, compute CSS Sizing-3 intrinsic contributions, then
+			// For row flex, compute the items' intrinsic contributions, then
 			// adjust based on whether the item can actually flex to reach them.
 			if isRow && wdm.IsOrthogonalTo(childWDM) {
 				// Orthogonal row-flex child: the parent's main-axis = child's
@@ -905,68 +1111,68 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 			} else if isRow {
 				outerExtra := childBP + childMargins.InlineSum()
 
-				// Pure content intrinsic sizes (content-box, ignores explicit width).
-				contentMM := computeContentMinMaxSizes(ctx, child, childSpace)
-
-				// Explicit width (content-box), if any.
-				explicitLU, hasExplicit := ResolveInlineSize(childStyle, childWDM, childSpace, childGeom)
-				explicit := explicitLU.Float64()
-
-				// CSS Sizing-3 contributions = max(content intrinsic, explicit width).
-				minContrib := contentMM.MinContent
-				maxContrib := contentMM.MaxContent
-				if hasExplicit {
-					if explicit > minContrib {
-						minContrib = explicit
-					}
-					if explicit > maxContrib {
-						maxContrib = explicit
-					}
-				}
+				// The item's min/max-content contribution: its width or
+				// content size, clamped by its min and max widths
+				// (ComputeMinAndMaxContentContribution in
+				// FlexLayoutAlgorithm::ComputeMinMaxSizeOfRowContainer,
+				// flex/flex_layout_algorithm.cc:2843-2844 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :2963-2966 @
+				// feb46ee808abee961e9321277b70b55697d3f8ad).
+				contrib, contentSizes := flexItemContribution(ctx, child, childSpace, childGeom, stretchAvailable)
+				minContrib := contrib.MinContent
+				maxContrib := contrib.MaxContent
 
 				flexBasis, basisIsContent := resolveFlexBasisForIntrinsic(
 					childStyle, childWDM, childSpace,
 					childGeom, ctx, child)
 
-				if basisIsContent {
-					// Basis is content-derived: use CSS Sizing-3 contributions directly.
-					childMin = minContrib + outerExtra
-					childMax = maxContrib + outerExtra
-				} else {
-					flexGrow := childStyle.GetFlexGrow()
-					flexShrink := childStyle.GetFlexShrink()
+				childMin = minContrib + outerExtra
+				childMax = maxContrib + outerExtra
 
-					// Hypothetical main size = flex base size clamped by min/max main.
-					minMain := ResolveMinInlineSize(childStyle, childWDM, childSpace, childGeom).Float64()
-					hyp := flexBasis
-					if hyp < minMain {
-						hyp = minMain
+				// The conservative algorithm: an item with a definite basis
+				// that can't flex to reach its contribution contributes its
+				// hypothetical main size instead. A wrapping container takes
+				// the min-content contribution as it is, each item being on
+				// its own line there (the is_multi_line_ branch,
+				// flex/flex_layout_algorithm.cc:2860-2863 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :2982-2985 @
+				// feb46ee808abee961e9321277b70b55697d3f8ad).
+				flexGrow := childStyle.GetFlexGrow()
+				flexShrink := childStyle.GetFlexShrink()
+				cantMove := func(size float64) bool {
+					return !basisIsContent &&
+						((flexGrow == 0 && flexBasis < size) || (flexShrink == 0 && flexBasis > size))
+				}
+				minIsHyp := !canWrap && cantMove(minContrib)
+				maxIsHyp := cantMove(maxContrib)
+				if minIsHyp || maxIsHyp {
+					// Hypothetical main size = flex base size clamped by
+					// min/max main, intrinsic keywords included, and where
+					// min main is auto no less than the automatic minimum
+					// size: Blink's intrinsic pass takes it from
+					// ConstructAndAppendFlexItems, the layout algorithm's own
+					// (flex/flex_layout_algorithm.cc:806, :1040, :2850-2897;
+					// ShouldApplyAutoMinSize, :422-440 @
+					// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :827, :1065, :2972-3019
+					// and :431-459 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+					clamped := MinMaxSizes{MinContent: flexBasis, MaxContent: flexBasis}
+					applyMinMaxInlineSizes(ctx, child, childWDM, childSpace, childGeom, &clamped, contentSizes)
+					hyp := clamped.MaxContent
+					if hasAutoMinInlineSize(childStyle, childWDM) {
+						// The container's cross size is the item's only
+						// where it stretches to it, or as the base of a
+						// percentage.
+						crossDefinite := hasDefiniteCross &&
+							(stretchAvailable != Indefinite || strings.Contains(crossSize, "%"))
+						fla.childPercentageSize = childPct
+						hyp = max(hyp, fla.flexItemMinMain(child, childStyle, childWDM, childGeom, childSpace,
+							flexBasis, isRow, containerCrossContent, crossDefinite, Indefinite, 0, false))
 					}
-					if maxMainLU, ok := ResolveMaxInlineSize(childStyle, childWDM, childSpace, childGeom); ok {
-						maxMain := maxMainLU.Float64()
-						if hyp > maxMain {
-							hyp = maxMain
-						}
-					}
-
-					// Conservative algorithm: if the item can't flex to reach the
-					// CSS Sizing-3 contribution, use its hypothetical main size instead.
-					// Min-content contribution:
-					cantGrowMin := flexGrow == 0 && flexBasis < minContrib
-					cantShrinkMin := flexShrink == 0 && flexBasis > minContrib
-					if cantGrowMin || cantShrinkMin {
+					if minIsHyp {
 						childMin = hyp + outerExtra
-					} else {
-						childMin = minContrib + outerExtra
 					}
-
-					// Max-content contribution:
-					cantGrowMax := flexGrow == 0 && flexBasis < maxContrib
-					cantShrinkMax := flexShrink == 0 && flexBasis > maxContrib
-					if cantGrowMax || cantShrinkMax {
+					if maxIsHyp {
 						childMax = hyp + outerExtra
-					} else {
-						childMax = maxContrib + outerExtra
 					}
 				}
 			} else {
@@ -980,7 +1186,7 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 					childMin = oMin
 					childMax = oMax
 				} else {
-					childMM := ComputeMinMaxSizes(ctx, child, childSpace)
+					childMM, _ := flexItemContribution(ctx, child, childSpace, childGeom, Indefinite)
 					childMin = childMM.MinContent + childBP + childMargins.InlineSum()
 					childMax = childMM.MaxContent + childBP + childMargins.InlineSum()
 				}
@@ -1087,7 +1293,7 @@ func measureGridMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 	gla := NewGridLayoutAlgorithm(ctx, node, space)
 	contained := style.ShouldApplySizeContainment() || style.ShouldApplyInlineSizeContainment()
 	tree := gla.buildGridSizingTree(0, 0, contained)
-	colGap, _ := gla.style.ResolveGap("column-gap", Indefinite)
+	colGap := resolveGap(gla.style, "column-gap", Indefinite)
 	// The sets are built and the items measured once, then sized under
 	// both constraints, so a nested grid is not measured twice per level.
 	sets := newGridSets(tree.colTracks, gridIndefinite)
@@ -1136,21 +1342,20 @@ func resolveFlexBasisForIntrinsic(
 	if fbv.IsPercent {
 		return 0, true
 	}
-	if fbv.IsCalc {
-		if resolved, ok := childStyle.EvalMathWithBase(fbv.CalcExpr, 0); ok {
-			if resolved < 0 {
-				resolved = 0
-			}
-			return resolved, false
-		}
-		return 0, true
-	}
-
 	basis := fbv.Length
-	if basis < 0 {
-		basis = 0
+	if fbv.IsCalc {
+		resolved, ok := childStyle.EvalMathWithBase(fbv.CalcExpr, 0)
+		if !ok {
+			return 0, true
+		}
+		basis = resolved
 	}
-	return basis, false
+	// A length basis is a size under box-sizing, as a width is: the flex
+	// base size is content-box, floored at zero
+	// (ResolveInlineLengthInternal, length_utils.cc:104-107 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	return applyBoxSizingInline(childStyle, childGeom, basis), false
 }
 
 // measureBlockMinMax computes min/max content sizes for a node with

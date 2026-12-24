@@ -117,6 +117,7 @@ var cssProperties = append([]cssProperty{
 	{"font-variant-east-asian", true, nil},       // :1628
 	{"font-variant-alternates", true, nil},       // :1669
 	{"font-variant-position", true, nil},         // :1835
+	{"font-variant-emoji", true, nil},            // :1818
 	{"font-language-override", true, nil},        // :1806
 	{"font-variation-settings", true, nil},       // :1786
 	{"line-height", true, nil},                   // :4225

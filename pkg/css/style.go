@@ -1,6 +1,7 @@
 package css
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"unicode"
 
+	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/graphics"
 	"louis14/pkg/html"
 )
@@ -189,7 +191,7 @@ type Style struct {
 	// absolutizeComputedLengths rewrote, by property; an inherited value has
 	// none. No Blink analog: Blink runs the cascade again when a transitioned
 	// or ::first-line font changes what a length computes to
-	// (recomputeLengths, usedSpacing). Shared by
+	// (recomputeLengths, lengthForFont). Shared by
 	// reference across Clone() and never mutated: a change replaces the map
 	// (keepDeclaredLength).
 	declaredLengths map[string]declaredLength
@@ -257,6 +259,20 @@ type Style struct {
 	// which FontBuilder::ComputeFontSelector reuses for a style whose
 	// font-family is not set (core/css/resolver/font_builder.cc:647).
 	fontSelector FontSelector
+
+	// resolver is what the document's cascade resolved this element's style
+	// with, for UpdateTransitions to resolve it again; nil for a style built
+	// outside that cascade.
+	resolver *styleResolver
+
+	// animationTainted holds the custom properties whose computed value an
+	// animation or transition gave, or was substituted from such a value: a
+	// var() of one is invalid in the animation and transition properties
+	// (CSSVariableData::IsAnimationTainted, core/css/css_variable_data.h:102 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+	// CSS Variables 1 §2.2). Shared by reference across Clone(); never
+	// mutated post-cascade.
+	animationTainted map[string]bool
 
 	// scopeFrame is the element's styleScopeFrame from the cascade pass,
 	// kept so its pseudo-elements match within it, as Blink recalcs a
@@ -507,9 +523,8 @@ func (s *Style) Get(property string) (string, bool) {
 	if varResolutionFailed {
 		return "", false
 	}
-	// What follows is the fallback for a var() the cascade did not resolve
-	// (revertLayerResolver.resolveSubstitutedKeywords): one put back for an
-	// animated custom property, or of a style built without the resolver.
+	// What follows is for a style built without the cascade, which leaves no
+	// var() (revertLayerResolver.resolveSubstitutedKeywords).
 	// CSS-wide keywords that survive var() substitution are resolved at
 	// computed-value time AFTER the substitution per CSS Variables 1 §3.2:
 	// `var(--foo, unset)` first substitutes (yielding `unset`), then the
@@ -529,7 +544,7 @@ func (s *Style) Get(property string) (string, bool) {
 	if hadVar {
 		trimmed := strings.TrimSpace(val)
 		lower := asciiToLower(trimmed)
-		isCustom := strings.HasPrefix(property, "--")
+		isCustom := isCustomProperty(property)
 		isInherited := isCustom || inheritableProperties[property]
 		switch lower {
 		case "inherit":
@@ -578,71 +593,6 @@ func isResolvedColorValue(value string) bool {
 	return ok
 }
 
-// varReferenceNames returns the custom property name of every var() in value,
-// fallbacks included, in order, each with its escapes resolved
-// (unescapeName).
-func varReferenceNames(value string) []string {
-	var names []string
-	for off := 0; ; {
-		raw, next, ok := nextVarName(value, off)
-		if !ok {
-			return names
-		}
-		if raw != "" {
-			names = append(names, unescapeName(raw))
-		}
-		off = next
-	}
-}
-
-// varReferencesName reports whether a var() in value names name (escapes
-// resolved): a self-reference cycle check that returns at the first match.
-func varReferencesName(value, name string) bool {
-	for off := 0; ; {
-		raw, next, ok := nextVarName(value, off)
-		if !ok {
-			return false
-		}
-		if raw != "" && unescapeName(raw) == name {
-			return true
-		}
-		off = next
-	}
-}
-
-// nextVarName finds the first var() in value at or after off and returns
-// its name as written (escapes unresolved) and the offset to search on
-// from, inside its arguments so a var() in its fallback is found next; ok
-// is false when no var() remains.
-func nextVarName(value string, off int) (raw string, next int, ok bool) {
-	i := indexVarFunction(value[off:])
-	if i < 0 {
-		return "", 0, false
-	}
-	j := off + i + len("var(")
-	for j < len(value) && isCSSWhitespace(value[j]) {
-		j++
-	}
-	return value[j:varNameEnd(value, j)], j, true
-}
-
-// varNameEnd returns the end of the var() name that starts at value[j]:
-// before the first comma, `)` or whitespace that no escape covers. A `\`
-// before a newline is no escape (TwoCharsAreValidEscape,
-// core/css/parser/css_tokenizer.cc:214-215 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func varNameEnd(value string, j int) int {
-	k := j
-	for k < len(value) && value[k] != ',' && value[k] != ')' && !isCSSWhitespace(value[k]) {
-		if n := escapeLen(value, k); n > 0 {
-			k += n
-			continue
-		}
-		k++
-	}
-	return k
-}
-
 // asciiToLower lowercases A-Z to a-z but leaves all other bytes (including
 // non-ASCII UTF-8 sequences) untouched. Used for ASCII-case-insensitive CSS
 // keyword matching where Unicode case folding would over-match.
@@ -667,211 +617,23 @@ func asciiToLower(s string) string {
 	return b.String()
 }
 
-// substituteVarAndEnv substitutes var() references, then env() ones, in a
-// declared value, and reports whether a var() reference failed to resolve
-// (invalid at computed-value time; resolveVarsWithStatus).
-func (s *Style) substituteVarAndEnv(val string) (string, bool) {
-	failed := false
-	if containsVarFunction(val) {
-		val, failed = s.resolveVarsWithStatus(val)
+// substituteVarAndEnv substitutes the var() and env() references of a declared
+// value from s's custom properties, and reports whether that failed: the value
+// is then invalid at computed-value time.
+func (s *Style) substituteVarAndEnv(val string) (resolved string, failed bool) {
+	if !mayHoldVarOrEnv(val) || !scanSubstitutionFunctions(val).varOrEnv {
+		return val, false
 	}
-	if strings.Contains(val, "env(") {
-		val = resolveEnvValue(val)
-	}
-	return val, failed
+	resolved, ok := newStyleCascade(s, nil, nil).substituteForParser(val, true)
+	return resolved, !ok
 }
 
-// resolveVarReferences resolves CSS var() function references in a value
-// string. Supports var(--name) and var(--name, fallback) syntax with nested
-// var() in fallbacks. Function-token name match is ASCII case-insensitive
-// per CSS Syntax §4.3.10. Convenience wrapper around resolveVarsWithStatus
-// that discards the IACVT flag — callers needing IACVT awareness (color /
-// background-color / etc. in Get) use the underlying helper directly.
-func (s *Style) resolveVarReferences(value string) string {
-	resolved, _ := s.resolveVarsWithStatus(value)
-	return resolved
-}
-
-// resolveVarsWithStatus performs var() substitution and reports whether any
-// var() reference resolved to the empty string with no usable fallback. Per
-// CSS Variables 1 §3, such an unresolved reference makes the entire enclosing
-// property invalid at computed-value time (IACVT) — even if the surrounding
-// tokens happen to combine into a syntactically valid value. Mirrors Blink's
-// CSSVariableResolver::ResolveVariableReferences which propagates a
-// "resolution_failed" signal up through the substitution loop at SHA
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-func (s *Style) resolveVarsWithStatus(value string) (string, bool) {
-	iacvt := false
-	for depth := 0; depth < 10; depth++ {
-		idx := indexVarFunction(value)
-		if idx < 0 {
-			break
-		}
-
-		// var()'s `)` is the first one outside every block, string and
-		// escape in its arguments (indexTopLevel).
-		n := indexTopLevel(value[idx+4:], ')')
-		if n < 0 {
-			break // Malformed var() — no closing paren
-		}
-		end := idx + 4 + n
-
-		// The name runs to its own end (varNameEnd, so an escaped trailing
-		// space stays in it); the fallback follows the first top-level comma.
-		content := value[idx+4 : end]
-		nameStart := len(content) - len(strings.TrimLeft(content, " \t\n\r\f"))
-		varName := unescapeName(content[nameStart:varNameEnd(content, nameStart)])
-		fallback := ""
-		hasFallback := false
-		if commaIdx := indexTopLevel(content, ','); commaIdx >= 0 {
-			fallback = strings.TrimSpace(content[commaIdx+1:])
-			hasFallback = true
-		}
-
-		// Look up the custom property (bypass Get to avoid recursion).
-		// The empty-string sentinel ("") encodes the guaranteed-invalid
-		// value installed when a `--x: initial` (or `:unset` on a non-
-		// inheritable custom property) is cascaded. Treat that exactly like
-		// "not defined" so var() picks up the fallback per CSS Variables 1
-		// §3.1. The explicit empty user form `--x: ;` is stored as a single
-		// space token rather than "" by the declaration parser (see
-		// parseDeclarations), so its substitution falls into the
-		// non-empty branch and yields whitespace tokens — required by
-		// variable-reference-03.
-		//
-		// Self-reference cycle (CSS Variables §3 Cycles): if the property's
-		// own value contains a var() pointing back at itself, the property is
-		// in a cycle and resolves to the guaranteed-invalid value, which
-		// triggers fallback selection. Mirrors Blink's
-		// CSSVariableResolver::ResolveVariableTokens cycle-set check at SHA
-		// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f. This catches the
-		// single-property self-cycle (`--a: var(--a)`); multi-property cycles
-		// like a→b→a are not yet detected (out of scope for Theme 1).
-		//
-		// Three substitution outcomes per CSS Variables 1 §3:
-		//   (a) Custom property defined to a non-empty, non-cyclic token list
-		//       → substitute its tokens directly.
-		//   (b) Custom property absent / guaranteed-invalid sentinel / cyclic,
-		//       AND a fallback was provided → substitute the fallback.
-		//   (c) Custom property absent / guaranteed-invalid sentinel / cyclic,
-		//       AND no fallback was provided → the entire declaration is
-		//       invalid at computed-value time. Signal iacvt up to Get so the
-		//       property falls back to its inherited / initial value
-		//       (variable-reference-02, variable-declaration-43/46).
-		resolved := ""
-		propVal, propOK := s.Properties[varName]
-		propCyclic := propOK && varReferencesName(propVal, varName)
-		propUsable := propOK && propVal != "" && !propCyclic
-		switch {
-		case propUsable:
-			resolved = propVal
-		case hasFallback:
-			resolved = fallback
-		default:
-			iacvt = true
-		}
-
-		// Per CSS Variables §3, var() substitution is at the TOKEN level —
-		// not the string level. When the byte immediately after the var()
-		// reference is an ident-continuation character, naive string
-		// concatenation would fuse the resolved value's trailing token with
-		// the following ident (e.g. `var(--b)red` with --b=orange becoming
-		// "orangered" — a valid but wrong color). Insert a single space
-		// between the resolved value and a trailing ident-continuation byte
-		// to preserve the token boundary. Same on the leading side, though
-		// CSS rarely emits an ident immediately before `var(` since `var`
-		// itself is an ident; the leading guard handles edge cases like
-		// `xvar(--b)` which our isVarFunctionAt rejects anyway, so the
-		// trailing guard is the load-bearing one for tests 14/53/54/55.
-		var sb strings.Builder
-		sb.WriteString(value[:idx])
-		if resolved != "" && idx > 0 && isNameCodePoint(value[idx-1]) {
-			sb.WriteByte(' ')
-		}
-		sb.WriteString(resolved)
-		if resolved != "" && end+1 < len(value) && isNameCodePoint(value[end+1]) {
-			sb.WriteByte(' ')
-		}
-		sb.WriteString(value[end+1:])
-		value = sb.String()
-	}
-	return value, iacvt
-}
-
-// resolveEnvValue replaces env(variable-name) and env(variable-name, fallback)
-// with either the known static value or the fallback.
-// In our static renderer (no notch/safe areas), all env() values resolve to 0px.
-// env(name) → "0px"; env(name, fallback) → fallback value.
+// resolveEnvValue substitutes the env() references of val. It returns "",
+// valid for no property, when one is of an unknown variable and has no
+// fallback.
 func resolveEnvValue(val string) string {
-	// Known env() variables and their static values
-	knownEnvVars := map[string]string{
-		"safe-area-inset-top":    "0px",
-		"safe-area-inset-right":  "0px",
-		"safe-area-inset-bottom": "0px",
-		"safe-area-inset-left":   "0px",
-		"titlebar-area-x":        "0px",
-		"titlebar-area-y":        "0px",
-		"titlebar-area-width":    "100%",
-		"titlebar-area-height":   "0px",
-		"keyboard-inset-top":     "0px",
-		"keyboard-inset-right":   "0px",
-		"keyboard-inset-bottom":  "0px",
-		"keyboard-inset-left":    "0px",
-		"keyboard-inset-height":  "0px",
-		"keyboard-inset-width":   "0px",
-	}
-
-	// Replace all env(...) occurrences
-	for i := 0; i < 20; i++ { // limit iterations to prevent infinite loops
-		lower := strings.ToLower(val)
-		start := strings.Index(lower, "env(")
-		if start < 0 {
-			break
-		}
-
-		// Find the matching closing paren (handle nested parens)
-		depth := 0
-		end := start + 4 // position after "env("
-		found := false
-		for end < len(val) {
-			switch val[end] {
-			case '(':
-				depth++
-			case ')':
-				if depth == 0 {
-					found = true
-				} else {
-					depth--
-				}
-			}
-			if found {
-				break
-			}
-			end++
-		}
-		if !found {
-			break // malformed env()
-		}
-
-		inner := strings.TrimSpace(val[start+4 : end])
-
-		// Split on the first top-level comma to get variable name and optional fallback
-		commaIdx := indexTopLevel(inner, ',')
-		varName := strings.ToLower(strings.TrimSpace(inner))
-		fallback := "0px"
-		if commaIdx >= 0 {
-			varName = strings.ToLower(strings.TrimSpace(inner[:commaIdx]))
-			fallback = strings.TrimSpace(inner[commaIdx+1:])
-		}
-
-		resolved := fallback // default: use fallback if present, else "0px"
-		if known, ok := knownEnvVars[varName]; ok {
-			resolved = known
-		}
-
-		val = val[:start] + resolved + val[end+1:]
-	}
-	return val
+	resolved, _ := newStyleCascade(NewStyle(), nil, nil).substituteForParser(val, true)
+	return resolved
 }
 
 func (s *Style) Set(property, value string) {
@@ -892,6 +654,56 @@ func (s *Style) Set(property, value string) {
 		return
 	}
 	s.Properties[property] = value
+	// Known divergence: a corner written out as zero does not spread a
+	// border-radius held whole, which GetBorderRadiiResolved still reads for
+	// it when no corner is above zero. The fragments of a split box all draw
+	// the element's four corners, so spreading it needs the fragments' corners
+	// (pkg/render/paint_layer.go) too; border-radius is then always expanded,
+	// and nothing here is needed.
+	if strings.HasSuffix(property, "-radius") && slices.Contains(borderRadiusLonghands, property) {
+		if _, whole := s.Properties["border-radius"]; whole &&
+			!(isLiteralValue(value) && !IsMathFunction(value) && s.parseBorderRadiusEllipticalResolved(property, 1, 1).IsZero()) {
+			s.spreadBorderRadius()
+		}
+	}
+}
+
+// borderRadiusLonghands are the corners, top left first and clockwise.
+var borderRadiusLonghands = shorthandLonghands["border-radius"]
+
+// spreadBorderRadius moves a border-radius held whole onto the corners, for one
+// of them to take a value of its own.
+func (s *Style) spreadBorderRadius() {
+	copyBorderRadiusToCorners(s.Properties)
+	delete(s.Properties, "border-radius")
+}
+
+// copyBorderRadiusToCorners gives each corner that values does not hold the
+// border-radius that it holds whole.
+func copyBorderRadiusToCorners(values map[string]string) {
+	radius, whole := values["border-radius"]
+	if !whole {
+		return
+	}
+	for _, corner := range borderRadiusLonghands {
+		if _, set := values[corner]; !set {
+			values[corner] = radius
+		}
+	}
+}
+
+// holdBorderRadiusWhole is the reverse of spreadBorderRadius: corners that all
+// have the same one value, which a substitution or an animation gave them,
+// are held as a literal border-radius of that value is
+// (expandBorderRadiusProperty). Reports whether they are now.
+func (s *Style) holdBorderRadiusWhole() bool {
+	radius := s.Properties[borderRadiusLonghands[0]]
+	if _, wide := cssWideKeyword(radius); wide || len(splitShorthandParts(radius)) != 1 ||
+		slices.ContainsFunc(borderRadiusLonghands, func(corner string) bool { return s.Properties[corner] != radius }) {
+		return false
+	}
+	expandBorderRadiusProperty(s, radius)
+	return true
 }
 
 func (s *Style) GetLength(property string) (float64, bool) {
@@ -1148,7 +960,17 @@ func parseLengthFullWithCh(val string, ctx calcContext) (float64, bool) {
 	// percentage resolution size go through Style.EvalMathWithBase.
 	if IsMathFunction(val) {
 		ctx.percentBase, ctx.percentResolvesToZero = 0, false
-		return EvalMathFunction(val, ctx)
+		length, ok := EvalMathFunction(val, ctx)
+		if math.IsNaN(length) {
+			// Censored once, for the whole function, not per operand, as
+			// CSSMathFunctionValue::ClampToPermittedRange → CensorNaNToZero
+			// does (css_math_function_value.cc:191 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). evalMinMaxCtx (min,
+			// max), evalClampCtx and evalSignCtx can still drop a nested NaN
+			// before this point (math_expression.go).
+			length = 0
+		}
+		return length, ok
 	}
 	// Unit names match ASCII case-insensitively: CSSPrimitiveValue::
 	// StringToUnitType (css_primitive_value.h:451) looks them up in a trie
@@ -1787,6 +1609,9 @@ func (s *Style) GetBorderWidth() BoxEdge {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 const initialBorderWidth = 3.0
 
+// mediumBorderWidth is the keyword medium as the longhands store it.
+var mediumBorderWidth = fmt.Sprintf("%gpx", initialBorderWidth)
+
 // borderWidth returns the used width of a border side: 0 when its style is
 // none or hidden (ComputedStyle::BorderWidth, core/style/computed_style.h:585-590
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), else the side's computed
@@ -1800,8 +1625,11 @@ func (s *Style) borderWidth(style BorderStyle, property string) float64 {
 	if !ok || isInitialValueKeyword(v) {
 		return initialBorderWidth
 	}
+	if own := s.lengthForFont(property, v); own != v {
+		v, _ = computeLengthComponents(s, own, ClampLineWidth) // as the cascade did
+	}
 	w, _ := s.GetLengthForVal(v)
-	return w
+	return max(0, w) // CSS Values 4 §10.12: a math function is clamped
 }
 
 // isInitialValueKeyword reports whether a non-inherited property's stored
@@ -2209,11 +2037,7 @@ func parseBorderRadiusComponent(val string, ctx calcContext, refLen float64) flo
 // Each corner may have different horizontal and vertical radii.
 func (s *Style) GetBorderRadiusCornersElliptical() [4]EllipticalRadius {
 	var corners [4]EllipticalRadius
-	props := [4]string{
-		"border-top-left-radius", "border-top-right-radius",
-		"border-bottom-right-radius", "border-bottom-left-radius",
-	}
-	for i, prop := range props {
+	for i, prop := range borderRadiusLonghands {
 		corners[i] = s.parseBorderRadiusElliptical(prop)
 	}
 	// Check if any was set
@@ -2277,11 +2101,7 @@ func (s *Style) parseBorderRadiusElliptical(property string) EllipticalRadius {
 // result in a sharp (zero) corner.
 func (s *Style) GetBorderRadiiResolved(boxWidth, boxHeight float64) EllipticalRadii {
 	var radii EllipticalRadii
-	props := [4]string{
-		"border-top-left-radius", "border-top-right-radius",
-		"border-bottom-right-radius", "border-bottom-left-radius",
-	}
-	for i, prop := range props {
+	for i, prop := range borderRadiusLonghands {
 		radii[i] = s.parseBorderRadiusEllipticalResolved(prop, boxWidth, boxHeight)
 	}
 	// Check if any was set via individual properties
@@ -2569,7 +2389,7 @@ func normalizeVendorPrefixedValue(val string) string {
 // expandShorthand expands shorthand CSS properties into individual properties
 func expandShorthand(style *Style, property, value string) {
 	// Custom properties (--*) are never shorthands — store as-is
-	if strings.HasPrefix(property, "--") {
+	if isCustomProperty(property) {
 		style.Set(property, value)
 		return
 	}
@@ -2578,60 +2398,51 @@ func expandShorthand(style *Style, property, value string) {
 	if longhands, ok := shorthandLonghands[property]; ok && setLonghandsToCSSWideKeyword(style, value, longhands) {
 		return
 	}
-	// If value contains var(), skip shorthand expansion for most properties
-	// (var() will be resolved later when the property is read).
-	// Case-insensitive per CSS Syntax §4.3.10. white-space and text-wrap
-	// defer for attr() too: their longhands are only known once it is
-	// substituted.
-	if isVarDeferredShorthand[property] &&
-		(containsVarFunction(value) || isWrappingShorthand(property) && containsAttrFunction(value)) {
-		for _, lh := range shorthandLonghands[property] {
-			style.Set(storageKey(lh), pendingSubstitutionValue(property, value))
-		}
+	// Already pending, from the block's own expansion. A shorthand stored whole
+	// (overflow, border-radius) is one of the keys that hold it, and must not
+	// be made pending again.
+	if strings.HasPrefix(value, pendingSubstitutionPrefix) {
+		style.Set(property, value)
 		return
 	}
-	// CSS Values 5 §11.5: if value contains a typed attr() function, defer
-	// shorthand expansion. attr() is resolved at cascade time via
-	// resolveAttrReferences, which substitutes the element's attribute value
-	// into the property. For shorthands, store the raw value in the most
-	// natural longhand and let resolveAttrReferences rewrite it.
-	if containsAttrFunction(value) {
-		switch property {
-		case "background":
-			// background: attr(name type(<color>)) → defer to background-color
-			style.Set("background-color", value)
-			return
-		case "color", "background-color", "width", "height", "min-width", "max-width",
-			"min-height", "max-height", "margin", "padding", "border-width",
-			"margin-top", "margin-right", "margin-bottom", "margin-left",
-			"padding-top", "padding-right", "padding-bottom", "padding-left",
-			"top", "right", "bottom", "left", "font-size", "line-height",
-			"letter-spacing", "word-spacing", "opacity":
-			// Longhands: store as-is; resolveAttrReferences will substitute.
-			style.Set(property, value)
+	references := scanSubstitutionFunctions(value)
+	if references.badURL {
+		return // valid for no property
+	}
+	// A shorthand with a var(), env() or attr() is expanded once that is
+	// substituted (styleCascade.resolvePendingSubstitution).
+	if references.varOrEnv || references.attr {
+		if keys := pendingSubstitutionKeys(property); keys != nil {
+			pending := pendingSubstitutionValue(property, value)
+			for _, key := range keys {
+				style.Set(key, pending)
+			}
 			return
 		}
 	}
+	// A longhand's own value is parsed then too; until it is, no check below
+	// applies to it.
+	if references.varOrEnv {
+		style.Set(storageKey(property), value)
+		return
+	}
 	switch property {
-	case "margin":
+	case "margin", "padding":
 		// margin: 10px -> margin-top/right/bottom/left: 10px
-		expandBoxProperty(style, "margin", value)
-	case "padding":
-		// padding: 10px -> padding-top/right/bottom/left: 10px
-		expandBoxProperty(style, "padding", value)
+		expandSides(style, property+"-", value, "")
 	case "border":
 		// border: 1px solid black -> border-width/style/color
-		expandBorderProperty(style, value)
+		expandBorderSides(style, value, "border-top", "border-right", "border-bottom", "border-left")
 	case "border-top", "border-right", "border-bottom", "border-left":
-		expandBorderSideProperty(style, property, value)
-	case "border-width":
-		expandBorderBoxProperty(style, value, "width")
-	case "border-style":
-		expandBorderBoxProperty(style, value, "style")
-	case "border-color":
-		expandBorderBoxProperty(style, value, "color")
+		expandBorderSides(style, value, property)
+	case "border-width", "border-style", "border-color":
+		expandSides(style, "border-", value, strings.TrimPrefix(property, "border"))
 	case "border-radius":
 		expandBorderRadiusProperty(style, value)
+	case "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius":
+		if _, wide := cssWideKeyword(value); wide || references.attr || isValidLonghandValue(property, value) {
+			style.Set(property, value)
+		}
 	case "background":
 		expandBackgroundProperty(style, value)
 	case "font":
@@ -2868,54 +2679,19 @@ func expandShorthand(style *Style, property, value string) {
 		style.Set("_"+property, value)
 	case "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block":
 		// <start> [<end>]: one value sets both.
-		parts := strings.Fields(value)
-		if len(parts) == 0 {
+		parts := splitShorthandParts(value)
+		if len(parts) == 0 || len(parts) > 2 {
 			return
 		}
-		end := parts[0]
-		if len(parts) >= 2 {
-			end = parts[1]
-		}
+		end := parts[len(parts)-1]
 		style.Set("_"+property+"-start", parts[0])
 		style.Set("_"+property+"-end", end)
-	case "border-inline":
-		storeBorderLogicalMarker(style, "_border-inline-start", value)
-		storeBorderLogicalMarker(style, "_border-inline-end", value)
-	case "border-block":
-		storeBorderLogicalMarker(style, "_border-block-start", value)
-		storeBorderLogicalMarker(style, "_border-block-end", value)
-	case "border-inline-start":
-		storeBorderLogicalMarker(style, "_border-inline-start", value)
-	case "border-inline-end":
-		storeBorderLogicalMarker(style, "_border-inline-end", value)
-	case "border-block-start":
-		storeBorderLogicalMarker(style, "_border-block-start", value)
-	case "border-block-end":
-		storeBorderLogicalMarker(style, "_border-block-end", value)
+	case "border-inline", "border-block":
+		expandBorderSides(style, value, "_"+property+"-start", "_"+property+"-end")
+	case "border-inline-start", "border-inline-end", "border-block-start", "border-block-end":
+		expandBorderSides(style, value, "_"+property)
 	case "inset":
-		parts := strings.Fields(value)
-		switch len(parts) {
-		case 1:
-			style.Set("top", parts[0])
-			style.Set("right", parts[0])
-			style.Set("bottom", parts[0])
-			style.Set("left", parts[0])
-		case 2:
-			style.Set("top", parts[0])
-			style.Set("right", parts[1])
-			style.Set("bottom", parts[0])
-			style.Set("left", parts[1])
-		case 3:
-			style.Set("top", parts[0])
-			style.Set("right", parts[1])
-			style.Set("bottom", parts[2])
-			style.Set("left", parts[1])
-		default:
-			style.Set("top", parts[0])
-			style.Set("right", parts[1])
-			style.Set("bottom", parts[2])
-			style.Set("left", parts[3])
-		}
+		expandSides(style, "", value, "")
 	case "inline-size", "block-size", "min-inline-size", "min-block-size", "max-inline-size", "max-block-size":
 		style.Set("_"+property, normalizeVendorPrefixedValue(value))
 	case "outline":
@@ -2947,16 +2723,7 @@ func expandShorthand(style *Style, property, value string) {
 		// so would let the cascade re-expand it and race a same-rule
 		// animation-* longhand declaration (declaration order is lost once a
 		// rule's declarations are a map).
-		//
-		// A CSS-wide keyword never reaches here (the shorthandLonghands check
-		// at the top of expandShorthand), and an unresolved var() can't be
-		// decomposed (doing so would freeze the non-name longhands to
-		// defaults before var() resolution).
-		if containsVarFunction(value) {
-			style.Set("animation", value)
-		} else {
-			expandAnimationShorthand(style, value)
-		}
+		expandAnimationShorthand(style, value)
 	case "transition-property", "transition-duration", "transition-timing-function", "transition-delay",
 		"transition-behavior":
 		style.Set(property, value)
@@ -2967,7 +2734,7 @@ func expandShorthand(style *Style, property, value string) {
 	case "text-emphasis":
 		// text-emphasis shorthand: <style> || <color>
 		// Either component may appear first; color is detected by ParseColor.
-		parts := strings.Fields(value)
+		parts := splitTopLevelFields(value)
 		if len(parts) == 0 {
 			break
 		}
@@ -3142,8 +2909,9 @@ func expandAllShorthand(style *Style, value string) {
 	keyword, ok := cssWideKeyword(value)
 	if !ok {
 		// Per spec, the `all` shorthand only accepts CSS-wide keywords; any
-		// other value (including var()) is invalid and the declaration is
-		// dropped. Mirrors Blink's CSSPropertyParser::ParseSingleValue check.
+		// other value is invalid and the declaration is dropped (one to
+		// substitute waits in expandShorthand). Mirrors Blink's
+		// CSSPropertyParser::ParseSingleValue check.
 		return
 	}
 	// Each longhand takes the keyword through expandShorthand, so a logical
@@ -3163,28 +2931,49 @@ func expandAllShorthand(style *Style, value string) {
 // allShorthandCovers reports whether `all` sets prop: every longhand but
 // direction and unicode-bidi, whose initial values come from the document
 // language and bidi context, not CSS (CSS Cascade 4 §6.3). A logical
-// longhand's internal storage key counts as the longhand.
+// longhand's internal storage key counts as the longhand, and border-radius,
+// which holds the corners' value when it is one, as they do.
 func allShorthandCovers(prop string) bool {
-	if lh, ok := logicalLonghandStorageKeys[prop]; ok {
-		prop = lh
-	}
-	return cssLonghandProperties[prop] && prop != "direction" && prop != "unicode-bidi"
+	prop = longhandOfStorageKey(prop)
+	return (cssLonghandProperties[prop] || prop == "border-radius") && prop != "direction" && prop != "unicode-bidi"
 }
 
 // absentPropertyInitialValues is the initial value, as text, of properties
 // that Style keeps at their initial value by not holding them, for a reader
 // that needs the value itself: the underlying value of an animation
 // (cssInterpolationEnvironment.underlyingValue). Each is
-// ComputedStyleInitialValues' (InitialOpacity, InitialTransform, InitialScale;
+// ComputedStyleInitialValues' (InitialOpacity, InitialTransform, InitialScale,
+// InitialBorderTopLeftRadius;
 // core/css/css_properties.json5 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
 // and equals its getter's absent-property fallback. It lists the properties a
 // reader has needed so far, not every property.
 var absentPropertyInitialValues = map[string]string{
-	"letter-spacing": nonDefaultInitialValues["letter-spacing"],
-	"opacity":        "1",
-	"scale":          "none",
-	"transform":      "none",
-	"word-spacing":   nonDefaultInitialValues["word-spacing"],
+	"border-bottom-left-radius":  "0px",
+	"border-bottom-right-radius": "0px",
+	"border-bottom-width":        mediumBorderWidth,
+	"border-left-width":          mediumBorderWidth,
+	"border-right-width":         mediumBorderWidth,
+	"border-top-left-radius":     "0px",
+	"border-top-right-radius":    "0px",
+	"border-top-width":           mediumBorderWidth,
+	"flex-grow":                  "0",
+	"flex-shrink":                "1",
+	"margin-bottom":              "0px",
+	"margin-left":                "0px",
+	"margin-right":               "0px",
+	"margin-top":                 "0px",
+	"letter-spacing":             nonDefaultInitialValues["letter-spacing"],
+	"opacity":                    "1",
+	"order":                      "0",
+	"outline-offset":             "0px",
+	"outline-width":              mediumBorderWidth,
+	"padding-bottom":             "0px",
+	"padding-left":               "0px",
+	"padding-right":              "0px",
+	"padding-top":                "0px",
+	"scale":                      "none",
+	"transform":                  "none",
+	"word-spacing":               nonDefaultInitialValues["word-spacing"],
 }
 
 // nonDefaultInitialValues maps CSS longhand properties whose `initial` /
@@ -3311,6 +3100,7 @@ var nonDefaultInitialValues = map[string]string{
 	"font-variant-east-asian": "normal",
 	"font-variant-alternates": "normal",
 	"font-variant-position":   "normal",
+	"font-variant-emoji":      "normal",
 	"font-kerning":            "auto",
 	"font-feature-settings":   "normal",
 	"line-height":             "normal",
@@ -3371,10 +3161,10 @@ var nonDefaultInitialValues = map[string]string{
 
 // applyDeclarationWithVisitedFilter expands `property: value` into `style`,
 // but if `visitedOnly` is true (the rule's selector contains `:visited`),
-// only the visitedAllowedProperties subset of resulting longhands is kept.
-// Used by ComputeStyle to gate every declaration from a `:visited`-matched
-// rule per CSS Selectors 4 §17.2, including the longhands a `:visited`-scoped
-// `all` shorthand would otherwise touch.
+// only the visitedAllowedProperties subset of resulting longhands is kept
+// (CSS Selectors 4 §17.2). applyRules has dropped the declarations that set
+// none of them (setsVisitedAllowed); this drops the others of a shorthand
+// like `border`, or of `all`.
 //
 // Implementation: when visitedOnly is true, expand into a fresh temp style,
 // then copy only the visited-allowed longhands to the destination.
@@ -3390,37 +3180,44 @@ func applyDeclarationWithVisitedFilter(style *Style, property, value string, vis
 		expandShorthand(style, property, value)
 		return
 	}
-	// Fast path: a single-longhand declaration whose property is not in the
-	// visited-allowed set is dropped entirely without invoking the expander.
-	if property != "all" && !shorthandProducesVisitedLonghand(property) {
-		if !visitedAllowedProperties[property] {
-			return
-		}
-	}
 	tmp := &Style{Properties: make(map[string]string)}
 	expandShorthand(tmp, property, value)
 	for k, v := range tmp.Properties {
-		if visitedAllowedProperties[k] {
+		if visitedAllowed(k) {
 			style.Set(k, v)
 		}
 	}
 }
 
-// shorthandProducesVisitedLonghand returns true for shorthand property names
-// whose expansion can touch one or more visited-allowed longhands. Used by
-// applyDeclarationWithVisitedFilter to decide whether the temp-style detour
-// is worth taking. `all` is always included; any other shorthand qualifies
-// when one of its longhands (shorthandLonghands) is visited-allowed.
-func shorthandProducesVisitedLonghand(property string) bool {
-	if property == "all" {
+// setsVisitedAllowed reports whether a declaration of property sets a
+// longhand that is visitedAllowed. A `:visited` rule's others are not in the
+// cascade at all, as with the CSSProperty::kVisited filter of AddLinkFilter
+// (core/css/resolver/cascade_expansion.cc:40-53 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func setsVisitedAllowed(property string) bool {
+	if property == "all" || visitedAllowed(property) {
 		return true
 	}
 	for _, lh := range shorthandLonghands[property] {
-		if visitedAllowedProperties[lh] {
+		if visitedAllowed(lh) {
 			return true
 		}
 	}
 	return false
+}
+
+// longhandOfStorageKey is the longhand whose storageKey is key.
+func longhandOfStorageKey(key string) string {
+	if longhand, logical := logicalLonghandStorageKeys[key]; logical {
+		return longhand
+	}
+	return key
+}
+
+// visitedAllowed reports whether the longhand property, by its name or its
+// storage key, is in visitedAllowedProperties.
+func visitedAllowed(property string) bool {
+	return visitedAllowedProperties[longhandOfStorageKey(property)]
 }
 
 // visitedAllowedProperties is the CSS Selectors 4 §17.2 subset of properties
@@ -3430,17 +3227,24 @@ func shorthandProducesVisitedLonghand(property string) bool {
 // set (including non-color longhands reset by `all`) are dropped from
 // `:visited` rules to preserve user-browsing-history privacy.
 var visitedAllowedProperties = map[string]bool{
-	"color":                 true,
-	"background-color":      true,
-	"border-top-color":      true,
-	"border-right-color":    true,
-	"border-bottom-color":   true,
-	"border-left-color":     true,
-	"outline-color":         true,
-	"column-rule-color":     true,
-	"text-decoration-color": true,
-	"text-emphasis-color":   true,
-	"caret-color":           true,
+	"color":               true,
+	"background-color":    true,
+	"border-top-color":    true,
+	"border-right-color":  true,
+	"border-bottom-color": true,
+	"border-left-color":   true,
+	"outline-color":       true,
+	"column-rule-color":   true,
+	// Each logical one has a visited property of its own
+	// (core/css/css_properties.json5:10338-10369 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	"border-block-start-color":  true,
+	"border-block-end-color":    true,
+	"border-inline-start-color": true,
+	"border-inline-end-color":   true,
+	"text-decoration-color":     true,
+	"text-emphasis-color":       true,
+	"caret-color":               true,
 	// -internal-visited-text-fill-color is its visited_property_for
 	// (core/css/css_properties.json5:10468-10469 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -3476,7 +3280,18 @@ func snapshotForAllRevert(s *Style) allShorthandRevertSnapshot {
 	for k, v := range s.Properties {
 		snap[k] = v
 	}
+	copyBorderRadiusToCorners(snap) // Each corner reverts on its own.
 	return snap
+}
+
+// initialValueText returns the initial value of prop, as text, when
+// nonDefaultInitialValues or absentPropertyInitialValues has it.
+func initialValueText(prop string) (string, bool) {
+	if initial, ok := nonDefaultInitialValues[prop]; ok {
+		return initial, true
+	}
+	initial, ok := absentPropertyInitialValues[prop]
+	return initial, ok
 }
 
 // applyInitialOrUnset applies `initial` or `unset` (kw) to a non-custom
@@ -3510,212 +3325,113 @@ func applyInitialOrUnset(s *Style, prop, kw string) {
 //     the work, mirroring Blink's CSSUnsetValue handling that defers to
 //     either inherit or initial based on the property metadata.
 //   - `revert`: roll back to the prior cascade origin (UA + presentational
-//     attributes — every value below the author origin). `originSnap` carries
-//     that baseline.
-//   - `revert-layer`: roll back the current cascade layer's contribution.
-//     `layerSnap` carries the most-recent-prior-layer snapshot the layer
-//     iterator captured during author-origin application. When no prior
-//     layer existed, falls back to `originSnap` so the property reverts to
-//     UA (which matches Chrome's behavior for layerless `revert-layer`).
+//     attributes — every value below the author origin), which layers has
+//     (revertLayerResolver.originValue).
+//   - `revert-layer`: the cascade has rolled back every other one
+//     (revertLayerResolver.substitute). What is left is a presentational
+//     attribute's, which has nothing below it.
 //
 // Mirrors Blink's CSSRevertValue / CSSRevertLayerValue handling at SHA
 // 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-func resolveCSSWideKeywords(s *Style, originSnap, layerSnap allShorthandRevertSnapshot) {
-	resolveCSSWideKeywordsOf(s, s.Properties, originSnap, layerSnap)
+func resolveCSSWideKeywords(s *Style, layers *revertLayerResolver) {
+	resolveCSSWideKeywordsOf(s, s.Properties, layers)
 }
 
 // resolveCSSWideKeywordsOf is resolveCSSWideKeywords for the keys of
 // properties.
-func resolveCSSWideKeywordsOf[V any](s *Style, properties map[string]V, originSnap, layerSnap allShorthandRevertSnapshot) {
-	// A custom property's var() reads the referenced property's applied
-	// value, so a referenced custom property is resolved first
-	// (StyleCascade::ResolveVarInto -> LookupAndApply,
-	// core/css/resolver/style_cascade.cc:1786-1800 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); map order must not decide
-	// whether `--a: var(--b)` sees `--b: unset` raw or collapsed. Marking a
-	// property done before its references stops a cycle from recursing.
-	var done map[string]bool // custom properties already resolved
-	// inherits holds the custom properties left with `inherit` for their
-	// own keyword, and those whose var() read one.
-	var inherits map[string]bool
-	markInherits := func(prop string) {
-		if inherits == nil {
-			inherits = make(map[string]bool)
-		}
-		inherits[prop] = true
-	}
-	var resolve func(prop string)
-	resolve = func(prop string) {
+func resolveCSSWideKeywordsOf[V any](s *Style, properties map[string]V, layers *revertLayerResolver) {
+	for prop := range properties {
 		val, ok := s.Properties[prop]
-		if !ok {
-			return
+		if !ok || isCustomProperty(prop) {
+			continue // styleCascade.applyCustomProperties has computed them
 		}
-		isCustom := strings.HasPrefix(prop, "--")
-		if isCustom {
-			if done[prop] {
-				return
-			}
-			if done == nil {
-				done = make(map[string]bool)
-			}
-			done[prop] = true
-		}
+		keyword, _ := cssWideKeyword(val)
 		// A logical longhand's initial / unset applies to the physical
 		// longhand it maps onto (resolveDirectionAwareProperties).
-		if logicalLonghandStorageKeys[prop] != "" {
-			if kw, _ := cssWideKeyword(val); kw == "initial" || kw == "unset" {
-				return
-			}
+		if logicalLonghandStorageKeys[prop] != "" && (keyword == "initial" || keyword == "unset") {
+			continue
 		}
-
-		// For custom properties, check if the value contains a var() that might
-		// substitute to a CSS-wide keyword. Per Blink's CustomProperty::ApplyValue,
-		// collapse var()-substituted CSS-wide keywords at the declaring element so
-		// the computed value (not the raw token list) is inherited.
-		resolvedVal := val
-		if isCustom && containsVarFunction(val) {
-			for _, name := range varReferenceNames(val) {
-				resolve(name)
-			}
-			resolvedVal = s.resolveVarReferences(val)
-		}
-
-		// Only collapse when the entire substituted value is a lone CSS-wide
-		// keyword, not when it's part of a larger token list.
-		switch asciiToLower(strings.TrimSpace(resolvedVal)) {
-		case "initial":
-			if isCustom {
-				// CSS Custom Properties §3 (Initial Value): the initial value
-				// of any custom property is the guaranteed-invalid value. Per
-				// CSS Variables §3, a var() reference to a guaranteed-invalid
-				// custom property triggers IACVT and uses the var()'s
-				// fallback. Store an empty string sentinel so:
-				//   - resolveVarReferences sees the empty value and uses the
-				//     fallback when one is supplied;
-				//   - the explicit-initial declaration blocks the regular
-				//     custom-property inheritance pass (which would otherwise
-				//     copy the parent's value over this child's intent).
-				// Mirrors Blink's CSSCustomPropertyDeclaration with value
-				// type kInitial at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-				s.Set(prop, "")
-				return
-			}
-			applyInitialOrUnset(s, prop, "initial")
-		case "inherit":
-			// A custom property's var() that yielded `inherit`: the
-			// keyword as if declared, for resolveInheritValues, and not
-			// the var() for a descendant to inherit. One that only read
-			// the `inherit` another custom property is left with here
-			// keeps its var(), to read that property's inherited value.
-			if isCustom {
-				if !slices.ContainsFunc(varReferenceNames(val), func(name string) bool { return inherits[name] }) {
-					s.Set(prop, "inherit")
-				}
-				markInherits(prop)
-			}
-		case "unset":
-			if isCustom {
-				// CSS Custom Properties §2.2: custom properties are inherited
-				// by default. `unset` on an inheritable property behaves as
-				// `inherit`. Rewrite to "inherit" so resolveInheritValues (or
-				// the post-cascade custom-property inheritance copy in
-				// ApplyInheritedProperties) does the actual lookup.
-				s.Set(prop, "inherit")
-				markInherits(prop)
-				return
-			}
-			applyInitialOrUnset(s, prop, "unset")
+		switch keyword {
+		case "initial", "unset":
+			applyInitialOrUnset(s, prop, keyword)
 		case "revert":
-			if snapVal, ok := originSnap[prop]; ok {
-				s.Set(prop, snapVal)
-			} else {
-				delete(s.Properties, prop)
-			}
+			value, set := layers.originValue(prop)
+			s.setReverted(prop, value, set)
 		case "revert-layer":
-			revertLayerProperty(s, prop, originSnap, layerSnap)
-		}
-	}
-	for prop := range properties {
-		resolve(prop)
-	}
-}
-
-// resolveRevertLayerOnly rolls back any property currently holding the
-// literal `revert-layer` sentinel to the value captured in `layerSnap`
-// (start-of-layer baseline). Falls back to `originSnap` (UA + presentational
-// attribute baseline) when the property was not present at the layer
-// boundary, mirroring CSS Cascade 5 §6.1.3's "as if the property had not
-// been declared in this layer" semantics — when there was nothing to revert
-// to within layers, `revert-layer` reduces to `revert`.
-//
-// Called at each cascade-layer boundary in ComputeStyle so chained
-// revert-layer across layers (revert-layer-007) and revert-layer-into-
-// previous-layer scenarios (revert-layer-001 / -003 / -005) resolve to
-// the layer's cascaded value, not to a downstream layer's literal
-// `revert-layer` sentinel. Mirrors Blink's per-layer
-// CascadeResolver::ResolveRevertLayer pass at SHA 4883d11fef.
-func resolveRevertLayerOnly(s *Style, originSnap, layerSnap allShorthandRevertSnapshot) {
-	for prop, val := range s.Properties {
-		if val == "revert-layer" {
-			revertLayerProperty(s, prop, originSnap, layerSnap)
+			s.setReverted(prop, "", false) // a presentation attribute's
 		}
 	}
 }
 
-// revertLayerProperty is resolveRevertLayerOnly for the one property prop.
+// setReverted gives the property stored under key the value it is rolled back
+// to, or leaves it as if not declared when set is false. A logical longhand
+// is then `unset`, which its physical one must take
+// (resolveDirectionAwareProperties).
+func (s *Style) setReverted(key, value string, set bool) {
+	switch {
+	case set:
+		s.Set(key, value)
+	case logicalLonghandStorageKeys[key] != "":
+		s.Properties[key] = "unset"
+	default:
+		delete(s.Properties, key)
+	}
+}
+
+// revertLayerProperty rolls prop back to its value in layerSnap, the start of
+// a layer, or to that in originSnap when it was not declared there.
 func revertLayerProperty(s *Style, prop string, originSnap, layerSnap allShorthandRevertSnapshot) {
-	if snapVal, ok := layerSnap[prop]; ok && snapVal != "revert-layer" {
-		s.Set(prop, snapVal)
-	} else if snapVal, ok := originSnap[prop]; ok {
-		s.Set(prop, snapVal)
-	} else {
-		delete(s.Properties, prop)
+	value, set := layerSnap[prop]
+	if !set {
+		value, set = originSnap[prop]
 	}
+	s.setReverted(prop, value, set)
 }
 
 // expandOutlineShorthand parses the outline shorthand into outline-width, outline-style, outline-color.
 // Format: "3px solid blue" — order of components is not significant.
 // CSS-wide keywords are handled by expandShorthand before this runs.
 func expandOutlineShorthand(style *Style, value string) {
-	// Reset all outline sub-properties to initial values
-	style.Set("outline-width", "3px") // medium = 3px
-	style.Set("outline-style", "none")
-	style.Set("outline-color", "auto") // CSS UI 4 §4.4 initial value
-
-	// Tokenize while keeping balanced parens together so var() / calc() etc.
-	// survive as a single token. CSS Syntax §4.3.6 specifies that whitespace
-	// outside a function block separates tokens; the simple strings.Fields
-	// path splits `var(--w)` if the value contains internal whitespace.
-	parts := tokenizeShorthand(value)
-	widthSet := false
-	for _, part := range parts {
-		if part == "none" {
-			style.Set("outline-style", "none")
-		} else if part == "auto" || part == "solid" || part == "dotted" || part == "dashed" || part == "double" ||
-			part == "groove" || part == "ridge" || part == "inset" || part == "outset" {
-			// CSS UI 4 §4: `auto` is a valid outline-style, painted as
-			// Blink's focus ring (drawFocusRing in pkg/render).
-			style.Set("outline-style", part)
-		} else if bw, ok := borderWidthKeyword(part); ok {
-			style.Set("outline-width", bw)
-			widthSet = true
-		} else if _, ok := ParseLength(part); ok {
-			style.Set("outline-width", part)
-			widthSet = true
-		} else if !widthSet && (strings.HasPrefix(part, "var(") || strings.HasPrefix(part, "calc(")) {
-			// Ambiguous functional value: outline shorthand normally lists
-			// width as a length and color as a color. With no width set yet,
-			// treat the first var()/calc() token as width — typical CSS
-			// patterns use var() for dimensional values in shorthands
-			// (matches Blink's CSSPropertyParser::ParseSingleValue type-coercion
-			// at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
-			style.Set("outline-width", part)
-			widthSet = true
-		} else if part != "" {
-			// Assume it's a color
-			style.Set("outline-color", part)
-		}
+	width, outlineStyle, color, ok := lineShorthandComponents(value,
+		// CSS UI 4 §4: `auto` is a valid outline-style, painted as Blink's
+		// focus ring (drawFocusRing in pkg/render), and `hidden` is not.
+		func(part string) bool { return part == "auto" || part != "hidden" && isLineStyleKeyword(part) })
+	if !ok {
+		return
 	}
+	style.Set("outline-width", cmp.Or(width, mediumBorderWidth))
+	style.Set("outline-style", cmp.Or(outlineStyle, "none"))
+	style.Set("outline-color", cmp.Or(color, "auto")) // CSS UI 4 §4.4 initial value
+}
+
+// lineShorthandComponents returns the width, style and colour of value, that of
+// a border or outline shorthand, "" for one left out and for a colour that
+// louis14 cannot compute; ok is false when a part is none of them or it gives one
+// twice. isStyle is given a part in lower case.
+// Mirrors ConsumeBorderShorthand (core/css/properties/css_parsing_utils.cc:
+// 2778-2823 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func lineShorthandComponents(value string, isStyle func(string) bool) (width, lineStyle, color string, ok bool) {
+	for _, part := range splitShorthandParts(value) {
+		component, text := &color, part
+		if keyword := asciiToLower(part); isStyle(keyword) {
+			component, text = &lineStyle, keyword
+		} else if bw, ok := borderWidthKeyword(keyword); ok {
+			component, text = &width, bw
+		} else if _, isLength := ParseLength(keyword); (isLength || startsMathFunction(keyword)) && isValidLonghandValue("border-top-width", keyword) {
+			component, text = &width, keyword
+		} else if !isDeferredOrCSSWideValue(part) && !isColorSyntax(part) {
+			return "", "", "", false
+		}
+		if *component != "" {
+			return "", "", "", false
+		}
+		*component = text
+	}
+	if !isDeferredOrCSSWideValue(color) && !isComputableColor(color) {
+		color = ""
+	}
+
+	return width, lineStyle, color, true
 }
 
 // tokenizeShorthand splits a CSS shorthand value into top-level tokens while
@@ -3765,8 +3481,8 @@ func expandColumnRuleShorthand(style *Style, value string) {
 
 	parts := strings.Fields(value)
 	for _, part := range parts {
-		if isLineStyleKeyword(part) {
-			style.Set("column-rule-style", part)
+		if keyword := asciiToLower(part); isLineStyleKeyword(keyword) {
+			style.Set("column-rule-style", keyword)
 		} else if bw, ok := borderWidthKeyword(part); ok {
 			style.Set("column-rule-width", bw)
 		} else if _, ok := ParseLength(part); ok {
@@ -3999,7 +3715,7 @@ func (s *Style) GetColumnRuleWidth() float64 {
 		case "thin":
 			return 1
 		case "medium":
-			return 3
+			return initialBorderWidth
 		case "thick":
 			return 5
 		}
@@ -4057,7 +3773,7 @@ func (s *Style) GetOutlineWidth() float64 {
 		case "thin":
 			return 1
 		case "medium":
-			return 3
+			return initialBorderWidth
 		case "thick":
 			return 5
 		}
@@ -4065,23 +3781,27 @@ func (s *Style) GetOutlineWidth() float64 {
 			return ClampLineWidth(px)
 		}
 	}
-	return 3 // default medium = 3px
+	return initialBorderWidth
 }
 
-// ClampLineWidth rounds a computed line width to its used integer value:
-// widths strictly between 0 and 1 round up to 1 so thin lines stay visible;
-// all other widths round down. Mirrors Blink's
-// StyleBuilderConverter::ClampLineWidth (style_builder_converter.cc:1964-1971 @
+// ClampLineWidth rounds a line width to its computed whole-pixel value:
+// widths strictly between 0 and 1 round up to 1 so thin lines stay visible,
+// all others round down, within LayoutUnit's integer range. The length is
+// narrowed to a float first, so 28.999999999999996 is 29. Mirrors Blink's
+// StyleBuilderConverter::ConvertBorderWidth (ComputeLength<float>) →
+// ClampLineWidth (style_builder_converter.cc:1965-1998 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1964-1997 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which border, outline and
-// column-rule widths reach through ConvertBorderWidth.
+// column-rule widths reach.
 func ClampLineWidth(w float64) float64 {
+	w = float64(float32(w))
 	if w <= 0 {
 		return 0
 	}
 	if w < 1 {
 		return 1
 	}
-	return math.Floor(w)
+	return min(math.Floor(w), layoutunit.IntMax)
 }
 
 // GetOutlineColor returns the outline color as RGBA components.
@@ -4149,6 +3869,15 @@ func expandBorderRadiusProperty(style *Style, value string) {
 		vParts = nil // no vertical set = same as horizontal
 	}
 
+	// One invalid value makes the whole declaration invalid.
+	if _, wide := cssWideKeyword(value); !wide {
+		for _, part := range slices.Concat(hParts, vParts) {
+			if !isValidLonghandValue("border-radius", part) {
+				return
+			}
+		}
+	}
+
 	// Expand 1-4 values to exactly 4 per CSS spec (TL, TR, BR, BL pattern).
 	hExpanded := expandFourValues(hParts)
 	var vExpanded [4]string
@@ -4156,23 +3885,23 @@ func expandBorderRadiusProperty(style *Style, value string) {
 		vExpanded = expandFourValues(vParts)
 	}
 
-	if hExpanded == [4]string{} {
+	if hExpanded == [4]string{} || vParts != nil && vExpanded == [4]string{} {
 		return // no valid values
 	}
 
 	if vParts == nil && len(hParts) == 1 {
 		// Single value, no slash — store as shorthand for backward compat
 		style.Set("border-radius", hParts[0])
+		// Corners are read before the whole value, so the earlier ones go.
+		for _, corner := range borderRadiusLonghands {
+			delete(style.Properties, corner)
+		}
 		return
 	}
 
 	// Store per-corner as "Rx Ry" two-value or just "Rx" single-value
-	corners := [4]string{
-		"border-top-left-radius", "border-top-right-radius",
-		"border-bottom-right-radius", "border-bottom-left-radius",
-	}
-	for i, prop := range corners {
-		if vParts != nil && vExpanded[i] != "" {
+	for i, prop := range borderRadiusLonghands {
+		if vParts != nil {
 			style.Set(prop, hExpanded[i]+" "+vExpanded[i])
 		} else {
 			style.Set(prop, hExpanded[i])
@@ -4253,62 +3982,29 @@ func splitShorthandParts(value string) []string {
 	return parts
 }
 
-// expandBoxProperty expands margin/padding shorthand
-// Supports: "10px" (all), "10px 20px" (vertical horizontal),
-//
-//	"10px 20px 30px" (top h bottom), "10px 20px 30px 40px" (t r b l)
-func expandBoxProperty(style *Style, prefix, value string) {
+// expandSides sets the longhand prefix+side+suffix of each physical side from
+// the 1-4 values of a box shorthand: "10px" (all), "10px 20px" (vertical
+// horizontal), "10px 20px 30px" (top horizontal bottom) or
+// "10px 20px 30px 40px" (top right bottom left).
+func expandSides(style *Style, prefix, value, suffix string) {
 	parts := splitShorthandParts(value)
-
-	switch len(parts) {
-	case 1:
-		// All sides the same
-		style.Set(prefix+"-top", parts[0])
-		style.Set(prefix+"-right", parts[0])
-		style.Set(prefix+"-bottom", parts[0])
-		style.Set(prefix+"-left", parts[0])
-	case 2:
-		// Vertical, horizontal
-		style.Set(prefix+"-top", parts[0])
-		style.Set(prefix+"-bottom", parts[0])
-		style.Set(prefix+"-right", parts[1])
-		style.Set(prefix+"-left", parts[1])
-	case 3:
-		// Top, horizontal, bottom
-		style.Set(prefix+"-top", parts[0])
-		style.Set(prefix+"-right", parts[1])
-		style.Set(prefix+"-left", parts[1])
-		style.Set(prefix+"-bottom", parts[2])
-	case 4:
-		// Top, right, bottom, left
-		style.Set(prefix+"-top", parts[0])
-		style.Set(prefix+"-right", parts[1])
-		style.Set(prefix+"-bottom", parts[2])
-		style.Set(prefix+"-left", parts[3])
-	}
-}
-
-// expandBorderBoxProperty expands border-width/style/color shorthand (1-4 values)
-func expandBorderBoxProperty(style *Style, value string, suffix string) {
-	parts := strings.Fields(value)
-	var top, right, bottom, left string
-	switch len(parts) {
-	case 1:
-		top, right, bottom, left = parts[0], parts[0], parts[0], parts[0]
-	case 2:
-		top, bottom = parts[0], parts[0]
-		right, left = parts[1], parts[1]
-	case 3:
-		top, right, left, bottom = parts[0], parts[1], parts[1], parts[2]
-	case 4:
-		top, right, bottom, left = parts[0], parts[1], parts[2], parts[3]
-	default:
+	if len(parts) == 0 || len(parts) > len(physicalSides) {
 		return
 	}
-	style.Set("border-top-"+suffix, top)
-	style.Set("border-right-"+suffix, right)
-	style.Set("border-bottom-"+suffix, bottom)
-	style.Set("border-left-"+suffix, left)
+	for i, part := range parts {
+		if !strings.Contains(part, "(") {
+			continue
+		}
+		if !isValidLonghandValue(prefix+physicalSides[0]+suffix, part) {
+			return
+		}
+		if startsMathFunction(part) {
+			parts[i] = asciiToLower(part) // the only case IsMathFunction knows
+		}
+	}
+	for i, part := range expandFourValues(parts) {
+		style.Set(prefix+physicalSides[i]+suffix, part)
+	}
 }
 
 // borderWidthKeyword resolves thin/medium/thick to pixel values.
@@ -4317,120 +4013,96 @@ func borderWidthKeyword(val string) (string, bool) {
 	case "thin":
 		return "1px", true
 	case "medium":
-		return "3px", true
+		return mediumBorderWidth, true
 	case "thick":
 		return "5px", true
 	}
 	return "", false
 }
 
-// expandBorderProperty expands border shorthand
-// Format: "1px solid black" or "2px dotted #FF0000"
-// Per CSS spec, shorthand properties reset ALL sub-properties to their initial values,
-// then apply the specified values.
-func expandBorderProperty(style *Style, value string) {
-	// Reset all sub-properties to their initial values first
-	// Initial values: width=medium (3px), style=none, color=currentcolor
-	for _, side := range physicalSides {
-		style.Set("border-"+side+"-width", "3px") // medium = 3px
-		style.Set("border-"+side+"-style", "none")
-		style.Set("border-"+side+"-color", "currentcolor")
+// expandBorderSides expands the value of border, border-<side> or a
+// flow-relative one of them ("1px solid black") for each of sides, the
+// prefixes of the longhands to set ("border-top", "_border-inline-start").
+// What the value leaves out gets its initial value; one that
+// lineShorthandComponents does not take sets nothing.
+// IMPORTANT: Store ONLY longhands (border-top-width, etc.), NOT intermediate
+// shorthand keys (border-width, border-style, border-color). Storing shorthands
+// causes them to be re-expanded by the cascade when iterating rule.Declarations,
+// which may overwrite longhands set by later declarations in the same rule
+// (e.g. border-width: 40px 20px 60px 30px appearing after border: 0px solid).
+func expandBorderSides(style *Style, value string, sides ...string) {
+	width, lineStyle, color, ok := lineShorthandComponents(value, isLineStyleKeyword)
+	if !ok {
+		return
 	}
-
-	// Now apply the specified values.
-	// IMPORTANT: Store ONLY longhands (border-top-width, etc.), NOT intermediate
-	// shorthand keys (border-width, border-style, border-color). Storing shorthands
-	// causes them to be re-expanded by the cascade when iterating rule.Declarations,
-	// which may overwrite longhands set by later declarations in the same rule
-	// (e.g. border-width: 40px 20px 60px 30px appearing after border: 0px solid).
-	parts := strings.Fields(value)
-	for _, part := range parts {
-		if bw, ok := borderWidthKeyword(part); ok {
-			style.Set("border-top-width", bw)
-			style.Set("border-right-width", bw)
-			style.Set("border-bottom-width", bw)
-			style.Set("border-left-width", bw)
-		} else if _, ok := ParseLength(part); ok {
-			// Width (px, em, mm, or bare number)
-			style.Set("border-top-width", part)
-			style.Set("border-right-width", part)
-			style.Set("border-bottom-width", part)
-			style.Set("border-left-width", part)
-		} else if isLineStyleKeyword(part) {
-			// Style
-			style.Set("border-top-style", part)
-			style.Set("border-right-style", part)
-			style.Set("border-bottom-style", part)
-			style.Set("border-left-style", part)
-		} else {
-			// Color
-			style.Set("border-top-color", part)
-			style.Set("border-right-color", part)
-			style.Set("border-bottom-color", part)
-			style.Set("border-left-color", part)
-		}
+	width = cmp.Or(width, mediumBorderWidth)
+	lineStyle = cmp.Or(lineStyle, "none")
+	color = cmp.Or(color, "currentcolor")
+	for _, side := range sides {
+		style.Set(side+"-width", width)
+		style.Set(side+"-style", lineStyle)
+		style.Set(side+"-color", color)
 	}
 }
 
-// expandFlexProperty expands the flex shorthand.
-// CSS spec: flex: none | [ <flex-grow> <flex-shrink>? || <flex-basis> ]
-// Keywords: "none" = "0 0 auto", "auto" = "1 1 auto" (CSS-wide keywords are
-// handled by expandShorthand before this runs).
-// IMPORTANT: When omitted from shorthand, flex-grow defaults to 1, flex-basis defaults to 0
-// (different from individual property defaults of 0 and auto)
+// expandFlexProperty expands the flex shorthand:
+// none | [ <flex-grow> <flex-shrink>? || <flex-basis> ]. CSS-wide keywords are
+// handled by expandShorthand before this runs. Mirrors Flex::ParseShorthand
+// (core/css/properties/shorthands/shorthands_custom.cc:2949-3035 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with which an omitted grow or
+// shrink is 1 and an omitted basis 0.
 func expandFlexProperty(style *Style, value string) {
-	value = strings.TrimSpace(value)
-	switch value {
-	case "none":
-		style.Set("flex-grow", "0")
-		style.Set("flex-shrink", "0")
-		style.Set("flex-basis", "auto")
-		return
-	case "auto":
-		style.Set("flex-grow", "1")
-		style.Set("flex-shrink", "1")
-		style.Set("flex-basis", "auto")
+	var grow, shrink, basis string
+	parts := splitShorthandParts(value)
+	if len(parts) == 1 && strings.EqualFold(parts[0], "none") {
+		grow, shrink, basis = "0", "0", "auto"
+		parts = nil
+	} else if len(parts) == 0 {
 		return
 	}
-
-	parts := strings.Fields(value)
-	// Default shorthand values (different from individual property defaults!)
-	grow, shrink, basis := "1", "1", "0"
-
-	switch len(parts) {
-	case 1:
-		// Could be a number (flex-grow) or a length/keyword (flex-basis)
-		if isFlexNumber(parts[0]) {
-			grow = parts[0]
-			basis = "0"
-		} else {
-			basis = parts[0]
+	for _, part := range parts {
+		switch number := isFlexNumber(part); {
+		case number && grow == "":
+			grow = part
+		case number && shrink == "":
+			shrink = part
+		case basis == "" && isValidLonghandValue("flex-basis", part): // of the numbers, only a literal zero
+			basis = part
+			if grow != "" && shrink == "" {
+				// The basis does not come between the two.
+				shrink = "1"
+			}
+		default:
+			return
 		}
-	case 2:
-		// flex-grow flex-shrink OR flex-grow flex-basis
-		grow = parts[0]
-		if isFlexNumber(parts[1]) {
-			shrink = parts[1]
-			basis = "0"
-		} else {
-			basis = parts[1]
-		}
-	case 3:
-		// flex-grow flex-shrink flex-basis
-		grow = parts[0]
-		shrink = parts[1]
-		basis = parts[2]
 	}
-
-	style.Set("flex-grow", grow)
-	style.Set("flex-shrink", shrink)
-	style.Set("flex-basis", basis)
+	style.Set("flex-grow", cmp.Or(grow, "1"))
+	style.Set("flex-shrink", cmp.Or(shrink, "1"))
+	style.Set("flex-basis", cmp.Or(basis, "0"))
 }
 
-// isFlexNumber returns true if the value is a unitless number (for flex-grow/flex-shrink)
+// isFlexNumber returns true if the value is a unitless number (for flex-grow/flex-shrink),
+// a math function of that type included.
 func isFlexNumber(val string) bool {
-	_, err := strconv.ParseFloat(val, 64)
-	return err == nil && !strings.ContainsAny(val, "%")
+	number, ok := parseNumberValue(val, ValueRangeNonNegative, (*CSSMathFunctionValue).IsNumber, initialConversionData)
+	return ok && number >= 0
+}
+
+// parseNumberValue parses a <number> or a math function that accept takes,
+// which is clamped to valueRange; ctx resolves the relative lengths in one
+// (CSSPrimitiveValue::ComputeNumber, core/css/css_primitive_value.cc:377-384 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func parseNumberValue(val string, valueRange CSSPrimitiveValueRange, accept func(*CSSMathFunctionValue) bool, ctx func() calcContext) (float64, bool) {
+	if f, err := strconv.ParseFloat(val, 64); err == nil {
+		return f, true
+	}
+	if IsMathFunction(val) {
+		stream := NewCSSParserTokenStream(val)
+		if v := consumeMathFunction(stream, valueRange, true, accept); v != nil && stream.AtEnd() {
+			return v.ComputeNumber(ctx())
+		}
+	}
+	return 0, false
 }
 
 // expandFlexFlowProperty expands flex-flow shorthand into flex-direction and flex-wrap.
@@ -4451,61 +4123,6 @@ func expandFlexFlowProperty(style *Style, value string) {
 	}
 }
 
-// expandBorderSideProperty expands border-top/right/bottom/left shorthands.
-// Per CSS spec, shorthand properties reset ALL sub-properties to their initial values,
-// then apply the specified values.
-// storeBorderLogicalMarker parses a border shorthand value and stores the
-// sub-properties under the given marker prefix (e.g. "_border-inline-start").
-// Unlike expandBorderSideProperty, this does NOT prefix "border-" to the marker.
-func storeBorderLogicalMarker(style *Style, marker, value string) {
-	// Parse the value the same way as expandBorderSideProperty
-	width, borderStyle, color := "3px", "none", "currentcolor"
-	parts := strings.Fields(value)
-	for _, part := range parts {
-		if part == "0" {
-			width = "0"
-		} else if bw, ok := borderWidthKeyword(part); ok {
-			width = bw
-		} else if _, ok := ParseLength(part); ok {
-			width = part
-		} else if isLineStyleKeyword(part) {
-			borderStyle = part
-		} else {
-			color = part
-		}
-	}
-	style.Set(marker+"-width", width)
-	style.Set(marker+"-style", borderStyle)
-	style.Set(marker+"-color", color)
-}
-
-func expandBorderSideProperty(style *Style, property, value string) {
-	// property is "border-top", "border-right", etc.
-	side := strings.TrimPrefix(property, "border-")
-
-	// Reset all sub-properties to their initial values first
-	// Initial values: width=medium (3px), style=none, color=currentcolor
-	style.Set("border-"+side+"-width", "3px") // medium = 3px
-	style.Set("border-"+side+"-style", "none")
-	style.Set("border-"+side+"-color", "currentcolor")
-
-	// Now apply the specified values
-	parts := strings.Fields(value)
-	for _, part := range parts {
-		if part == "0" {
-			style.Set("border-"+side+"-width", "0")
-		} else if bw, ok := borderWidthKeyword(part); ok {
-			style.Set("border-"+side+"-width", bw)
-		} else if _, ok := ParseLength(part); ok {
-			style.Set("border-"+side+"-width", part)
-		} else if isLineStyleKeyword(part) {
-			style.Set("border-"+side+"-style", part)
-		} else {
-			style.Set("border-"+side+"-color", part)
-		}
-	}
-}
-
 // cssWideKeyword returns value lowercased when it is one of the CSS-wide
 // keywords (CSS Cascade 4 §7.3 / Cascade 5: initial, inherit, unset, revert,
 // revert-layer). It trims CSS whitespace only and matches ASCII
@@ -4519,6 +4136,11 @@ func cssWideKeyword(value string) (string, bool) {
 		return kw, true
 	}
 	return "", false
+}
+
+// isRevertLayer reports whether value is the CSS-wide keyword `revert-layer`.
+func isRevertLayer(value string) bool {
+	return len(value) >= len("revert-layer") && strings.EqualFold(strings.Trim(value, cssWhitespace), "revert-layer")
 }
 
 // cssWideKeywords are the CSS-wide keywords, lowercased.
@@ -5055,32 +4677,11 @@ func parseHSLArgs(inner string) (h, s, l, a float64, ok bool) {
 // alpha in [0,1]) to an sRGB Color. Mirrors CSS Color 4 §5.2's reference
 // HSL → RGB algorithm and Blink's `HSLToRGB` in color.cc.
 func hslToColor(h, s, l, a float64) Color {
-	c := (1 - math.Abs(2*l-1)) * s
-	h = math.Mod(h, 360)
-	if h < 0 {
-		h += 360
-	}
-	x := c * (1 - math.Abs(math.Mod(h/60, 2)-1))
-	m := l - c/2
-	var r1, g1, b1 float64
-	switch {
-	case h < 60:
-		r1, g1, b1 = c, x, 0
-	case h < 120:
-		r1, g1, b1 = x, c, 0
-	case h < 180:
-		r1, g1, b1 = 0, c, x
-	case h < 240:
-		r1, g1, b1 = 0, x, c
-	case h < 300:
-		r1, g1, b1 = x, 0, c
-	default:
-		r1, g1, b1 = c, 0, x
-	}
+	r, g, b := hslToRGB(angleToUnitCircleDegrees(h), s, l)
 	return Color{
-		R: uint8(math.Round((r1 + m) * 255)),
-		G: uint8(math.Round((g1 + m) * 255)),
-		B: uint8(math.Round((b1 + m) * 255)),
+		R: uint8(math.Round(r * 255)),
+		G: uint8(math.Round(g * 255)),
+		B: uint8(math.Round(b * 255)),
 		A: a,
 	}
 }
@@ -5258,6 +4859,9 @@ func ParseColorWithCurrentColor(colorStr string, currentColor Color) (Color, boo
 	if strings.EqualFold(colorStr, "currentcolor") {
 		return currentColor, true
 	}
+	if c, ok, isUnresolved := parseUnresolvedColorFunction(colorStr, currentColor); isUnresolved {
+		return c, ok
+	}
 	if c, ok := parseRelativeColor(colorStr, currentColor); ok {
 		return c, true
 	}
@@ -5269,7 +4873,7 @@ func ParseColorWithCurrentColor(colorStr string, currentColor Color) (Color, boo
 	// late-resolution paths @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 	lower := strings.ToLower(colorStr)
 	if strings.HasPrefix(lower, "color-mix(") && strings.HasSuffix(lower, ")") {
-		return parseColorMixWithCurrentColor(colorStr, currentColor)
+		return parseColorMixWithCurrentColor(resolveNestedColorFunctions(colorStr, currentColor), currentColor)
 	}
 	if strings.HasPrefix(lower, "contrast-color(") && strings.HasSuffix(lower, ")") {
 		inner := strings.TrimSpace(colorStr[len("contrast-color(") : len(colorStr)-1])
@@ -5281,16 +4885,889 @@ func ParseColorWithCurrentColor(colorStr string, currentColor Color) (Color, boo
 	}
 	// light-dark() may contain "currentcolor" as an operand; resolve the selected
 	// operand through ParseColorWithCurrentColor so currentcolor resolves correctly.
+	// Both operands must be colours (css_parsing_utils::ConsumeLightDark,
+	// core/css/properties/css_parsing_utils.cc:890-918 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	// Default to light (dark=false) since we have no element context here; the
 	// element's own used color-scheme is applied later in resolveInheritValues.
 	if strings.HasPrefix(lower, "light-dark(") && strings.HasSuffix(lower, ")") {
-		operand, ok := resolveLightDark(colorStr, false)
-		if !ok {
+		operands := SplitTopLevelCommas(colorStr[len("light-dark(") : len(colorStr)-1])
+		if len(operands) != 2 {
 			return Color{}, false
 		}
-		return ParseColorWithCurrentColor(operand, currentColor)
+		if _, ok := ParseColorWithCurrentColor(operands[1], currentColor); !ok {
+			return Color{}, false
+		}
+		return ParseColorWithCurrentColor(operands[0], currentColor)
 	}
-	return ParseColor(colorStr)
+	return parseNonRelativeColor(colorStr)
+}
+
+// parseUnresolvedColorFunction parses value when it is an alpha(), or a
+// color-mix() that names no colour space, which mixes in the default one, oklab
+// (ColorInterpolationSpace, core/css/properties/css_parsing_utils.cc:2045-2056 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). isUnresolved reports whether it is
+// one of them, ok whether it is valid. Where Blink keeps a StyleColor::
+// UnresolvedColorFunction, louis14 resolves it against currentColor.
+func parseUnresolvedColorFunction(value string, currentColor Color) (c Color, ok, isUnresolved bool) {
+	// Without tokenizing every colour.
+	switch name, arguments, _ := strings.Cut(value, "("); asciiToLower(name) {
+	case "alpha":
+	case "color-mix":
+		if strings.HasPrefix(arguments, "in ") {
+			return Color{}, false, false
+		}
+	default:
+		return Color{}, false, false
+	}
+	stream := NewCSSParserTokenStream(value)
+	consume := peekUnresolvedColorFunction(stream)
+	if consume == nil {
+		return Color{}, false, false
+	}
+	guard := NewRestoringBlockGuard(stream)
+	stream.ConsumeWhitespace()
+	c, ok = consume(stream, currentColor)
+	if !ok || !guard.Release() || !stream.AtEnd() {
+		return Color{}, false, true
+	}
+	return c, true, true
+}
+
+// peekUnresolvedColorFunction returns what consumes the arguments of the
+// function at the head of the stream, nil when parseUnresolvedColorFunction
+// does not take it.
+func peekUnresolvedColorFunction(stream *CSSParserTokenStream) func(*CSSParserTokenStream, Color) (Color, bool) {
+	if stream.Peek().GetType() != FunctionToken {
+		return nil
+	}
+	switch asciiToLower(stream.Peek().Value()) {
+	case "alpha":
+		return consumeRelativeAlphaFunction
+	case "color-mix":
+		defer stream.Restore(stream.Save())
+		stream.index++
+		stream.ConsumeWhitespace()
+		if !ConsumeIfIdent(stream, "in") {
+			return consumeColorMixFunction
+		}
+	}
+	return nil
+}
+
+// resolveNestedColorFunctions replaces the functions in value, a color-mix(),
+// that parseUnresolvedColorFunction takes by the colour they are, an invalid
+// one by transparent as parseColorMixWithCurrentColor does, which would not
+// resolve a currentcolor in them.
+func resolveNestedColorFunctions(value string, currentColor Color) string {
+	if strings.Count(value, "(") == 1 {
+		return value // nothing is nested
+	}
+	return replaceFunctions(value, func(stream *CSSParserTokenStream) (string, bool) {
+		if peekUnresolvedColorFunction(stream) == nil {
+			return "", false
+		}
+		c, _ := consumeColor(stream, currentColor)
+		return formatColorAsRGBA(c), true
+	})
+}
+
+// replaceFunctions replaces functions in value, at any depth. replace is called
+// at each one: it consumes the function and returns what takes its place, or
+// returns false to keep it.
+func replaceFunctions(value string, replace func(*CSSParserTokenStream) (string, bool)) string {
+	stream := NewCSSParserTokenStream(value)
+	var replaced strings.Builder
+	copied := 0
+	for !stream.Peek().IsEOF() {
+		start, state := stream.LookAheadOffset(), stream.Save()
+		if stream.Peek().GetType() == FunctionToken {
+			if replacement, ok := replace(stream); ok {
+				replaced.WriteString(stream.StringRangeAt(copied, start-copied) + " " + replacement + " ")
+				copied = stream.Offset()
+				continue
+			}
+			stream.Restore(state)
+		}
+		stream.index++
+	}
+	replaced.WriteString(stream.StringRangeAt(copied, stream.LookAheadOffset()-copied))
+	return replaced.String()
+}
+
+// consumeColor consumes the token or the function at the head of the stream
+// and reports whether it is a colour (css_parsing_utils::ConsumeColor,
+// core/css/properties/css_parsing_utils.cc:2420 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, which consumes nothing else).
+func consumeColor(stream *CSSParserTokenStream, currentColor Color) (Color, bool) {
+	return ParseColorWithCurrentColor(consumeComponentText(stream), currentColor)
+}
+
+// isColorSyntax reports whether value is a <color> by Blink's grammar, one that
+// louis14 cannot compute included.
+func isColorSyntax(value string) bool {
+	if !strings.ContainsAny(value, "(/ \t\n\v\f\r") { // one token: without tokenizing it
+		_, ok := ParseColorWithCurrentColor(value, Color{})
+		return ok
+	}
+	stream := NewCSSParserTokenStream(value)
+	stream.ConsumeWhitespace()
+	return consumeColorSyntax(stream) && stream.AtEnd()
+}
+
+// isComputableColor reports whether louis14 can compute value, a colour by
+// isColorSyntax. ParseColor does not tell: it reads some that it cannot compute
+// as another colour.
+func isComputableColor(value string) bool {
+	if !strings.Contains(value, "(") {
+		return true
+	}
+	ok := true
+	replaceFunctions(value, func(stream *CSSParserTokenStream) (string, bool) {
+		isMath := atMathFunction(stream)
+		function := consumeComponentText(stream)
+		if isMath || !ok {
+			return "", true // no colour is in it
+		}
+		// The colours in it are looked at on their own.
+		function = replaceFunctions(asciiToLower(function), func(stream *CSSParserTokenStream) (string, bool) {
+			if stream.Save() == 0 {
+				return "", false
+			}
+			isMath := atMathFunction(stream)
+			argument := consumeComponentText(stream)
+			if !isMath {
+				argument = "red"
+			}
+			return argument, true
+		})
+		_, isColor := ParseColorWithCurrentColor(function, Color{})
+		_, isComputed := computeColorMath(function)
+		ok = isColor && isComputed
+		return "", false
+	})
+	return ok
+}
+
+// atMathFunction reports whether one of mathFunctionArguments is at the head of
+// the stream.
+func atMathFunction(stream *CSSParserTokenStream) bool {
+	if stream.Peek().GetType() != FunctionToken {
+		return false
+	}
+	_, isMath := mathFunctionArguments[asciiToLower(stream.Peek().Value())]
+	return isMath
+}
+
+// consumeColorSyntax consumes the <color> at the head of the stream without
+// computing it: css_parsing_utils::ConsumeColor
+// (core/css/properties/css_parsing_utils.cc:2420-2484 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). When there is none, it leaves the
+// stream anywhere in the component.
+func consumeColorSyntax(stream *CSSParserTokenStream) bool {
+	if stream.Peek().GetType() != FunctionToken {
+		_, ok := consumeColor(stream, Color{})
+		return ok
+	}
+	name := asciiToLower(stream.Peek().Value())
+	guard := NewBlockGuard(stream)
+	stream.ConsumeWhitespace()
+	ok := false
+	switch name {
+	case "color-mix":
+		ok = consumeColorMixSyntax(stream)
+	case "alpha": // consumeRelativeAlphaFunction
+		ok = ConsumeIfIdent(stream, "from") && consumeColorSyntax(stream) && ConsumeSlashIncludingWhitespace(stream)
+		if ok {
+			_, ok = consumeColorChannelSyntax(stream, []string{"alpha"}, false)
+		}
+	case "contrast-color": // ConsumeContrastColorFunction, css_parsing_utils.cc:2328-2351 @ a9f50e52
+		ok = consumeColorSyntax(stream)
+	case "light-dark": // ConsumeLightDark, css_parsing_utils.cc:889-918 @ a9f50e52
+		ok = consumeColorSyntax(stream) && ConsumeCommaIncludingWhitespace(stream) && consumeColorSyntax(stream)
+	default:
+		ok = consumeFunctionalColorSyntax(stream, name)
+	}
+	ok = ok && stream.AtEnd()
+	guard.Close()
+	stream.ConsumeWhitespace()
+	return ok
+}
+
+// colorFunctionChannels are the channels of each function that
+// IsValidColorFunction (core/css/properties/css_color_function_parser.cc:29-45 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) has, but for color().
+var colorFunctionChannels = map[string][]string{
+	"rgb": {"r", "g", "b"}, "rgba": {"r", "g", "b"}, "hsl": {"h", "s", "l"}, "hsla": {"h", "s", "l"}, "hwb": {"h", "w", "b"},
+	"lab": {"l", "a", "b"}, "oklab": {"l", "a", "b"}, "lch": {"l", "c", "h"}, "oklch": {"l", "c", "h"},
+}
+
+// colorSpaceChannels are the channels of each color space of color():
+// ColorSpaceFromColorSpaceArgument
+// (core/css/properties/css_color_function_parser.cc:71-105 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), without the rec2100 ones, which
+// Chrome does not enable.
+var colorSpaceChannels = map[string][]string{
+	"srgb": {"r", "g", "b"}, "srgb-linear": {"r", "g", "b"}, "display-p3": {"r", "g", "b"}, "display-p3-linear": {"r", "g", "b"},
+	"a98-rgb": {"r", "g", "b"}, "prophoto-rgb": {"r", "g", "b"}, "rec2020": {"r", "g", "b"},
+	"xyz": {"x", "y", "z"}, "xyz-d50": {"x", "y", "z"}, "xyz-d65": {"x", "y", "z"},
+}
+
+// consumeFunctionalColorSyntax consumes the arguments of the function called
+// name when it is color() or one of colorFunctionChannels:
+// ColorFunctionParser::ConsumeFunctionalSyntaxColor
+// (core/css/properties/css_color_function_parser.cc:521-735 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func consumeFunctionalColorSyntax(stream *CSSParserTokenStream, name string) bool {
+	channels, ok := colorFunctionChannels[name]
+	if !ok && name != "color" {
+		return false
+	}
+	isRelative := ConsumeIfIdent(stream, "from")
+	if isRelative && !consumeColorSyntax(stream) {
+		return false
+	}
+	if name == "color" {
+		space, _ := ConsumeIdent(stream)
+		if channels, ok = colorSpaceChannels[space]; !ok {
+			return false
+		}
+	}
+	var keywords []string // the channels a relative colour can name
+	if isRelative {
+		keywords = append(slices.Clone(channels), "alpha")
+	}
+	var categories [3]CalculationResultCategory
+	var commas [2]bool
+	for i, channel := range channels {
+		if categories[i], ok = consumeColorChannelSyntax(stream, keywords, channel == "h"); !ok {
+			return false
+		}
+		if i < len(commas) {
+			commas[i] = ConsumeCommaIncludingWhitespace(stream)
+		}
+	}
+	if commas[0] != commas[1] {
+		return false
+	}
+	if !commas[0] {
+		if ConsumeSlashIncludingWhitespace(stream) {
+			_, ok = consumeColorChannelSyntax(stream, keywords, false)
+		}
+		return ok
+	}
+	// The legacy syntax, which has no none.
+	if isRelative {
+		return false
+	}
+	switch name {
+	case "rgb", "rgba":
+		ok = categories[0] != CalcIdent && categories[0] == categories[1] && categories[1] == categories[2]
+	case "hsl", "hsla":
+		ok = categories[0] != CalcIdent && categories[1] == CalcPercent && categories[2] == CalcPercent
+	default:
+		return false
+	}
+	if ok && ConsumeCommaIncludingWhitespace(stream) {
+		var alpha CalculationResultCategory
+		alpha, ok = consumeColorChannelSyntax(stream, nil, false)
+		ok = ok && alpha != CalcIdent
+	}
+	return ok
+}
+
+// consumeColorChannelSyntax consumes a channel or the alpha of a colour function
+// and returns its category, CalcIdent for none. keywords are the channels it can
+// name, nil unless the colour is relative. Mirrors ColorFunctionParser's
+// ConsumeRelativeColorChannel, ConsumeChannel and ConsumeAlpha
+// (core/css/properties/css_color_function_parser.cc:123-165 and :248-354 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func consumeColorChannelSyntax(stream *CSSParserTokenStream, keywords []string, isHue bool) (CalculationResultCategory, bool) {
+	category := CalcOther
+	switch token := stream.Peek(); token.GetType() {
+	case IdentToken:
+		id, _ := ConsumeIdent(stream)
+		if id == "none" {
+			return CalcIdent, true
+		}
+		return CalcNumber, slices.Contains(keywords, id)
+	case NumberToken, PercentageToken, DimensionToken:
+		category = numericTokenCategory(stream.ConsumeIncludingWhitespace())
+	case FunctionToken:
+		parser := mathTypeParser{stream: stream, keywords: keywords}
+		category = parser.consumeMathFunction()
+		// ConsumeMathFunctionAngle does not allow percentages
+		// (css_parsing_utils.cc:1572-1586 @ a9f50e52).
+		if category == CalcAngle && parser.hasPercentage && keywords == nil {
+			return CalcOther, false
+		}
+	}
+	if isHue {
+		return category, category == CalcNumber || category == CalcAngle
+	}
+	return category, category == CalcNumber || category == CalcPercent
+}
+
+// consumeColorInterpolationSpace consumes "in <space> [<method> hue]?":
+// css_parsing_utils::ConsumeColorInterpolationSpace
+// (core/css/properties/css_parsing_utils.cc:2077-2197 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). When ok is false, space and method
+// are what was read before the error.
+func consumeColorInterpolationSpace(stream *CSSParserTokenStream) (space, method string, ok bool) {
+	if !ConsumeIfIdent(stream, "in") {
+		return "", "", false
+	}
+	space, _ = ConsumeIdent(stream)
+	channels, ok := colorSpaceChannels[space]
+	if !ok && space != "rgb" && space != "rgba" && space != "hsla" {
+		channels, ok = colorFunctionChannels[space]
+	}
+	if ok && slices.Contains(channels, "h") && stream.Peek().GetType() == IdentToken {
+		method, _ = ConsumeIdent(stream)
+		ok = slices.Contains([]string{"shorter", "longer", "decreasing", "increasing"}, method) && ConsumeIfIdent(stream, "hue")
+	}
+	return space, method, ok
+}
+
+// consumeColorMixSyntax consumes the arguments of a color-mix():
+// css_parsing_utils::ConsumeColorMixFunction
+// (core/css/properties/css_parsing_utils.cc:2214-2312 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), without the check for two 0%,
+// which :2182-2269 @ feb46ee808abee961e9321277b70b55697d3f8ad and Chrome 158 do
+// not have.
+func consumeColorMixSyntax(stream *CSSParserTokenStream) bool {
+	if AtIdent(stream.Peek(), "in") {
+		if _, _, ok := consumeColorInterpolationSpace(stream); !ok || !ConsumeCommaIncludingWhitespace(stream) {
+			return false
+		}
+	}
+	consume := func(stream *CSSParserTokenStream) (Color, bool) { return Color{}, consumeColorSyntax(stream) }
+	if _, _, ok := consumeColorMixItem(stream, consume); !ok || !ConsumeCommaIncludingWhitespace(stream) {
+		return false
+	}
+	_, _, ok := consumeColorMixItem(stream, consume)
+	return ok
+}
+
+// cssMathType is blink::CSSMathType (core/css/css_math_expression_node.h:108-180
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the type of a calculation, the
+// power of each base unit it has. The zero value is a number.
+type cssMathType struct {
+	powers      [CalcOther]int            // by base category; never CalcNumber
+	percentHint CalculationResultCategory // what percentages resolve against, CalcNumber if unknown
+}
+
+// newCSSMathType mirrors CSSMathType::CSSMathType(CalculationResultCategory)
+// (css_math_expression_node.cc:284-293 @ a9f50e52).
+func newCSSMathType(category CalculationResultCategory) cssMathType {
+	var t cssMathType
+	switch category {
+	case CalcNumber:
+		return t
+	case CalcLengthFunction:
+		category, t.percentHint = CalcLength, CalcLength
+	case CalcPercentAngle:
+		category, t.percentHint = CalcAngle, CalcAngle
+	}
+	t.powers[category] = 1
+	return t
+}
+
+// category mirrors CSSMathType::Category (css_math_expression_node.cc:368-446 @
+// a9f50e52).
+func (t cssMathType) category() CalculationResultCategory {
+	base, sum := CalcPercent, t.powers[CalcPercent]
+	for i, power := range t.powers {
+		if category := CalculationResultCategory(i); power != 0 && category != CalcPercent {
+			if base != CalcPercent {
+				return CalcIntermediate
+			}
+			base = category
+			sum += power
+		}
+	}
+	switch {
+	case sum == 0:
+		return CalcNumber
+	case sum != 1:
+		return CalcIntermediate
+	case t.percentHint == CalcNumber:
+		return base
+	case base == CalcLength:
+		return CalcLengthFunction
+	case base == CalcAngle:
+		return CalcPercentAngle
+	}
+	return CalcOther
+}
+
+// withHint mirrors CSSMathType::ApplyHint (css_math_expression_node.cc:452-467 @
+// a9f50e52).
+func (t cssMathType) withHint(hint CalculationResultCategory) cssMathType {
+	if t.percentHint == CalcNumber && hint != CalcNumber {
+		t.percentHint = hint
+		t.powers[hint] += t.powers[CalcPercent]
+		t.powers[CalcPercent] = 0
+	}
+	return t
+}
+
+// plus is the type of a sum or a difference: operator+(CSSMathType, CSSMathType)
+// (css_math_expression_node.cc:469-548 @ a9f50e52).
+func (t cssMathType) plus(other cssMathType) (cssMathType, bool) {
+	t, other = t.withHint(other.percentHint), other.withHint(t.percentHint)
+	if t == other {
+		return t, true
+	}
+	for _, hint := range []CalculationResultCategory{CalcLength, CalcAngle, CalcTime, CalcFrequency, CalcResolution} {
+		if hinted := t.withHint(hint); hinted == other.withHint(hint) {
+			return hinted, true
+		}
+	}
+	return cssMathType{}, false
+}
+
+// times is the type of a product, or of a quotient when power is -1:
+// operator*(CSSMathType, CSSMathType) (css_math_expression_node.cc:550-578 @
+// a9f50e52).
+func (t cssMathType) times(other cssMathType, power int) (cssMathType, bool) {
+	t, other = t.withHint(other.percentHint), other.withHint(t.percentHint)
+	for i := range t.powers {
+		t.powers[i] += power * other.powers[i]
+	}
+	return t, t.percentHint == other.percentHint
+}
+
+// mathOperand is what mathTypeParser knows of a CSSMathExpressionNode.
+type mathOperand struct {
+	cssMathType
+	// isEager is CanEagerlySimplify (css_math_expression_node.cc:722-743 @
+	// a9f50e52): Blink holds it as a literal with a canonical value.
+	isEager bool
+}
+
+// numericTokenCategory is the category of a number, a percentage or a dimension:
+// CalcOther for a unit that math does not take. It adds to unitCategory the units
+// that one lacks.
+func numericTokenCategory(token CSSParserToken) CalculationResultCategory {
+	if token.GetType() == PercentageToken {
+		return CalcPercent
+	}
+	switch unit := token.Unit(); unit {
+	case "deg", "grad", "rad", "turn":
+		return CalcAngle
+	case "s", "ms":
+		return CalcTime
+	case "hz", "khz":
+		return CalcFrequency
+	default:
+		if slices.Contains(unportedLengthUnits, unit) {
+			return CalcLength
+		}
+		return unitCategory(unit)
+	}
+}
+
+// mathTypeParser finds the type of a math function without evaluating it, so
+// that it takes all those of CSSMathExpressionNodeParser
+// (core/css/css_math_expression_node.cc:4377-5262 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) that a colour can have, unlike
+// louis14's.
+type mathTypeParser struct {
+	stream        *CSSParserTokenStream
+	keywords      []string // that are numbers: the channels of a relative colour
+	hasPercentage bool     // a percentage was consumed
+}
+
+// consumeMathFunction consumes the math function at the head of the stream and
+// returns its category, CalcOther when there is none or it is invalid.
+func (p *mathTypeParser) consumeMathFunction() CalculationResultCategory {
+	if p.stream.Peek().GetType() == FunctionToken {
+		if operand, _, ok := p.parseValueTerm(0); ok {
+			return operand.category()
+		}
+	}
+	return CalcOther
+}
+
+// parseValueExpression mirrors ParseValueExpression and
+// ParseAdditiveValueExpression (css_math_expression_node.cc:5156-5245 @
+// a9f50e52).
+func (p *mathTypeParser) parseValueExpression(depth int) (mathOperand, bool) {
+	depth++
+	if depth > kMaxExpressionDepth {
+		return mathOperand{}, false
+	}
+	result, spaceAfter, ok := p.parseMultiplicativeExpression(depth)
+	for ok {
+		op := parseCSSArithmeticOperator(p.stream.Peek())
+		if op != CSSMathOperatorAdd && op != CSSMathOperatorSubtract {
+			break
+		}
+		p.stream.Consume()
+		if !spaceAfter || p.stream.Peek().GetType() != WhitespaceToken {
+			return mathOperand{}, false
+		}
+		p.stream.ConsumeWhitespace()
+		var right mathOperand
+		if right, spaceAfter, ok = p.parseMultiplicativeExpression(depth); ok {
+			result.cssMathType, ok = result.plus(right.cssMathType)
+			ok = ok && result.category() != CalcOther
+			result.isEager = result.isEager && right.isEager
+		}
+	}
+	return result, ok
+}
+
+// parseMultiplicativeExpression mirrors ParseValueMultiplicativeExpression
+// (css_math_expression_node.cc:5091-5154 @ a9f50e52). spaceAfter is whether
+// white space followed it.
+func (p *mathTypeParser) parseMultiplicativeExpression(depth int) (result mathOperand, spaceAfter, ok bool) {
+	result, spaceAfter, ok = p.parseValueTerm(depth)
+	for ok {
+		power := 1
+		switch parseCSSArithmeticOperator(p.stream.Peek()) {
+		case CSSMathOperatorMultiply:
+		case CSSMathOperatorDivide:
+			power = -1
+		default:
+			return result, spaceAfter, true
+		}
+		p.stream.ConsumeIncludingWhitespace()
+		var right mathOperand
+		if right, spaceAfter, ok = p.parseValueTerm(depth); ok {
+			// Only a product with a number is a literal
+			// (CreateArithmeticOperationSimplified).
+			result.isEager = result.isEager && right.isEager &&
+				(right.category() == CalcNumber || power == 1 && result.category() == CalcNumber)
+			result.cssMathType, ok = result.times(right.cssMathType, power)
+			ok = ok && result.category() != CalcOther
+		}
+	}
+	return result, spaceAfter, false
+}
+
+// parseValueTerm mirrors ParseValue and ParseValueTerm
+// (css_math_expression_node.cc:4945-5020 and :5045-5089 @ a9f50e52). spaceAfter
+// is whether white space followed it.
+func (p *mathTypeParser) parseValueTerm(depth int) (result mathOperand, spaceAfter, ok bool) {
+	token := p.stream.Peek()
+	switch token.GetType() {
+	case FunctionToken, LeftParenthesisToken:
+		name := "calc"
+		if token.GetType() == FunctionToken {
+			name = asciiToLower(token.Value())
+		}
+		guard := NewBlockGuard(p.stream)
+		p.stream.ConsumeWhitespace()
+		result, ok = p.parseMathFunction(name, depth)
+		ok = ok && p.stream.AtEnd()
+		guard.Close()
+	case IdentToken:
+		p.stream.Consume()
+		switch id := asciiToLower(token.Value()); id {
+		case "infinity", "-infinity", "nan", "pi", "e":
+			result.isEager, ok = true, true
+		default:
+			ok = slices.Contains(p.keywords, id)
+		}
+	case NumberToken, PercentageToken, DimensionToken:
+		p.stream.Consume()
+		category := numericTokenCategory(token)
+		if ok = category != CalcOther; ok {
+			_, isAbsolute := absoluteLengthUnitPx(token.Unit())
+			result = mathOperand{newCSSMathType(category), category != CalcPercent && (category != CalcLength || isAbsolute)}
+			p.hasPercentage = p.hasPercentage || category == CalcPercent
+		}
+	}
+	spaceAfter = p.stream.Peek().GetType() == WhitespaceToken
+	p.stream.ConsumeWhitespace()
+	return result, spaceAfter, ok
+}
+
+// mathFunctionArguments are the fewest and the most calculations that each math
+// function takes (ParseMathFunction, css_math_expression_node.cc:4683-4942 @
+// a9f50e52). It leaves out anchor(), anchor-size() and calc-size(), which are no
+// part of a colour, and media-progress() and container-progress(), which Chrome
+// 158 does not take there.
+var mathFunctionArguments = map[string][2]int{
+	"calc": {1, 1}, "-webkit-calc": {1, 1}, "min": {1, math.MaxInt}, "max": {1, math.MaxInt}, "clamp": {3, 3},
+	"round": {1, 2}, "mod": {2, 2}, "rem": {2, 2}, "random": {2, 3}, "progress": {3, 3},
+	"sin": {1, 1}, "cos": {1, 1}, "tan": {1, 1}, "asin": {1, 1}, "acos": {1, 1}, "atan": {1, 1}, "atan2": {2, 2},
+	"pow": {2, 2}, "sqrt": {1, 1}, "hypot": {1, kMaxExpressionDepth}, "log": {1, 2}, "exp": {1, 1},
+	"abs": {1, 1}, "sign": {1, 1}, "sibling-index": {0, 0}, "sibling-count": {0, 0},
+}
+
+// parseMathFunction mirrors ParseMathFunction (css_math_expression_node.cc:
+// 4683-4942 @ a9f50e52); the caller checks that the arguments end there.
+func (p *mathTypeParser) parseMathFunction(name string, depth int) (mathOperand, bool) {
+	count, ok := mathFunctionArguments[name]
+	if !ok {
+		return mathOperand{}, false
+	}
+	hasOption := false // an argument that is no calculation comes first
+	switch name {
+	case "round": // ParseRoundingStrategy, css_math_expression_node.cc:5022-5043 @ a9f50e52
+		hasOption = slices.ContainsFunc([]string{"nearest", "up", "down", "to-zero"}, func(strategy string) bool {
+			return ConsumeIfIdent(p.stream, strategy)
+		})
+	case "random":
+		hasOption = consumeRandomCacheKey(p.stream)
+	}
+	if hasOption && !ConsumeCommaIncludingWhitespace(p.stream) {
+		return mathOperand{}, false
+	}
+	var operands []mathOperand
+	parsed := 0
+	for ; !p.stream.AtEnd() && parsed < count[1]; parsed++ {
+		if parsed > 0 && !ConsumeCommaIncludingWhitespace(p.stream) {
+			return mathOperand{}, false
+		}
+		if name == "clamp" && parsed != 1 && ConsumeIfIdent(p.stream, "none") {
+			continue // no bound
+		}
+		operand, ok := p.parseValueExpression(depth)
+		if !ok {
+			return mathOperand{}, false
+		}
+		operands = append(operands, operand)
+	}
+	if parsed < count[0] {
+		return mathOperand{}, false
+	}
+	return mathFunctionType(name, operands)
+}
+
+// mathFunctionType returns the type of a math function of operands, which
+// mathFunctionArguments allows; ok is false when it does not take their types.
+// Mirrors CSSMathExpressionOperation's CreateComparisonFunction,
+// CanonicalizeRoundArguments, CreateTrigonometricFunction,
+// CreateSteppedValueFunction, CreateExponentialFunction and
+// CreateSignRelatedFunction (css_math_expression_node.cc:1896-2265 @ a9f50e52).
+func mathFunctionType(name string, operands []mathOperand) (result mathOperand, ok bool) {
+	if len(operands) == 0 {
+		return mathOperand{}, true // sibling-index() or sibling-count()
+	}
+	first := operands[0].category()
+	sum, isEager := first, operands[0].isEager
+	sameCategory := true
+	for _, operand := range operands[1:] {
+		sum = addSubtractCategory(sum, operand.category()) // DetermineComparisonCategory
+		isEager = isEager && operand.isEager
+		sameCategory = sameCategory && operand.category() == first
+	}
+	category := sum
+	switch name {
+	case "calc", "-webkit-calc", "min", "max", "clamp", "mod", "rem":
+		if len(operands) == 1 {
+			return operands[0], true
+		}
+		ok = true
+	case "random":
+		ok, isEager = true, false
+	case "round":
+		ok = len(operands) == 2 || first == CalcNumber
+	case "sin", "cos", "tan":
+		category, ok = CalcNumber, first == CalcNumber || first == CalcAngle
+	case "asin", "acos", "atan":
+		category, ok = CalcAngle, first == CalcNumber
+	case "atan2":
+		category, ok = CalcAngle, sameCategory
+	case "pow", "log":
+		ok = sum == CalcNumber
+	case "sqrt":
+		ok = first != CalcIntermediate && (first == CalcNumber || !isEager)
+	case "exp":
+		category, ok = CalcNumber, first != CalcIntermediate && (first == CalcNumber || !isEager)
+	case "hypot", "abs":
+		ok = first != CalcIntermediate
+	case "sign":
+		category, ok = CalcNumber, first != CalcIntermediate
+	case "progress": // ParseProgressNotation, css_math_expression_node.cc:4519-4600 @ a9f50e52
+		category, ok = CalcNumber, first != CalcIntermediate && sameCategory
+	}
+	if !ok || category == CalcOther {
+		return mathOperand{}, false
+	}
+	return mathOperand{newCSSMathType(category), isEager}, true
+}
+
+// consumeRandomCacheKey consumes the <random-value-sharing> at the head of the
+// arguments of random(), if there is one: RandomCacheKey::Parse
+// (core/css/css_math_expression_node.cc:5661-5728 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func consumeRandomCacheKey(stream *CSSParserTokenStream) bool {
+	if stream.Peek().GetType() != IdentToken {
+		return false
+	}
+	if start := stream.Save(); stream.Peek().Value() == "fixed" {
+		stream.ConsumeIncludingWhitespace()
+		if stream.Peek().GetType() == NumberToken {
+			value := stream.ConsumeIncludingWhitespace().NumericValue()
+			if value >= 0 && value <= 1 {
+				return true
+			}
+		} else if category := (&mathTypeParser{stream: stream}).consumeMathFunction(); category == CalcNumber {
+			return true
+		}
+		stream.Restore(start)
+		return false
+	}
+	if ConsumeIfIdent(stream, "auto") {
+		return true
+	}
+	var name, elementScoped, uaIdent bool
+	for stream.Peek().GetType() == IdentToken {
+		var part *bool
+		switch value := stream.Peek().Value(); {
+		case strings.HasPrefix(value, "--"):
+			part = &name
+		case value == "element-scoped":
+			part = &elementScoped
+		case value == "property-scoped", value == "property-index-scoped", strings.HasPrefix(value, "ua-"):
+			part = &uaIdent
+		}
+		if part == nil || *part {
+			break
+		}
+		*part = true
+		stream.ConsumeIncludingWhitespace()
+	}
+	return name || elementScoped || uaIdent
+}
+
+// consumeRelativeAlphaFunction consumes the arguments of an alpha(): the origin
+// colour with another alpha. It mirrors
+// ColorFunctionParser::ConsumeRelativeAlphaFunction
+// (core/css/properties/css_color_function_parser.cc:690-734 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), which requires the alpha as
+// Chrome 158 does, unlike :737-781 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// and StyleColor::UnresolvedAlphaColor::Resolve (core/css/style_color.cc:250-280
+// @ feb46ee8).
+func consumeRelativeAlphaFunction(stream *CSSParserTokenStream, currentColor Color) (Color, bool) {
+	if !ConsumeIfIdent(stream, "from") {
+		return Color{}, false
+	}
+	origin, ok := consumeColor(stream, currentColor)
+	if !ok || !ConsumeSlashIncludingWhitespace(stream) {
+		return Color{}, false
+	}
+	// The keyword alpha is the origin's, also inside a math function.
+	first, copied := stream.index, stream.LookAheadOffset()
+	stream.SkipUntilPeekedTypeIs()
+	var alpha strings.Builder
+	for _, token := range stream.tokens[first:stream.index] {
+		if AtIdent(token, "alpha") {
+			alpha.WriteString(stream.StringRangeAt(copied, token.start-copied))
+			fmt.Fprintf(&alpha, " %g ", origin.A)
+			copied = token.end
+		}
+	}
+	alpha.WriteString(stream.StringRangeAt(copied, stream.LookAheadOffset()-copied))
+	origin.A, ok = parseAlphaChannel(alpha.String(), origin.A)
+	return origin, ok
+}
+
+// parseAlphaChannel parses the alpha of a colour function, clamped to [0, 1]
+// (ColorFunctionParser::ConsumeAlpha,
+// core/css/properties/css_color_function_parser.cc:277-315 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). none is 0: Color has no missing
+// components. Math that louis14 cannot evaluate is fallback.
+func parseAlphaChannel(value string, fallback float64) (alpha float64, ok bool) {
+	stream := NewCSSParserTokenStream(value)
+	stream.ConsumeWhitespace()
+	alpha = fallback
+	if number := ConsumeNumber(stream, ValueRangeAll); number != nil {
+		alpha = number.ComputeValueInCanonicalUnit(initialConversionData())
+	} else if percentage := ConsumePercent(stream, ValueRangeAll); percentage != nil {
+		alpha = percentage.ComputeValueInCanonicalUnit(initialConversionData()) / 100
+	} else if ConsumeIfIdent(stream, "none") {
+		alpha = 0
+	} else if category := (&mathTypeParser{stream: stream}).consumeMathFunction(); category != CalcNumber && category != CalcPercent {
+		return 0, false
+	}
+	return colorClamp01(clampDouble(alpha)), stream.AtEnd()
+}
+
+// consumeColorMixFunction consumes the arguments of a color-mix() that names no
+// colour space: css_parsing_utils::ConsumeColorMixFunction
+// (core/css/properties/css_parsing_utils.cc:2213-2268 @
+// feb46ee808abee961e9321277b70b55697d3f8ad),
+// CSSColorMixValue::NormalizePercentages (core/css/css_color_mix_value.cc:22-59
+// @ feb46ee8) and Color::FromColorMix, which mixes premultiplied colours
+// (platform/graphics/color.cc:295-307 and :520-560 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func consumeColorMixFunction(stream *CSSParserTokenStream, currentColor Color) (Color, bool) {
+	consume := func(stream *CSSParserTokenStream) (Color, bool) { return consumeColor(stream, currentColor) }
+	c1, p1, ok := consumeColorMixItem(stream, consume)
+	if !ok || !ConsumeCommaIncludingWhitespace(stream) {
+		return Color{}, false
+	}
+	c2, p2, ok := consumeColorMixItem(stream, consume)
+	if !ok {
+		return Color{}, false
+	}
+	switch {
+	case p1 < 0 && p2 < 0:
+		p1, p2 = 0.5, 0.5
+	case p1 < 0:
+		p1 = 1 - p2
+	case p2 < 0:
+		p2 = 1 - p1
+	}
+	alphaMultiplier := math.Min(p1+p2, 1)
+	if alphaMultiplier == 0 {
+		p1, p2 = 0.5, 0.5
+	}
+	// What each colour weighs, its alpha premultiplied.
+	w1, w2 := c1.A*p1/(p1+p2), c2.A*p2/(p1+p2)
+	alpha := w1 + w2
+	if alpha == 0 {
+		return Color{}, true
+	}
+	l1, a1, b1 := srgbToOKLab(float64(c1.R)/255, float64(c1.G)/255, float64(c1.B)/255)
+	l2, a2, b2 := srgbToOKLab(float64(c2.R)/255, float64(c2.G)/255, float64(c2.B)/255)
+	r, g, b := linearSRGBToSRGBClamped(oklabToLinearSRGB((l1*w1+l2*w2)/alpha, (a1*w1+a2*w2)/alpha, (b1*w1+b2*w2)/alpha))
+	return Color{
+		R: uint8(math.Round(r * 255)),
+		G: uint8(math.Round(g * 255)),
+		B: uint8(math.Round(b * 255)),
+		A: alpha * alphaMultiplier,
+	}, true
+}
+
+// consumeColorMixItem consumes an argument of color-mix(), <color> &&
+// <percentage [0,100]>? (css_parsing_utils.cc:2182-2210 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), with the percentage of
+// consumeColorMixPercentage.
+func consumeColorMixItem(stream *CSSParserTokenStream, consume func(*CSSParserTokenStream) (Color, bool)) (c Color, percentage float64, ok bool) {
+	start := stream.Save()
+	if percentage, ok = consumeColorMixPercentage(stream); !ok {
+		return Color{}, 0, false
+	}
+	percentageFirst := stream.Save() != start
+	if c, ok = consume(stream); ok && !percentageFirst {
+		percentage, ok = consumeColorMixPercentage(stream)
+	}
+	return c, percentage, ok
+}
+
+// consumeColorMixPercentage consumes the percentage at the head of the stream,
+// if any, as a fraction: -1 when there is none or louis14 cannot evaluate it.
+// Only a literal is invalid outside [0, 1]; math is clamped.
+func consumeColorMixPercentage(stream *CSSParserTokenStream) (fraction float64, ok bool) {
+	percentage := ConsumePercent(stream, ValueRangeAll)
+	if percentage == nil {
+		if !atMathFunction(stream) {
+			return -1, true
+		}
+		category := (&mathTypeParser{stream: stream}).consumeMathFunction()
+		return -1, category == CalcPercent
+	}
+	fraction = clampDouble(percentage.ComputeValueInCanonicalUnit(initialConversionData())) / 100
+	clamped := colorClamp01(fraction)
+	_, isLiteral := percentage.(*CSSNumericLiteralValue)
+	return clamped, !isLiteral || fraction == clamped
 }
 
 // parseRelativeColor attempts to parse a CSS Color 5 §4 relative-color form
@@ -5314,10 +5791,21 @@ func ParseColorWithCurrentColor(colorStr string, currentColor Color) (Color, boo
 // resulting concrete color expression is fed back through ParseColor so the
 // percent semantics and gamut mapping match the absolute-form path exactly.
 func parseRelativeColor(colorStr string, currentColor Color) (Color, bool) {
+	absolute, isRelative := absoluteFormOfRelativeColor(colorStr, currentColor)
+	if !isRelative {
+		return Color{}, false
+	}
+	return ParseColor(absolute)
+}
+
+// absoluteFormOfRelativeColor returns the concrete color expression of a
+// relative color, empty if its base is not a color. isRelative is false if
+// colorStr does not have the form of one.
+func absoluteFormOfRelativeColor(colorStr string, currentColor Color) (absolute string, isRelative bool) {
 	lower := strings.ToLower(colorStr)
 	openIdx := strings.Index(lower, "(")
 	if openIdx <= 0 || !strings.HasSuffix(lower, ")") {
-		return Color{}, false
+		return "", false
 	}
 	funcName := strings.TrimSpace(lower[:openIdx])
 	inner := strings.TrimSpace(colorStr[openIdx+1 : len(colorStr)-1])
@@ -5325,7 +5813,7 @@ func parseRelativeColor(colorStr string, currentColor Color) (Color, bool) {
 	// Must begin with `from <base>` (case-insensitive `from` keyword).
 	innerLower := strings.ToLower(inner)
 	if !strings.HasPrefix(innerLower, "from ") && !strings.HasPrefix(innerLower, "from\t") {
-		return Color{}, false
+		return "", false
 	}
 	inner = strings.TrimSpace(inner[4:])
 
@@ -5338,13 +5826,13 @@ func parseRelativeColor(colorStr string, currentColor Color) (Color, bool) {
 		// must skip balanced parens when locating the next whitespace.
 		baseEnd := findTopLevelSpace(inner)
 		if baseEnd < 0 {
-			return Color{}, false
+			return "", false
 		}
 		baseStr := strings.TrimSpace(inner[:baseEnd])
 		rest := strings.TrimSpace(inner[baseEnd:])
 		spaceEnd := findTopLevelSpace(rest)
 		if spaceEnd < 0 {
-			return Color{}, false
+			return "", false
 		}
 		space = strings.ToLower(strings.TrimSpace(rest[:spaceEnd]))
 		components := strings.TrimSpace(rest[spaceEnd:])
@@ -5354,7 +5842,7 @@ func parseRelativeColor(colorStr string, currentColor Color) (Color, bool) {
 	// rgb/hsl/hwb/lab/lch/oklab/oklch all have shape `<base> c1 c2 c3 [/ a]`.
 	baseEnd := findTopLevelSpace(inner)
 	if baseEnd < 0 {
-		return Color{}, false
+		return "", false
 	}
 	baseStr := strings.TrimSpace(inner[:baseEnd])
 	components := strings.TrimSpace(inner[baseEnd:])
@@ -5381,17 +5869,18 @@ func findTopLevelSpace(s string) int {
 }
 
 // resolveRelativeComponents materialises the base color, decomposes it into
-// the named function's component bindings, then rebuilds the color string by
-// substituting component identifiers with concrete numbers and forwarding to
-// ParseColor.
-func resolveRelativeComponents(funcName, space, baseStr, components string, currentColor Color) (Color, bool) {
-	var base Color
-	if strings.EqualFold(baseStr, "currentcolor") {
-		base = currentColor
-	} else if c, ok := ParseColor(baseStr); ok {
-		base = c
-	} else {
-		return Color{}, false
+// the named function's component bindings, then rebuilds the color string, for
+// ParseColor, by substituting component identifiers with their literals.
+func resolveRelativeComponents(funcName, space, baseStr, components string, currentColor Color) (absolute string, isRelative bool) {
+	// Reject a function or colour space without a relative form before parsing
+	// the base: the caller parses the base again as part of what else the value
+	// may be, and that doubles the time at each nesting level.
+	if _, ok := relativeComponentBindings(funcName, space, Color{}); !ok {
+		return "", false
+	}
+	base, ok := ParseColorWithCurrentColor(baseStr, currentColor)
+	if !ok {
+		return "", true
 	}
 
 	// Decompose base color into the function's native components. Each entry
@@ -5399,27 +5888,16 @@ func resolveRelativeComponents(funcName, space, baseStr, components string, curr
 	// formatted literal in the syntax that ParseColor expects (e.g. "0.5",
 	// "120deg"). Alpha is bound as "alpha" via the slash position; we surface
 	// the base alpha for the slash-substitution case.
-	compMap, ok := relativeComponentBindings(funcName, space, base)
-	if !ok {
-		return Color{}, false
-	}
+	compMap, _ := relativeComponentBindings(funcName, space, base)
 
-	// Substitute component idents in the token list and rebuild the
-	// concrete-form color string. The substituted output is what ParseColor
-	// would have accepted as the absolute form, so percent-or-number,
-	// gamut mapping, and angle handling all flow through one code path.
-	rebuilt, ok := substituteRelativeComponents(funcName, space, components, compMap)
-	if !ok {
-		return Color{}, false
-	}
-	return ParseColor(rebuilt)
+	return substituteRelativeComponents(funcName, space, components, compMap), true
 }
 
 // relativeComponentBindings returns a map from component identifier (lowercase
-// single letter or `alpha`) to its serialised numeric literal for the given
+// single letter or `alpha`) to its serialised literal for the given
 // function/space, sourced from the base color. The output literals are in the
 // syntax the absolute form accepts (numbers for fractions, "<n>deg" for
-// angles) so the substituted string round-trips through ParseColor.
+// angles, none for a powerless hue) so the substituted string round-trips through ParseColor.
 func relativeComponentBindings(funcName, space string, base Color) (map[string]string, bool) {
 	r := float64(base.R) / 255.0
 	g := float64(base.G) / 255.0
@@ -5437,18 +5915,15 @@ func relativeComponentBindings(funcName, space string, base Color) (map[string]s
 	case "hsl", "hsla":
 		h, s, l := rgbToHSL(r, g, b)
 		return map[string]string{
-			"h":     fmt.Sprintf("%gdeg", h),
+			"h":     relativeHue(h, s == 0),
 			"s":     fmt.Sprintf("%g%%", s*100),
 			"l":     fmt.Sprintf("%g%%", l*100),
 			"alpha": alpha,
 		}, true
 	case "hwb":
-		// HWB is derived from HSV: W = min(R,G,B), B = 1 - max(R,G,B).
-		hue, _, _ := rgbToHSL(r, g, b)
-		w := math.Min(r, math.Min(g, b))
-		bl := 1 - math.Max(r, math.Max(g, b))
+		hue, w, bl := sRGBToHWB(r, g, b)
 		return map[string]string{
-			"h":     fmt.Sprintf("%gdeg", hue),
+			"h":     relativeHue(hue, w+bl >= 1),
 			"w":     fmt.Sprintf("%g%%", w*100),
 			"b":     fmt.Sprintf("%g%%", bl*100),
 			"alpha": alpha,
@@ -5463,16 +5938,11 @@ func relativeComponentBindings(funcName, space string, base Color) (map[string]s
 			"alpha": alpha,
 		}, true
 	case "lch":
-		L, a, bLab := srgbToLab(r, g, b)
-		C := math.Sqrt(a*a + bLab*bLab)
-		h := math.Atan2(bLab, a) * 180 / math.Pi
-		if h < 0 {
-			h += 360
-		}
+		L, C, h := sRGBToLCH(r, g, b)
 		return map[string]string{
 			"l":     fmt.Sprintf("%g", L),
 			"c":     fmt.Sprintf("%g", C),
-			"h":     fmt.Sprintf("%gdeg", h),
+			"h":     relativeHue(h, C <= achromaticChromaThreshold),
 			"alpha": alpha,
 		}, true
 	case "oklab":
@@ -5484,16 +5954,11 @@ func relativeComponentBindings(funcName, space string, base Color) (map[string]s
 			"alpha": alpha,
 		}, true
 	case "oklch":
-		L, a, bLab := srgbToOKLab(r, g, b)
-		C := math.Sqrt(a*a + bLab*bLab)
-		h := math.Atan2(bLab, a) * 180 / math.Pi
-		if h < 0 {
-			h += 360
-		}
+		L, C, h := labToLCH(srgbToOKLab(r, g, b))
 		return map[string]string{
 			"l":     fmt.Sprintf("%g", L),
 			"c":     fmt.Sprintf("%g", C),
-			"h":     fmt.Sprintf("%gdeg", h),
+			"h":     relativeHue(h, C <= achromaticChromaThreshold),
 			"alpha": alpha,
 		}, true
 	case "color":
@@ -5577,28 +6042,29 @@ func relativeComponentBindings(funcName, space string, base Color) (map[string]s
 	return nil, false
 }
 
+// relativeHue returns the literal of the hue of a base color: none if it is
+// powerless, as Color::ConvertToColorSpaceForInterpolation makes it for
+// StyleColor::UnresolvedRelativeColor::Resolve (core/css/style_color.cc:421-439 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; it is 0 in :373-393 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func relativeHue(hue float64, powerless bool) string {
+	if powerless {
+		return "none"
+	}
+	return fmt.Sprintf("%gdeg", hue)
+}
+
 // substituteRelativeComponents replaces bound component identifiers (whole
 // tokens like `r`, `l`, `h`) inside the components string with their
-// numeric literals from compMap, leaving literal numbers/percentages/angles
-// untouched. Returns the rebuilt absolute-form color string ready for
+// literals from compMap, leaving literal numbers/percentages/angles and
+// `none` untouched. Returns the rebuilt absolute-form color string ready for
 // ParseColor.
-func substituteRelativeComponents(funcName, space, components string, compMap map[string]string) (string, bool) {
+func substituteRelativeComponents(funcName, space, components string, compMap map[string]string) string {
 	// Split on top-level whitespace and `/`, keeping the slash as a separator.
 	tokens := splitRelativeTokens(components)
 	for i, tok := range tokens {
-		if tok == "/" {
-			continue
-		}
-		key := strings.ToLower(tok)
-		if v, ok := compMap[key]; ok {
+		if v, ok := compMap[strings.ToLower(tok)]; ok {
 			tokens[i] = v
-			continue
-		}
-		// `none` (CSS Color 4 missing component) → 0 for now. The failing
-		// reftests don't use `none` substitution.
-		if key == "none" {
-			tokens[i] = "0"
-			continue
 		}
 	}
 	var inner strings.Builder
@@ -5607,7 +6073,7 @@ func substituteRelativeComponents(funcName, space, components string, compMap ma
 		inner.WriteByte(' ')
 	}
 	inner.WriteString(strings.Join(tokens, " "))
-	return funcName + "(" + inner.String() + ")", true
+	return funcName + "(" + inner.String() + ")"
 }
 
 // splitRelativeTokens splits a relative-color component list on whitespace
@@ -5785,9 +6251,8 @@ func contrastColorFor(base Color) Color {
 func ParseColor(colorStr string) (Color, bool) {
 	colorStr = strings.TrimSpace(colorStr)
 
-	// Reject quoted values — CSS color values are never strings
-	if strings.HasPrefix(colorStr, "'") || strings.HasPrefix(colorStr, "\"") {
-		return Color{}, false
+	if c, ok, isUnresolved := parseUnresolvedColorFunction(colorStr, Color{}); isUnresolved {
+		return c, ok
 	}
 
 	// CSS Color 5 §4 relative-color form `<func>(from <base> ...)`. Only
@@ -5797,8 +6262,57 @@ func ParseColor(colorStr string) (Color, bool) {
 	if c, ok := parseRelativeColor(colorStr, Color{}); ok {
 		return c, true
 	}
+	return parseNonRelativeColor(colorStr)
+}
+
+// computeColorMath replaces each math function among the arguments of colorStr, a
+// colour function in lower case, by its value (ColorFunctionParser::ConsumeChannel,
+// core/css/properties/css_color_function_parser.cc:123-165 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). ok is false when louis14 cannot
+// evaluate one.
+func computeColorMath(colorStr string) (computed string, ok bool) {
+	name, arguments, _ := strings.Cut(colorStr, "(")
+	if !strings.Contains(arguments, "(") {
+		return colorStr, true
+	}
+	if _, isColorFunction := colorFunctionChannels[name]; !isColorFunction && name != "color" {
+		return colorStr, true
+	}
+	ok = true
+	computed = replaceFunctions(colorStr, func(stream *CSSParserTokenStream) (string, bool) {
+		if stream.Save() == 0 {
+			return "", false // the colour function
+		}
+		if !atMathFunction(stream) {
+			return consumeComponentText(stream), true
+		}
+		channel, unit := ConsumeNumber(stream, ValueRangeAll), ""
+		if channel == nil {
+			channel, unit = ConsumePercent(stream, ValueRangeAll), "%"
+		}
+		if channel == nil {
+			ok = false
+			return "", false
+		}
+		return formatNum(clampDouble(channel.ComputeValueInCanonicalUnit(initialConversionData()))) + unit, true
+	})
+	return computed, ok
+}
+
+// parseNonRelativeColor is ParseColor for a trimmed value that
+// parseRelativeColor and parseUnresolvedColorFunction do not take. Its callers
+// have tried them, and trying them again at every level of a nested colour
+// would take exponential time.
+func parseNonRelativeColor(colorStr string) (Color, bool) {
+	// Reject quoted values — CSS color values are never strings
+	if strings.HasPrefix(colorStr, "'") || strings.HasPrefix(colorStr, "\"") {
+		return Color{}, false
+	}
 
 	colorStr = strings.ToLower(colorStr)
+	if computed, ok := computeColorMath(colorStr); ok {
+		colorStr = computed
+	}
 
 	// Handle transparent
 	if colorStr == "transparent" {
@@ -6068,8 +6582,18 @@ func ParseColor(colorStr string) (Color, bool) {
 	if color, ok := systemColors[colorStr]; ok {
 		return color, true
 	}
-	if colorStr == "-webkit-focus-ring-color" {
+	// The keywords of ResolveQuirkOrLinkOrFocusRingColor
+	// (core/css/resolver/style_builder_converter.cc:170-184 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; core/css/css_value_keywords.json5:
+	// 228-229 @ same SHA and @ feb46ee808abee961e9321277b70b55697d3f8ad). Every
+	// link is unvisited.
+	switch colorStr {
+	case "-webkit-focus-ring-color":
 		return focusRingColor, true
+	case "-webkit-link":
+		return systemColors["linktext"], true
+	case "-webkit-activelink":
+		return systemColors["activetext"], true
 	}
 	return Color{}, false
 }
@@ -6937,13 +7461,20 @@ func (s *Style) usedSpacing(property string) float64 {
 	if !ok || val == "normal" {
 		return 0
 	}
-	// The element's own lengths are of the font the style has now: layout
-	// gives a style the ::first-line font without running the cascade again.
-	if length, ok := s.declaredLengths[property]; ok && length.computed == val {
-		val = length.declared
-	}
+	val = s.lengthForFont(property, val)
 	spacing, _ := computeLengthOrPercentage(val, s.cssToLengthConversionDataWithPercentBase(s.GetFontSize(), true))
 	return spacing
+}
+
+// lengthForFont returns what to resolve for property, whose stored value is
+// val: the element's own declared value if absolutizeComputedLengths rewrote
+// it to val, so that the length is of the font the style has now. Layout gives
+// a style the ::first-line font without running the cascade again.
+func (s *Style) lengthForFont(property, val string) string {
+	if length, ok := s.declaredLengths[property]; ok && length.computed == val {
+		return length.declared
+	}
+	return val
 }
 
 // TextTransform represents the text-transform property value
@@ -7835,6 +8366,8 @@ func copyStyleResolutionContext(dst, src *Style) {
 	dst.FontFeatureValues = src.FontFeatureValues // shared by reference; never mutated post-cascade
 	dst.HasAuthorHighlightColors = src.HasAuthorHighlightColors
 	dst.fontSelector = src.fontSelector
+	dst.resolver = src.resolver
+	dst.animationTainted = src.animationTainted
 	dst.remFontSize = src.remFontSize
 }
 
@@ -7866,11 +8399,9 @@ func CreateAnonymousStyleWithDisplay(parent *Style, display string) *Style {
 		// rem lengths) resolve against zeroes or the initial font-size.
 		copyStyleResolutionContext(s, parent)
 		// ComputedStyleBuilder(InitialStyle(), parent_style) (:3610): the
-		// parent's declared inherited values and custom properties, copied
-		// verbatim so var() resolves against the copied --* exactly as it
-		// does on the parent.
+		// parent's inherited values and computed custom properties.
 		for prop, val := range parent.Properties {
-			if inheritableProperties[prop] || strings.HasPrefix(prop, "--") {
+			if inheritableProperties[prop] || isCustomProperty(prop) {
 				s.Properties[prop] = val
 				inheritComputedValue(s, parent, prop)
 			}
@@ -8343,10 +8874,19 @@ func (s *Style) GetLineHeight() float64 {
 	if lh, ok := s.GetLengthForVal(val); ok {
 		return lh
 	}
-	// Try as a unitless multiplier (e.g., "1.5" means 1.5 × font-size)
+	// Try as a unitless multiplier (e.g., "1.5" means 1.5 × font-size). Blink
+	// holds a number as a percent Length (StyleBuilderConverter::
+	// ConvertLineHeight, core/css/resolver/style_builder_converter.cc:
+	// 2205-2209), which ComputedLineHeightAsFixed evaluates against the font
+	// size rounded to a LayoutUnit, truncating the product
+	// (core/style/computed_style.cc:2451-2452; MinimumValueForLengthInternal,
+	// platform/geometry/length_functions.cc:60-69), all @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 	val = strings.TrimSpace(val)
 	if num, err := strconv.ParseFloat(val, 64); err == nil && num > 0 {
-		return num * s.GetFontSize()
+		fontSize := float32(layoutunit.FromFloat64Round(float64(float32(s.GetFontSize()))).Float64())
+		product := fontSize * float32(clampToFloat(num*100)) / 100
+		return layoutunit.FromFloat64Trunc(min(float64(product), layoutunit.MaxValue.Float64())).Float64()
 	}
 	// Try as a percentage (e.g., "150%" means 1.5 × font-size)
 	if pct, ok := ParsePercentage(val); ok {
@@ -8883,7 +9423,7 @@ func (s *Style) IsSafeAlignContent() bool {
 // GetFlexGrow returns the flex-grow value (default: 0)
 func (s *Style) GetFlexGrow() float64 {
 	if val, ok := s.Get("flex-grow"); ok {
-		if f, err := strconv.ParseFloat(val, 64); err == nil && f >= 0 {
+		if f, ok := parseNumberValue(val, ValueRangeNonNegative, (*CSSMathFunctionValue).IsNumber, s.cssToLengthConversionData); ok && f >= 0 {
 			return f
 		}
 	}
@@ -8893,7 +9433,7 @@ func (s *Style) GetFlexGrow() float64 {
 // GetFlexShrink returns the flex-shrink value (default: 1)
 func (s *Style) GetFlexShrink() float64 {
 	if val, ok := s.Get("flex-shrink"); ok {
-		if f, err := strconv.ParseFloat(val, 64); err == nil && f >= 0 {
+		if f, ok := parseNumberValue(val, ValueRangeNonNegative, (*CSSMathFunctionValue).IsNumber, s.cssToLengthConversionData); ok && f >= 0 {
 			return f
 		}
 	}
@@ -10059,23 +10599,11 @@ func parseScaleFactor(val string, ctx calcContext) (float64, bool) {
 	if pct, ok := ParsePercentage(val); ok {
 		return pct / 100, true
 	}
-	if num, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil {
-		return num, true
-	}
-	// A math function: CSSPrimitiveValue::ComputeNumber
-	// (core/css/css_primitive_value.cc:377-384 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The grammar is
-	// ConsumeNumberOrPercent's (Scale::ParseSingleValue,
+	// The grammar is ConsumeNumberOrPercent's (Scale::ParseSingleValue,
 	// core/css/properties/longhands/longhands_custom.cc:8777-8790 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if IsMathFunction(val) {
-		stream := NewCSSParserTokenStream(strings.TrimSpace(val))
-		numberOrPercent := func(v *CSSMathFunctionValue) bool { return v.IsNumber() || v.Category() == CalcPercent }
-		if v := consumeMathFunction(stream, ValueRangeAll, true, numberOrPercent); v != nil && stream.AtEnd() {
-			return v.ComputeNumber(ctx)
-		}
-	}
-	return 0, false
+	numberOrPercent := func(v *CSSMathFunctionValue) bool { return v.IsNumber() || v.Category() == CalcPercent }
+	return parseNumberValue(strings.TrimSpace(val), ValueRangeAll, numberOrPercent, func() calcContext { return ctx })
 }
 
 // parseAngle parses an angle value and returns degrees, or nil on failure.
@@ -10891,12 +11419,11 @@ func backgroundEdgeOrigin(edge string) BackgroundEdgeOrigin {
 
 // BackgroundSize represents a parsed background-size value
 type BackgroundSize struct {
-	// Width and Height are a length in pixels, or a percentage stored
-	// negated (resolved at paint), when HasWidth / HasHeight; otherwise
-	// that dimension is auto. A 0 length is not auto: Blink's FillSize
-	// keeps a LengthSize whose auto is distinct (fill_layer.h @
+	// Width and Height are the lengths when HasWidth / HasHeight; otherwise
+	// that dimension is auto. A 0 length is not auto: Blink's FillSize keeps
+	// a LengthSize whose auto is distinct (fill_layer.h @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	Width, Height       float64
+	Width, Height       Length
 	HasWidth, HasHeight bool
 	Cover               bool
 	Contain             bool
@@ -10909,8 +11436,56 @@ func (s *Style) GetBackgroundSize() BackgroundSize {
 	if !ok {
 		return BackgroundSize{} // auto auto
 	}
-	size, _ := parseSizeValue(val, s.GetLengthForVal)
-	return size
+	return parseSizeValue(val, s.cssToLengthConversionData())
+}
+
+// ComputedBackgroundSize serializes the computed background-size, one item
+// per background layer. The images count the layers, and the size list is
+// repeated or cut to match (FillLayer::CullEmptyLayers and
+// FillUnsetProperties, core/style/fill_layer.cc:356 and :209). Mirrors
+// ComputedStyleUtils::BackgroundSizeOrMaskSize over ValueForFillSize
+// (core/css/properties/computed_style_utils.cc:277 and :256), all @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. A math function with a
+// percentage reads as written: louis14 does not serialize a CalculationValue.
+func (s *Style) ComputedBackgroundSize() string {
+	sizes := []string{"auto"}
+	if val, ok := s.Get("background-size"); ok {
+		sizes = SplitTopLevelCommas(val)
+	}
+	ctx := s.cssToLengthConversionData()
+	items := make([]string, s.backgroundLayerCount())
+	for i := range items {
+		items[i] = valueForFillSize(sizes[i%len(sizes)], ctx)
+	}
+	return strings.Join(items, ", ")
+}
+
+// valueForFillSize serializes one background-size item: a keyword, the width
+// alone when the height is auto, or the width and height.
+func valueForFillSize(item string, ctx calcContext) string {
+	size := parseSizeValue(item, ctx)
+	switch {
+	case size.Cover:
+		return "cover"
+	case size.Contain:
+		return "contain"
+	}
+	parts := splitTopLevelFields(item)
+	component := func(i int, l Length, set bool) string {
+		if !set {
+			return "auto"
+		}
+		// A Length does not tell 0% from 0px.
+		if pct, ok := ParsePercentage(parts[i]); ok {
+			return formatNum(pct) + "%"
+		}
+		return lengthCSSText(l)
+	}
+	width := component(0, size.Width, size.HasWidth)
+	if !size.HasHeight {
+		return width
+	}
+	return width + " " + component(1, size.Height, true)
 }
 
 // BackgroundClipType represents the background-clip property value
@@ -10961,10 +11536,16 @@ func (s *Style) GetBackgroundOrigin() BackgroundOriginType {
 	return BackgroundOriginPaddingBox
 }
 
+// backgroundLayerCount is the number of background-image items, one if there
+// are none.
+func (s *Style) backgroundLayerCount() int {
+	val, _ := s.Get("background-image")
+	return len(SplitTopLevelCommas(val))
+}
+
 // GetBackgroundColorClip returns the background-clip value for background-color.
 // Per CSS spec, this is the clip of the bottom-most image layer, cycling clip values.
 func (s *Style) GetBackgroundColorClip() BackgroundClipType {
-	imgVal, _ := s.Get("background-image")
 	clipVal, clipOK := s.Get("background-clip")
 	if !clipOK {
 		return BackgroundClipBorderBox
@@ -10975,14 +11556,8 @@ func (s *Style) GetBackgroundColorClip() BackgroundClipType {
 		return BackgroundClipBorderBox
 	}
 
-	// Determine layer count from background-image (or 1 if absent).
-	layerCount := 1
-	if imgVal != "" && imgVal != "none" {
-		layerCount = len(SplitTopLevelCommas(imgVal))
-	}
-
-	// The bottom layer's clip is at index (layerCount-1) % len(clipParts).
-	idx := (layerCount - 1) % len(clipParts)
+	// The bottom layer's clip is at index (layers-1) % len(clipParts).
+	idx := (s.backgroundLayerCount() - 1) % len(clipParts)
 	if c, ok := parseClipValue(clipParts[idx]); ok {
 		return c
 	}
@@ -11024,42 +11599,53 @@ func parseRepeatValue(val string) (BackgroundRepeat, bool) {
 	return ExpandRepeatShorthand(val), true
 }
 
-// parseSizeValue parses a single background-size value, length resolving
-// a length component; set is false for auto (or an empty value).
-func parseSizeValue(val string, length func(string) (float64, bool)) (size BackgroundSize, set bool) {
-	val = strings.TrimSpace(val)
-	switch val {
+// parseSizeValue parses a single background-size value; a missing second
+// value or `auto` leaves that dimension auto. Mirrors ConsumeBackgroundSize
+// (core/css/properties/css_parsing_utils.cc:5182 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and CSSToStyleMap::MapFillSize
+// (core/css/resolver/css_to_style_map.cc:155 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func parseSizeValue(val string, ctx calcContext) (size BackgroundSize) {
+	switch strings.ToLower(strings.TrimSpace(val)) {
 	case "cover":
-		return BackgroundSize{Cover: true}, true
+		return BackgroundSize{Cover: true}
 	case "contain":
-		return BackgroundSize{Contain: true}, true
-	case "auto", "":
-		return BackgroundSize{}, false
+		return BackgroundSize{Contain: true}
 	}
-	return parseBackgroundSizeComponents(val, length)
-}
-
-// parseBackgroundSizeComponents parses a one- or two-value length/percentage
-// background-size, length resolving a length component; a missing second
-// value or `auto` leaves that dimension auto. set reports whether any
-// component is a length or percentage. A percentage is stored negated.
-func parseBackgroundSizeComponents(val string, length func(string) (float64, bool)) (size BackgroundSize, set bool) {
-	parts := strings.Fields(val)
-	component := func(i int) (v float64, ok bool) {
-		if i >= len(parts) || parts[i] == "auto" {
-			return 0, false
+	parts := splitTopLevelFields(val)
+	component := func(i int) (Length, bool) {
+		if i >= len(parts) {
+			return Length{}, false
 		}
-		if l, ok := length(parts[i]); ok {
-			return l, true
-		}
-		if pct, ok := ParsePercentage(parts[i]); ok {
-			return -pct, true
-		}
-		return 0, false
+		return fillSizeLength(parts[i], ctx)
 	}
 	size.Width, size.HasWidth = component(0)
 	size.Height, size.HasHeight = component(1)
-	return size, size.HasWidth || size.HasHeight
+	return size
+}
+
+// fillSizeLength converts one background-size component; ok is false for
+// auto. The range is non-negative: a math function below zero is zero
+// (CalculationValue::Evaluate, platform/geometry/calculation_value.cc:49-51
+// @ feb46ee808abee961e9321277b70b55697d3f8ad). One with a percentage is
+// clamped where it is resolved.
+func fillSizeLength(tok string, ctx calcContext) (Length, bool) {
+	if strings.EqualFold(tok, "auto") {
+		return Length{}, false
+	}
+	l, ok := convertLength(tok, ctx)
+	if !ok {
+		// convertLength takes only the literal "0" as a unitless zero; the
+		// declaration parser takes any spelling of it.
+		v, err := strconv.ParseFloat(tok, 64)
+		return Length{}, err == nil && v == 0
+	}
+	// NaN is zero and an infinity is bounded by what a LayoutUnit holds.
+	// Blink's CSS length range ends two pixels short of that
+	// (CSSPrimitiveValue::ClampToCSSLengthRange, css_primitive_value.cc:46-66
+	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	l.Fixed = max(0, min(clampDouble(l.Fixed), layoutunit.IntMax))
+	return l, true
 }
 
 // parseClipValue parses a single background-clip value.
@@ -11168,10 +11754,8 @@ func (s *Style) GetBackgroundLayers() *FillLayer {
 
 		// Size
 		if i < len(sizeParts) {
-			if sz, ok := parseSizeValue(sizeParts[i], s.GetLengthForVal); ok {
-				layer.Size = sz
-				layer.SizeSet = true
-			}
+			layer.Size = parseSizeValue(sizeParts[i], ctx)
+			layer.SizeSet = true
 		}
 
 		// Clip
@@ -13242,7 +13826,7 @@ func splitTopLevelFields(s string) []string {
 	start := -1
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		isSpace := c == ' ' || c == '\t' || c == '\n' || c == '\r'
+		isSpace := isCSSWhitespace(c)
 		switch {
 		case c == '"' || c == '\'':
 			if start < 0 {

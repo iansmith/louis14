@@ -13,7 +13,8 @@ import (
 // IntrinsicSizingInfo / render.NaturalSizingInfo onto Blink's
 // NaturalSizingInfo (core/layout/natural_sizing_info.h:15-42 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The move is a pure refactor:
-// every expectation is the value master produced before it.
+// every expectation is the value master produced before it, except where a
+// row says it has since moved to Chrome's.
 func TestNaturalSizingPinned_LOU623(t *testing.T) {
 	png := fakeImageDataURL(40, 20)
 	for _, tc := range []struct {
@@ -36,7 +37,12 @@ func TestNaturalSizingPinned_LOU623(t *testing.T) {
 		{"svg width + viewBox", `<svg id="t" width="40" viewBox="0 0 16 8"></svg>`, 40, 20},
 		{"svg height only", `<svg id="t" height="40"></svg>`, 300, 40},
 		{"svg in flex row", `<div style="display:flex;width:300px"><svg id="t" viewBox="0 0 2 1" style="width:50px"></svg></div>`, 50, 25},
-		{"checkbox", `<input id="t" type="checkbox" style="width:30px">`, 30, 30},
+		// Chrome 158: a checkbox's natural size carries no ratio, so the width
+		// does not transfer (LOU-1312; master had 30x30).
+		{"checkbox", `<input id="t" type="checkbox" style="width:30px">`, 30, 13},
+		// Chrome 158: appearance:none drops the theme part and its size.
+		{"checkbox appearance none", `<input id="t" type="checkbox" style="appearance:none;border:0;display:block;width:50px">`, 50, 0},
+		{"radio -webkit-appearance none", `<input id="t" type="radio" style="-webkit-appearance:none;border:0;display:block;width:50px">`, 50, 0},
 		{"img object-view-box", `<img id="t" src="` + png + `" style="object-view-box:inset(0 50% 0 0)">`, 20, 20},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
