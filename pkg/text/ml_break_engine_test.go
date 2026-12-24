@@ -222,6 +222,11 @@ func TestPhraseLineBreaksFromPhraseStartOffset(t *testing.T) {
 		"東京特許許可局で働いています abc 楽しいドライブ、楽しいドライブ。",
 		"ﾊﾟﾝｹｰｷを食べます。ﾄﾞﾗｲﾌﾞは楽しい",
 		"㍿の社員です",
+		// A halfwidth sound mark is in a range that started before it, and
+		// in none that would start at it: the phrase that ends after ﾞ ends
+		// there only when は is read. The second text has two marks.
+		"今日はﾞャゆど時",
+		"今日はｰﾞャゆど時",
 	} {
 		it := NewLazyLineBreakIterator(text, "ja", LineBreakPhrase)
 		whole := withLineBreaks(text, isBreakablePositions(it, text))
