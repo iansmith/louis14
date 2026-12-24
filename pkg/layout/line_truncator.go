@@ -1,7 +1,12 @@
 package layout
 
 import (
+	"regexp"
+	"slices"
 	"sort"
+	"strings"
+
+	xbidi "golang.org/x/text/unicode/bidi"
 
 	"louis14/pkg/css"
 	"louis14/pkg/text"
@@ -13,16 +18,25 @@ import (
 // line's style, next to it. Mirrors Blink's LineTruncator
 // (inline/line_truncator.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
-// Not ported: TruncateLineInTheMiddle (<input type=file>), the line-clamp
-// ellipsis, and the bidi split of an RTL <string> value in SetupEllipsis.
+// Not ported: TruncateLineInTheMiddle (<input type=file>) and the line-clamp
+// ellipsis.
 type LineTruncator struct {
 	lineStyle      *css.Style
 	availableWidth float64
 	lineDirection  Direction
 	fonts          text.FontConfig
 
-	ellipsisText  string
-	ellipsisWidth float64
+	ellipsisShapeResults []ellipsisShapeResult // in visual order
+	ellipsisWidth        float64
+}
+
+// ellipsisShapeResult is one run of the ellipsis. Mirrors
+// LineTruncator::EllipsisShapeResult (line_truncator.h:106-119 @ feb46ee8).
+type ellipsisShapeResult struct {
+	text        string // logical order
+	bidiLevel   int
+	shapeResult *text.ShapeResult
+	width       float64
 }
 
 // NewLineTruncator creates a truncator for a line whose style (the block's,
@@ -54,12 +68,13 @@ type LineBoxPlacement struct {
 
 func (t *LineTruncator) isLtr() bool { return t.lineDirection != DirectionRTL }
 
-// ComputeEllipsisText returns the <string> value of text-overflow, else
-// U+2026, or "..." when the line style's font has no glyph for it. Mirrors
-// LineTruncator::ComputeEllipsisText (line_truncator.cc:51-61).
+// ComputeEllipsisText returns the <string> value of text-overflow, its forced
+// line breaks suppressed, else U+2026, or "..." when the line style's font has
+// no glyph for it. Mirrors LineTruncator::ComputeEllipsisText
+// (line_truncator.cc:97-107 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (t *LineTruncator) ComputeEllipsisText() string {
 	if t.lineStyle.GetTextOverflow() == css.TextOverflowString {
-		return t.lineStyle.GetTextOverflowString()
+		return suppressLineBreaks(t.lineStyle.GetTextOverflowString())
 	}
 	fontSize, _, _, _, _ := fontPropsFromStyle(t.lineStyle)
 	if text.GlyphForCharacter(resolveFontPath(t.lineStyle, t.fonts), fontSize, '…') != 0 {
@@ -68,12 +83,120 @@ func (t *LineTruncator) ComputeEllipsisText() string {
 	return "..."
 }
 
-// SetupEllipsis computes the ellipsis text and its inline size. Mirrors
-// LineTruncator::SetupEllipsis (line_truncator.cc:63-96), without the bidi
-// split of the text.
+// forcedLineBreaks matches a sequence of the forced line breaks of CSS Text 3
+// (IsForcedLineBreak, line_truncator.cc:38-42 @ feb46ee8).
+var forcedLineBreaks = regexp.MustCompile("[\n\v\f\u0085\u2028\u2029]+")
+
+// suppressLineBreaks replaces each sequence of forced line breaks in s with
+// one space. Mirrors SuppressLineBreaks (line_truncator.cc:44-76 @ feb46ee8).
+func suppressLineBreaks(s string) string {
+	return forcedLineBreaks.ReplaceAllString(s, " ")
+}
+
+// SetupEllipsis shapes the ellipsis text and sums its inline size. Text that
+// may hold right-to-left characters is split into bidi runs if the line is
+// right-to-left or the text has both directions: the runs are in visual order,
+// the line's direction being the base direction, and each is shaped alone in
+// its own direction. Other text is one run of level 0, shaped in the line's
+// direction. Mirrors LineTruncator::SetupEllipsis (line_truncator.cc:109-142
+// @ feb46ee8).
 func (t *LineTruncator) SetupEllipsis(wdm WritingDirectionMode) {
-	t.ellipsisText = t.ComputeEllipsisText()
-	t.ellipsisWidth = t.measure(t.lineStyle, t.ellipsisText, wdm, false)
+	t.ellipsisShapeResults, t.ellipsisWidth = nil, 0
+	ellipsisText := t.ComputeEllipsisText()
+	if maybeBidiRtl(ellipsisText) && (!t.isLtr() || isMixedInLtrParagraph(ellipsisText)) {
+		runes := []rune(ellipsisText)
+		levels, _ := resolveBidiRunes(runes, func([]rune) int { return t.lineDirection.level() })
+		for _, run := range visualBidiRuns(levels) {
+			t.addEllipsisShapeResult(string(runes[run.start:run.end]), run.level, run.level, wdm)
+		}
+		return
+	}
+	t.addEllipsisShapeResult(ellipsisText, t.lineDirection.level(), 0, wdm)
+}
+
+// addEllipsisShapeResult adds s, shaped in the direction of shapeLevel, to
+// the end of the ellipsis as a run of bidiLevel.
+func (t *LineTruncator) addEllipsisShapeResult(s string, shapeLevel, bidiLevel int, wdm WritingDirectionMode) {
+	width := t.measure(t.lineStyle, s, wdm, false)
+	t.ellipsisShapeResults = append(t.ellipsisShapeResults, ellipsisShapeResult{
+		text:        s,
+		bidiLevel:   bidiLevel,
+		shapeResult: textShapeResult(s, t.lineStyle, shapeLevel, t.fonts),
+		width:       width,
+	})
+	t.ellipsisWidth += width
+}
+
+// maybeBidiRtl reports whether s may hold right-to-left text: whether it has
+// a character in the ranges of unicode::MaybeBidiRtl (platform/text/
+// character.h:303-336 @ feb46ee8), which are wider than the right-to-left
+// scripts. Blink tests UTF-16 units, so every character above U+FFFF, a
+// surrogate pair, is in them.
+func maybeBidiRtl(s string) bool {
+	return strings.ContainsFunc(s, func(c rune) bool {
+		return c > 0xFFFF || c >= 0x0590 && c < 0xFF00 &&
+			c != 0x200B && // zero width space
+			!(c >= 0x2010 && c <= 0x2029) && // general punctuation
+			!(c >= 0x206A && c <= 0xD7FF) // CJK etc., up to the surrogates
+	})
+}
+
+// isMixedInLtrParagraph reports whether ICU finds both directions in s, set in
+// a left-to-right paragraph, so that BidiParagraph::IsUnidirectional does not
+// hold. The paragraph level supplies the left-to-right direction, so
+// right-to-left text alone is mixed. The other is a right-to-left letter,
+// embedding, override or isolate, or an Arabic number together with a
+// character that may turn neutral, anywhere in s. Mirrors directionFromFlags
+// (unicode-org/icu, icu4c/source/common/ubidi.cpp:1017-1027 @
+// 37111b824325da8a7d0500c7073372d2d65c0334), on each character's own bidi
+// class.
+func isMixedInLtrParagraph(s string) bool {
+	arabicNumber, neutral := false, false
+	for _, c := range s {
+		props, _ := xbidi.LookupRune(c)
+		switch props.Class() {
+		case xbidi.R, xbidi.AL, xbidi.RLE, xbidi.RLO, xbidi.RLI:
+			return true
+		case xbidi.AN:
+			arabicNumber = true
+		case xbidi.ON, xbidi.CS, xbidi.ES, xbidi.ET, xbidi.WS, xbidi.B, xbidi.S, xbidi.BN,
+			xbidi.LRE, xbidi.LRO, xbidi.PDF, xbidi.LRI, xbidi.FSI, xbidi.PDI:
+			neutral = true
+		}
+	}
+	return arabicNumber && neutral
+}
+
+// bidiRun is the runes from start to before end, all of one level
+// (BidiParagraph::Run).
+type bidiRun struct{ start, end, level int }
+
+// visualBidiRuns returns the runs of equal level of levels in visual order, by
+// UAX#9 rule L2. Mirrors BidiParagraph::GetVisualRuns
+// (platform/text/bidi_paragraph.cc:131-152 @ feb46ee8).
+func visualBidiRuns(levels []int) []bidiRun {
+	var runs []bidiRun
+	highest := 0
+	for start, end := 0, 1; start < len(levels); start, end = end, end+1 {
+		for end < len(levels) && levels[end] == levels[start] {
+			end++
+		}
+		runs = append(runs, bidiRun{start, end, levels[start]})
+		highest = max(highest, levels[start])
+	}
+	// From the highest level down, reverse each stretch of runs at that level
+	// or above.
+	for level := highest; level > 0; level-- {
+		for i := 0; i < len(runs); i++ {
+			j := i
+			for j < len(runs) && runs[j].level >= level {
+				j++
+			}
+			slices.Reverse(runs[i:j])
+			i = j
+		}
+	}
+	return runs
 }
 
 // measure is the inline size of s in style. withSpacing adds letter- and
@@ -154,9 +277,10 @@ func (t *LineTruncator) TruncateLine(lineWidth float64, lineBox *LogicalLineItem
 }
 
 // PlaceEllipsisNextTo adds the ellipsis next to the child at index
-// ellipsized and returns its inline offset. Mirrors
-// LineTruncator::PlaceEllipsisNextTo (line_truncator.cc:98-140): the
-// ellipsis is styled by the line style and sits on the line's baseline.
+// ellipsized, a fragment for each of its runs from left to right, and returns
+// its inline offset. Mirrors LineTruncator::PlaceEllipsisNextTo
+// (line_truncator.cc:144-189 @ feb46ee8): the ellipsis is styled by the line
+// style and sits on the line's baseline.
 func (t *LineTruncator) PlaceEllipsisNextTo(lineBox *LogicalLineItems, ellipsized int, p LineBoxPlacement) float64 {
 	child := (*lineBox)[ellipsized]
 	offset := child.Offset.InlineOffset + child.InlineSize
@@ -170,25 +294,30 @@ func (t *LineTruncator) PlaceEllipsisNextTo(lineBox *LogicalLineItems, ellipsize
 		// of the block, not a box of the atomic inline's element.
 		node = flatTreeParentNode(node)
 	}
-	lineBox.AddChild(LogicalLineItem{
-		Fragment: &PhysicalFragment{
-			Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
-				InlineSize: t.ellipsisWidth,
-				BlockSize:  textHeight,
-			}, p.WritingDirection.WM)),
-			Type:             FragmentText,
-			TextContent:      t.ellipsisText,
-			TextShapeResult:  textShapeResult(t.ellipsisText, t.lineStyle, 0, t.fonts),
-			Node:             node,
-			Style:            t.lineStyle,
-			WritingDirection: p.WritingDirection,
-			PaintGroup:       p.PaintGroup,
-			IsEllipsis:       true,
-		},
-		Offset:         LogicalOffset{InlineOffset: offset, BlockOffset: p.MaxAscent - ascent},
-		RelativeOffset: child.RelativeOffset,
-		InlineSize:     t.ellipsisWidth,
-	})
+	runOffset := offset
+	for _, run := range t.ellipsisShapeResults {
+		lineBox.AddChild(LogicalLineItem{
+			Fragment: &PhysicalFragment{
+				Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
+					InlineSize: run.width,
+					BlockSize:  textHeight,
+				}, p.WritingDirection.WM)),
+				Type:             FragmentText,
+				TextContent:      run.text,
+				TextShapeResult:  run.shapeResult,
+				Node:             node,
+				Style:            t.lineStyle,
+				WritingDirection: p.WritingDirection,
+				PaintGroup:       p.PaintGroup,
+				IsEllipsis:       true,
+				BidiLevel:        run.bidiLevel,
+			},
+			Offset:         LogicalOffset{InlineOffset: runOffset, BlockOffset: p.MaxAscent - ascent},
+			RelativeOffset: child.RelativeOffset,
+			InlineSize:     run.width,
+		})
+		runOffset += run.width
+	}
 	return offset
 }
 
