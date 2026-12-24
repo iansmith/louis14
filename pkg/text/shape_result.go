@@ -152,13 +152,14 @@ func isCursiveScript(script language.Script) bool {
 	return false
 }
 
-// ApplySpacing adds spacing to the advance of the last glyph of each cluster,
-// in visual order, and adds up the widths again. The spacing's text has a
-// glyph's character at its CharacterIndex plus textStartOffset. A result,
-// and a sub-range of it, is spaced only once; as in Blink, the result of a
-// view (ShapeResultView.CreateShapeResult) does not keep that mark
-// (ShapeResult::ApplySpacing and ApplySpacingOrExpansion, shaping/
-// shape_result.cc:1171 and :1116 @
+// ApplySpacing adds spacing to the advance of the last glyph of each
+// cluster, in visual order, and adds up the widths again. The spacing's
+// text has a glyph's character at its CharacterIndex plus textStartOffset.
+// It drops the position data: the Cached functions need EnsurePositionData
+// again. A result, and a sub-range of it, is spaced only once; as in Blink,
+// the result of a view (ShapeResultView.CreateShapeResult) does not keep
+// that mark (ShapeResult::ApplySpacing and ApplySpacingOrExpansion,
+// shaping/shape_result.cc:1171 and :1116 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *ShapeResult) ApplySpacing(spacing *ShapeResultSpacing, textStartOffset int) {
 	if r.isAppliedSpacing {

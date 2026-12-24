@@ -11,6 +11,10 @@ import (
 	"github.com/go-text/typesetting/language"
 )
 
+// Blink sources named in this file are under
+// third_party/blink/renderer/platform/fonts/shaping/ @
+// feb46ee808abee961e9321277b70b55697d3f8ad.
+
 // The spacings of the tests: what is added to a character's advance is
 // testLetterSpacing, testWordSpacing, or both.
 const (
