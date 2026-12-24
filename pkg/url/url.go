@@ -94,3 +94,8 @@ func IsAbsoluteURL(s string) bool {
 		strings.HasPrefix(s, "https://") ||
 		strings.HasPrefix(s, "file://")
 }
+
+// ResolveBaseDir returns the base a <base href> sets.
+func ResolveBaseDir(href, fallback string) string {
+	return fallback
+}

@@ -162,3 +162,43 @@ func TestURLDirRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+// TestResolveBaseDir: the directory louis14 keeps for a <base href>, resolved
+// against the document's fallback base (HTMLBaseElement's href as
+// Document::ProcessBaseElement completes it). An absolute or root-relative
+// result keeps the whole URL, whose directory CompleteURL reads.
+func TestResolveBaseDir(t *testing.T) {
+	for _, c := range []struct{ name, href, fallback, want string }{
+		{"empty", "", "a", "a"},
+		{"relative directory", "sub/", "", "sub"},
+		{"relative file", "sub/page.html", "", "sub"},
+		{"bare name is a file", "sub", "a", "a"},
+		{"dot", ".", "a", "a"},
+		{"dot dot", "..", "a/b", "a"},
+		{"trailing dot dot", "c/..", "a", "a"},
+		{"parent file", "../x.html", "a/b", "a"},
+		{"escaping the top", "../../images/", "", "../../images"},
+		{"query and fragment", "sub/p.html?x=/y#z/w", "a", "a/sub"},
+		{"query only", "?x", "a", "a"},
+		{"root relative", "/images/", "a", "/images/"},
+		{"root relative file", "/images/p.html", "", "/images/p.html"},
+		{"absolute", "http://x/y/z", "a", "http://x/y/z"},
+		{"relative against absolute", "z/", "http://x/y/", "http://x/y/z/"},
+		{"parent against root relative", "../", "/a/b/", "/a/"},
+	} {
+		if got := ResolveBaseDir(c.href, c.fallback); got != c.want {
+			t.Errorf("%s: ResolveBaseDir(%q, %q) = %q, want %q", c.name, c.href, c.fallback, got, c.want)
+		}
+	}
+}
+
+// A fragment-only reference names the document itself, whatever the base
+// (CSSUrlData's is_local_, core/css/css_url_data.cc @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestCompleteURL_FragmentOnly(t *testing.T) {
+	for _, base := range []string{"images", "http://example.com/a/", "/images/"} {
+		if got := CompleteURL("#clip", base); got != "#clip" {
+			t.Errorf("CompleteURL(%q, %q) = %q, want it unchanged", "#clip", base, got)
+		}
+	}
+}

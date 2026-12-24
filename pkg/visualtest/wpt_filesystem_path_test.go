@@ -196,6 +196,70 @@ func TestWPTResourceResolver_FilesystemPath(t *testing.T) {
 		})
 	})
 
+	t.Run("url_space_dot_segments", func(t *testing.T) {
+		// A relative reference resolves against the document's upstream URL,
+		// /css/<section>/..., and only then names a file: ".." above the
+		// server root stays at the root, and /images/ and /fonts/ are served
+		// there, not under /css/.
+		runWPTPathRows(t, []wptPathRow{
+			{
+				name:      "two levels up from a section dir",
+				basePath:  "testdata/wpt-css3/css-values",
+				uri:       "../../images/blue.png",
+				want:      "testdata/wpt-css3/images/blue.png",
+				mustExist: true,
+			},
+			{
+				name:      "more levels up than the URL has",
+				basePath:  "testdata/wpt-css3/css-values",
+				uri:       "../../../../../images/green.png",
+				want:      "testdata/wpt-css3/images/green.png",
+				mustExist: true,
+			},
+			{
+				name:      "query and fragment",
+				basePath:  "testdata/wpt-css3/css-values",
+				uri:       "../../images/blue.png?x=../y#z",
+				want:      "testdata/wpt-css3/images/blue.png",
+				mustExist: true,
+			},
+			{
+				name:      "relative from a root-served dir",
+				basePath:  "testdata/wpt-css3/fonts",
+				uri:       "ahem.css",
+				want:      "testdata/wpt-css3/fonts/ahem.css",
+				mustExist: true,
+			},
+			{
+				// wpt-css2 holds upstream's css/CSS2/.
+				name:     "up to /css/ from a CSS2 section",
+				basePath: "testdata/wpt-css2/linebox",
+				uri:      "../../reference/blank.html",
+				want:     "testdata/wpt-css2/reference/blank.html",
+			},
+			{
+				name:     "root-relative CSS2 path",
+				basePath: "testdata/wpt-css2/linebox",
+				uri:      "/css/CSS2/linebox/x.png",
+				want:     "testdata/wpt-css2/linebox/x.png",
+			},
+		})
+	})
+
+	t.Run("not_served_under_css", func(t *testing.T) {
+		for _, tc := range []struct{ basePath, uri string }{
+			{"testdata/wpt-css3/css-values", "/css/images/blue.png"},
+			{"testdata/wpt-css3/css-values", "/css/fonts/ahem.css"},
+			// css-values/inline-cache-base-uri/inner.html, whose test needs
+			// this to fail.
+			{"testdata/wpt-css3/css-values/inline-cache-base-uri", "../../images/blue.png"},
+		} {
+			if got, err := newWPTResourceResolver(tc.basePath).filesystemPath(tc.uri); err == nil {
+				t.Errorf("filesystemPath(%q) from %q = %q, want an error", tc.uri, tc.basePath, got)
+			}
+		}
+	})
+
 	t.Run("unsupported_schemes", func(t *testing.T) {
 		r := newWPTResourceResolver("testdata/wpt-css3/css-pseudo")
 		for _, uri := range []string{"https://example.com/x", "//example.com/x", "data:,x", "file:///etc/hosts"} {
