@@ -198,19 +198,61 @@ func TestRootFontUnits_TransitionedRootFont(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	styles := transitionedFrom10px(doc, "html")
+	// The transition starts from 10px, where rootface's x-height is 4.5px.
+	wantLength(t, "transitioned root", styleByTag(t, styles, "html"), "width", 45)
+	wantLength(t, "descendant", styleByTag(t, styles, "div"), "width", 45)
+}
+
+// transitionedFrom10px cascades doc and then runs the frame in which the
+// font-size of its root element, a rootTag, starts a change from 10px.
+func transitionedFrom10px(doc *html.Document, rootTag string) map[*html.Node]*Style {
 	styles := ApplyStylesToDocumentWithFontSelector(doc, 800, 600, rootUnitsFontSelector{})
 	prev := make(map[*html.Node]*Style, len(styles))
 	for node, style := range styles {
 		c := style.Clone()
-		if node.TagName == "html" {
+		if node.TagName == rootTag {
 			c.Properties["font-size"] = "10px"
 		}
 		prev[node] = c
 	}
 	updateTransitionsFrom(doc, styles, prev)
-	// The transition starts from 10px, where rootface's x-height is 4.5px.
-	wantLength(t, "transitioned root", styleByTag(t, styles, "html"), "width", 45)
-	wantLength(t, "descendant", styleByTag(t, styles, "div"), "width", 45)
+	return styles
+}
+
+// TestRootFontUnits_TransitionedSyntheticRoot: the same where the root element
+// sits under the synthetic doc.Root style (an SVG document, a fragment with no
+// <html>), and rem with it. The root's font parent is still the initial style,
+// so the root records its new font.
+func TestRootFontUnits_TransitionedSyntheticRoot(t *testing.T) {
+	const rootDecls = `font-family: rootface; font-size: 20px; transition: font-size 1s; width: 10rex; height: 10rem;`
+	const childDecls = `width: 10rex; height: 10rem;`
+	svg, err := html.ParseSVGDocument(`<svg xmlns="http://www.w3.org/2000/svg"><style>svg {` +
+		rootDecls + `} rect {` + childDecls + `}</style><rect/></svg>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fragment := html.NewDocument()
+	fragment.Stylesheets = append(fragment.Stylesheets, html.StylesheetSource{
+		Text: `:root {` + rootDecls + `} p {` + childDecls + `}`})
+	div := &html.Node{Type: html.ElementNode, TagName: "div"}
+	fragment.Root.AddChild(div)
+	div.AddChild(&html.Node{Type: html.ElementNode, TagName: "p"})
+
+	for _, tc := range []struct {
+		doc         *html.Document
+		root, child string
+	}{
+		{svg, "svg", "rect"},
+		{fragment, "div", "p"},
+	} {
+		styles := transitionedFrom10px(tc.doc, tc.root)
+		for _, tag := range []string{tc.root, tc.child} {
+			s := styleByTag(t, styles, tag)
+			wantLength(t, "transitioned "+tag, s, "width", 45)
+			wantLength(t, "transitioned "+tag, s, "height", 100)
+		}
+	}
 }
 
 // TestRootFontUnits_Animation: the cascade applies animations before the font
