@@ -735,8 +735,8 @@ func consumeUnportedMath(stream *CSSParserTokenStream) bool {
 
 // hasUnportedMath reports whether the math function at the head of the stream
 // uses what CSSMathExpressionNodeParser refuses because louis14 has not ported
-// it: one of unportedMathFunctions, or a division by
-// anything but a number, which takes CSSMathType
+// it: one of unportedMathFunctions, or a division by anything but a number,
+// which takes CSSMathType
 // (core/css/css_math_expression_node.h:108-180 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func hasUnportedMath(stream *CSSParserTokenStream) bool {

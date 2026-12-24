@@ -293,9 +293,10 @@ type Style struct {
 	remFontSize optionalFloat
 
 	// rootFont is the font of the document's root element, which rex, rch,
-	// ric and rcap read. The font step sets it (applyFontAndLineHeight), and
-	// what it points at is never changed. nil (a style built outside the
-	// cascade) leaves the style's own font standing for the root's, as
+	// ric and rcap read. The font step records it on the root element
+	// (applyFontAndLineHeight), convertFontSize hands it down beside
+	// remFontSize, and what it points at is never changed. nil (a style built
+	// outside the cascade) leaves the style's own font standing for the root's, as
 	// FontSizes reads the element's without a root element style
 	// (core/css/css_to_length_conversion_data.cc:90-99 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :84-93 @

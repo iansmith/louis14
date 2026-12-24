@@ -5047,7 +5047,9 @@ func convertFontSize(s, parent *Style) {
 	if parent == nil {
 		s.remFontSize = optionalFloat{value: s.GetFontSize(), ok: true}
 	} else {
-		s.remFontSize = parent.remFontSize
+		// The root's font goes down with its size: an animation reads
+		// rex / rch / ric / rcap before the font step.
+		s.remFontSize, s.rootFont = parent.remFontSize, parent.rootFont
 	}
 }
 
