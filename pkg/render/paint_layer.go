@@ -2888,11 +2888,14 @@ func (layer *PaintLayer) overflowScope() overflowScope {
 // overflow rect. louis14 works in absolute coordinates, without the layer's own
 // transform.
 //
-// A LayoutInline's VisualOverflowRect is LinesVisualOverflowBoundingBox
-// (layout_inline.cc:675-708 @ a9f50e52): the inline's fragments and their
-// contents. In louis14 those hang under the inline's layer as its
-// non-self-painting children, each with its own ink overflow
-// (selfInkOverflowRect).
+// A LayoutInline's VisualOverflowRect starts from
+// LinesVisualOverflowBoundingBox (core/layout/layout_inline.cc:735-752 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :675-692 @ a9f50e52): the inline's
+// fragments and their contents. In louis14 those hang under the inline's layer
+// as its non-self-painting children, each with its own ink overflow
+// (selfInkOverflowRect). The outline rects of its children that
+// VisualOverflowRect adds for an inline with an outline (:754-784 @ feb46ee8;
+// :694-724 @ a9f50e52) are not ported.
 func (layer *PaintLayer) localBoundingBox(scope overflowScope) geometry.PhysicalRect {
 	if !layer.isLayoutInline() {
 		// scope holds the layer's descendants only, so its own ink
@@ -2966,17 +2969,29 @@ func (layer *PaintLayer) boxDecorationOutsets() geometry.PhysicalBoxStrut {
 // outlineInkOverflowRect is the ink overflow the layer's own outline adds to
 // its visual overflow: its outline rect inflated by OutlineOutsetExtent, as
 // PhysicalBoxFragment::ComputeSelfInkOverflow unites it
-// (core/layout/physical_box_fragment.cc:1161-1174 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), its outline rects being the
-// united AddSelfOutlineRects (outlineRects). Empty when the layer has no
+// (core/layout/physical_box_fragment.cc:1102-1115 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1162-1175 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Empty when the layer has no
 // outline.
+//
+// The outline rect is that of a UnionOutlineRectCollector over
+// AddSelfOutlineRects (outlineRects): the first rect as it is and the others
+// united even if empty (UnionOutlineRectCollector::AddRect,
+// core/layout/outline_rect_collector.cc:15-21 at both), so a box without a
+// width or a height keeps its outline where it is. Only an inline's box
+// fragment of no size at all adds no rect (AddOutlineRectsForInlineBox,
+// physical_box_fragment.cc:1282-1288 @ feb46ee8; :1343-1349 @ a9f50e52), and
+// with none the rect is an empty one at the fragment itself
+// (UnionOutlineRectCollector::Rect, outline_rect_collector.h:55 at both).
+// Uniting the rects that have a size into an empty rect at the layer's box
+// does all of that: a box that is no inline's has one outline rect, its own.
 func (layer *PaintLayer) outlineInkOverflowRect() geometry.PhysicalRect {
 	if !layer.hasOutline() {
 		return geometry.PhysicalRect{}
 	}
-	var united geometry.PhysicalRect
+	united := geometry.PhysicalRect{Offset: fragmentRect(layer.Box).Offset}
 	for _, r := range layer.outlineRects() {
-		united = united.Unite(geometry.PhysicalRectEnclosingRect(r))
+		united = united.UniteIfNonZero(geometry.PhysicalRectEnclosingRect(r))
 	}
 	e := layoutunit.New(outlineOutsetExtent(layer))
 	return united.ExpandEdges(e, e, e, e)
