@@ -166,9 +166,9 @@ func TestDrawShapeResult_FontSizeIsTheLayers(t *testing.T) {
 	r, rec, _ := recordingRenderer(t)
 	sizeAdjust := 1.5
 	useCJKFace(r, css.FontFaceRule{Family: "LOU1438-Adjusted", SizeAdjust: &sizeAdjust})
-	layer := shapedTextLayer(r, map[string]string{"font-family": "Ahem, LOU1438-Adjusted", "font-size": "20.4px"}, "X人")
+	layer := shapedTextLayer(r, map[string]string{"font-family": "serif, LOU1438-Adjusted", "font-size": "20.4px"}, "X人")
 	runs := layer.Box.TextShapeResult.Runs
-	if len(runs) != 2 {
+	if len(runs) != 2 || runs[0].FontPath == runs[1].FontPath {
 		t.Fatalf("shaped in %d runs, want two fonts", len(runs))
 	}
 	adjusted := runs[1].FontPath

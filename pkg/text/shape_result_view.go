@@ -269,14 +269,62 @@ func (v *ShapeResultView) CreateShapeResult() *ShapeResult {
 // rotation and the font data of Blink's callback.
 type GlyphCallback func(characterIndex int, glyph uint32, offsetX, offsetY, totalAdvance float64, isHorizontal bool, run *ShapeResultRun)
 
+// inlineLayoutUnitFromFloatRound rounds v to a 65536th, the unit of Blink's
+// InlineLayoutUnit, a FixedPoint<16, int64_t> (FixedPoint::FromFloatRound,
+// platform/geometry/layout_unit.h:146-148 and :475 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). louis14 keeps advances in
+// float64 and has no such type.
+func inlineLayoutUnitFromFloatRound(v float64) float64 {
+	const fixedPointDenominator = 1 << 16
+	return math.Round(v*fixedPointDenominator) / fixedPointDenominator
+}
+
+// isHorizontal is ShapeResultRun::IsHorizontal (shape_result_run.h:100-102):
+// whether HarfBuzz shaped the run along a line, which it did unless the run
+// is upright in vertical text (RangeContext::HarfBuzzDirection).
+func (r *ShapeResultRun) isHorizontal() bool { return !r.canvasRotation.isUpright() }
+
 // ForEachGlyph calls callback for every glyph of the view from left to
-// right, and returns initialAdvance plus their advances.
+// right, and returns initialAdvance plus their advances
+// (ShapeResultView::ForEachGlyph, shape_result_view.cc:456-470, and its
+// ForEachGlyphImpl, :433-453, which is that of a range without the tests
+// of the range).
 func (v *ShapeResultView) ForEachGlyph(initialAdvance float64, callback GlyphCallback) float64 {
-	return initialAdvance
+	return v.ForEachGlyphInRange(initialAdvance, math.MinInt, math.MaxInt, callback)
 }
 
 // ForEachGlyphInRange calls callback for the glyphs of the view whose
-// characters are in [from, to), offsets of the view's text.
+// characters are in [from, to), offsets of the view's text, each with the
+// advances of the glyphs before it in the view, and returns initialAdvance
+// plus the advances of the glyphs it passed: in each part it stops at the
+// first glyph after the range in the run's reading order
+// (ShapeResultView::ForEachGlyph with a range, shape_result_view.cc:521-536,
+// and its ForEachGlyphImpl, :473-519). Blink's index_offset is left out:
+// neither function there reads it.
 func (v *ShapeResultView) ForEachGlyphInRange(initialAdvance float64, from, to int, callback GlyphCallback) float64 {
-	return initialAdvance
+	totalAdvance := initialAdvance
+	for i := range v.parts {
+		p := &v.parts[i]
+		totalAdvance = inlineLayoutUnitFromFloatRound(totalAdvance)
+		isHorizontal := p.run.isHorizontal()
+		characterIndexOffset := v.characterIndexOffset(p)
+		for j := range p.glyphs {
+			g := &p.glyphs[j]
+			characterIndex := g.CharacterIndex + characterIndexOffset
+			// The glyphs of a right-to-left run are from its last character
+			// to its first.
+			if p.run.RTL {
+				if characterIndex < from {
+					break
+				}
+			} else if characterIndex >= to {
+				break
+			}
+			if characterIndex >= from && characterIndex < to {
+				callback(characterIndex, g.Glyph, g.OffsetX, g.OffsetY, totalAdvance, isHorizontal, p.run)
+			}
+			totalAdvance += g.Advance
+		}
+	}
+	return totalAdvance
 }
