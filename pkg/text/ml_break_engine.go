@@ -129,6 +129,10 @@ func (e *mlBreakEngine) divideUpRange(text []rune, rangeStart, rangeEnd int, bre
 	boundary(len(inString))
 }
 
+// phraseBoundaryContext is how many characters before a boundary, and how
+// many after it, the model reads.
+const phraseBoundaryContext = 3
+
 // evaluateBreakpoint says whether a phrase ends after the character of
 // inString at startIdx: whether the scores of the features of the six
 // characters around the position, three before it and three after, come to
@@ -136,16 +140,16 @@ func (e *mlBreakEngine) divideUpRange(text []rune, rangeStart, rangeEnd int, bre
 // indexList has the offsets of those characters; here window has the
 // characters, -1 where the text has none.
 func (e *mlBreakEngine) evaluateBreakpoint(inString []rune, startIdx int) bool {
-	var window [6]rune
+	var window [2 * phraseBoundaryContext]rune
 	for i := range window {
 		window[i] = -1
-		if at := startIdx - 2 + i; at >= 0 && at < len(inString) {
+		if at := startIdx + 1 - phraseBoundaryContext + i; at >= 0 && at < len(inString) {
 			window[i] = inString[at]
 		}
 	}
 	score := e.negativeSum
 	// UW1 to UW6.
-	for i := 0; i < 6; i++ {
+	for i := range window {
 		if window[i] != -1 {
 			score += e.model[modelKey{uint8(modelIndexUWStart + i), [3]rune{window[i]}}]
 		}

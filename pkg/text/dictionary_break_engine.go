@@ -2,6 +2,7 @@ package text
 
 import (
 	_ "embed"
+	"slices"
 	"sort"
 	"sync"
 	"unicode"
@@ -338,10 +339,6 @@ func divideUpPhraseRange(text []rune, rangeStart, rangeEnd int, breakBefore []bo
 	theMLBreakEngine().divideUpRange(text, rangeStart, rangeEnd, breakBefore, inString, inputMap)
 }
 
-// phraseBoundaryContext is how many characters before a boundary, and how
-// many after it, the model reads (mlBreakEngine.evaluateBreakpoint).
-const phraseBoundaryContext = 3
-
 // phraseBreaksFromStart returns the offsets in text, after start, where an
 // iterator that starts at start may not have the phrase boundaries of one
 // over all of text, and whether it has a boundary before each: ICU then
@@ -357,30 +354,32 @@ const phraseBoundaryContext = 3
 // parts are what the last of them reads. Whether the text needs normalizing
 // is found in those parts, not in the whole range as ICU does.
 func phraseBreaksFromStart(text string, start int, ruleBreaks []bool) (offsets []int, breakBefore []bool) {
-	// The characters addDictionaryLineBreaks passes over before a range.
+	// The characters addDictionaryLineBreaks passes over before a range are
+	// in none from start: the breaks after them are those of the rules.
 	for start < len(text) {
 		c, size := utf8.DecodeRuneInString(text[start:])
 		if isKanaKanji(c) || !isCJCharacter(c) {
 			break
 		}
 		start += size
+		offsets = append(offsets, start)
+		breakBefore = append(breakBefore, ruleBreaks[start])
 	}
 	// Where a range starts at start anyway, there is nothing before it to
 	// read.
 	if start == 0 || start == len(text) || ruleBreaks[start] {
-		return nil, nil
+		return offsets, breakBefore
 	}
 	if previous, _ := utf8.DecodeLastRuneInString(text[:start]); !isCJCharacter(previous) {
-		return nil, nil
+		return offsets, breakBefore
 	}
 	first, size := utf8.DecodeRuneInString(text[start:])
 	if !isKanaKanji(first) {
-		return nil, nil
+		return offsets, breakBefore
 	}
 	inRange := make([]rune, 1, 2*phraseBoundaryContext+2)
 	inRange[0] = first
-	offsets = make([]int, 1, cap(inRange))
-	offsets[0] = start
+	offsets = slices.Grow(offsets, cap(inRange))
 	parts, last := 0, 0
 	for offset := start + size; offset < len(text) && !ruleBreaks[offset]; offset += size {
 		var c rune
@@ -403,9 +402,10 @@ func phraseBreaksFromStart(text string, start int, ruleBreaks []bool) (offsets [
 	if last == 0 {
 		last = len(inRange) - 1
 	}
-	breakBefore = make([]bool, len(inRange)+1)
-	divideUpPhraseRange(inRange, 0, len(inRange), breakBefore)
-	return offsets[1 : last+1], breakBefore[1 : last+1]
+	inRangeBreaks := make([]bool, len(inRange)+1)
+	divideUpPhraseRange(inRange, 0, len(inRange), inRangeBreaks)
+	breakBefore = append(breakBefore, inRangeBreaks[1:last+1]...)
+	return offsets[:len(breakBefore)], breakBefore
 }
 
 // divideUpDictionaryRange sets breakBefore at the boundaries between the

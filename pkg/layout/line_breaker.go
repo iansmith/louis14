@@ -883,7 +883,17 @@ func (lb *LineBreaker) newLineBreakSettings(style *css.Style) lineBreakSettings 
 // and for the breaks between phrases, for the same reason: their setters
 // drop the table of breaks. The other settings are cheap, and set on every
 // call, the line's start among them: the phrases of a line are those of the
-// text from there.
+// text from there, as Blink's iterator starts with the line
+// (break_iterator_.SetStartOffset in the constructor of LineBreaker,
+// core/layout/inline/line_breaker.cc:550 @ a9f50e52, :557 @ feb46ee8).
+//
+// Sizing to min-content or max-content, Blink has one LineBreaker for all
+// the lines (ComputeContentSize, core/layout/inline/inline_node.cc:2001 @
+// a9f50e52, :1979 @ feb46ee8), whose iterator starts with the text, but for
+// the words LineBreaker::HandleTextForFastMinContent sizes, where it starts
+// with each (line_breaker.cc:1922 @ a9f50e52, :1963 @ feb46ee8). Here it
+// starts with each line then too: with the first of the words
+// addMinContentWords sizes, and not with the others.
 func (lb *LineBreaker) breakIterator(settings lineBreakSettings) *text.LazyLineBreakIterator {
 	root := lb.root()
 	key := breakIteratorCacheKey{settings.breakIteratorKey, settings.breakType == text.LineBreakPhrase}
