@@ -32,20 +32,24 @@ func TestMonospaceFamilyIsLiberationMono(t *testing.T) {
 	}
 }
 
-// The monospace font of a list none of whose families exist (FontFallbackList
-// ends it with FontConfig.FontPath), and of a caller without a family, is
-// Liberation Mono as well.
+// The monospace font of a caller without a family is Liberation Mono as
+// well. A list none of whose families exist has the standard font, whatever
+// the caller says of the family: FontFallbackList ends every list with it
+// (TestFontFallbackListEndsWithTheStandardFont).
 func TestMonospaceFontPathIsLiberationMono(t *testing.T) {
 	fc := DefaultFontConfig()
 	for _, tc := range []struct {
-		bold bool
-		file string
-	}{{false, "LiberationMono-Regular.ttf"}, {true, "LiberationMono-Bold.ttf"}} {
+		bold           bool
+		file, standard string
+	}{
+		{false, "LiberationMono-Regular.ttf", "LiberationSerif-Regular.ttf"},
+		{true, "LiberationMono-Bold.ttf", "LiberationSerif-Bold.ttf"},
+	} {
 		if got := fc.FontPath(tc.bold, false, true, false); got != bundled(tc.file) {
 			t.Errorf("FontPath(bold %v, mono) = %q, want %s", tc.bold, got, tc.file)
 		}
-		if got := fc.FontPathForFamily("menlo", weightRequest(tc.bold), true, false); got != bundled(tc.file) {
-			t.Errorf("menlo, bold %v: font = %q, want %s", tc.bold, got, tc.file)
+		if got := fc.FontPathForFamily("menlo", weightRequest(tc.bold), true, false); got != bundled(tc.standard) {
+			t.Errorf("menlo, bold %v: font = %q, want %s", tc.bold, got, tc.standard)
 		}
 	}
 }

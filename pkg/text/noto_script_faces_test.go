@@ -102,6 +102,6 @@ func TestFallbackFontForCharacterNotoScriptsByLocale(t *testing.T) {
 		}
 	}
 	for _, locale := range []string{"", "en", "ps", "az", "ku", "tdd"} {
-		checkFallbackFonts(t, locale, dottedCircle, bundled("LiberationSerif-Regular.ttf"), bundled("LiberationMono-Bold.ttf"))
+		checkFallbackFonts(t, locale, dottedCircle, bundled("LiberationSerif-Regular.ttf"), bundled("LiberationSerif-Bold.ttf"))
 	}
 }

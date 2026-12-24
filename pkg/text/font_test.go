@@ -157,30 +157,27 @@ func TestFontShapeSyriacWithoutDirectionRun(t *testing.T) {
 	}
 }
 
-// A letter of a monospace text that the monospace font lacks is set in the
-// monospace fallback font, Liberation Mono, not in the proportional last
-// resort font: the fixed font of genericFontFamilySettings, whatever the
-// letter's script. The configured monospace font is one with Latin alone, and
-// the family is one with no face here, so that the text is set in it.
-func TestFontShapeMonospaceFallsBackToMonospace(t *testing.T) {
-	fc := DefaultFontConfig()
-	fc.Monospace = bundled("AtkinsonHyperlegibleMono-Regular.otf")
-	mono := fc.FontPathForFamilyWithSynthesis("consolas", fontselection.NormalRequest, true, false, true, css.FontSynthesisStyleAuto)
-	if mono != fc.Monospace {
-		t.Fatalf("test premise: the font of consolas is %q, want the monospace font", mono)
-	}
-	liberationMono := bundled("LiberationMono-Regular.ttf")
-	f := fc.NewFont("consolas", fontselection.NormalRequest, true, false, true, css.FontSynthesisStyleAuto)
-	for _, c := range []rune{'\u05E9', '\u03B1', '\u0436'} { // Hebrew shin, Greek alpha, Cyrillic zhe
-		if GlyphForCharacter(mono, 20, c) != 0 || GlyphForCharacter(liberationMono, 20, c) == 0 {
-			t.Fatalf("test premise: %U is in Liberation Mono and not in the monospace font", c)
-		}
-		r := f.Shape("1"+string(c), nil, 20, nil)
-		if got, want := runFonts(r), []string{mono, liberationMono}; !slices.Equal(got, want) {
-			t.Errorf("%U: run fonts = %v, want %v", c, got, want)
-		}
-		if got, want := r.UsedFonts(), []string{mono, liberationMono}; !slices.Equal(got, want) {
-			t.Errorf("%U: UsedFonts = %v, want %v", c, got, want)
+// A character of a monospace text that the fixed font lacks is set in the
+// standard font, which follows the families of every list
+// (TestFontFallbackListEndsWithTheStandardFont): there is no fixed font to
+// fall back to, as system fallback has no generic family
+// (TestSystemFallbackHasNoGenericFamily). A list that ends in monospace has
+// the same fonts as the lone monospace.
+func TestFontShapeMonospaceFallsBackToTheStandardFont(t *testing.T) {
+	mono, serif := bundled("LiberationMono-Regular.ttf"), bundled("LiberationSerif-Regular.ttf")
+	for _, family := range []string{`monospace`, `Consolas, monospace`} {
+		f := fontOfFamily(DefaultFontConfig(), family, fontselection.NormalRequest)
+		for _, c := range []rune{'\u0237', '\u2016'} { // dotless j, double vertical line
+			if GlyphForCharacter(mono, 20, c) != 0 || GlyphForCharacter(serif, 20, c) == 0 {
+				t.Fatalf("test premise: %U is in Liberation Serif and not in Liberation Mono", c)
+			}
+			r := f.Shape("1"+string(c), nil, 20, nil)
+			if got, want := runFonts(r), []string{mono, serif}; !slices.Equal(got, want) {
+				t.Errorf("font-family: %s, %U: run fonts = %v, want %v", family, c, got, want)
+			}
+			if got, want := r.UsedFonts(), []string{mono, serif}; !slices.Equal(got, want) {
+				t.Errorf("font-family: %s, %U: UsedFonts = %v, want %v", family, c, got, want)
+			}
 		}
 	}
 }
