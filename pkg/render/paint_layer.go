@@ -481,8 +481,7 @@ func BuildPaintTree(root *layout.Box) *PaintLayer {
 	rootLayer.sortZLists()
 	// Consolidate outline drawing for multi-line inline elements: the first
 	// fragment carries every fragment's box (OutlineFragments) and the others
-	// paint no outline. Mirrors Blink's OutlinePainter::PaintOutline, which
-	// collects all line boxes for a LayoutInline before drawing.
+	// paint no outline.
 	consolidateInlineOutlines(rootLayer)
 	return rootLayer
 }
@@ -501,13 +500,22 @@ func (l *PaintLayer) outlineFragments() []*layout.Box {
 	return []*layout.Box{l.Box}
 }
 
-// outlineRects returns the rects a non-auto outline is drawn around
-// (Blink's outline rects, LayoutObject::CollectOutlineRects): its
-// fragments' boxes. A focus ring's come from Renderer.focusRingOutlineRects.
+// outlineRects returns the layer's own outline rects (Blink's
+// LayoutObject::CollectOutlineRects, without the rects of its contents): its
+// fragments' boxes, less an inline box's fragments of no size, the ones it
+// has on an empty line (AddOutlineRectsForInlineBox,
+// core/layout/physical_box_fragment.cc:1282-1288 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1343-1349 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). None may be left. A non-auto
+// outline is drawn around these; an inline's focus ring adds its contents'
+// rects to them (Renderer.focusRingOutlineRects).
 func (l *PaintLayer) outlineRects() []geometry.RectF {
 	frags := l.outlineFragments()
 	rects := make([]geometry.RectF, 0, len(frags))
 	for _, f := range frags {
+		if f.Width == 0 && f.Height == 0 && isInlineBoxFragment(f) {
+			continue
+		}
 		rects = append(rects, boxRectF(f))
 	}
 	return rects
@@ -745,19 +753,23 @@ func hasUnrootedBackdropFilter(l *PaintLayer) bool {
 }
 
 // consolidateInlineOutlines resolves the outline-drawing geometry for split
-// inline elements. A non-atomic inline element (display:inline) that spans
-// multiple lines produces one PaintLayer per line fragment, each with its own
-// outline. Drawn independently, the outlines leave gaps between lines. This
-// pass collects the boxes of all FlowChild layers that share the same
-// html.Node and have a visible outline into the first fragment's
-// OutlineFragments, and suppresses the outline on all other fragments.
+// inline elements. A non-atomic inline element (a LayoutInline, an inline list
+// item too) that spans multiple lines produces one PaintLayer per line
+// fragment, each with its own outline. Drawn independently, the outlines leave
+// gaps between lines. This pass collects the boxes of all FlowChild layers
+// that share the same html.Node and have a visible outline into the first
+// fragment's OutlineFragments, and suppresses the outline on all other
+// fragments.
 //
 // Only FlowChildren are inspected — z-ordered layers are self-painting contexts
 // that manage their own outlines and don't participate in the inline flow.
 //
-// Mirrors Blink's OutlinePainter::PaintOutline, which collects all line boxes
-// for a LayoutInline before drawing (outline_painter.cc @
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
+// Mirrors the outline owner of a LayoutInline, its first fragment, which
+// collects the rects of them all; the others have no outline and no outline
+// ink (PhysicalBoxFragment::InlineContainerFragmentIfOutlineOwner,
+// core/layout/physical_box_fragment.cc:791-803 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :830-842 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func consolidateInlineOutlines(root *PaintLayer) {
 	if root == nil {
 		return
@@ -769,7 +781,7 @@ func consolidateInlineOutlines(root *PaintLayer) {
 		}
 
 		// Scan FlowChildren for groups of layers sharing the same html.Node
-		// with a visible outline on a pure-inline (display:inline) box.
+		// with a visible outline on a non-atomic inline's box.
 		// nodeOrder preserves insertion (DOM) order for deterministic union iteration.
 		nodeOrder := make([]*html.Node, 0)
 		byNode := make(map[*html.Node][]*PaintLayer)
@@ -781,7 +793,7 @@ func consolidateInlineOutlines(root *PaintLayer) {
 			if child.OutlineStyle == "none" || child.OutlineWidth <= 0 {
 				continue
 			}
-			if child.Box.Style == nil || child.Box.Style.GetDisplay() != css.DisplayInline {
+			if !isInlineBoxFragment(child.Box) {
 				continue
 			}
 			n := child.Box.Node
