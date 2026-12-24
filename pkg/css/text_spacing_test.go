@@ -142,9 +142,8 @@ func TestTransitionedFontSizeRecomputesLengths(t *testing.T) {
 	f.frames(30) // half of 1s
 	styles := f.recalc()
 	check("half way", styles, 30)
-	// The after-change style keeps the untransitioned font's lengths.
-	afterChange := styles[f.target].AfterChangeStyle()
-	wantLength(t, "after-change", afterChange, "letter-spacing", 4)
+	// The base computed style, which is the after-change style of an element
+	// with no animating ancestor, keeps the untransitioned font's lengths.
 	wantLength(t, "base computed", styles[f.target].baseComputedStyleOrThis(), "letter-spacing", 4)
 	f.frames(40)
 	check("finished", f.recalc(), 40)

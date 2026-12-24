@@ -52,11 +52,6 @@ type LayoutTreeBuilder struct {
 	// pkg/css/counters_attachment_context.go.
 	counterCtx *css.CountersAttachmentContext
 
-	// document is the document whose style recalc this tree is built in:
-	// the pseudo-elements' CSS transitions run on its timeline. nil for a
-	// nested document, whose pseudo-elements run none.
-	document *html.Document
-
 	// hasScrollButtonRules: some rule names a ::scroll-button(), so an
 	// element may have buttons and is asked (css.HasScrollButtonStyle).
 	// Set by BuildLayoutTree.
@@ -1266,29 +1261,14 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 		b.viewportWidth, b.viewportHeight, parentStyle,
 	)
 
-	// Check if the pseudo-element has content using the rich parser.
-	contentValues, _ := pseudoStyle.GetContentValues()
 	if !pseudoElementHasBox(pseudoStyle) {
 		// No box: the element has no such pseudo-element
 		// (Element::UpdatePseudoElement).
 		node.ClearPseudoElement(pseudoType)
 		return nil
 	}
-	// The pseudo-element's style recalc runs its CSS transitions. parentStyle
-	// carries the values the originating element's transitions have reached;
-	// the pseudo-element's after-change style inherits from the originating
-	// element's after-change style instead
-	// (css.UpdatePseudoElementTransitions).
-	if b.document != nil {
-		afterChangeStyle := pseudoStyle
-		if parentAfterChangeStyle := parentStyle.AfterChangeStyle(); parentAfterChangeStyle != nil {
-			afterChangeStyle = css.ComputePseudoElementStyle(
-				node, pseudoType, b.stylesheets,
-				b.viewportWidth, b.viewportHeight, parentAfterChangeStyle,
-			)
-		}
-		css.UpdatePseudoElementTransitions(b.document, node, pseudoType, pseudoStyle, afterChangeStyle, parentStyle)
-	}
+	pseudoStyle = css.ApplyPseudoElementTransitions(node, pseudoType, pseudoStyle, parentStyle)
+	contentValues, _ := pseudoStyle.GetContentValues()
 
 	// CSS Lists 3: pseudo-elements participate in the counter scope.
 	// We enter the pseudo's scope before resolving its content so any
