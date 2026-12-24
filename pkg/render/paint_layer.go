@@ -2975,23 +2975,32 @@ func (layer *PaintLayer) boxDecorationOutsets() geometry.PhysicalBoxStrut {
 // outline.
 //
 // The outline rect is that of a UnionOutlineRectCollector over
-// AddSelfOutlineRects (outlineRects): the first rect as it is and the others
-// united even if empty (UnionOutlineRectCollector::AddRect,
+// AddSelfOutlineRects (outlineFragments): the first rect as it is and the
+// others united even if empty (UnionOutlineRectCollector::AddRect,
 // core/layout/outline_rect_collector.cc:15-21 at both), so a box without a
 // width or a height keeps its outline where it is. Only an inline's box
 // fragment of no size at all adds no rect (AddOutlineRectsForInlineBox,
 // physical_box_fragment.cc:1282-1288 @ feb46ee8; :1343-1349 @ a9f50e52), and
 // with none the rect is an empty one at the fragment itself
 // (UnionOutlineRectCollector::Rect, outline_rect_collector.h:55 at both).
-// Uniting the rects that have a size into an empty rect at the layer's box
+// Uniting the fragments that have a size into an empty rect at the layer's box
 // does all of that: a box that is no inline's has one outline rect, its own.
+//
+// Not ported: for outline-style: auto Blink also collects the rects of the
+// box's contents (OutlineRectsShouldIncludeBlockInkOverflow,
+// physical_box_fragment.cc:1106-1108 @ feb46ee8; :1166-1168 @ a9f50e52), as
+// Renderer.focusRingOutlineRects does to paint the ring.
 func (layer *PaintLayer) outlineInkOverflowRect() geometry.PhysicalRect {
 	if !layer.hasOutline() {
 		return geometry.PhysicalRect{}
 	}
 	united := geometry.PhysicalRect{Offset: fragmentRect(layer.Box).Offset}
-	for _, r := range layer.outlineRects() {
-		united = united.UniteIfNonZero(geometry.PhysicalRectEnclosingRect(r))
+	for _, f := range layer.outlineFragments() {
+		// The fragment's own size: off the LayoutUnit grid the rect that
+		// encloses a fragment of no size has one.
+		if f.Width != 0 || f.Height != 0 {
+			united = united.UniteIfNonZero(fragmentRect(f))
+		}
 	}
 	e := layoutunit.New(outlineOutsetExtent(layer))
 	return united.ExpandEdges(e, e, e, e)
