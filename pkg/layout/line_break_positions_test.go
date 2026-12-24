@@ -1515,6 +1515,34 @@ func TestManySoftHyphens(t *testing.T) {
 	}
 }
 
+// TestZeroWidthTextBrokenAgain checks that text without a width that is broken
+// again before a padding that does not fit has no second line: Chrome 159 shows
+// the rest of it nowhere (LineBreaker::HandleOverflow, core/layout/inline/
+// line_breaker.cc:4135-4142 @ a9f50e52, :4204-4211 @ feb46ee8).
+func TestZeroWidthTextBrokenAgain(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"50px", "", `<span style="font-size:0;padding-right:60px">aa bb</span>`, "50x10 |8:@0aa"},
+		{"50px", "", `XXX<span style="font-size:0;padding-right:30px">aa bb</span> X`, "50x20 |0:@0XXX |8:@30aa |10:@0X"},
+	})
+}
+
+// TestOverflowBeforeBlockInInline checks that content that does not fit moves
+// below when a block-in-inline follows it, as before a <br>, and that the line
+// before the block has no hyphen (LineBreaker::HandleBlockInInline,
+// core/layout/inline/line_breaker.cc:3227-3232 @ a9f50e52, :3270-3275 @
+// feb46ee8). Measured in Chrome 159.
+func TestOverflowBeforeBlockInInline(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"100px", "", `<span>XXXX <span style="display:inline-block;width:80px"></span><div>X</div></span>`, "100x30 |0:@0XXXX |20:@0X"},
+		{"40px", "", `<span>XX <span style="white-space:nowrap">XXX</span><div>X</div></span>`, "40x30 |0:@0XX |10:@0XXX |20:@0X"},
+		{"50px", "", `<span>XX <E>XX</><E></><div>X</div></span>`, "50x30 |0:@0XX |10:@0XX |20:@0X"},
+		{"50px", "", `<span>XX XX&shy;<div>X</div></span>`, "50x30 |0:@0XX |10:@0XX |20:@0X"},
+		{"60px", "", `<span>XX XX&shy;<div>X</div></span>`, "60x20 |0:@0XX@30XX |10:@0X"},
+		{"min-content", "", `<span>XX <span style="display:inline-block;width:30px"></span><div>X</div></span>`, "30x30 |0:@0XX |20:@0X"},
+		{"max-content", "", `<span>XX XX&shy;<div>X</div>X</span>`, "50x40 |0:@0XX |10:@0XX |20:@0X |30:@0X"},
+	})
+}
+
 // TestBreakAllAfterCombiningMark checks that a line of word-break: break-all
 // does not end after a combining mark if it could end elsewhere. The opportunity
 // is looked for backwards from the character that does not fit, and the iterator

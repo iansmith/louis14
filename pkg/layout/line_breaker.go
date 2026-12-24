@@ -1231,8 +1231,6 @@ func (lb *LineBreaker) breakLine(line *LineInfo) bool {
 			lb.currentItemIndex++
 		case InlineItemBlockInInline:
 			lb.handleBlockInInline(item, line)
-			lb.state = lineBreakDone
-			return true
 		case InlineItemOutOfFlow:
 			// OOF items don't participate in line layout. Record them with
 			// zero advance so their static inline position is captured
@@ -2063,6 +2061,8 @@ func (lb *LineBreaker) handleOverflow(line *LineInfo) {
 		// be at least 1px narrower than it is.
 		position, itemAvailable := available+widthToRewind, -widthToRewind
 		if r.InlineSize <= 1 {
+			// As in Blink, the text cut off here is on no line where only
+			// trailable items follow: rewindOverflow then rewinds nothing.
 			if lb.breakTextAtPreviousBreakOpportunity(line, i, position) {
 				lb.rewindOverflow(line, i+1)
 				return
@@ -2610,14 +2610,13 @@ func hyphenLocations(word string) []int {
 // 3219-3301 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (lb *LineBreaker) handleBlockInInline(item *InlineItem, line *LineInfo) {
 	if len(line.Results) > 0 {
-		line.HasForcedBreak = true
-		line.Width = lb.position
-		lb.finishLine(line)
+		lb.handleForcedLineBreak(nil, line)
 		return
 	}
 	lb.addItem(item, line, item.StartOffset, item.EndOffset)
 	line.IsBlockInInline = true
 	line.HasForcedBreak = true
+	lb.state = lineBreakDone
 	lb.moveTo(lb.currentItemIndex+1, item.EndOffset)
 	if lb.currentItemIndex >= len(lb.itemsData.Items) {
 		lb.done = true
@@ -2626,9 +2625,8 @@ func (lb *LineBreaker) handleBlockInInline(item *InlineItem, line *LineInfo) {
 }
 
 // handleControl handles a <wbr> and a forced line break
-// (LineBreaker::HandleControlItem and HandleForcedLineBreak,
-// core/layout/inline/line_breaker.cc:2944-2998, :2856-2940 @ a9f50e52,
-// :2980-3032, :2892-2976 @ feb46ee8).
+// (LineBreaker::HandleControlItem, core/layout/inline/line_breaker.cc:
+// 2944-2998 @ a9f50e52, :2980-3032 @ feb46ee8).
 func (lb *LineBreaker) handleControl(item *InlineItem, line *LineInfo) {
 	if item.TextType == TextItemFlowControl {
 		// "<wbr> tag creates break opportunities regardless of auto_wrap."
@@ -2636,44 +2634,54 @@ func (lb *LineBreaker) handleControl(item *InlineItem, line *LineInfo) {
 		lb.moveTo(lb.currentItemIndex+1, item.EndOffset)
 		return
 	}
+	lb.handleForcedLineBreak(item, line)
+}
+
+// handleForcedLineBreak ends the line after item, or at its end where item is
+// nil: before a block-in-inline (LineBreaker::HandleForcedLineBreak,
+// core/layout/inline/line_breaker.cc:2856-2940 @ a9f50e52, :2892-2976 @
+// feb46ee8).
+func (lb *LineBreaker) handleForcedLineBreak(item *InlineItem, line *LineInfo) {
 	// "Check overflow, because the last item may have overflowed."
 	if lb.handleOverflowIfNeeded(line) {
 		return
 	}
-	// A <br> that needs clearance past a float continuing in the next
-	// fragmentainer cannot be placed in this one. End the line before it
-	// when anything precedes it, so that content is placed here; the BR
-	// then gets a line of its own, which the inline layout breaks before
-	// until the floats end. Mirrors Blink's LineBreaker::
-	// HandleForcedLineBreak (inline/line_breaker.cc:2866-2903 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if len(line.Results) > 0 && brNeedsClearancePastFragmentainer(lb.space, item) {
-		lb.state = lineBreakDone
-		return
-	}
-	line.HasForcedBreak = true
-	// The control item is a line item of its own (computeLineMetricsEx adds
-	// it to the box it sits in, without metrics: the box's strut gives a
-	// blank line its height, CSS 2.1 §10.8), and the trailing-space and
-	// out-of-flow-only checks read it.
-	lb.addItem(item, line, item.StartOffset, item.EndOffset)
-	lb.moveTo(lb.currentItemIndex+1, item.EndOffset)
+	if item != nil {
+		// A <br> that needs clearance past a float continuing in the next
+		// fragmentainer cannot be placed in this one. End the line before it
+		// when anything precedes it, so that content is placed here; the BR
+		// then gets a line of its own, which the inline layout breaks before
+		// until the floats end. Mirrors Blink's LineBreaker::
+		// HandleForcedLineBreak (inline/line_breaker.cc:2866-2903 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if len(line.Results) > 0 && brNeedsClearancePastFragmentainer(lb.space, item) {
+			lb.state = lineBreakDone
+			return
+		}
+		// The control item is a line item of its own (computeLineMetricsEx adds
+		// it to the box it sits in, without metrics: the box's strut gives a
+		// blank line its height, CSS 2.1 §10.8), and the trailing-space and
+		// out-of-flow-only checks read it.
+		lb.addItem(item, line, item.StartOffset, item.EndOffset)
+		lb.moveTo(lb.currentItemIndex+1, item.EndOffset)
 
-	// Include following close tags: an inline box that ends right after the
-	// break ends on this line, with its inline-end margin, border and
-	// padding, and is not open on the next. Mirrors
-	// LineBreaker::HandleForcedLineBreak (inline/line_breaker.cc:2912-2930 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which also skips empty text
-	// items there: collapsible spaces are empty after a line feed.
-	for items := lb.itemsData.Items; lb.currentItemIndex < len(items); lb.currentItemIndex++ {
-		next := items[lb.currentItemIndex]
-		if next.Type == InlineItemCloseTag {
-			lb.handleCloseTag(next, line)
-		} else if next.Type != InlineItemText || cssPreservesWhitespace(next.Style) || !isCSSWhitespaceOnly(lb.itemsData.TextContent[next.StartOffset:next.EndOffset]) {
-			break
+		// Include following close tags: an inline box that ends right after the
+		// break ends on this line, with its inline-end margin, border and
+		// padding, and is not open on the next. Mirrors
+		// LineBreaker::HandleForcedLineBreak (inline/line_breaker.cc:2912-2930 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which also skips empty text
+		// items there: collapsible spaces are empty after a line feed.
+		for items := lb.itemsData.Items; lb.currentItemIndex < len(items); lb.currentItemIndex++ {
+			next := items[lb.currentItemIndex]
+			if next.Type == InlineItemCloseTag {
+				lb.handleCloseTag(next, line)
+			} else if next.Type != InlineItemText || cssPreservesWhitespace(next.Style) || !isCSSWhitespaceOnly(lb.itemsData.TextContent[next.StartOffset:next.EndOffset]) {
+				break
+			}
 		}
 	}
 	lb.position -= lb.removeHyphen(line)
+	line.HasForcedBreak = true
 	lb.state = lineBreakDone
 }
 
