@@ -108,6 +108,7 @@ func TestCanMergeShapingContext_FontFeatures(t *testing.T) {
 		{"font-variant-ligatures", "none"},
 		{"font-variant-numeric", "tabular-nums"},
 		{"font-variant-caps", "small-caps"},
+		{"font-variant-emoji", "emoji"}, // font_description.h:598 @ feb46ee808abee961e9321277b70b55697d3f8ad
 	} {
 		other := &InlineItem{Type: InlineItemText, Style: makeStyle("font-size", "16px", decl[0], decl[1])}
 		if canMergeShapingContext(base, other) {

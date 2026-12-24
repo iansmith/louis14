@@ -179,20 +179,11 @@ func computeScrollbarsForNode(node *LayoutInputNode, style *css.Style, wdm Writi
 	return ToLogicalEdges(computeScrollbarsInternal(node, style, wdm, IncludeScrollbarGutter), wdm)
 }
 
-// classicScrollbarWidth returns the per-edge width of the classic scrollbar.
-// Per CSS Scrollbars Styling Module Level 1, scrollbar-width: auto uses the
-// platform-default classic scrollbar width (17 px). thin uses 10 px; none
-// uses 0. This is an intentional shift from overlay (0 px) to classic scrollbar
-// sizing for the "auto" case.
+// classicScrollbarWidth returns the per-edge width of the classic scrollbar
+// a box with style has: css.ScrollbarThickness of its scrollbar-width.
+// Louis14 has classic scrollbars only, never overlay ones.
 func classicScrollbarWidth(style *css.Style) float64 {
-	switch style.GetScrollbarWidth() {
-	case "thin":
-		return 10
-	case "none":
-		return 0
-	default: // "auto" and any unknown value
-		return 17
-	}
+	return css.ScrollbarThickness(style.GetScrollbarWidth())
 }
 
 // placeVerticalScrollbarOnLeft mirrors Blink's

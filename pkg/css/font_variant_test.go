@@ -91,9 +91,10 @@ func TestFontVariantShorthand_InvalidKeepsEarlier(t *testing.T) {
 // Mirrors Blink's FontVariantCaps/EastAsian/Ligatures/Numeric::
 // ParseSingleValue (core/css/properties/longhands/longhands_custom.cc:
 // 4606-4725 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and the keyword
-// property font-variant-position (core/css/parser/css_parser_fast_paths.cc:
-// 1599-1601 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). want is the stored
-// value, "" for an invalid declaration.
+// properties font-variant-position and font-variant-emoji (core/css/parser/
+// css_parser_fast_paths.cc:1599-1604 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). want is the stored value, "" for
+// an invalid declaration.
 func TestFontVariantLonghands(t *testing.T) {
 	tests := []struct{ prop, value, want string }{
 		{"font-variant-caps", "normal", "normal"},
@@ -104,6 +105,14 @@ func TestFontVariantLonghands(t *testing.T) {
 		{"font-variant-caps", "small-cap", ""},
 		{"font-variant-caps", "var(--x)", "var(--x)"},
 		{"font-variant-caps", "inherit", "inherit"},
+
+		{"font-variant-emoji", "normal", "normal"},
+		{"font-variant-emoji", "Emoji", "emoji"},
+		{"font-variant-emoji", "unicode", "unicode"},
+		{"font-variant-emoji", "potato", ""},
+		{"font-variant-emoji", "text emoji", ""},
+		{"font-variant-emoji", "var(--x)", "var(--x)"},
+		{"font-variant-emoji", "inherit", "inherit"},
 
 		{"font-variant-east-asian", "normal", "normal"},
 		{"font-variant-east-asian", "jis78 full-width ruby", "jis78 full-width ruby"},
@@ -161,6 +170,25 @@ func TestFontVariantLonghands(t *testing.T) {
 		}
 		if !maps.Equal(got, want) {
 			t.Errorf("%s: %s: got %v, want %v", tt.prop, tt.value, got, want)
+		}
+	}
+}
+
+func TestGetFontVariantEmoji(t *testing.T) {
+	for value, want := range map[string]FontVariantEmoji{
+		"":        FontVariantEmojiNormal,
+		"normal":  FontVariantEmojiNormal,
+		"text":    FontVariantEmojiText,
+		"emoji":   FontVariantEmojiEmoji,
+		"unicode": FontVariantEmojiUnicode,
+		"UNICODE": FontVariantEmojiUnicode,
+	} {
+		s := NewStyle()
+		if value != "" {
+			s.Set("font-variant-emoji", value)
+		}
+		if got := s.GetFontVariantEmoji(); got != want {
+			t.Errorf("font-variant-emoji: %q = %v, want %v", value, got, want)
 		}
 	}
 }

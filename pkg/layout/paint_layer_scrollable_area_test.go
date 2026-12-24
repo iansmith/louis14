@@ -121,7 +121,10 @@ func TestScrollOffsetIgnoredOnNonScrollContainer(t *testing.T) {
 // scrollbar placement (ComputedStyle::
 // ShouldPlaceBlockDirectionScrollbarOnLogicalLeft, core/style/
 // computed_style.h:2369-2371 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
-// only a horizontal RTL box puts it on the left. In vertical-rl the right
+// only a horizontal RTL box puts it on the left. It is 15px wide
+// (NativeThemeBase::GetVerticalScrollbarButtonSize,
+// ui/native_theme/native_theme_base.cc:269-271 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). In vertical-rl the right
 // gutter is the block-start edge, so the first child sits left of it; in
 // horizontal RTL the left gutter is inline-end and the child stays flush
 // right.
@@ -134,8 +137,8 @@ func TestVerticalRLScrollbarGutterIsOnTheRight(t *testing.T) {
 	if v := got["v"]; len(v) != 1 {
 		t.Fatalf("v rects = %+v", v)
 	}
-	if vc := got["vc"]; len(vc) != 1 || vc[0].x != 200-17-80 {
-		t.Errorf("vertical-rl child rects = %+v, want x=%v", vc, 200-17-80)
+	if vc := got["vc"]; len(vc) != 1 || vc[0].x != 200-15-80 {
+		t.Errorf("vertical-rl child rects = %+v, want x=%v", vc, 200-15-80)
 	}
 	if rc := got["rc"]; len(rc) != 1 || rc[0].x != 200-80 {
 		t.Errorf("rtl child rects = %+v, want x=%v", rc, 200-80)

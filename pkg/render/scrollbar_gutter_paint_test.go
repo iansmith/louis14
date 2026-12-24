@@ -19,9 +19,12 @@ var (
 // RectForVerticalScrollbar returns an empty rect without
 // HasVerticalScrollbar, core/paint/paint_layer_scrollable_area.cc:1511-1527
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the box's background
-// shows through an empty gutter. Each box is 50x50 with a 17px gutter:
-// the right one spans x in [33,50), a both-edges left one [0,17). The
-// scrollbar is all blue, the box yellow.
+// shows through an empty gutter. Each box is 50x50 with a 15px gutter
+// (NativeThemeBase::GetVerticalScrollbarButtonSize,
+// ui/native_theme/native_theme_base.cc:269-271 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): the right one spans x in
+// [35,50), a both-edges left one [0,15). The scrollbar is all blue, the
+// box yellow.
 func TestScrollbarGutter_PaintsOnlyExistingScrollbars(t *testing.T) {
 	const tall = `<div style="height: 200px"></div>`
 	tests := []struct {
@@ -50,7 +53,7 @@ func TestScrollbarGutter_PaintsOnlyExistingScrollbars(t *testing.T) {
 // not clip the contents: the overflow clip rect excludes only the
 // scrollbars that exist (ExcludeScrollbars with kExcludeScrollbarGutter in
 // LayoutBox::OverflowClipRect, core/layout/layout_box.cc:2410-2416 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The 50px box has 17px gutters
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The 50px box has 15px gutters
 // on both edges; its 50px-wide green child starts after the left gutter
 // and shows through the right one.
 func TestScrollbarGutter_DoesNotClipContents(t *testing.T) {

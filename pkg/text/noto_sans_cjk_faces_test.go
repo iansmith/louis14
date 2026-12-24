@@ -20,24 +20,31 @@ func TestNotoSansCJKFaceByWeight(t *testing.T) {
 		regular = "NotoSansCJKsc-Regular.otf"
 		bold    = "NotoSansCJKsc-Bold.otf"
 	)
+	for _, family := range []string{"Noto Sans CJK JP", "Noto Sans CJK KR", "Noto Sans CJK SC", "noto sans cjk tc"} {
+		checkUprightFacesByWeight(t, fc, family, regular, bold)
+	}
+}
+
+// checkUprightFacesByWeight checks the faces of a family that has no italic
+// one: the regular and the bold file, for an italic request too.
+func checkUprightFacesByWeight(t *testing.T, fc FontConfig, family, regular, bold string) {
+	t.Helper()
 	italic := func(request fontselection.FontSelectionRequest) fontselection.FontSelectionRequest {
 		request.Slope = slopeRequest(true).Slope
 		return request
 	}
-	for _, family := range []string{"Noto Sans CJK JP", "Noto Sans CJK KR", "Noto Sans CJK SC", "noto sans cjk tc"} {
-		for _, tc := range []struct {
-			name    string
-			request fontselection.FontSelectionRequest
-			want    string
-		}{
-			{"normal", weightRequest(false), regular},
-			{"bold", weightRequest(true), bold},
-			{"italic", italic(weightRequest(false)), regular},
-			{"bold italic", italic(weightRequest(true)), bold},
-		} {
-			if got := filepath.Base(fc.FontPathForFamily(family, tc.request, false, false)); got != tc.want {
-				t.Errorf("%s, %s: %s, want %s", family, tc.name, got, tc.want)
-			}
+	for _, tc := range []struct {
+		name    string
+		request fontselection.FontSelectionRequest
+		want    string
+	}{
+		{"normal", weightRequest(false), regular},
+		{"bold", weightRequest(true), bold},
+		{"italic", italic(weightRequest(false)), regular},
+		{"bold italic", italic(weightRequest(true)), bold},
+	} {
+		if got := filepath.Base(fc.FontPathForFamily(family, tc.request, false, false)); got != tc.want {
+			t.Errorf("%s, %s: %s, want %s", family, tc.name, got, tc.want)
 		}
 	}
 }

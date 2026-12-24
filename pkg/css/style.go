@@ -191,7 +191,7 @@ type Style struct {
 	// absolutizeComputedLengths rewrote, by property; an inherited value has
 	// none. No Blink analog: Blink runs the cascade again when a transitioned
 	// or ::first-line font changes what a length computes to
-	// (recomputeLengths, usedSpacing). Shared by
+	// (recomputeLengths, lengthForFont). Shared by
 	// reference across Clone() and never mutated: a change replaces the map
 	// (keepDeclaredLength).
 	declaredLengths map[string]declaredLength
@@ -960,7 +960,17 @@ func parseLengthFullWithCh(val string, ctx calcContext) (float64, bool) {
 	// percentage resolution size go through Style.EvalMathWithBase.
 	if IsMathFunction(val) {
 		ctx.percentBase, ctx.percentResolvesToZero = 0, false
-		return EvalMathFunction(val, ctx)
+		length, ok := EvalMathFunction(val, ctx)
+		if math.IsNaN(length) {
+			// Censored once, for the whole function, not per operand, as
+			// CSSMathFunctionValue::ClampToPermittedRange → CensorNaNToZero
+			// does (css_math_function_value.cc:191 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). evalMinMaxCtx (min,
+			// max), evalClampCtx and evalSignCtx can still drop a nested NaN
+			// before this point (math_expression.go).
+			length = 0
+		}
+		return length, ok
 	}
 	// Unit names match ASCII case-insensitively: CSSPrimitiveValue::
 	// StringToUnitType (css_primitive_value.h:451) looks them up in a trie
@@ -1614,6 +1624,9 @@ func (s *Style) borderWidth(style BorderStyle, property string) float64 {
 	v, ok := s.Get(property)
 	if !ok || isInitialValueKeyword(v) {
 		return initialBorderWidth
+	}
+	if own := s.lengthForFont(property, v); own != v {
+		v, _ = computeLengthComponents(s, own, ClampLineWidth) // as the cascade did
 	}
 	w, _ := s.GetLengthForVal(v)
 	return max(0, w) // CSS Values 4 §10.12: a math function is clamped
@@ -3087,6 +3100,7 @@ var nonDefaultInitialValues = map[string]string{
 	"font-variant-east-asian": "normal",
 	"font-variant-alternates": "normal",
 	"font-variant-position":   "normal",
+	"font-variant-emoji":      "normal",
 	"font-kerning":            "auto",
 	"font-feature-settings":   "normal",
 	"line-height":             "normal",
@@ -3770,20 +3784,24 @@ func (s *Style) GetOutlineWidth() float64 {
 	return initialBorderWidth
 }
 
-// ClampLineWidth rounds a computed line width to its used integer value:
-// widths strictly between 0 and 1 round up to 1 so thin lines stay visible;
-// all other widths round down. Mirrors Blink's
-// StyleBuilderConverter::ClampLineWidth (style_builder_converter.cc:1964-1971 @
+// ClampLineWidth rounds a line width to its computed whole-pixel value:
+// widths strictly between 0 and 1 round up to 1 so thin lines stay visible,
+// all others round down, within LayoutUnit's integer range. The length is
+// narrowed to a float first, so 28.999999999999996 is 29. Mirrors Blink's
+// StyleBuilderConverter::ConvertBorderWidth (ComputeLength<float>) →
+// ClampLineWidth (style_builder_converter.cc:1965-1998 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1964-1997 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which border, outline and
-// column-rule widths reach through ConvertBorderWidth.
+// column-rule widths reach.
 func ClampLineWidth(w float64) float64 {
+	w = float64(float32(w))
 	if w <= 0 {
 		return 0
 	}
 	if w < 1 {
 		return 1
 	}
-	return math.Floor(w)
+	return min(math.Floor(w), layoutunit.IntMax)
 }
 
 // GetOutlineColor returns the outline color as RGBA components.
@@ -7443,13 +7461,20 @@ func (s *Style) usedSpacing(property string) float64 {
 	if !ok || val == "normal" {
 		return 0
 	}
-	// The element's own lengths are of the font the style has now: layout
-	// gives a style the ::first-line font without running the cascade again.
-	if length, ok := s.declaredLengths[property]; ok && length.computed == val {
-		val = length.declared
-	}
+	val = s.lengthForFont(property, val)
 	spacing, _ := computeLengthOrPercentage(val, s.cssToLengthConversionDataWithPercentBase(s.GetFontSize(), true))
 	return spacing
+}
+
+// lengthForFont returns what to resolve for property, whose stored value is
+// val: the element's own declared value if absolutizeComputedLengths rewrote
+// it to val, so that the length is of the font the style has now. Layout gives
+// a style the ::first-line font without running the cascade again.
+func (s *Style) lengthForFont(property, val string) string {
+	if length, ok := s.declaredLengths[property]; ok && length.computed == val {
+		return length.declared
+	}
+	return val
 }
 
 // TextTransform represents the text-transform property value
@@ -11394,12 +11419,11 @@ func backgroundEdgeOrigin(edge string) BackgroundEdgeOrigin {
 
 // BackgroundSize represents a parsed background-size value
 type BackgroundSize struct {
-	// Width and Height are a length in pixels, or a percentage stored
-	// negated (resolved at paint), when HasWidth / HasHeight; otherwise
-	// that dimension is auto. A 0 length is not auto: Blink's FillSize
-	// keeps a LengthSize whose auto is distinct (fill_layer.h @
+	// Width and Height are the lengths when HasWidth / HasHeight; otherwise
+	// that dimension is auto. A 0 length is not auto: Blink's FillSize keeps
+	// a LengthSize whose auto is distinct (fill_layer.h @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	Width, Height       float64
+	Width, Height       Length
 	HasWidth, HasHeight bool
 	Cover               bool
 	Contain             bool
@@ -11412,8 +11436,56 @@ func (s *Style) GetBackgroundSize() BackgroundSize {
 	if !ok {
 		return BackgroundSize{} // auto auto
 	}
-	size, _ := parseSizeValue(val, s.GetLengthForVal)
-	return size
+	return parseSizeValue(val, s.cssToLengthConversionData())
+}
+
+// ComputedBackgroundSize serializes the computed background-size, one item
+// per background layer. The images count the layers, and the size list is
+// repeated or cut to match (FillLayer::CullEmptyLayers and
+// FillUnsetProperties, core/style/fill_layer.cc:356 and :209). Mirrors
+// ComputedStyleUtils::BackgroundSizeOrMaskSize over ValueForFillSize
+// (core/css/properties/computed_style_utils.cc:277 and :256), all @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. A math function with a
+// percentage reads as written: louis14 does not serialize a CalculationValue.
+func (s *Style) ComputedBackgroundSize() string {
+	sizes := []string{"auto"}
+	if val, ok := s.Get("background-size"); ok {
+		sizes = SplitTopLevelCommas(val)
+	}
+	ctx := s.cssToLengthConversionData()
+	items := make([]string, s.backgroundLayerCount())
+	for i := range items {
+		items[i] = valueForFillSize(sizes[i%len(sizes)], ctx)
+	}
+	return strings.Join(items, ", ")
+}
+
+// valueForFillSize serializes one background-size item: a keyword, the width
+// alone when the height is auto, or the width and height.
+func valueForFillSize(item string, ctx calcContext) string {
+	size := parseSizeValue(item, ctx)
+	switch {
+	case size.Cover:
+		return "cover"
+	case size.Contain:
+		return "contain"
+	}
+	parts := splitTopLevelFields(item)
+	component := func(i int, l Length, set bool) string {
+		if !set {
+			return "auto"
+		}
+		// A Length does not tell 0% from 0px.
+		if pct, ok := ParsePercentage(parts[i]); ok {
+			return formatNum(pct) + "%"
+		}
+		return lengthCSSText(l)
+	}
+	width := component(0, size.Width, size.HasWidth)
+	if !size.HasHeight {
+		return width
+	}
+	return width + " " + component(1, size.Height, true)
 }
 
 // BackgroundClipType represents the background-clip property value
@@ -11464,10 +11536,16 @@ func (s *Style) GetBackgroundOrigin() BackgroundOriginType {
 	return BackgroundOriginPaddingBox
 }
 
+// backgroundLayerCount is the number of background-image items, one if there
+// are none.
+func (s *Style) backgroundLayerCount() int {
+	val, _ := s.Get("background-image")
+	return len(SplitTopLevelCommas(val))
+}
+
 // GetBackgroundColorClip returns the background-clip value for background-color.
 // Per CSS spec, this is the clip of the bottom-most image layer, cycling clip values.
 func (s *Style) GetBackgroundColorClip() BackgroundClipType {
-	imgVal, _ := s.Get("background-image")
 	clipVal, clipOK := s.Get("background-clip")
 	if !clipOK {
 		return BackgroundClipBorderBox
@@ -11478,14 +11556,8 @@ func (s *Style) GetBackgroundColorClip() BackgroundClipType {
 		return BackgroundClipBorderBox
 	}
 
-	// Determine layer count from background-image (or 1 if absent).
-	layerCount := 1
-	if imgVal != "" && imgVal != "none" {
-		layerCount = len(SplitTopLevelCommas(imgVal))
-	}
-
-	// The bottom layer's clip is at index (layerCount-1) % len(clipParts).
-	idx := (layerCount - 1) % len(clipParts)
+	// The bottom layer's clip is at index (layers-1) % len(clipParts).
+	idx := (s.backgroundLayerCount() - 1) % len(clipParts)
 	if c, ok := parseClipValue(clipParts[idx]); ok {
 		return c
 	}
@@ -11527,42 +11599,53 @@ func parseRepeatValue(val string) (BackgroundRepeat, bool) {
 	return ExpandRepeatShorthand(val), true
 }
 
-// parseSizeValue parses a single background-size value, length resolving
-// a length component; set is false for auto (or an empty value).
-func parseSizeValue(val string, length func(string) (float64, bool)) (size BackgroundSize, set bool) {
-	val = strings.TrimSpace(val)
-	switch val {
+// parseSizeValue parses a single background-size value; a missing second
+// value or `auto` leaves that dimension auto. Mirrors ConsumeBackgroundSize
+// (core/css/properties/css_parsing_utils.cc:5182 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and CSSToStyleMap::MapFillSize
+// (core/css/resolver/css_to_style_map.cc:155 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func parseSizeValue(val string, ctx calcContext) (size BackgroundSize) {
+	switch strings.ToLower(strings.TrimSpace(val)) {
 	case "cover":
-		return BackgroundSize{Cover: true}, true
+		return BackgroundSize{Cover: true}
 	case "contain":
-		return BackgroundSize{Contain: true}, true
-	case "auto", "":
-		return BackgroundSize{}, false
+		return BackgroundSize{Contain: true}
 	}
-	return parseBackgroundSizeComponents(val, length)
-}
-
-// parseBackgroundSizeComponents parses a one- or two-value length/percentage
-// background-size, length resolving a length component; a missing second
-// value or `auto` leaves that dimension auto. set reports whether any
-// component is a length or percentage. A percentage is stored negated.
-func parseBackgroundSizeComponents(val string, length func(string) (float64, bool)) (size BackgroundSize, set bool) {
-	parts := strings.Fields(val)
-	component := func(i int) (v float64, ok bool) {
-		if i >= len(parts) || parts[i] == "auto" {
-			return 0, false
+	parts := splitTopLevelFields(val)
+	component := func(i int) (Length, bool) {
+		if i >= len(parts) {
+			return Length{}, false
 		}
-		if l, ok := length(parts[i]); ok {
-			return l, true
-		}
-		if pct, ok := ParsePercentage(parts[i]); ok {
-			return -pct, true
-		}
-		return 0, false
+		return fillSizeLength(parts[i], ctx)
 	}
 	size.Width, size.HasWidth = component(0)
 	size.Height, size.HasHeight = component(1)
-	return size, size.HasWidth || size.HasHeight
+	return size
+}
+
+// fillSizeLength converts one background-size component; ok is false for
+// auto. The range is non-negative: a math function below zero is zero
+// (CalculationValue::Evaluate, platform/geometry/calculation_value.cc:49-51
+// @ feb46ee808abee961e9321277b70b55697d3f8ad). One with a percentage is
+// clamped where it is resolved.
+func fillSizeLength(tok string, ctx calcContext) (Length, bool) {
+	if strings.EqualFold(tok, "auto") {
+		return Length{}, false
+	}
+	l, ok := convertLength(tok, ctx)
+	if !ok {
+		// convertLength takes only the literal "0" as a unitless zero; the
+		// declaration parser takes any spelling of it.
+		v, err := strconv.ParseFloat(tok, 64)
+		return Length{}, err == nil && v == 0
+	}
+	// NaN is zero and an infinity is bounded by what a LayoutUnit holds.
+	// Blink's CSS length range ends two pixels short of that
+	// (CSSPrimitiveValue::ClampToCSSLengthRange, css_primitive_value.cc:46-66
+	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	l.Fixed = max(0, min(clampDouble(l.Fixed), layoutunit.IntMax))
+	return l, true
 }
 
 // parseClipValue parses a single background-clip value.
@@ -11671,10 +11754,8 @@ func (s *Style) GetBackgroundLayers() *FillLayer {
 
 		// Size
 		if i < len(sizeParts) {
-			if sz, ok := parseSizeValue(sizeParts[i], s.GetLengthForVal); ok {
-				layer.Size = sz
-				layer.SizeSet = true
-			}
+			layer.Size = parseSizeValue(sizeParts[i], ctx)
+			layer.SizeSet = true
 		}
 
 		// Clip
@@ -13745,7 +13826,7 @@ func splitTopLevelFields(s string) []string {
 	start := -1
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		isSpace := c == ' ' || c == '\t' || c == '\n' || c == '\r'
+		isSpace := isCSSWhitespace(c)
 		switch {
 		case c == '"' || c == '\'':
 			if start < 0 {

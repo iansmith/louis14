@@ -15,11 +15,13 @@ import (
 // property names, and also respond to methods like getPropertyValue.
 //
 // Values come from two sources:
-//   - For layout-dependent properties (width, height, margin-*, padding-*,
-//     border-*-width), the used value is read from the node's principal Box
-//     and formatted as "Npx".
-//   - For all other properties, the resolved string is read from the cascade
-//     style map (css.Style.Properties), or "" if absent.
+//   - For layout-dependent properties (width, height, margin-*, padding-*),
+//     the used value is read from the node's principal Box and formatted as
+//     "Npx".
+//   - For all other properties, the value is serialized from the computed
+//     style (cssValueFromComputedStyle) where the property has a serializer,
+//     and otherwise the string is read from the cascade style map
+//     (css.Style.Properties), or "" if absent.
 //
 // The declaration is live: each read first brings style and layout up to
 // date (updateStyleAndLayout) and then reads ctx's layout snapshot.
@@ -34,20 +36,16 @@ type computedStyleAccessor struct {
 // string. This mirrors Blink's split between CSSOM "resolved value" categories
 // (used vs computed) — see https://drafts.csswg.org/cssom/#resolved-values.
 var layoutUsedValueProps = map[string]struct{}{
-	"width":               {},
-	"height":              {},
-	"margin-top":          {},
-	"margin-right":        {},
-	"margin-bottom":       {},
-	"margin-left":         {},
-	"padding-top":         {},
-	"padding-right":       {},
-	"padding-bottom":      {},
-	"padding-left":        {},
-	"border-top-width":    {},
-	"border-right-width":  {},
-	"border-bottom-width": {},
-	"border-left-width":   {},
+	"width":          {},
+	"height":         {},
+	"margin-top":     {},
+	"margin-right":   {},
+	"margin-bottom":  {},
+	"margin-left":    {},
+	"padding-top":    {},
+	"padding-right":  {},
+	"padding-bottom": {},
+	"padding-left":   {},
 }
 
 func (c *computedStyleAccessor) Get(key string) goja.Value {
@@ -158,6 +156,23 @@ var cssValueFromComputedStyle = map[string]func(*css.Style) string{
 	"transform-box":  func(s *css.Style) string { return s.GetTransformBox().String() },
 	"text-anchor":    func(s *css.Style) string { return s.GetTextAnchor().String() },
 	"vector-effect":  func(s *css.Style) string { return s.VectorEffect().String() },
+
+	"background-size": (*css.Style).ComputedBackgroundSize,
+	// BorderTopWidth::CSSValueFromComputedStyleInternal and its three
+	// siblings: the computed style's width, not the box's, which in a
+	// collapsed-border table is a share of the edge
+	// (core/css/properties/longhands/longhands_custom.cc:2050-2059 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	"border-top-width":    borderWidthCSSValue(func(w css.BoxEdge) float64 { return w.Top }),
+	"border-right-width":  borderWidthCSSValue(func(w css.BoxEdge) float64 { return w.Right }),
+	"border-bottom-width": borderWidthCSSValue(func(w css.BoxEdge) float64 { return w.Bottom }),
+	"border-left-width":   borderWidthCSSValue(func(w css.BoxEdge) float64 { return w.Left }),
+}
+
+// borderWidthCSSValue serializes the side of a computed style's border widths
+// that side picks.
+func borderWidthCSSValue(side func(css.BoxEdge) float64) func(*css.Style) string {
+	return func(s *css.Style) string { return formatPx(side(s.GetBorderWidth())) }
 }
 
 // spacingCSSValue serializes letter-spacing or word-spacing, whose fixed zero
@@ -221,14 +236,6 @@ func usedValueFromBox(box *layout.Box, prop string) string {
 		v = box.Padding.Bottom
 	case "padding-left":
 		v = box.Padding.Left
-	case "border-top-width":
-		v = box.Border.Top
-	case "border-right-width":
-		v = box.Border.Right
-	case "border-bottom-width":
-		v = box.Border.Bottom
-	case "border-left-width":
-		v = box.Border.Left
 	}
 	return formatPx(v)
 }

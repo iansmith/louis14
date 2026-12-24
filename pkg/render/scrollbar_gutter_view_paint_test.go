@@ -18,8 +18,11 @@ import (
 // gutters are the root's blue, and the box at left: -20px starts at the
 // left gutter's inner edge.
 //
-// The page is 200x100 with a 17px gutter on each side: a lime box spans
-// the whole content width and 20px beyond each end.
+// The page is 200x100 with a 15px gutter on each side
+// (NativeThemeBase::GetVerticalScrollbarButtonSize,
+// ui/native_theme/native_theme_base.cc:269-271 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): a lime box spans the whole
+// content width and 20px beyond each end.
 func TestScrollbarGutter_ViewportGutterShowsCanvasAndClipsContent(t *testing.T) {
 	img := render.RenderPage(t, `<!doctype html><html style="margin:0;background:blue;scrollbar-gutter:stable both-edges"><body style="margin:0">`+
 		`<div style="position:absolute;left:-20px;right:-20px;top:10px;height:20px;background:lime"></div>`+
@@ -28,11 +31,11 @@ func TestScrollbarGutter_ViewportGutterShowsCanvasAndClipsContent(t *testing.T) 
 	blue, lime := color.RGBA{0, 0, 255, 255}, color.RGBA{0, 255, 0, 255}
 	for _, y := range []int{20, 60} {
 		assertPixel(t, img, 8, y, blue, "the left gutter shows the canvas, not the content")
-		assertPixel(t, img, 16, y, blue, "the left gutter is 17px wide")
-		assertPixel(t, img, 17, y, lime, "the content starts at the gutter's inner edge")
+		assertPixel(t, img, 14, y, blue, "the left gutter is 15px wide")
+		assertPixel(t, img, 15, y, lime, "the content starts at the gutter's inner edge")
 		assertPixel(t, img, 100, y, lime, "the content")
-		assertPixel(t, img, 182, y, lime, "the content ends at the right gutter's inner edge")
-		assertPixel(t, img, 183, y, blue, "the right gutter shows the canvas")
+		assertPixel(t, img, 184, y, lime, "the content ends at the right gutter's inner edge")
+		assertPixel(t, img, 185, y, blue, "the right gutter shows the canvas")
 		assertPixel(t, img, 195, y, blue, "the right gutter shows the canvas, not the content")
 	}
 	assertPixel(t, img, 8, 90, blue, "the canvas fills the gutter down the page")
@@ -51,9 +54,9 @@ func TestScrollbarGutter_ViewportGutterHasNoBackgroundImage(t *testing.T) {
 		`background:linear-gradient(lime,lime) no-repeat 0 0 / 50px 50px blue"><body style="margin:0"></body></html>`, 200, 100)
 	blue, lime := color.RGBA{0, 0, 255, 255}, color.RGBA{0, 255, 0, 255}
 	assertPixel(t, img, 8, 20, blue, "the left gutter shows the background color, not the image")
-	assertPixel(t, img, 17, 20, lime, "the image starts at the root's border box, the gutter's inner edge")
-	assertPixel(t, img, 66, 20, lime, "the image is 50px wide")
-	assertPixel(t, img, 67, 20, blue, "the color shows beside the image")
+	assertPixel(t, img, 15, 20, lime, "the image starts at the root's border box, the gutter's inner edge")
+	assertPixel(t, img, 64, 20, lime, "the image is 50px wide")
+	assertPixel(t, img, 65, 20, blue, "the color shows beside the image")
 	assertPixel(t, img, 190, 20, blue, "the right gutter shows the background color")
 }
 
@@ -69,9 +72,9 @@ func TestViewportScrollbars_FixedBackgroundOfABox(t *testing.T) {
 	img := render.RenderPage(t, `<!doctype html><html style="margin:0;scrollbar-gutter:stable both-edges"><body style="margin:0">`+
 		`<div style="height:100px;background:linear-gradient(lime,lime) no-repeat fixed 0 0 / 30px 30px red"></div></body></html>`, 200, 100)
 	red, lime := color.RGBA{255, 0, 0, 255}, color.RGBA{0, 255, 0, 255}
-	assertPixel(t, img, 17, 10, lime, "the fixed image starts at the gutter's inner edge")
-	assertPixel(t, img, 46, 10, lime, "the fixed image is 30px wide")
-	assertPixel(t, img, 47, 10, red, "the box's color shows beside the image")
+	assertPixel(t, img, 15, 10, lime, "the fixed image starts at the gutter's inner edge")
+	assertPixel(t, img, 44, 10, lime, "the fixed image is 30px wide")
+	assertPixel(t, img, 45, 10, red, "the box's color shows beside the image")
 }
 
 // TestViewportScrollbars_StripsDoNotOverlap pins that the corner between
