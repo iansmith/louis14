@@ -410,6 +410,29 @@ func TestGridFragmentation_NestedGrid(t *testing.T) {
 		})
 }
 
+// A column-span:all box inside a grid item does not span the columns: a grid
+// item is a formatting context of its own, and only a box in the columns'
+// formatting context spans them (css-multicol/multicol-span-all-004). Blink
+// keeps IsInColumnBfc off the item's space: BlockLayoutAlgorithm sets it only
+// for a child that does not establish a formatting context
+// (block_layout_algorithm.cc:3635-3640 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and
+// GridLayoutAlgorithm::CreateConstraintSpace never does.
+func TestGridFragmentation_ColumnSpanAllInsideItemDoesNotSpan(t *testing.T) {
+	expectFragments(t, inColumns(2,
+		`<div id=before style="height:10px"></div>`+
+			`<div id=g style="display:grid">`+
+			`<div id=a><div id=s style="column-span:all; height:20px"></div></div></div>`+
+			`<div id=after style="height:10px"></div>`),
+		map[string][]fragRect{
+			"before": {{0, 0, 100, 10}},
+			"g":      {{0, 10, 100, 20}},
+			"a":      {{0, 10, 100, 20}},
+			"s":      {{0, 10, 100, 20}},
+			"after":  {{0, 30, 100, 10}},
+		})
+}
+
 // css-multicol/balance-grid-container reduced: the grid breaks between its
 // rows so the multicol can balance. Half of the 140px of rows is 70px; the
 // 80px monolithic item in the second row does not fit after the first row,
