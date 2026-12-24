@@ -183,8 +183,10 @@ func parseSVGMathFunction(stream *css.CSSParserTokenStream, style *css.Style) (S
 func canonicalMathText(text string) string {
 	var out strings.Builder
 	open := 0
-	for stream := css.NewCSSParserTokenStream(text); !stream.AtEnd(); {
-		token := stream.Consume()
+	// The tokenizer, not a token stream: a stream stops at the end of each
+	// block it is in.
+	tokenizer := css.NewCSSTokenizer(text)
+	for token := tokenizer.TokenizeSingle(); !token.IsEOF(); token = tokenizer.TokenizeSingle() {
 		switch token.GetType() {
 		case css.NumberToken, css.PercentageToken, css.DimensionToken:
 			out.WriteString(strconv.FormatFloat(token.NumericValue(), 'f', -1, 64))

@@ -177,6 +177,12 @@ func TestResourceLengths(t *testing.T) {
 		{"calc(2em", fixed(40)},
 		{"calc(10% + 1em", percentPlus(10, 20)},
 		{"calc(1em /* one */ + 2PX)", fixed(22)},
+		// Nested parentheses and functions.
+		{"calc((1em + 2px) * 2)", fixed(44)},
+		{"calc(min(1em, 100px) + 10px)", fixed(30)},
+		{"max(calc(1em), 50px)", fixed(50)},
+		{"calc((10% + 1em) * 2)", percentPlus(20, 40)},
+		{"calc((1em + 2px", fixed(22)},
 		{"min(50%, 20px)", func(b float64) float64 { return math.Min(b/2, 20) }},
 		{"max(10%, 2em)", func(b float64) float64 { return math.Max(b/10, 40) }},
 		{"clamp(10px, 50%, 40px)", func(b float64) float64 { return math.Min(math.Max(b/2, 10), 40) }},
@@ -221,7 +227,7 @@ func TestResourceLengths_Invalid(t *testing.T) {
 		t.Run(owner.name, func(t *testing.T) {
 			for _, value := range []string{
 				"", "foo", "10 px", "1e", "10foo", "10deg", "30px 40px", "5,", "calc(1px + 1)", "min()",
-				"var(--x)",
+				"30px)", "calc(1em))", "var(--x)",
 			} {
 				for _, l := range owner.build(value, resourceLengthStyle) {
 					want := fixed(missingLength)
