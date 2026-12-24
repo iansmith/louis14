@@ -107,7 +107,7 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	annotationLines := []*LineInfo{annoLine}
 	// The annotation is on the side its ruby's ruby-position names, in the
 	// ruby's first-line style on the first line (line_breaker.cc:3600-3603 @
-	// a9f50e52, :3653-3656 @ feb46ee8).
+	// a9f50e52, :3657-3660 @ feb46ee8).
 	positionList := []RubyPosition{rubyPositionOf(rubyStyle)}
 
 	rubySize := maxLineWidth(baseLine, annotationLines)
