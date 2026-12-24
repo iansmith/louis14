@@ -424,11 +424,14 @@ func staticEdgeAlong(edge AxisEdge, size float64, offset *float64) StaticPositio
 // child whose block size, or its min or max, is a percentage
 // (PhysicalFragment::DependsOnPercentageBlockSize, physical_fragment.cc:
 // 742-775), and for a relatively positioned child with a percentage inset
-// in the block axis. An inline box or an anonymous box passes the question
-// on to its own children (:744-746). Not read: the quirks-mode pass-through
-// (:762-765).
+// in the block axis. An inline box passes the question on to its own
+// children (:744-746), and so does an anonymous block (:762-765, through
+// BlockNode::UseParentPercentageResolutionBlockSizeForChildren,
+// block_node.cc:1253-1274). The child's block size is its own writing
+// mode's (ComputedStyle::LogicalHeight, :768-770); the insets are those of
+// node's block axis (fragment_builder.cc:421-433). Not read: the quirks-mode
+// pass-through of a box that is not anonymous (block_node.cc:1276-1280).
 func gridItemHasDescendantThatDependsOnPercentageBlockSize(node *LayoutInputNode, wdm WritingDirectionMode) bool {
-	blockSize := logicalBlockSizeProperty(wdm)
 	insetStart, insetEnd := "top", "bottom"
 	if wdm.IsVertical() {
 		insetStart, insetEnd = "left", "right"
@@ -444,7 +447,7 @@ func gridItemHasDescendantThatDependsOnPercentageBlockSize(node *LayoutInputNode
 			}
 			continue
 		}
-		if gridItemHasPercentageSize(style, blockSize) {
+		if gridItemHasPercentageSize(style, logicalBlockSizeProperty(NewWritingDirectionMode(style))) {
 			return true
 		}
 		if style.GetPosition() == css.PositionRelative &&
@@ -456,8 +459,10 @@ func gridItemHasDescendantThatDependsOnPercentageBlockSize(node *LayoutInputNode
 }
 
 // hasAutoOrContentOrIntrinsicBlockSize reports whether style's block size
-// is auto or an intrinsic keyword: Length::HasAutoOrContentOrIntrinsic on
-// ComputedStyle::LogicalHeight.
+// is auto or an intrinsic keyword: LogicalHeight().HasAutoOrContentOrIntrinsic()
+// (grid_layout_utils.cc:1486, :1515 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; grid_layout_algorithm.cc:2020,
+// :2036 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func hasAutoOrContentOrIntrinsicBlockSize(style *css.Style, wdm WritingDirectionMode) bool {
 	prop := logicalBlockSizeProperty(wdm)
 	v, _ := style.Get(prop)
@@ -473,9 +478,10 @@ func hasAutoOrContentOrIntrinsicBlockSize(style *css.Style, wdm WritingDirection
 // PlaceGridItemsForFragmentation, grid_layout_algorithm.cc:1994-2037 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). rows is Blink's
 // opt_row_track_collection, which louis14's one caller always has; a row's
-// track size stands in for its range's TrackSpanProperties (set from the track sizes in grid_track_collection.cc:
-// 1121-1143 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), every louis14 range
-// holding one track.
+// track size stands in for its range's TrackSpanProperties (set from the
+// track sizes in grid_track_collection.cc:1121-1143 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), every louis14 range holding one
+// track.
 func MinBlockSizeShouldEncompassIntrinsicSize(item *gridItem, containerStyle *css.Style, hasDescendantThatDependsOnPercentageBlockSize bool, rows *gridTrackGeometry) bool {
 	if hasDescendantThatDependsOnPercentageBlockSize {
 		return false
@@ -500,7 +506,8 @@ func MinBlockSizeShouldEncompassIntrinsicSize(item *gridItem, containerStyle *cs
 }
 
 // isMonolithic reports whether the item cannot fragment, as the grid's
-// child. Mirrors BlockNode::IsMonolithic on a grid item.
+// child. Mirrors LayoutInputNode::IsMonolithic on a grid item
+// (layout_input_node.h:175-180 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (item *gridItem) isMonolithic() bool {
 	return item.node.IsMonolithic(item.wdm.WM != item.itemWDM.WM)
 }

@@ -469,7 +469,8 @@ func (gla *GridLayoutAlgorithm) computeGridGeometry(geom FragmentGeometry, conte
 	// alignment by default).
 	layoutData.rowOffsets = gla.computeTrackOffsets(rowSizes, rowGap, resolvedBlockSize, alignContent, numRows)
 	// The gutter between two rows, content distribution included
-	// (GridLayoutTrackCollection::GutterSize): computeTrackOffsets puts the
+	// (GridLayoutTrackCollection::GutterSize, grid_track_collection.h:269 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): computeTrackOffsets puts the
 	// same one between every two rows.
 	if numRows > 1 && len(rowSizes) > 0 {
 		layoutData.rowGutterSize = layoutData.rowOffsets[1] - layoutData.rowOffsets[0] - rowSizes[0]
@@ -623,7 +624,10 @@ func setGridBaselines(builder *BoxFragmentBuilder, baselines *gridBaselineAccumu
 }
 
 // gridItemFragment is the fragment of an item that PlaceGridItemsForFragmentation
-// places in the grid's current fragment: Blink's ResultAndOffsets.
+// places in the grid's current fragment: Blink's ResultAndOffsets
+// (grid_layout_algorithm.cc:1712-1726 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1951-1965 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type gridItemFragment struct {
 	item   *gridItem
 	result *LayoutResult
@@ -801,6 +805,8 @@ func (gla *GridLayoutAlgorithm) PlaceGridItemsForFragmentation(builder *BoxFragm
 				hasSubsequentChildren = true
 				continue
 			} else if gridAreaBlockOffset < 0 && breakToken == nil && isResumed {
+				// isResumed as in Chrome 159 (:1920-1921); the pin skips the
+				// item in any fragment (:2186).
 				continue
 			}
 
@@ -1810,11 +1816,14 @@ type gridTrackGeometry struct {
 	colGap, rowGap float64
 	// rowGutterSize is the distance between two rows: the row gap and the
 	// space align-content distributes between them
-	// (GridLayoutTrackCollection::GutterSize).
+	// (GridLayoutTrackCollection::GutterSize, grid_track_collection.h:269 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	rowGutterSize float64
 	// rowTrackSizes are the rows' track sizing functions, as they resolved
 	// at the block size the rows were sized at (TrackSpanProperties in
-	// Blink). Set for a grid in a fragmentation context only.
+	// Blink, grid_track_collection.h:35 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Set for a grid in a
+	// fragmentation context only.
 	rowTrackSizes []gridTrackSize
 	// colBaselines and rowBaselines are the tracks' shared baselines.
 	colBaselines, rowBaselines *gridTrackBaselines
@@ -1946,8 +1955,9 @@ func (gla *GridLayoutAlgorithm) PlaceOutOfFlowItems(builder *BoxFragmentBuilder,
 	// A static position is computed in the stitched grid's content box.
 	// borderBoxShift moves it to this fragment's border box, as Blink has it
 	// (:2414 @ feb46ee808abee961e9321277b70b55697d3f8ad); contentBoxShift
-	// to this fragment's content box, as the builder takes it. Both are 0
-	// for a grid that does not fragment.
+	// to this fragment's content box, as the builder takes it. For a grid
+	// that does not fragment borderBoxShift is its block-start border,
+	// scrollbar and padding, and contentBoxShift is 0.
 	borderBoxShift := geom.BorderBoxPadding().BlockStart - previouslyConsumedBlockSize(gla.space.BreakToken)
 	contentBoxShift := borderBoxShift - builder.BorderScrollbarPadding().BlockStart
 	for _, child := range oofChildren {
