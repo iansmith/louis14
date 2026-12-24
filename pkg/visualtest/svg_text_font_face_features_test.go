@@ -12,7 +12,13 @@ import (
 // 800×600 and returns the picture as RGBA.
 func renderRGBA(t *testing.T, html, base string) *image.RGBA {
 	t.Helper()
-	img := renderWithBase(t, base, 800, 600, html)
+	return renderRGBASize(t, html, base, 800, 600)
+}
+
+// renderRGBASize is renderRGBA at width×height.
+func renderRGBASize(t *testing.T, html, base string, width, height int) *image.RGBA {
+	t.Helper()
+	img := renderWithBase(t, base, width, height, html)
 	rgba := image.NewRGBA(img.Bounds())
 	draw.Draw(rgba, rgba.Bounds(), img, img.Bounds().Min, draw.Src)
 	return rgba

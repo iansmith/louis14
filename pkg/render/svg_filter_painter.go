@@ -106,7 +106,7 @@ func newSVGFilterEffectBuilder(pctx *svgPaintContext, referenceBox geometry.Rect
 	}
 	if r := pctx.Renderer; r != nil {
 		b.ExternalSVG = r.externalSVGs()
-		b.ImageFetcher = r.imageFetcher
+		b.ImageFetcher = r.layerImageFetcher(r.paintingLayer)
 	}
 	return b
 }

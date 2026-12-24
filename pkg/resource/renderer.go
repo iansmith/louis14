@@ -220,7 +220,7 @@ func (r *Louis14Renderer) buildFetchers() (html.CSSFetcher, images.ImageFetcher)
 
 	var imageFetcher images.ImageFetcher
 	if r.fetcher != nil {
-		imageFetcher = stdnet.RequestResource(func(uri string) ([]byte, error) {
+		imageFetcher = images.BytesFetcher(stdnet.RequestResource(func(uri string) ([]byte, error) {
 			if df, ok := r.fetcher.(*DefaultFetcher); ok {
 				return df.FetchImage(uri)
 			}
@@ -229,7 +229,7 @@ func (r *Louis14Renderer) buildFetchers() (html.CSSFetcher, images.ImageFetcher)
 				return nil, err
 			}
 			return body, nil
-		})
+		}))
 	}
 
 	return cssFetcher, imageFetcher

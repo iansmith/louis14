@@ -111,15 +111,16 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 	if fontConfig.Regular == "" {
 		fontConfig = text.DefaultFontConfig()
 	}
+	imageFetcher := images.FetcherForDocument(le.imageFetcher, doc)
 	// This is the document's style recalc: it runs its CSS transitions.
-	computedStyles := computeDocumentStyles(doc, le.viewport.width, le.viewport.height, le.imageFetcher, text.NewCSSFontSelector(fontConfig), css.ApplyStylesAndTransitionsToDocument)
+	computedStyles := computeDocumentStyles(doc, le.viewport.width, le.viewport.height, imageFetcher, text.NewCSSFontSelector(fontConfig), css.ApplyStylesAndTransitionsToDocument)
 
 	// Phase 2: Build layout context.
 	ctx := &LayoutContext{
 		ViewportWidth:   le.viewport.width,
 		ViewportHeight:  le.viewport.height,
 		BaseDir:         doc.BaseDir,
-		ImageFetcher:    le.imageFetcher,
+		ImageFetcher:    imageFetcher,
 		DocumentFetcher: le.documentFetcher,
 		FontConfig:      fontConfig,
 		ComputedStyles:  computedStyles,
@@ -419,6 +420,12 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 	}
 	src.Container = owner.GetDocument()
 	doc.Source = src
+	container := src.Container.SecurityOrigin()
+	if container.IsZero() && ctx.ImageFetcher != nil {
+		// Only the image fetcher knows a top-level document's origin.
+		container = ctx.ImageFetcher.CreateRequest("").RequestorOrigin
+	}
+	doc.CommitSecurityOrigin(container)
 	owner.NestedDocument = doc
 	return doc
 }
@@ -451,14 +458,16 @@ func isSelfReferentialURL(uri string, ancestorURLs []string) bool {
 // document using the given physical dimensions as the viewport. Every
 // relative URL in the document is completed against doc.BaseDir where it is
 // used (Document::CompleteURL, document.cc:7553 @
-// d4ecdfed88f962439247c2ad36b8fe47805b1520), so the fetchers stay
-// document-agnostic. Returns the root layout result, or nil if layout fails.
+// d4ecdfed88f962439247c2ad36b8fe47805b1520), so the fetchers see URLs
+// already completed. Returns the root layout result, or nil if layout fails.
 //
 // owner is the frame's owner element: it may turn the frame's scrollbars off
 // (frameOwnerScrollbarsOff), and an <object> or <embed> sizes the root of an
 // SVG document (SVGRootFillsFrame).
 func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Document, vpWidth, vpHeight float64) *NestedDocumentResult {
-	computedStyles := computeDocumentStyles(doc, vpWidth, vpHeight, ctx.ImageFetcher, text.NewCSSFontSelector(ctx.FontConfig), css.ApplyStylesToDocumentWithFontSelector)
+	// The document's images are requested from its own origin.
+	imageFetcher := images.FetcherForDocument(ctx.ImageFetcher, doc)
+	computedStyles := computeDocumentStyles(doc, vpWidth, vpHeight, imageFetcher, text.NewCSSFontSelector(ctx.FontConfig), css.ApplyStylesToDocumentWithFontSelector)
 
 	rootElement := findRootElement(doc.Root)
 	if rootElement == nil {
@@ -475,14 +484,13 @@ func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Docume
 	}
 	layoutRoot := treeBuilder.BuildLayoutTree(rootElement)
 
-	// Build the nested context: inherit fonts and the document-agnostic
-	// fetchers; relative URLs reach them already completed against
-	// doc.BaseDir.
+	// Build the nested context: inherit fonts and the fetchers; relative
+	// URLs reach them already completed against doc.BaseDir.
 	nestedCtx := &LayoutContext{
 		ViewportWidth:   vpWidth,
 		ViewportHeight:  vpHeight,
 		BaseDir:         doc.BaseDir,
-		ImageFetcher:    ctx.ImageFetcher,
+		ImageFetcher:    imageFetcher,
 		DocumentFetcher: ctx.DocumentFetcher,
 		FontConfig:      ctx.FontConfig,
 
@@ -562,7 +570,8 @@ func computeDocumentStyles(doc *html.Document, vpWidth, vpHeight float64, fetche
 func resetImageLayoutDispositions(doc *html.Document, root *html.Node, vpWidth, vpHeight float64, fetcher images.ImageFetcher) {
 	if root.Type == html.ElementNode && root.TagName == "img" {
 		css.SelectSourceURL(doc, root, vpWidth, vpHeight)
-		if images.ImageIsPotentiallyAvailable(urlpkg.CompleteURL(root.ImageSourceURL(), doc.BaseDir), fetcher) {
+		imageFetcher := images.FetcherWithCrossOrigin(fetcher, root.CrossOriginAttribute())
+		if images.ImageIsPotentiallyAvailable(urlpkg.CompleteURL(root.ImageSourceURL(), doc.BaseDir), imageFetcher) {
 			root.LayoutDisposition = html.LayoutDispositionPrimaryContent
 		} else {
 			root.LayoutDisposition = html.LayoutDispositionFallbackContent

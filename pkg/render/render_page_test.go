@@ -9,6 +9,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
+	"louis14/pkg/images"
 	"louis14/pkg/layout"
 	"louis14/pkg/text"
 )
@@ -71,7 +72,7 @@ func RenderDocument(t testing.TB, doc *html.Document, w, h int, opts ...RenderOp
 	}
 	engine := layout.NewLayoutEngine(float64(w), float64(h))
 	if c.imageFetcher != nil {
-		engine.SetImageFetcher(c.imageFetcher)
+		engine.SetImageFetcher(images.BytesFetcher(c.imageFetcher))
 	}
 	fonts, hasFaces := pageFontConfig(t, doc, float64(w), float64(h))
 	if hasFaces {
@@ -85,7 +86,7 @@ func RenderDocument(t testing.TB, doc *html.Document, w, h int, opts ...RenderOp
 		t.Cleanup(r.closeTempFonts)
 	}
 	if c.imageFetcher != nil {
-		r.SetImageFetcher(c.imageFetcher)
+		r.SetImageFetcher(images.BytesFetcher(c.imageFetcher))
 	}
 	if c.externalSVGFetcher != nil {
 		r.SetExternalSVGFetcher(c.externalSVGFetcher)

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"louis14/pkg/html"
+	"louis14/pkg/weborigin"
 )
 
 // TestFrameOwner_LoadsNestedDocumentOnceAndReusesIt pins that an <iframe> /
@@ -305,5 +306,55 @@ func TestFrameOwner_MovedToAnotherBaseReloads(t *testing.T) {
 	other.Root.AddChild(owner)
 	if CurrentContentDocument(owner, other.BaseDir) != nil {
 		t.Error("the moved frame kept the document it loaded against the old base URL")
+	}
+}
+
+// A frame's document has the origin it was loaded with, whatever script sets
+// the frame's location to next: the origin is a document's, given when it is
+// committed (DocumentLoader::CalculateOrigin, core/loader/
+// document_loader.cc:2503 @ feb46ee808abee961e9321277b70b55697d3f8ad, :2426
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFrameOwner_DocumentKeepsItsOrigin(t *testing.T) {
+	b, c := weborigin.Create("http://b.test"), weborigin.Create("http://c.test")
+	for _, tc := range []struct {
+		attribute, value, next string
+		want                   weborigin.SecurityOrigin
+	}{
+		{"srcdoc", "<p>child</p>", "<p>next</p>", b},
+		{"src", "about:blank", "next.html", b},
+		{"src", "y.html", "next.html", b},
+		{"src", "/y.html", "next.html", b},
+		{"src", "//c.test/y.html", "next.html", c},
+		{"src", "http://c.test/y.html", "next.html", c},
+	} {
+		doc, err := html.Parse(`<!doctype html><body><iframe id="outer" src="http://b.test/x.html"></iframe></body>`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		e := NewLayoutEngine(400, 400)
+		e.SetDocumentFetcher(func(uri string) (string, string, error) {
+			if uri == "http://b.test/x.html" {
+				return `<!doctype html><body><iframe id="inner" ` + tc.attribute + `="` + tc.value + `"></iframe></body>`, "", nil
+			}
+			return `<!doctype html><p>child</p>`, "", nil
+		})
+		e.Layout(doc)
+		outer := elementByID(doc.Root, "outer").NestedDocument
+		if outer == nil {
+			t.Fatalf("%s=%q: the outer frame has no document", tc.attribute, tc.value)
+		}
+		owner := elementByID(outer.Root, "inner")
+		inner := owner.NestedDocument
+		if inner == nil {
+			t.Fatalf("%s=%q: the frame has no document", tc.attribute, tc.value)
+		}
+		if got := inner.SecurityOrigin(); got != tc.want {
+			t.Errorf("%s=%q: origin %+v, want %+v", tc.attribute, tc.value, got, tc.want)
+		}
+		owner.Attributes[tc.attribute] = tc.next
+		FrameOwnerAttributeSet(owner, tc.attribute)
+		if got := inner.SecurityOrigin(); got != tc.want {
+			t.Errorf("%s=%q, then %q: origin %+v, want %+v", tc.attribute, tc.value, tc.next, got, tc.want)
+		}
 	}
 }

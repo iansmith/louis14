@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"louis14/pkg/css"
 	"louis14/pkg/html"
+	"louis14/pkg/images"
 	"testing"
 )
 
@@ -39,7 +40,7 @@ func imgContextWithIntrinsic(natW, natH int) *LayoutContext {
 	return &LayoutContext{
 		ViewportWidth:  800,
 		ViewportHeight: 600,
-		ImageFetcher:   func(string) ([]byte, error) { return data, nil },
+		ImageFetcher:   images.BytesFetcher(func(string) ([]byte, error) { return data, nil }),
 	}
 }
 

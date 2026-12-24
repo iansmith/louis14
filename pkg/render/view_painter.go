@@ -261,7 +261,7 @@ func (v *ViewPainter) PaintRootElementGroup(r *Renderer) {
 	r.dc.Clip()
 	rootStyle := v.rootLayer.Box.Style
 	v.style.BackgroundLayers.IterateReverse(func(bg *css.FillLayer) {
-		if img := r.loadFillLayerImage(bg, v.rootLayer.ImageOrientation); bg.Gradient != "" || !img.isNone() {
+		if img := r.loadFillLayerImage(v.rootLayer, bg); bg.Gradient != "" || !img.isNone() {
 			r.paintFillLayerImage(ctx, paintRect, bg, img, v.style.ImageRendering, rootStyle)
 		}
 	})

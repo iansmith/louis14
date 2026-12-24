@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"louis14/pkg/html"
+	"louis14/pkg/images"
 )
 
 // A 0x candidate's ratio is infinite. A dimension the image does not have
@@ -12,9 +13,9 @@ import (
 func TestImageZeroDensityWithoutNaturalSize(t *testing.T) {
 	img := makeImgNode("a.svg")
 	img.SetBestFitURLAndDPRFromImageCandidate(html.BestFitSourceForSrcsetAttribute(1, 0, "a.svg 0x", nil))
-	ctx := &LayoutContext{ImageFetcher: func(string) ([]byte, error) {
+	ctx := &LayoutContext{ImageFetcher: images.BytesFetcher(func(string) ([]byte, error) {
 		return []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 1"/>`), nil
-	}}
+	})}
 	info := getImgIntrinsicInfo(ctx, &LayoutInputNode{DOMNode: img})
 	if info.Size.Width != 0 || info.Size.Height != 0 {
 		t.Errorf("size is %vx%v, want 0x0", info.Size.Width, info.Size.Height)

@@ -30,6 +30,11 @@ func DefaultWPTServerConfig() WPTServerConfig {
 	}
 }
 
+// serverOrigin is the origin of the URL a test page is served at.
+func (cfg WPTServerConfig) serverOrigin() string {
+	return "http://" + cfg.PrimaryHost + ":" + strconv.Itoa(cfg.HTTPPort)
+}
+
 var wptTokenPattern = regexp.MustCompile(`\{\{([^}]+)\}\}`)
 
 // ApplyWPTSubstitutions processes WPT sub.html template tokens in the given
@@ -77,7 +82,7 @@ func ApplyWPTSubstitutionsWithConfig(content, testFilePath, wptRoot string, cfg 
 		case "location[host]":
 			return cfg.PrimaryHost + ":" + strconv.Itoa(cfg.HTTPPort)
 		case "location[server]":
-			return "http://" + cfg.PrimaryHost + ":" + strconv.Itoa(cfg.HTTPPort)
+			return cfg.serverOrigin()
 		case "location[scheme]":
 			return "http"
 		}

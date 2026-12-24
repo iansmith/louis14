@@ -4,7 +4,6 @@ import (
 	"image"
 	"testing"
 
-	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/images"
 )
@@ -57,7 +56,7 @@ func TestSVGImage_CalculateObjectSize(t *testing.T) {
 			attrs[k] = v
 		}
 		img := NewSVGImage(&fakeAdapter{tag: "image", attrs: attrs}, nil, NewSVGLengthContext(size(200, 100)))
-		img.UpdateSVGLayout(SVGLayoutInfo{ImageResources: func(string, *css.Style) LayoutImageResource { return tc.resource }})
+		img.UpdateSVGLayout(SVGLayoutInfo{ImageResources: func(*SVGImage) LayoutImageResource { return tc.resource }})
 		if got, want := img.ObjectBoundingBox(), geometry.NewRectF(5, 7, tc.want.Width, tc.want.Height); got != want {
 			t.Errorf("%s: box = %v, want %v", tc.name, got, want)
 		}
@@ -65,7 +64,7 @@ func TestSVGImage_CalculateObjectSize(t *testing.T) {
 
 	// An element with no href has no image: the loader is not asked.
 	img := NewSVGImage(&fakeAdapter{tag: "image"}, nil, NewSVGLengthContext(size(200, 100)))
-	img.UpdateSVGLayout(SVGLayoutInfo{ImageResources: func(string, *css.Style) LayoutImageResource {
+	img.UpdateSVGLayout(SVGLayoutInfo{ImageResources: func(*SVGImage) LayoutImageResource {
 		t.Error("the loader was asked for an element with no href")
 		return natural
 	}})

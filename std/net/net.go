@@ -92,7 +92,7 @@ func DecodeDataURL(s string) (body []byte, mediaType string, err error) {
 		return nil, "", fmt.Errorf("malformed data URL: missing comma")
 	}
 	meta := rest[:commaIdx]
-	payload := lenientPercentDecode(rest[commaIdx+1:])
+	payload := LenientPercentDecode(rest[commaIdx+1:])
 
 	mediaType, isBase64 := strings.CutSuffix(meta, ";base64")
 	if !isBase64 {
@@ -127,10 +127,10 @@ func DataURLForDisplay(s string) string {
 	return s
 }
 
-// lenientPercentDecode decodes %XX escapes and passes through a '%' not
+// LenientPercentDecode decodes %XX escapes and passes through a '%' not
 // followed by two hex digits (url.PathUnescape rejects the whole string
 // instead, which breaks SVGs like width='100%').
-func lenientPercentDecode(s string) string {
+func LenientPercentDecode(s string) string {
 	if !strings.Contains(s, "%") {
 		return s
 	}

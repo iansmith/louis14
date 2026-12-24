@@ -7,7 +7,6 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/html"
 	"louis14/pkg/images"
-	urlpkg "louis14/pkg/url"
 
 	"github.com/dop251/goja"
 )
@@ -28,7 +27,9 @@ import (
 // started, and the posted tasks that will dispatch its pending load and
 // error events (Blink's pending_load_event_ / pending_error_event_).
 type imageLoader struct {
-	started           bool
+	started bool
+	// crossOrigin is the crossorigin state the request was made with.
+	crossOrigin       html.CrossOriginAttributeValue
 	pendingLoadEvent  *postedTask
 	pendingErrorEvent *postedTask
 	// imageLoaded is true once the current request's image has loaded:
@@ -66,6 +67,22 @@ func selectImageSource(ctx *domContext, node *html.Node) {
 	css.SelectSourceURL(ctx.doc, node, width, height)
 }
 
+// elementImageRequest returns what the <img> node requests for url, an image
+// source: the URL completed against the base URL of node's document, and the
+// image fetcher making its requests for node. A node in no document, such as
+// one script made, is the script's document's. Mirrors ImageLoader::
+// ImageSourceToKURL and ConfigureRequest (image_loader.cc:705, :338 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :725, :337 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (e *Engine) elementImageRequest(ctx *domContext, node *html.Node, url string) (string, images.ImageFetcher) {
+	doc := node.GetDocument()
+	if doc == nil {
+		doc = ctx.doc
+	}
+	fetcher := images.FetcherWithCrossOrigin(images.FetcherForDocument(e.imageFetcher, doc), node.CrossOriginAttribute())
+	return doc.CompleteURL(url), fetcher
+}
+
 // currentSrc is HTMLImageElement::currentSrc (html_image_element.cc @
 // feb46ee808abee961e9321277b70b55697d3f8ad): the selected image's completed
 // URL once it has loaded, the URL as selected once it has failed, else "".
@@ -75,11 +92,11 @@ func (e *Engine) currentSrc(ctx *domContext, node *html.Node) string {
 	if url == "" {
 		return ""
 	}
-	completed := urlpkg.CompleteURL(url, ctx.doc.BaseDir)
+	completed, fetcher := e.elementImageRequest(ctx, node, url)
 	switch {
-	case !images.ImageLoadIsAttempted(completed, e.imageFetcher):
+	case !images.ImageLoadIsAttempted(completed, fetcher):
 		return ""
-	case !images.ImageIsPotentiallyAvailable(completed, e.imageFetcher):
+	case !images.ImageIsPotentiallyAvailable(completed, fetcher):
 		return url
 	}
 	return completed
@@ -98,10 +115,6 @@ func (e *Engine) currentSrc(ctx *domContext, node *html.Node) string {
 //     loaded image posts load, a failed one error (ImageNotifyFinished,
 //     :844-864). With no fetcher only data: URLs load; any other source
 //     stays loading, with no event yet.
-//
-// The URL is completed against the document's base first
-// (ImageLoader::ImageSourceToKURL, image_loader.cc:746 @
-// d4ecdfed88f962439247c2ad36b8fe47805b1520).
 func (e *Engine) updateImageFromElement(ctx *domContext, node *html.Node) {
 	loader := e.imageLoaders[node]
 	if loader == nil {
@@ -109,6 +122,7 @@ func (e *Engine) updateImageFromElement(ctx *domContext, node *html.Node) {
 		e.imageLoaders[node] = loader
 	}
 	loader.started = true
+	loader.crossOrigin = node.CrossOriginAttribute()
 	loader.imageLoaded = false
 	selectImageSource(ctx, node)
 	src := node.ImageSourceURL()
@@ -120,14 +134,41 @@ func (e *Engine) updateImageFromElement(ctx *domContext, node *html.Node) {
 		return
 	}
 	cancelPostedTask(&loader.pendingErrorEvent)
-	src = urlpkg.CompleteURL(src, e.doc.BaseDir)
+	src, fetcher := e.elementImageRequest(ctx, node, src)
 	switch {
-	case !images.ImageLoadIsAttempted(src, e.imageFetcher):
-	case images.ImageIsPotentiallyAvailable(src, e.imageFetcher):
+	case !images.ImageLoadIsAttempted(src, fetcher):
+	case images.ImageIsPotentiallyAvailable(src, fetcher):
 		e.queuePendingImageEvent(ctx, node, &loader.pendingLoadEvent, eventTypeLoad)
 	default:
 		e.queuePendingImageEvent(ctx, node, &loader.pendingErrorEvent, eventTypeError)
 	}
+}
+
+// crossOriginAttributeChanged starts a new request for the <img> node when
+// its crossorigin attribute changed state; another spelling of the same state
+// starts none (HTMLImageElement::ParseAttribute, html_image_element.cc:399-416
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, :378-395 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (e *Engine) crossOriginAttributeChanged(ctx *domContext, node *html.Node) {
+	if loader := e.imageLoaders[node]; loader == nil || loader.crossOrigin != node.CrossOriginAttribute() {
+		e.updateImageFromElement(ctx, node)
+	}
+}
+
+// crossOriginIDLValue is what img.crossOrigin returns for the state of the
+// attribute it reflects: null, or the state's canonical keyword (`Reflect,
+// ReflectOnly=("anonymous","use-credentials"), ReflectEmpty="anonymous",
+// ReflectInvalid="anonymous"`, core/html/html_image_element.idl:35 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func crossOriginIDLValue(vm *goja.Runtime, state html.CrossOriginAttributeValue) goja.Value {
+	switch state {
+	case html.CrossOriginAttributeNotSet:
+		return goja.Null()
+	case html.CrossOriginAttributeUseCredentials:
+		return vm.ToValue("use-credentials")
+	}
+	return vm.ToValue("anonymous")
 }
 
 // queuePendingImageEvent posts the dispatch of eventType at node into slot,

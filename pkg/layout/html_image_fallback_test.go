@@ -36,6 +36,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
+	"louis14/pkg/images"
 )
 
 // fallbackTestFont is the Ahem setup shared by the geometry tests: 10px
@@ -63,7 +64,7 @@ func layoutFallbackHTML(t *testing.T, src string, fetcher func(string) ([]byte, 
 	}
 	engine := NewLayoutEngine(800, 600)
 	if fetcher != nil {
-		engine.SetImageFetcher(fetcher)
+		engine.SetImageFetcher(images.BytesFetcher(fetcher))
 	}
 	boxes := engine.Layout(doc)
 	if len(boxes) != 1 {
@@ -530,7 +531,7 @@ func TestImageFallback_NestedDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine := NewLayoutEngine(800, 600)
-	engine.SetImageFetcher(erroringImageFetcher)
+	engine.SetImageFetcher(images.BytesFetcher(erroringImageFetcher))
 	engine.SetDocumentFetcher(func(uri string) (string, string, error) {
 		if strings.HasSuffix(uri, "inner.html") {
 			return `<!DOCTYPE html><body style="margin:0"><div style="width:200px; ` + fallbackTestFont + `"><img alt="XXXXX" src="missing.png" width="300" height="200"></div></body>`, "", nil

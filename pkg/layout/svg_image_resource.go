@@ -3,7 +3,6 @@ package layout
 import (
 	"image"
 
-	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/graphics"
 	"louis14/pkg/images"
@@ -28,14 +27,23 @@ type svgImageResource struct {
 }
 
 // svgImageResources returns the SVG layout pass's image resource loader
-// (svg.SVGLayoutInfo.ImageResources) over fetcher.
-func svgImageResources(fetcher images.ImageFetcher) func(href string, style *css.Style) svg.LayoutImageResource {
-	return func(href string, style *css.Style) svg.LayoutImageResource {
-		r := &svgImageResource{src: href, fetcher: fetcher, respectOrientation: styleImageOrientation(style)}
-		if style != nil {
-			r.src = urlpkg.CompleteURL(href, style.BaseDir)
+// (svg.SVGLayoutInfo.ImageResources) over fetcher. An image is requested
+// with its element's crossorigin attribute, as an <img>'s is: an
+// SVGImageElement loads through an ImageLoader too, and again when the
+// attribute's state changes (SVGImageElement::ParseAttribute,
+// core/svg/svg_image_element.cc:134 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which here is the next layout.
+func svgImageResources(fetcher images.ImageFetcher) func(*svg.SVGImage) svg.LayoutImageResource {
+	return func(elt *svg.SVGImage) svg.LayoutImageResource {
+		r := &svgImageResource{src: elt.Href, fetcher: fetcher, respectOrientation: styleImageOrientation(elt.Style)}
+		if elt.Style != nil {
+			r.src = urlpkg.CompleteURL(elt.Href, elt.Style.BaseDir)
 		}
-		r.sizingInfo, r.errorOccurred = imageNaturalSizingInfo(r.src, fetcher, r.respectOrientation)
+		if node := SVGElementDOMNode(elt.Element); node != nil {
+			r.fetcher = images.FetcherWithCrossOrigin(fetcher, node.CrossOriginAttribute())
+		}
+		r.sizingInfo, r.errorOccurred = imageNaturalSizingInfo(r.src, r.fetcher, r.respectOrientation)
 		return r
 	}
 }

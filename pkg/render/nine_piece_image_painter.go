@@ -10,6 +10,7 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/html"
+	"louis14/pkg/images"
 	"louis14/pkg/layout"
 )
 
@@ -129,12 +130,12 @@ func (r *Renderer) acquireNinePieceImageSource(layer *PaintLayer, defaultObjectS
 	// the Image). The nine-piece painter takes the respect-orientation from
 	// the style (nine_piece_image_painter.cc:218-219 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	loaded := r.loadFillLayerImage(&css.FillLayer{Image: layer.BorderImageSource}, layer.ImageOrientation)
+	loaded := r.loadFillLayerImage(layer, &css.FillLayer{Image: layer.BorderImageSource})
 	img := loaded.raster
 	if loaded.svg != nil {
 		// The raster loader decides whether an SVG document can render: one
 		// it cannot decode leaves the box border.
-		img, _ = r.loadImageForPaint(layer.BorderImageSource.Data.Absolute, layer.ImageOrientation)
+		img, _ = images.LoadImageForOrientation(layer.BorderImageSource.Data.Absolute, r.layerImageFetcher(layer), layer.ImageOrientation)
 	}
 	if img == nil || img.Bounds().Empty() {
 		return ninePieceImageSource{}, false

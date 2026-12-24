@@ -1130,7 +1130,15 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 	// applied through PushGroup/PopGroupWithAlpha, so this branch repaints
 	// the layer without it, masks that, then applies opacity in the
 	// composite.
-	if id, ok := css.ParseURLReference(maskVal); ok {
+	//
+	// The reference is the URL's fragment (of a list of layers, the first
+	// one's), percent-decoded; a "%" that starts no escape stays
+	// (CSSImageValue::NormalizedFragmentIdentifier, core/css/
+	// css_image_value.cc:269 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+	// :189 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	src, afterURL, isURL := css.ConsumeURL(maskVal)
+	if _, id := splitURLFragment(src); id != "" && (afterURL == "" || afterURL[0] == ',') {
+		id = stdnet.LenientPercentDecode(id)
 		if registry := r.lookupSVGResources(); registry != nil {
 			if masker, ok := registry.LookupMasker(id); ok && masker != nil && masker.CycleState() != svg.SVGCycleHasCycle {
 				// Repaint the layer WITHOUT opacity, into a fresh
@@ -1175,13 +1183,41 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 		// per-row colour banding off the element's own paint geometry.
 		maskR.drawLinearGradient(maskVal,
 			box.X-float64(bx), box.Y-float64(by), box.Width, box.Height, box.Style)
-	} else if strings.HasPrefix(maskVal, "url(") {
+	} else if isURL && afterURL == "" && strings.HasPrefix(src, "#") {
+		// A reference to no <mask>, or to a cyclic one, is a transparent mask
+		// (SVGMaskPainter::PaintSVGMaskLayer,
+		// core/paint/svg_mask_painter.cc:282-286 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad, :281-285 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the element does not
+		// show. But lookupSVGResources has only the document's ids, so an
+		// element in a shadow tree, whose ids are its own tree's
+		// (ElementStyleResources::LoadMaskSource, core/css/resolver/
+		// element_style_resources.cc:430 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad, :381 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), stays unmasked.
+		if !styledInShadowTree(layer.Box.Node) {
+			return
+		}
+	} else if isURL && afterURL == "" {
 		// Image mask: load the image and use its alpha channel.
-		src := maskVal
-		src = strings.TrimPrefix(src, "url(")
-		src = strings.TrimSuffix(src, ")")
-		src = strings.Trim(src, `"'`)
-		if loadedImg, err := images.LoadImageWithFetcher(src, r.imageFetcher); err == nil {
+		// A mask image is always an anonymous CORS request
+		// (ElementStyleResources::LoadMaskSource and LoadPendingImages,
+		// core/css/resolver/element_style_resources.cc:436, :541 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad; :387, :498 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		fetcher := images.FetcherWithCrossOrigin(r.layerImageFetcher(layer), html.CrossOriginAttributeAnonymous)
+		loadedImg, err := images.LoadImageWithFetcher(src, fetcher)
+		if err != nil {
+			// An SVG image the raster decoder does not read is drawn as an
+			// SVG document, at its concrete object size.
+			if svgImage := images.LoadSVGImageWithFetcher(src, fetcher); svgImage != nil {
+				size := layout.ConcreteObjectSizeF(naturalSizingInfoForSVG(svgImage.Sizing), geometry.SizeF{Width: box.Width, Height: box.Height})
+				maskImg, _ = r.svgImageForContainer(svgImage, size, bw, bh).(*image.RGBA)
+			}
+		}
+		switch {
+		case maskImg != nil:
+		case err == nil:
 			// Scale/stretch mask image to element bounds (default mask-size: auto → cover).
 			maskImg = image.NewRGBA(image.Rect(0, 0, bw, bh))
 			imgBounds := loadedImg.Bounds()
@@ -1208,11 +1244,20 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 					}
 				}
 			}
+		case images.ImageLoadIsAttempted(src, fetcher):
+			// A failed image paints nothing (`image->CanRender()`,
+			// core/paint/box_painter_base.cc:675, :1350 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad, :681, :1366 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the mask is
+			// transparent, and the element does not show.
+			return
 		}
 	}
 
 	if maskImg == nil {
-		// No valid mask → just composite the element buffer as-is.
+		// A value not supported (a list of layers, a shorthand with more than
+		// the image, an id in a shadow tree), or an image that is not
+		// requested for want of a fetcher: composite the element as it is.
 		r.dc.DrawImage(buf, bx, by)
 		return
 	}
@@ -1253,6 +1298,22 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 
 	// Step 4: Composite the masked buffer onto the canvas.
 	r.dc.DrawImage(buf, bx, by)
+}
+
+// styledInShadowTree reports whether the element n, or the originating element
+// of the pseudo-element n, is in a shadow tree. The parent of a
+// ::scroll-button()'s or ::scroll-marker-group's node is its box's: a shadow
+// host when the scroller is at the top of the host's shadow tree.
+func styledInShadowTree(n *html.Node) bool {
+	if n == nil {
+		return false
+	}
+	if n.IsInShadowTree() {
+		return true
+	}
+	pseudo, isPseudo := strings.CutPrefix(n.TagName, "::")
+	return isPseudo && (css.IsScrollButtonPseudoElement(pseudo) || pseudo == css.PseudoElementScrollMarkerGroup) &&
+		n.Parent != nil && n.Parent.GetShadowRoot() != nil
 }
 
 // layerFilter is a filtered layer's filter graph, its region set to the
@@ -1564,7 +1625,7 @@ func (r *Renderer) newFilterEffectBuilder(layer *PaintLayer) *FilterEffectBuilde
 		CurrentColor: layer.CurrentColor,
 		Resources:    r.lookupSVGResources(),
 		ExternalSVG:  r.externalSVGs(),
-		ImageFetcher: r.imageFetcher,
+		ImageFetcher: r.layerImageFetcher(layer),
 	}
 }
 
@@ -3483,7 +3544,7 @@ func (r *Renderer) paintFillLayers(layer *PaintLayer, rect layout.PhysicalRect, 
 		// FillLayerInfo takes the respect-orientation from the painted box's
 		// style (box_painter_base.cc:633 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		img := r.loadFillLayerImage(bg, layer.ImageOrientation)
+		img := r.loadFillLayerImage(layer, bg)
 		// Background-color only on the bottom layer, and not under an
 		// image that occludes it (FillLayerInfo::should_paint_color,
 		// box_painter_base.cc:696-699).
@@ -3545,34 +3606,34 @@ func imageOccludesNextLayers(bg *css.FillLayer, img fillLayerImage) bool {
 	return ok && o.Opaque()
 }
 
-// loadImageForPaint loads the bitmap at url as it is drawn with
-// respectOrientation: oriented under kRespectImageOrientation
-// (BitmapImage::Draw, bitmap_image.cc:343-363 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), as stored otherwise. Its size
-// is then Image::SizeAsFloat(respect_orientation), so the natural sizing
-// info every painter derives from it is the oriented one
-// (StyleFetchedImage::GetNaturalSizingInfo, style_fetched_image.cc:163-176).
-// louis14 has no origin model, so StyleImage::ForceOrientationIfNecessary
-// (style_image.cc:11-19) — forcing orientation for a cross-origin image —
-// is not applied.
-func (r *Renderer) loadImageForPaint(url string, respectOrientation graphics.RespectImageOrientationEnum) (image.Image, error) {
-	return images.LoadImageForOrientation(url, r.imageFetcher, respectOrientation)
+// layerImageFetcher returns the image fetcher making its requests for the
+// document of layer's element: that document's origin decides which images
+// are cross-origin. A nil layer is of no known document.
+func (r *Renderer) layerImageFetcher(layer *PaintLayer) images.ImageFetcher {
+	if layer == nil || layer.Box == nil || layer.Box.Node == nil {
+		return r.imageFetcher
+	}
+	return images.FetcherForDocument(r.imageFetcher, layer.Box.Node.GetDocument())
 }
 
-// loadFillLayerImage fetches a fill layer's url() image, keeping an SVG
-// document as an SVGImage (StyleFetchedImage over an SVGImage) so it is
-// sized by its natural sizing info and drawn for its container. None when
-// the layer has no url() image or there is no fetcher (data: URIs decode
-// inline and need none).
-func (r *Renderer) loadFillLayerImage(bg *css.FillLayer, respectOrientation graphics.RespectImageOrientationEnum) fillLayerImage {
+// loadFillLayerImage fetches the url() image of a fill layer of layer's box,
+// keeping an SVG document as an SVGImage (StyleFetchedImage over an SVGImage)
+// so it is sized by its natural sizing info and drawn for its container. A
+// bitmap is loaded as it is drawn under the box's image-orientation: its size
+// is then Image::SizeAsFloat(respect_orientation), so the natural sizing info
+// every painter derives from it is the oriented one (StyleFetchedImage::
+// GetNaturalSizingInfo, style_fetched_image.cc:163-176 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). None when the layer has no url()
+// image or there is no fetcher (data: URIs decode inline and need none).
+func (r *Renderer) loadFillLayerImage(layer *PaintLayer, bg *css.FillLayer) fillLayerImage {
 	if bg.Image == nil || (r.imageFetcher == nil && !stdnet.IsDataURL(bg.Image.Data.Absolute)) {
 		return fillLayerImage{}
 	}
-	url := bg.Image.Data.Absolute
-	if svg := images.LoadSVGImageWithFetcher(url, r.imageFetcher); svg != nil {
+	url, fetcher := bg.Image.Data.Absolute, r.layerImageFetcher(layer)
+	if svg := images.LoadSVGImageWithFetcher(url, fetcher); svg != nil {
 		return fillLayerImage{svg: svg}
 	}
-	img, _ := r.loadImageForPaint(url, respectOrientation)
+	img, _ := images.LoadImageForOrientation(url, fetcher, layer.ImageOrientation)
 	return fillLayerImage{raster: img}
 }
 
@@ -3890,13 +3951,15 @@ func (r *Renderer) drawImage(layer *PaintLayer) {
 		return
 	}
 
+	fetcher := images.FetcherWithCrossOrigin(r.layerImageFetcher(layer), layer.Box.Node.CrossOriginAttribute())
+
 	// An SVG image is fitted by its SVG natural dimensions
 	// (LayoutImageResource::GetNaturalDimensions → SVGImageForContainer::
 	// GetNaturalDimensions, layout_image_resource.cc:153-158 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and drawn laid out at the
 	// destination size: PaintIntoRect paints image_resource.GetImage(
 	// dest_rect.size), an SVGImageForContainer (image_painter.cc:214-217).
-	if svg := images.LoadSVGImageWithFetcher(layer.ImageSrc, r.imageFetcher); svg != nil {
+	if svg := images.LoadSVGImageWithFetcher(layer.ImageSrc, fetcher); svg != nil {
 		paintRect := layout.ComputeReplacedContentRect(layer.ObjectFit, layer.ObjectPosition, layer.ObjectViewBox, contentRect,
 			layout.PhysicalNaturalSizingInfoFromSizingInfo(naturalSizingInfoForSVG(svg.Sizing)))
 		dest := geometry.ToPixelSnappedRect(paintRect)
@@ -3914,7 +3977,7 @@ func (r *Renderer) drawImage(layer *PaintLayer) {
 	// ImagePainter::PaintIntoRect draws with the style's respect-orientation
 	// (image_painter.cc:224-247), and the natural size the replaced content
 	// rect is fitted to is the oriented size.
-	img, err := r.loadImageForPaint(layer.ImageSrc, layer.ImageOrientation)
+	img, err := images.LoadImageForOrientation(layer.ImageSrc, fetcher, layer.ImageOrientation)
 	if err != nil {
 		return
 	}

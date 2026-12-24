@@ -789,6 +789,10 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		if e.isHTMLElement("img") && e.ctx.engine != nil {
 			return vm.ToValue(e.ctx.engine.currentSrc(e.ctx, e.node))
 		}
+	case "crossOrigin":
+		if e.hasInterfaceMember(key) {
+			return crossOriginIDLValue(vm, e.node.CrossOriginAttribute())
+		}
 	case "name", "content", "srcset", "sizes", "href":
 		// HTMLTemplateElement::content (html_template_element.idl).
 		if key == "content" && e.isHTMLElement("template") {
@@ -1214,6 +1218,17 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		}
 		e.setAttribute(key, val.String())
 		return true
+	case "crossOrigin":
+		// A `DOMString?`: null and undefined remove the attribute.
+		if !e.hasInterfaceMember(key) {
+			return e.setExpando(key, val) // script's own, on any other node
+		}
+		if goja.IsNull(val) || goja.IsUndefined(val) {
+			e.removeAttribute("crossorigin")
+		} else {
+			e.setAttribute("crossorigin", val.String())
+		}
+		return true
 	case "name", "content", "srcset", "sizes", "href":
 		// Reflected attributes of the interfaces that have them
 		// (interfaceMember); HTMLTemplateElement's content is read only.
@@ -1530,7 +1545,9 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 		return true, e.isHTMLElement("button", "fieldset", "input", "optgroup", "option", "select", "textarea")
 	case "open":
 		return true, e.isHTMLElement("details", "dialog")
-	case "currentSrc":
+	case "currentSrc", "crossOrigin":
+		// HTMLScriptElement, HTMLLinkElement and HTMLMediaElement have a
+		// crossOrigin too, not ported.
 		return true, e.isHTMLElement("img")
 	case "name":
 		// The interfaces with `[CEReactions, Reflect] attribute DOMString
@@ -1629,7 +1646,8 @@ func (e *elementAccessor) setContentEditable(enabled string) {
 // width / height resets it (canvasAttributeChanged); an <img>'s src, srcset
 // or sizes selects its image again and starts a new request
 // (HTMLImageElement::ParseAttribute, html_image_element.cc:337 @
-// feb46ee808abee961e9321277b70b55697d3f8ad), as a <picture>'s <source>'s
+// feb46ee808abee961e9321277b70b55697d3f8ad), and so does a new state of its
+// crossorigin (crossOriginAttributeChanged), as a <picture>'s <source>'s
 // srcset, sizes, media or type does for the picture's images
 // (HTMLSourceElement::ParseAttribute, html_source_element.cc:180 →
 // HTMLPictureElement::SourceChanged, html_picture_element.cc:22); a <base>'s
@@ -1640,8 +1658,14 @@ func (e *elementAccessor) attributeChanged(name string, added bool) {
 	e.ctx.parseEventHandlerAttribute(e.node, name)
 	switch e.node.TagName {
 	case "img":
-		if (name == "src" || name == "srcset" || name == "sizes") && e.ctx.engine != nil {
+		if e.ctx.engine == nil {
+			return
+		}
+		switch name {
+		case "src", "srcset", "sizes":
 			e.ctx.engine.updateImageFromElement(e.ctx, e.node)
+		case "crossorigin":
+			e.ctx.engine.crossOriginAttributeChanged(e.ctx, e.node)
 		}
 	case "source":
 		picture := e.node.Parent
