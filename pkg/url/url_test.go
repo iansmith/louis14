@@ -302,10 +302,45 @@ func TestCompleteURL(t *testing.T) {
 		{"root-base-quotes-in-fragment", "x.svg#a'b\"c<d>`{}", "/a/i.css", "/a/x.svg#a'b%22c%3Cd%3E%60{}"},
 
 		// Nothing is relative to a base that is no hierarchy
-		// (DoIsRelativeUrl, url/url_canon_relative.cc:153-156): Chromium
-		// fails, and louis14 returns the reference as written.
-		{"about-blank-base", "x.png", "about:blank", "x.png"},
-		{"data-base", "x.png", "data:text/html,<p>", "x.png"},
+		// (DoIsRelativeUrl, url/url_canon_relative.cc:153-156, and :169-172
+		// for what is before a ":" but is no scheme): Chromium fails
+		// (DoResolveRelative, url/url_util.cc:349-354), and the reference
+		// has no URL. Returned as written it would be read as a path in
+		// the top fixture directory.
+		{"about-blank-base", "x.png", "about:blank", ""},
+		{"data-base", "x.png", "data:text/html,<p>", ""},
+		{"blob-base", "x.png", "blob:http://h/0-1", ""},
+		{"data-base-root-ref", "/x.png", "data:text/html,<p>", ""},
+		{"data-base-host-ref", "//h/x.png", "data:text/html,<p>", ""},
+		{"data-base-query-ref", "?q", "data:text/html,<p>", ""},
+		{"data-base-no-scheme-ref", "1:2.png", "data:text/html,<p>", ""},
+		// A reference with a scheme is a URL under any base (:186-190).
+		{"data-base-scheme-ref", "http://h/x.png", "data:text/html,<p>", "http://h/x.png"},
+
+		// Chromium's base is canonical (url/url_canon_relative.cc:34,
+		// :228-229), so its dot segments are gone before its path is cut at
+		// the last slash (CopyToLastSlash, :230-248): a base that ends in
+		// ".." names the directory above, not a file called "..".
+		{"root-base-ends-in-dot-dot", "x.png", "/a/b/..", "/a/x.png"},
+		{"scheme-base-ends-in-dot-dot", "../x.png", "http://h/a/b/..", "http://h/x.png"},
+		{"scheme-base-ends-in-encoded-dot-dot", "x.png", "http://h/a/b/%2E%2e", "http://h/a/x.png"},
+		{"file-base-ends-in-dot-dot", "x.png", "file:///a/b/..", "file:///a/x.png"},
+		{"root-base-ends-in-dot-dot-query-ref", "?q", "/a/b/..", "/a/?q"},
+		{"root-base-ends-in-dot", "x.png", "/a/b/.", "/a/b/x.png"},
+		{"root-base-inner-dot-dot", "x.png", "/a/b/../c/i.css", "/a/c/x.png"},
+
+		// A fixture directory's result stays a path in it. One that would
+		// read as a URL, by the slash of an empty first segment or by a
+		// first segment that looks like a scheme, has "./" in front.
+		// Chromium keeps the empty segment (DoPartialPathInternal,
+		// url/url_canon_path.cc:181-300, drops none) and the colon:
+		// http://h/dir//x.png, http://h/dir/a:b.png.
+		{"empty-base-empty-first-segment", ".//x.png", "", ".//x.png"},
+		{"fixture-base-empty-first-segment", "..//x.png", "a", ".//x.png"},
+		{"empty-base-inner-empty-first-segment", "a/..//b.png", "", ".//b.png"},
+		{"empty-base-scheme-like-first-segment", "./a:b.png", "", "./a:b.png"},
+		{"dot-base-scheme-like-first-segment", "./a:b/x.css", ".", "./a:b/x.css"},
+		{"fixture-base-scheme-like-segment", "./a:b.png", "sub", "sub/a:b.png"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -432,6 +467,17 @@ func TestResolveBaseDir(t *testing.T) {
 		{"stray percent in the base", "x/i.css", "/a/50%/b.css", "/a/50%/x/i.css"},
 		{"spaces around", " sub/p.html ", "a", "a/sub"},
 		{"backslash", "a\\b.css", "sub", "sub/a"},
+		// A base that ends in ".." names the directory above.
+		{"base ending in dot dot", "x/i.css", "/a/b/..", "/a/x/i.css"},
+		// An href under a data: URL has no URL, so the base stays, as for
+		// an empty href ("" would name the top directory).
+		{"relative under a data: base", "x/", "data:text/html,<p>", "data:text/html,<p>"},
+		{"root relative under a data: base", "/x/", "data:text/html,<p>", "data:text/html,<p>"},
+		// A directory keeps the slash of an empty last segment, and the
+		// "./" of one that would read as a URL.
+		{"empty first segment", "a/..//b.css", "", ".//"},
+		{"empty inner segment", "a//b.css", "sub", "sub/a//"},
+		{"scheme-like first segment", "./a:b/x.css", "", "./a:b"},
 	} {
 		if got := ResolveBaseDir(c.href, c.fallback); got != c.want {
 			t.Errorf("%s: ResolveBaseDir(%q, %q) = %q, want %q", c.name, c.href, c.fallback, got, c.want)
@@ -439,11 +485,32 @@ func TestResolveBaseDir(t *testing.T) {
 	}
 }
 
+// TestResolveBaseDirRoundTrip: the directory ResolveBaseDir takes from a
+// result that keeps its "./" is a fixture directory again, under which a
+// reference resolves as Chromium resolves it under the resource's URL
+// (http://h/dir/a:b/x.css, http://h/dir//b.css).
+func TestResolveBaseDirRoundTrip(t *testing.T) {
+	for _, c := range []struct{ name, href, base, ref, want string }{
+		{"scheme-like directory", "./a:b/x.css", "", "y.png", "./a:b/y.png"},
+		{"scheme-like directory, parent", "./a:b/x.css", "", "../y.png", "y.png"},
+		{"empty first segment", "a/..//b.css", "", "x.png", ".//x.png"},
+		{"empty first segment, parent", "a/..//b.css", "", "../x.png", "x.png"},
+		{"empty inner segment, parent", "a//b.css", "sub", "../x.png", "sub/a/x.png"},
+	} {
+		dir := ResolveBaseDir(c.href, c.base)
+		if got := CompleteURL(c.ref, dir); got != c.want {
+			t.Errorf("%s: CompleteURL(%q, ResolveBaseDir(%q, %q)=%q) = %q, want %q",
+				c.name, c.ref, c.href, c.base, dir, got, c.want)
+		}
+	}
+}
+
 // A fragment-only reference names the document itself, whatever the base
 // (CSSUrlData's is_local_, core/css/css_url_data.cc @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
+// feb46ee808abee961e9321277b70b55697d3f8ad), one nothing is relative to
+// included.
 func TestCompleteURL_FragmentOnly(t *testing.T) {
-	for _, base := range []string{"images", "http://example.com/a/", "/images/"} {
+	for _, base := range []string{"images", "http://example.com/a/", "/images/", "data:text/html,<p>", "about:blank"} {
 		if got := CompleteURL("#clip", base); got != "#clip" {
 			t.Errorf("CompleteURL(%q, %q) = %q, want it unchanged", "#clip", base, got)
 		}
