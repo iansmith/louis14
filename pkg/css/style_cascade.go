@@ -722,10 +722,6 @@ func startsMathFunction(value string) bool {
 	return found && (isSupportedMathFunction(name) || slices.Contains(unportedMathFunctions, name))
 }
 
-// unportedLengthUnits are the length units that unitTypeToUnitCategory does
-// not have.
-var unportedLengthUnits = strings.Fields("rex rch ric rcap")
-
 // consumeUnportedMath consumes the math function at the head of the stream
 // when hasUnportedMath: whether it is a value cannot be told.
 func consumeUnportedMath(stream *CSSParserTokenStream) bool {
@@ -739,7 +735,7 @@ func consumeUnportedMath(stream *CSSParserTokenStream) bool {
 
 // hasUnportedMath reports whether the math function at the head of the stream
 // uses what CSSMathExpressionNodeParser refuses because louis14 has not ported
-// it: one of unportedMathFunctions or unportedLengthUnits, or a division by
+// it: one of unportedMathFunctions, or a division by
 // anything but a number, which takes CSSMathType
 // (core/css/css_math_expression_node.h:108-180 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -765,7 +761,7 @@ func hasUnportedMath(stream *CSSParserTokenStream) bool {
 				return true
 			}
 		case DimensionToken:
-			if i < divisorEnd || slices.Contains(unportedLengthUnits, token.Unit()) {
+			if i < divisorEnd {
 				return true
 			}
 		case PercentageToken:

@@ -26,9 +26,8 @@ import (
 // function converts as svgMathFunctionValue does.
 //
 // Not ported: a var() reference (svg/svg_length.cc:234-261). The length
-// units are those css.ConsumeLength knows, which leaves out rex, rch, ric
-// and rcap. A math function with a font-relative or viewport unit: see
-// svgMathFunctionValue.
+// units are those css.ConsumeLength knows. A math function with a
+// font-relative or viewport unit: see svgMathFunctionValue.
 //
 // no Blink analog: a nil style, which only a tree built with no style
 // resolver has, stands for the initial style; Blink always has the
