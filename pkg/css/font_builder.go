@@ -1,0 +1,165 @@
+package css
+
+import "math"
+
+// The specified font-size of a computed style: Blink's FontBuilder
+// (core/css/resolver/font_builder.cc) and the FontDescription::Size it works
+// on.
+
+// fontDescriptionSize is FontDescription::Size
+// (platform/fonts/font_description.h:176-188 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :175-187 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is declared here, not beside
+// text.FontDescription, because pkg/text imports pkg/css.
+type fontDescriptionSize struct {
+	// keyword is FontDescription::KeywordSize: 1 to 8 for a size that is a
+	// keyword (keywordSize), else 0.
+	keyword uint8
+	// isAbsolute is FontDescription::IsAbsoluteSize: the size does not depend
+	// on the user's default sizes, so it does not follow the family.
+	isAbsolute bool
+	// value is FontDescription::SpecifiedSize, in px.
+	value float64
+}
+
+// initialFontDescriptionSize is the size of the initial style, the parent of
+// the root element: the keyword medium at the standard family's size, as
+// FontBuilder::CreateInitialFont sets it (font_builder.cc:687-704 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :686-703 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+var initialFontDescriptionSize = fontDescriptionSize{keyword: initialKeywordSize, value: initialFontSize}
+
+// largerSize is FontDescription::LargerSize, the size `font-size: larger`
+// gives below size (platform/fonts/font_description.cc:185-187 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :193-195 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func largerSize(size fontDescriptionSize) fontDescriptionSize {
+	return fontDescriptionSize{value: size.value * 1.2, isAbsolute: size.isAbsolute}
+}
+
+// smallerSize is FontDescription::SmallerSize (font_description.cc:189-191 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :197-199 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func smallerSize(size fontDescriptionSize) fontDescriptionSize {
+	return fontDescriptionSize{value: size.value / 1.2, isAbsolute: size.isAbsolute}
+}
+
+// computedFontSize is the size a computed font-size was written from, with
+// the property text written from it: the cascade keeps font-size as text and
+// computes it more than once (convertFontSize), so the size is kept beside
+// the text and describes it only while the text is still source. No Blink
+// analog: Blink converts a declared value once and keeps the size in the
+// FontDescription.
+type computedFontSize struct {
+	// size is the declared or inherited size as
+	// StyleBuilderConverter::ConvertFontSize gives it, before
+	// updateSpecifiedSize.
+	size   fontDescriptionSize
+	source string
+}
+
+// getSize is FontDescription::GetSize (platform/fonts/font_description.h:
+// 210-212 @ feb46ee808abee961e9321277b70b55697d3f8ad, :209-211 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the specified size with its
+// keyword and whether it is absolute. A style with no font-size has the
+// initial size; a font-size written outside the cascade is a plain size.
+func (s *Style) getSize() fontDescriptionSize {
+	text, ok := s.Get("font-size")
+	if !ok {
+		return initialFontDescriptionSize
+	}
+	size := fontDescriptionSize{value: s.GetFontSize()}
+	if s.fontSize.source == text {
+		size.keyword, size.isAbsolute = s.fontSize.size.keyword, s.fontSize.size.isAbsolute
+	}
+	return size
+}
+
+// checkForGenericFamilyChange is FontBuilder::CheckForGenericFamilyChange
+// (font_builder.cc:329-363 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :328-362 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the specified size of
+// an element whose family is monospace when its parent's is not, or the
+// reverse. A size that is not absolute follows the default size of the
+// family's kind: a keyword is fetched again from the table, any other size is
+// scaled by the ratio of the two defaults.
+func checkForGenericFamilyChange(size fontDescriptionSize, isMonospace, parentIsMonospace bool) float64 {
+	if size.isAbsolute || isMonospace == parentIsMonospace {
+		return size.value
+	}
+	if size.keyword != 0 {
+		return fontSizeForKeyword(size.keyword, isMonospace)
+	}
+	const fixedScaleFactor = defaultFixedFontSize / initialFontSize
+	if parentIsMonospace {
+		return size.value / fixedScaleFactor
+	}
+	return size.value * fixedScaleFactor
+}
+
+// updateSpecifiedSize is FontBuilder::UpdateSpecifiedSize
+// (font_builder.cc:365-377 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :364-376 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the specified size, in
+// px, of the size a font-size converted to, for an element of the given
+// family below a parent of the given family. A keyword with no size yet takes
+// its size from the table.
+func updateSpecifiedSize(size fontDescriptionSize, isMonospace, parentIsMonospace bool) float64 {
+	if size.value == 0 && size.keyword != 0 {
+		size.value = fontSizeForKeyword(size.keyword, isMonospace)
+	}
+	return checkForGenericFamilyChange(size, isMonospace, parentIsMonospace)
+}
+
+// convertFontSizeValue is StyleBuilderConverterBase::ConvertFontSize
+// (core/css/resolver/style_builder_converter.cc:926-972 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :924-970 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for value, the font-size s
+// declares below parent (nil: the initial style), whose size is parentSize.
+// A keyword carries no size yet (updateSpecifiedSize gives it one); smaller
+// and larger scale the parent's size; a percentage is as absolute as the
+// parent's size; any other value is absolute unless it is a single
+// font-relative length other than rem below a parent whose size is not
+// absolute. A math function is absolute, and clamped to font-size's
+// non-negative range.
+//
+// It reports false for a value it cannot compute, among them `math` (louis14
+// has no math-depth), and for a negative size, which FontBuilder::SetSize
+// ignores (font_builder.cc:273-290 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :272-289 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The size is capped at
+// maximumAllowedFontSize, as SetSize caps it.
+func convertFontSizeValue(s, parent *Style, value string, parentSize fontDescriptionSize) (fontDescriptionSize, bool) {
+	v := trimCSSSpace(value)
+	ident := asciiToLower(v)
+	if keyword, ok := keywordSize(ident); ok {
+		return fontDescriptionSize{keyword: keyword}, true
+	}
+	var size fontDescriptionSize
+	switch {
+	case ident == "smaller":
+		size = smallerSize(parentSize)
+	case ident == "larger":
+		size = largerSize(parentSize)
+	case isPxLiteral(v):
+		px, ok := ParseLength(v)
+		if !ok {
+			return size, false
+		}
+		size = fontDescriptionSize{value: px, isAbsolute: true}
+	default:
+		px, ok := computeLengthOrPercentage(v, fontSizeConversionData(s, parent))
+		if !ok {
+			return size, false
+		}
+		isMath := IsMathFunction(v)
+		if isMath {
+			px = math.Max(px, 0)
+		}
+		units := dimensionUnits(v)
+		size = fontDescriptionSize{value: px, isAbsolute: parentSize.isAbsolute || isMath || len(units) != 1 ||
+			units[0] == "rem" || units[0] != "%" && !isFontRelativeLength(units[0])}
+	}
+	if size.value < 0 {
+		return size, false
+	}
+	size.value = math.Min(size.value, maximumAllowedFontSize)
+	return size, true
+}

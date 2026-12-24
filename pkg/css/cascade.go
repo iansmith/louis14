@@ -3332,6 +3332,14 @@ func ApplyInheritedProperties(node *html.Node, style *Style, styles map[*html.No
 	parentStyle := styles[parent]
 	applyTextAlignValue(style, parentStyle, isRootElement(node))
 
+	// The family is inherited before the size is computed: the size depends
+	// on whether the family is the generic monospace (convertFontSize).
+	if _, hasOwn := style.Get("font-family"); !hasOwn && parentStyle != nil {
+		if family, ok := parentStyle.Get("font-family"); ok {
+			style.Set("font-family", family)
+		}
+	}
+
 	// font-size computes against fontParentStyle (CSS Fonts 4 §2.5) — the
 	// initial style for the root — so this runs before the nil-parent
 	// early return below.
@@ -4961,27 +4969,50 @@ func fontSizeConversionData(s, parent *Style) calcContext {
 	return ctx
 }
 
-// convertFontSize computes s's declared font-size to px against parent
-// (fontSizeConversionData) and records the root font-size s's own rem lengths
-// use: its own size for the root (parent nil), else the parent's. A math
-// function is clamped to font-size's non-negative range; a px literal is
-// already computed; a keyword stays as declared (GetFontSize reads it).
-// Idempotent, so it re-runs at the font step (applyFontAndLineHeight) after a
-// late font-size write. Mirrors StyleBuilderConverter::ConvertFontSize
-// (core/css/resolver/style_builder_converter.cc:974-991, which computes
-// through StyleBuilderConverterBase::ConvertFontSize :926-972 @
-// 5992657f556bcd9d207a4aca187488462f027cab).
+// convertFontSize computes s's font-size to px, the specified size of
+// Blink's FontDescription, against parent (nil for the root element: the
+// initial style), and records the root font-size s's own rem lengths use: its
+// own size for the root, else the parent's. s's font-family must be final,
+// inherited or declared: the size follows whether it is the generic monospace.
+//
+// The size is the declared value's (convertFontSizeValue), or the parent's
+// with its keyword when s declares none, and then
+// FontBuilder::UpdateSpecifiedSize's of it (updateSpecifiedSize), as
+// FontBuilder::CreateFont runs it once the family is known
+// (core/css/resolver/font_builder.cc:657-685 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :656-684 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A value convertFontSizeValue
+// cannot compute stays as declared.
+//
+// It runs again at the font step (applyFontAndLineHeight), where a late
+// font-size or font-family write takes effect, so it keeps the size it
+// converted beside the text it wrote (Style.fontSize) and computes from that
+// while the text is unchanged: the result is the same however often it runs.
 func convertFontSize(s, parent *Style) {
-	if val, ok := s.Get("font-size"); ok {
-		if !isPxLiteral(val) {
-			v := strings.TrimSpace(val)
-			if px, ok := computeLengthOrPercentage(v, fontSizeConversionData(s, parent)); ok {
-				if IsMathFunction(v) {
-					px = math.Max(px, 0)
-				}
-				s.Set("font-size", fmt.Sprintf("%.6gpx", px))
-			}
+	parentSize, parentIsMonospace := initialFontDescriptionSize, false
+	if parent != nil {
+		parentSize, parentIsMonospace = parent.getSize(), parent.IsMonospaceFamily()
+	}
+	size, converted := parentSize, true
+	text, declared := s.Get("font-size")
+	switch {
+	case !declared:
+		if parent != nil {
+			text, _ = parent.Get("font-size")
 		}
+	case text == s.fontSize.source:
+		size = s.fontSize.size
+	default:
+		size, converted = convertFontSizeValue(s, parent, text, parentSize)
+	}
+	if converted {
+		specified := updateSpecifiedSize(size, s.IsMonospaceFamily(), parentIsMonospace)
+		// A px literal that is the specified size already stays as written.
+		if px, ok := ParseLength(text); !ok || !isPxLiteral(text) || px != specified {
+			text = fmt.Sprintf("%.6gpx", specified)
+		}
+		s.Set("font-size", text)
+		s.fontSize = computedFontSize{size: size, source: text}
 	}
 	if parent == nil {
 		s.remFontSize = optionalFloat{value: s.GetFontSize(), ok: true}
