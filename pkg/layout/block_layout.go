@@ -1,7 +1,6 @@
 package layout
 
 import (
-	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -735,11 +734,12 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 		lastChildBaseline = lastBaselineOff
 		lastChildBlockOffset = 0 // Already included in lastBaselineOff.
 		hasLastChildBaseline = hasLineBaseline
-		// A line box is content: it resolves this block's BFC block-offset
-		// (an inline formatting context that produced none does not).
-		if slices.ContainsFunc(bla.containerBuilder.children, func(c logicalChildLink) bool {
-			return c.fragment != nil && c.fragment.Type == FragmentLineBox
-		}) {
+		// A line box is content: it resolves this block's BFC block-offset.
+		// An empty line does not: margins collapse through it
+		// (SetIsSelfCollapsing, inline/inline_layout_algorithm.cc:1487-1492
+		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1500-1505 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		if hasLineBaseline {
 			firstNonEmptyChild = false
 		}
 		// The inline content ends the margins adjoining this block's
@@ -852,11 +852,11 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// next block-in-inline. The lines are in-flow content: they end
 			// the margins pending before them, unless they adjoin this
 			// block's block-start, where those margins stay with the block;
-			// a run that places no line box leaves the margins collapsing
-			// through. A line break inside the run breaks this block inside,
-			// as an in-flow child break (Blink HandleInflow on the
-			// InlineNode, block_layout_algorithm.cc:2597-2772 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			// a run of empty lines alone, which gives no baseline, leaves the
+			// margins collapsing through. A line break inside the run breaks
+			// this block inside, as an in-flow child break (Blink
+			// HandleInflow on the InlineNode, block_layout_algorithm.cc:
+			// 2597-2772 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 			if child.isInlineSegment {
 				startIdx, startTextOffset := 0, 0
 				// A run resumed after a line break inside it starts at its
@@ -880,11 +880,18 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				if earlyBreak := bla.lineEarlyBreak(); earlyBreak != nil {
 					return bla.relayoutAndBreakEarlier(earlyBreak)
 				}
-				if end > lineTop || lineBreakToken != nil {
+				if hasLineBaseline || lineBreakToken != nil {
 					resolveBfcBlockOffset(prevMarginStrut)
 					prevMarginStrut = MarginStrut{}
+					// No break opportunity follows zero-height lines
+					// (HasBreakOpportunityBeforeNextChild,
+					// core/layout/fragmentation_utils.cc:942-949 @
+					// feb46ee808abee961e9321277b70b55697d3f8ad; :885-892 @
+					// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+					if end > lineTop {
+						hasBreakOpportunityBeforeNextChild = true
+					}
 					blockCursor = end
-					hasBreakOpportunityBeforeNextChild = true
 					if !hasFirstChildBaseline && hasLineBaseline {
 						firstChildBaseline = ascent
 						firstChildBlockOffset = lineTop

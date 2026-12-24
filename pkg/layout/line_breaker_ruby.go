@@ -187,7 +187,6 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 		TextEnd:            lb.itemsData.Items[idx.ColumnEnd].StartOffset,
 		InlineSize:         resultSize,
 		RubyColumn:         column,
-		CanBreakAfter:      true,
 		PendingEndOverhang: overhang.End,
 	})
 	if overhang.End > 0 {
