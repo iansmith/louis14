@@ -1,6 +1,7 @@
 // Package character holds the ports of Blink's Character
-// (platform/text/character.h) that pkg/css calls. pkg/text, which holds the
-// others, imports pkg/css and so cannot be imported by it.
+// (platform/text/character.h @ feb46ee808abee961e9321277b70b55697d3f8ad)
+// that pkg/css calls. pkg/text, which holds the others, imports pkg/css and
+// so cannot be imported by it.
 package character
 
 // fullwidthKatakana holds the full-width form of each half-width Katakana

@@ -269,11 +269,31 @@ func (data *InlineItemsData) textLayoutObjectIsNeeded(layoutText *LayoutInputNod
 // feb46ee808abee961e9321277b70b55697d3f8ad) of the transformed text of a
 // LayoutText: that of a <br> is a newline and that of a <wbr> a ZERO WIDTH
 // SPACE.
+//
+// It does not look for the character before the text, which cannot matter:
+// only capitalize asks for it, and only to know whether the text begins in
+// the middle of a word, whose first character it then leaves as it is. A
+// character is titled to letters and marks, never to white space, and
+// white space is left as it is, so the text ends in white space after a
+// letter exactly when it does after a space; what full-width and
+// full-size-kana then make of each character depends on nothing before it.
+// So a text whose last character is not kept (it has no transform, is of
+// another inline formatting context, or is not collected yet) is
+// transformed as after a space. That character is not kept here: it need
+// not be the one a text after it is to see (lastTransformedCharacter).
+//
+// It must not look for it either: this is asked on the way to the
+// character before a text, of a text that may be that text or one after it
+// (see previousCharacter).
 func (data *InlineItemsData) endsWithWhitespace(layoutText *LayoutInputNode) bool {
 	if !layoutText.IsText() {
 		return layoutText.DOMNode.TagName == "br"
 	}
-	return textpkg.IsASCIISpace(data.lastTransformedCharacter(layoutText))
+	last, ok := data.lastTransformedCharacters[layoutText]
+	if !ok {
+		last = lastCharacter(layoutText.transformedTextAfter(' '))
+	}
+	return textpkg.IsASCIISpace(last)
 }
 
 // hasLayoutObject reports whether n is in Blink's tree: every node is but a
@@ -537,6 +557,40 @@ func originalText(node *html.Node) string {
 // goes over Blink's tree: a text that starts an anonymous block there has a
 // space before it, and white space that has no LayoutText there is not in
 // the way (previousLayoutObject).
+//
+// That this ends: the functions of the walk are in three layers, none
+// calls one of a layer above its own, and only the first comes back to
+// itself.
+//
+//  1. previousCharacter(t) calls previousLayoutObject, and then
+//     lastTransformedCharacter(p) of the text p that it found.
+//     lastTransformedCharacter(p) calls previousCharacter(p), and only when
+//     p is not kept and capitalize makes two ends of it. Every step of
+//     previousLayoutObject is a previousInPreOrder, of the node or of its
+//     parent, and both are before the node in the pre-order of the tree
+//     (its siblingIndex is its place among the children of its parent, as
+//     linkLayoutParents sets it): p is before t, and the texts asked go
+//     backward through a tree that has an end. A row of n texts that
+//     capitalize ends in a mark, each alone in an out-of-flow positioned
+//     box, is n calls deep, on a stack that Go grows.
+//  2. previousLayoutObject calls startsAnonymousBlock, which calls
+//     startsAnonymousBlockOfInlineRun and isInTextRun.
+//     startsAnonymousBlock and startsAnonymousBlockOfInlineRun call
+//     hasInlineLevelChild, startsWithInlineLevelChild and lastInBlinkTree,
+//     each of which goes once over the children of one box. Of the walk,
+//     these seven call nothing else but the third layer.
+//  3. hasLayoutObject calls textLayoutObjectIsNeeded, as isInTextRun does.
+//     The loops of textLayoutObjectIsNeeded go from a node to its
+//     previousInFlow, which is before it, and it calls endsWithWhitespace.
+//     That reads the character kept or transforms the text, and calls
+//     nothing of the walk.
+//
+// The second layer looks forward too, over the run after a float or an
+// out-of-flow positioned box, and the third may then be asked of the white
+// space after the very text whose previous character is looked for: were
+// endsWithWhitespace to ask for that text's last character as
+// lastTransformedCharacter does, the walk would come back to where it
+// began.
 func (data *InlineItemsData) previousCharacter(text *LayoutInputNode) rune {
 	previousText := data.previousLayoutObject(text)
 	for ; previousText != nil; previousText = data.previousLayoutObject(previousText) {
@@ -556,18 +610,19 @@ func (data *InlineItemsData) previousCharacter(text *LayoutInputNode) rune {
 }
 
 // lastTransformedCharacter is the last character of text's
-// LayoutText::TransformedText, as far as it is asked: whether a text after
-// it goes on with its word (wtf.ShouldUseLetterSentinel) and whether it is
-// white space (endsWithWhitespace). The texts collected so far are in
-// data.lastTransformedCharacters; the text of another inline formatting
-// context (that of a float, an out-of-flow positioned box or an atomic
-// inline) is transformed here.
+// LayoutText::TransformedText, as far as a text after it asks: whether it
+// goes on with a word (wtf.ShouldUseLetterSentinel). The texts collected so
+// far are in data.lastTransformedCharacters; the text of another inline
+// formatting context (that of a float, an out-of-flow positioned box or an
+// atomic inline) is transformed here. endsWithWhitespace reads the
+// character kept too: whether it is white space is the same whatever is
+// before the text.
 //
 // What capitalize makes of such a text depends on the character before it
 // in turn, and only on whether that one is a letter. Where both answers
-// leave a last character that is asked the same, the character before is
-// not looked for, so that a row of such boxes is not walked once for every
-// box in it. The character kept is then one of the two.
+// leave a last character that goes on with a word alike, the character
+// before is not looked for, so that a row of such boxes is not walked once
+// for every box in it. The character kept is then one of the two.
 //
 // Where the two differ (a text that capitalize ends in a mark, as U+01F0,
 // which it titles to J and U+030C), the character before is looked for,
@@ -577,24 +632,26 @@ func (data *InlineItemsData) lastTransformedCharacter(text *LayoutInputNode) run
 	if last, ok := data.lastTransformedCharacters[text]; ok {
 		return last
 	}
-	style, original := text.textStyle(), originalText(text.DOMNode)
-	if style == nil {
-		return data.recordTransformedText(text, original)
-	}
-	afterSpace := style.ApplyTextTransform(original, ' ', nil)
-	if previousCharacterMatters(style, original) {
-		afterLetter := style.ApplyTextTransform(original, 'a', nil)
-		if !isAskedTheSame(lastCharacter(afterSpace), lastCharacter(afterLetter)) && wtf.ShouldUseLetterSentinel(data.previousCharacter(text)) {
+	afterSpace := text.transformedTextAfter(' ')
+	if style := text.textStyle(); style != nil && previousCharacterMatters(style, originalText(text.DOMNode)) {
+		afterLetter := text.transformedTextAfter('a')
+		endsDiffer := wtf.ShouldUseLetterSentinel(lastCharacter(afterSpace)) != wtf.ShouldUseLetterSentinel(lastCharacter(afterLetter))
+		if endsDiffer && wtf.ShouldUseLetterSentinel(data.previousCharacter(text)) {
 			return data.recordTransformedText(text, afterLetter)
 		}
 	}
 	return data.recordTransformedText(text, afterSpace)
 }
 
-// isAskedTheSame reports whether a and b, each the last character of a
-// transformed text, answer alike to what lastTransformedCharacter is asked.
-func isAskedTheSame(a, b rune) bool {
-	return wtf.ShouldUseLetterSentinel(a) == wtf.ShouldUseLetterSentinel(b) && textpkg.IsASCIISpace(a) == textpkg.IsASCIISpace(b)
+// transformedTextAfter is the text of the text n as its text-transform
+// makes it after the character previous, without the walk for that
+// character.
+func (n *LayoutInputNode) transformedTextAfter(previous rune) string {
+	original := originalText(n.DOMNode)
+	if style := n.textStyle(); style != nil {
+		return style.ApplyTextTransform(original, previous, nil)
+	}
+	return original
 }
 
 func lastCharacter(s string) rune {

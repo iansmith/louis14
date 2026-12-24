@@ -9,9 +9,11 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
+	textpkg "louis14/pkg/text"
 	"louis14/pkg/wtf"
 )
 
@@ -678,7 +680,77 @@ func TestCollectInlines_CapitalizeOfATextEndingInAMarkEnds(t *testing.T) {
 			x := makeTextNode("x")
 			return []*html.Node{capitalizeAbsposBox(s), makeTextNode(dotlessJCaron), makeTextNode(" "), capitalizeAbsposBox(s, x), abcBlock(s)}, x
 		}, "X"},
+		// After a letter U+01F0 stays as it is, a letter, and the text of
+		// the box goes on with the word. The white space is asked about
+		// first, and asks whether U+01F0 ends in white space with the
+		// character before it unknown: what that makes of it, J and U+030C,
+		// is not its last character.
+		{"asked by the text of an out-of-flow positioned box after a text that goes on with a word", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			return []*html.Node{capitalizeAbsposBox(s), makeTextNode("a"), makeTextNode(dotlessJCaron), capitalizeAbsposBox(s, x), makeTextNode(" "), abcBlock(s)}, x
+		}, "x"},
 	})
+}
+
+// Whether the white space after a text has a LayoutText is asked on the
+// way to the character before that text (the rows above), so asking it
+// transforms the text as after a space at most: it neither looks for the
+// character before the text nor keeps a last character for it.
+func TestHasLayoutObject_DoesNotAskForTheLastCharacterOfTheTextBefore(t *testing.T) {
+	styles := styleMap{}
+	space := makeTextNode(" ")
+	div := makeNode("div", capitalizeAbsposBox(styles), makeTextNode("\u01f0"), space, abcBlock(styles))
+	styles[div] = capitalizeStyle("display", "block")
+	data := new(InlineItemsData)
+	if !data.hasLayoutObject(buildTestTree(div, styles).layoutObjectFor(space)) {
+		t.Error("white space after a text that ends in no white space has no LayoutText, want one")
+	}
+	if got := len(data.lastTransformedCharacters); got != 0 {
+		t.Errorf("the last character of %d texts was kept, want none", got)
+	}
+}
+
+// Whether a transformed text ends in white space does not depend on the
+// character before the text: endsWithWhitespace answers without looking for
+// it. Each character is tried at the end of a text whose transform that
+// character before does change: as its only character, which capitalize
+// titles after a space and not after a letter, and after an apostrophe and
+// after an i, which then go on with a word or begin one (Dutch titles ij
+// to IJ). Capitalize alone is tried with every character of the first two
+// planes, which hold the letters that have a case; the languages that
+// tailor a title and full-width, which makes U+3000 of a preserved space,
+// with those before U+3000.
+func TestApplyTextTransform_EndsInWhitespaceWhateverIsBefore(t *testing.T) {
+	const fullWidth = "capitalize full-width full-size-kana"
+	type styleCase struct {
+		name  string
+		style *css.Style
+		end   rune
+	}
+	styles := []styleCase{
+		{"capitalize", capitalizeStyle(), 0x20000},
+		{fullWidth, makeStyle("text-transform", fullWidth), 0x3000},
+		{fullWidth + ", white-space:pre", makeStyle("text-transform", fullWidth, "white-space", "pre"), 0x3000},
+	}
+	for _, locale := range []string{"tr", "nl"} {
+		styles = append(styles, styleCase{"capitalize, lang " + locale, capitalizeStyle("-webkit-locale", `"`+locale+`"`), 0x3000})
+	}
+	endsInWhitespace := func(style *css.Style, text string, previous rune) bool {
+		return textpkg.IsASCIISpace(lastCharacter(style.ApplyTextTransform(text, previous, nil)))
+	}
+	for _, tc := range styles {
+		for c := rune(0); c < tc.end; c++ {
+			if !utf8.ValidRune(c) {
+				continue
+			}
+			for _, text := range []string{string(c), "'" + string(c), "i" + string(c)} {
+				afterSpace, afterLetter := endsInWhitespace(tc.style, text, ' '), endsInWhitespace(tc.style, text, 'a')
+				if afterSpace != afterLetter {
+					t.Fatalf("%s: %+q ends in white space after a space: %v, after a letter: %v", tc.name, text, afterSpace, afterLetter)
+				}
+			}
+		}
+	}
 }
 
 // Layout measures the transformed text: a capitalized line is as wide as
