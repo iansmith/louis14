@@ -3,7 +3,9 @@ package render
 import (
 	"fmt"
 	"image"
+	"louis14/pkg/geometry"
 	"louis14/pkg/graphics/filters"
+	"louis14/pkg/layout"
 	"testing"
 )
 
@@ -105,5 +107,22 @@ func TestBoxPaintBounds_NoBox(t *testing.T) {
 		if got := r.boxPaintBounds(&PaintLayer{}, member); !got.IsEmpty() {
 			t.Errorf("member=%v: bounds = %v, want empty", member, got)
 		}
+	}
+}
+
+// TestOutlineInkOverflow_InlineFragmentOfNoSize — an inline's box fragment of
+// no size adds no outline rect, wherever it is: Blink tests the fragment's own
+// size (PhysicalBoxFragment::AddOutlineRectsForInlineBox,
+// core/layout/physical_box_fragment.cc:1282 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1343 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Off the LayoutUnit grid the rect
+// that encloses such a fragment has a size, which must not count.
+func TestOutlineInkOverflow_InlineFragmentOfNoSize(t *testing.T) {
+	empty := &layout.Box{X: 50.3, Y: 10.3}
+	sized := &layout.Box{X: 10, Y: 20, Width: 20, Height: 20}
+	layer := &PaintLayer{Box: empty, OutlineStyle: "solid", OutlineWidth: 1, OutlineFragments: []*layout.Box{empty, sized}}
+	want := geometry.NewRectF(9, 19, 22, 22)
+	if got := layer.outlineInkOverflowRect().ToRectF(); got != want {
+		t.Errorf("outline ink overflow = %+v, want the sized fragment's box and 1px around it, %+v", got, want)
 	}
 }
