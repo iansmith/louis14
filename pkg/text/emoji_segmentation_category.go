@@ -4,6 +4,8 @@ import (
 	"unicode"
 
 	"github.com/go-text/typesetting/language"
+
+	"louis14/pkg/wtf"
 )
 
 // emojiSegmentationCategory is the class of a character in the grammar of
@@ -115,7 +117,7 @@ func isEmojiTagSequence(ch rune) bool {
 // (platform/text/character.cc:243-245 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func isExtendedPictographic(ch rune) bool {
-	return unicode.Is(extendedPictographic, ch)
+	return wtf.IsExtendedPictographic(ch)
 }
 
 // maybeEmojiPresentation reports whether ch may be part of an emoji: a quick

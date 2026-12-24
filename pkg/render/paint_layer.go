@@ -343,8 +343,10 @@ type PaintLayer struct {
 	TextEmphasisColor css.Color // defaults to currentColor
 	TextEmphasisOver  bool      // true = over (above), false = under (below)
 
-	// CSS text-transform (uppercase, lowercase, capitalize):
-	TextTransform css.TextTransform
+	// HasFirstLineTextTransform is true when ::first-line gives the text a
+	// text-transform that is not the one layout transformed it with: paint
+	// applies it (hasFirstLineTextTransform).
+	HasFirstLineTextTransform bool
 
 	// List markers are real laid-out ::marker boxes in the fragment tree
 	// (marker-foundation Phases 3-4) — they paint as ordinary box fragments
@@ -1344,7 +1346,7 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 		layer.TextEmphasisOver = layout.TextEmphasisLineLogicalOver(s, isHorizontal, box.IsSidewaysLR)
 	}
 
-	layer.TextTransform = s.GetTextTransform()
+	layer.HasFirstLineTextTransform = hasFirstLineTextTransform(box)
 
 	// List markers are real laid-out ::marker boxes (marker-foundation Phases
 	// 3-4) — no paint-layer marker setup is needed; the marker box fragment
@@ -1915,6 +1917,69 @@ func (g *inlinePaintGroups) isInRubyText(box *layout.Box, n, item *html.Node) bo
 		}
 	}
 	return false
+}
+
+// hasFirstLineTextTransform reports whether the text box has a
+// text-transform from ::first-line that is not the one layout transformed
+// its text with. The box of a text on a first line has the style merged
+// with ::first-line's (layout's applyFirstLineStyles).
+//
+// STOPGAP, which LOU-1403 removes. Blink transforms the text of the first
+// line with the first-line style before layout, in a second InlineItemsData
+// (InlineNode::ShapeTextForFirstLineIfNeeded, core/layout/inline/
+// inline_node.cc:1787-1855 @ feb46ee808abee961e9321277b70b55697d3f8ad; :1799
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Here layout transforms a text
+// once, with its own style, and paint transforms the fragment again with the
+// first-line style (drawTextSegment), as it did before LOU-1289. What that
+// gets wrong:
+//   - the fragment is measured and the line broken with the text's own
+//     transform, not the first line's;
+//   - a transform that changes the length of the text paints a text whose
+//     offsets are not those the selection and the caret map to;
+//   - the text's own transform is not undone, so ::first-line's none, or
+//     another keyword, leaves an element's uppercase in place;
+//   - capitalize takes the start of each fragment for the start of a word;
+//   - a transform ::first-line declares that is also the one the block
+//     inherits is not told from the inherited one, so a descendant with
+//     another transform of its own keeps it on the first line (div
+//     {uppercase}, div::first-line {uppercase} and a <p> of none inside
+//     paint the <p>'s text as it is, where Blink paints it uppercase).
+func hasFirstLineTextTransform(box *layout.Box) bool {
+	if box.Text == "" || box.TextNode == nil {
+		return false
+	}
+	transform := box.Style.GetTextTransform()
+	if transform == css.TextTransformNone {
+		return false
+	}
+	// The block of the line, through the boxes that have no node: an
+	// anonymous block, a fragmentainer.
+	block := containingLineBox(box)
+	for block != nil && block.LayoutNode == nil {
+		block = block.Parent
+	}
+	if block == nil {
+		return false
+	}
+	firstLine := block.LayoutNode.FirstLineStyle
+	if firstLine == nil || firstLine.GetTextTransform() != transform {
+		return false
+	}
+	// The style of ::first-line inherits from its element, the outermost
+	// block that has it (the blocks that begin with its first line have the
+	// same one): a text-transform that is the element's is not one that
+	// ::first-line gives the line.
+	element := block
+	for b := block.Parent; b != nil && (b.LayoutNode == nil || b.LayoutNode.FirstLineStyle == firstLine); b = b.Parent {
+		if b.LayoutNode != nil {
+			element = b
+		}
+	}
+	if element.Style.GetTextTransform() == transform {
+		return false
+	}
+	own, ok := block.LayoutNode.TextTransformOfText(box.TextNode)
+	return ok && own != transform
 }
 
 // firstLinePaintGroup is the synthetic paint group of a line with an opacity on
