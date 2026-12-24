@@ -162,3 +162,18 @@ func TestEmojiDefaultPresentation(t *testing.T) {
 		}
 	}
 }
+
+// unicode::TreatAsZeroWidthSpace (platform/text/character.h:194-197 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestTreatAsZeroWidthSpace(t *testing.T) {
+	for _, c := range []rune{'\f', '\r', 0x00AD, 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0xFFFC, 0xE0001} {
+		if !TreatAsZeroWidthSpace(c) {
+			t.Errorf("TreatAsZeroWidthSpace(%U) = false, want true", c)
+		}
+	}
+	for _, c := range []rune{'a', ' ', '\t', '\n', 0x00A0, 0x0301, 0x3000, 0xD834} {
+		if TreatAsZeroWidthSpace(c) {
+			t.Errorf("TreatAsZeroWidthSpace(%U) = true, want false", c)
+		}
+	}
+}

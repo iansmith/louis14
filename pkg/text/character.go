@@ -62,6 +62,15 @@ func IsDefaultIgnorable(c rune) bool {
 	return unicode.In(c, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
 }
 
+// TreatAsZeroWidthSpace reports whether c takes no space of its own: form
+// feed, carriage return, U+FFFC or a default-ignorable, U+200C and U+200D
+// among them. Mirrors unicode::TreatAsZeroWidthSpace and the
+// TreatAsZeroWidthSpaceInComplexScript it calls (platform/text/character.h:
+// 194-197 and :169-175 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func TreatAsZeroWidthSpace(c rune) bool {
+	return c == '\f' || c == '\r' || c == '\uFFFC' || IsDefaultIgnorable(c)
+}
+
 // isUnicodeVariationSelector reports whether c is a variation selector: one
 // of the first three Mongolian ones or of VARIATION SELECTOR-1 to -256.
 // Mirrors blink::Character::IsUnicodeVariationSelector (platform/text/
