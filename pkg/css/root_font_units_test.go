@@ -213,6 +213,16 @@ func TestRootFontUnits_TransitionedRootFont(t *testing.T) {
 	wantLength(t, "descendant", styleByTag(t, styles, "div"), "width", 45)
 }
 
+// TestRootFontUnits_Animation: the cascade applies animations before the font
+// step, and a keyframe length in a root-font unit reads the root's font there
+// too. Half way from 10rex to 20rex of rootface at 20px.
+func TestRootFontUnits_Animation(t *testing.T) {
+	styles := rootUnitsStyles(t, `:root { font-family: rootface; font-size: 20px; }
+		@keyframes k { from { width: 10rex } to { width: 20rex } }
+		div { font-family: childface; font-size: 10px; animation: k 10s linear -5s paused; }`)
+	wantLength(t, "animated width", styleByTag(t, styles, "div"), "width", 135)
+}
+
 // TestRootFontUnits_NoElement: with no root element (media queries, parsers
 // with no Style) the units take the initial style's fallbacks, and they are
 // length units to the token-stream consumers.
