@@ -427,8 +427,9 @@ func staticEdgeAlong(edge AxisEdge, size float64, offset *float64) StaticPositio
 // block size, or its min or max, is a percentage (PhysicalFragment::
 // DependsOnPercentageBlockSize, physical_fragment.cc:742-775), and for a
 // relatively positioned child with a percentage inset in the block axis. An
-// inline box passes the question on to its own children (:744-746), and so
-// does an anonymous block (:762-765,
+// inline box, a ruby or a ruby text one included (IsLayoutInline), passes
+// the question on to its own children (:744-746), and so does an anonymous
+// block (:762-765,
 // useParentPercentageResolutionBlockSizeForChildren). The child's block size
 // is its own writing mode's (ComputedStyle::LogicalHeight, :768-770); the
 // insets are those of node's block axis (fragment_builder.cc:421-433).
@@ -441,7 +442,9 @@ func staticEdgeAlong(edge AxisEdge, size float64, offset *float64) StaticPositio
 // (LineBoxFragmentBuilder::PropagateChildrenDataFromLineItems,
 // inline/line_box_fragment_builder.cc:63-77; InlineLayoutStateStack::BoxData::
 // CreateBoxFragment, inline/inline_box_state.cc:1096-1109 @
-// feb46ee808abee961e9321277b70b55697d3f8ad; :1083-1090).
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1083-1090). A <br> and a <wbr>
+// are elements here and text in Blink (isLineBreakElement), with no fragment
+// to propagate from, so their style is not read.
 //
 // The item's own layout has a say too: a grid resets the flag
 // (GridLayoutAlgorithm::Layout, grid_layout_algorithm.cc:187 @
@@ -455,8 +458,9 @@ func staticEdgeAlong(edge AxisEdge, size float64, offset *float64) StaticPositio
 // Not gridItemDependsOnPercentageBlockSize: that one asks of the item
 // itself, its own percentage block size included, to tell whether its
 // first-pass layout can stand for its row contribution; this one asks of
-// the item's children only, to tell whether the item may grow as it
-// fragments (MinBlockSizeShouldEncompassIntrinsicSize).
+// the item's children (and, for a fieldset, of the size its content box
+// takes), to tell whether the item may grow as it fragments
+// (MinBlockSizeShouldEncompassIntrinsicSize).
 func gridItemHasDescendantThatDependsOnPercentageBlockSize(node *LayoutInputNode, wdm WritingDirectionMode) bool {
 	nodeStyle := node.Style()
 	isColumnFlex := false
@@ -480,16 +484,17 @@ func gridItemHasDescendantThatDependsOnPercentageBlockSize(node *LayoutInputNode
 	}
 	for _, child := range node.Children() {
 		style := child.Style()
-		if child.IsText() || style == nil || style.HasOutOfFlowPosition() {
+		if child.IsText() || style == nil || style.HasOutOfFlowPosition() ||
+			(child.DOMNode != nil && isLineBreakElement(child.DOMNode)) {
 			continue
 		}
 		// Checked before the recursion: an inline box's insets are its
-		// own. An anonymous block is not positioned.
+		// own. An anonymous box is not positioned.
 		if style.GetPosition() == css.PositionRelative &&
 			(propertyHasPercent(style, insetStart) || propertyHasPercent(style, insetEnd)) {
 			return true
 		}
-		if isInlineBox(child) || useParentPercentageResolutionBlockSizeForChildren(child) {
+		if IsLayoutInline(style, child.DOMNode) || useParentPercentageResolutionBlockSizeForChildren(child) {
 			if gridItemHasDescendantThatDependsOnPercentageBlockSize(child, wdm) {
 				return true
 			}

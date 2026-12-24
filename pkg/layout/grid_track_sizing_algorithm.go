@@ -925,8 +925,8 @@ func gridItemHasPercentageSize(style *css.Style, prop string) bool {
 // of its lines, so those are read too.
 //
 // Not gridItemHasDescendantThatDependsOnPercentageBlockSize, which asks of
-// the item's children only and for another purpose: see there for what each
-// of the two answers.
+// the item's children and for another purpose: see there for what each of
+// the two answers.
 func gridItemDependsOnPercentageBlockSize(node *LayoutInputNode, wdm WritingDirectionMode) bool {
 	prop := logicalBlockSizeProperty(wdm)
 	style := node.Style()
