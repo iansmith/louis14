@@ -69,10 +69,9 @@ func (c *ParserContext) baseDir() string {
 }
 
 // CompleteURL mirrors `CSSParserContext::CompleteURL` at
-// core/css/parser/css_parser_context.cc:202 @ d4ecdfed8. Resolution
-// dispatches on the base form: filesystem-relative bases (WPT fixtures)
-// are joined in URL space; absolute bases (`https://...`, `/...`) use
-// net/url.ResolveReference per RFC 3986 § 5.2. See `pkg/url`.
+// core/css/parser/css_parser_context.cc:202 @ d4ecdfed8. Resolution is
+// `pkg/url`'s, one path for a fixture directory (WPT fixtures) and for an
+// absolute base (`https://...`, `/...`).
 func (c *ParserContext) CompleteURL(raw string) string {
 	return CompleteURL(raw, c.baseDir())
 }

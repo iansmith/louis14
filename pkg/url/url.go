@@ -1,150 +1,555 @@
-// Package url provides URL composition primitives that mirror Blink's
-// `platform/weborigin/kurl.{h,cc}` @ chromium-main
-// d4ecdfed88f962439247c2ad36b8fe47805b1520. It sits at the bottom of
-// louis14's import graph (no internal dependencies) so both `pkg/html`
-// and `pkg/css` can call into it for parse-time URL resolution.
+// Package url completes a URL reference against a base URL. It sits at the
+// bottom of louis14's import graph (no internal dependencies) so both
+// `pkg/html` and `pkg/css` can call into it for parse-time URL resolution.
 //
-// Two flavors of base URL coexist in louis14: filesystem-relative WPT
-// fixtures (`"support"`, `"wpt-css3/filter-effects"`), which are directories
-// kept without their trailing slash, and fully-qualified URLs
-// (`"https://example.com/styles/"`). resolveRelativePath joins the first in
-// URL space; net/url resolves the second, and treats the first as opaque-
-// path URLs. We dispatch on `IsAbsoluteURL(base)` to use the right primitive
-// for each; a reference net/url rejects is joined to the second in URL space
-// too (completeUnparsedReference).
+// The resolution is Chromium's, which Blink's KURL runs (url::ResolveRelative):
+// the unexported functions below carry the names of the functions of
+// Chromium's url/ they port. Every line is cited at Chrome 159,
+// feb46ee808abee961e9321277b70b55697d3f8ad (feb46ee8), and is the same at
+// the pin a9f50e522efa9005e6ec765a9a785c74f5c2c86b (a9f50e52) unless the
+// pin's line is given too.
+//
+// louis14's own part is the base. Chromium resolves against a canonical URL;
+// louis14's bases are as a document wrote them, and come in two kinds, which
+// splitBase tells apart once:
+//
+//   - a WPT fixture directory (`"support"`, `"wpt-css3/filter-effects"`,
+//     "" or "." for the top): no scheme and no leading slash, kept without
+//     its trailing slash. It is a file path: the result stays relative,
+//     keeps a ".." that leads above the top, and nothing in it is
+//     percent-encoded;
+//   - any other base, a whole URL (`"https://example.com/styles/a.css"`,
+//     `"/styles/a.css"`), whose path is cut at its last slash.
+//
+// Also louis14's: a fragment-only reference and an empty one are returned
+// as they are (CompleteURL); a reference that begins with "/" keeps its
+// spelling under a base without a scheme or a host (doResolveRelative); an
+// absolute reference is returned as written, there being no canonicalizer
+// for whole URLs here; a host is copied, not canonicalized. Not ported: Windows
+// drive letters and UNC paths, filesystem: URLs, the query's character
+// encoding, and the separate rules of a scheme that is not special (such a
+// base is read as a special one).
 //
 // Import alias suggestion at use sites: `urlpkg "louis14/pkg/url"` to
 // avoid colliding with the standard `net/url` import.
 package url
 
 import (
-	"net/url"
+	"bytes"
 	"path"
+	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
-// CompleteURL resolves a relative URL reference against a base URL.
-// Mirrors Blink's KURL(BaseURL(), url) resolution at kurl.cc::Init.
+// CompleteURL resolves a URL reference against a base URL, as Blink's
+// Document::CompleteURL does with KURL(BaseURL(), url). Tabs and new lines
+// are removed from the reference and the spaces around it trimmed first
+// (DoResolveRelative, url/url_util.cc:327-332 @ feb46ee8; DoIsRelativeUrl,
+// url/url_canon_relative.cc:113), then:
 //
-//   - Absolute ref (scheme:, //, /): returned unchanged.
-//   - Fragment-only ref ("#id"): returned unchanged, naming the document
+//   - an empty reference stays empty: callers read "" as no URL (KURL gives
+//     the base);
+//   - a fragment-only one ("#id") is returned as it is, naming the document
 //     itself. Unlike KURL: this is CSS url()'s rule (CSSUrlData's is_local_,
-//     core/css/css_url_data.cc:92 @
-//     feb46ee808abee961e9321277b70b55697d3f8ad), kept here because every
-//     caller looks such a reference up in the document.
-//   - Absolute base + relative ref: net/url.ResolveReference (RFC 3986),
-//     or completeUnparsedReference for a ref net/url rejects.
-//   - Relative base + relative ref: resolveRelativePath. An empty or "."
-//     base is the top directory, so the result stays relative to it (the
-//     renderer's fetcher resolves it).
+//     core/css/css_url_data.cc:92 @ feb46ee8), kept here because every
+//     caller looks such a reference up in the document;
+//   - any other is resolved by doResolveRelative.
+//
+// Under an empty or "." base, the top fixture directory, "./x" becomes "x"
+// and not a URL: that directory has no path of its own to put in front, so
+// the result stays relative to it, and the renderer's fetcher resolves it.
 func CompleteURL(raw, base string) string {
-	if raw == "" || raw[0] == '#' {
-		return raw
+	relative := trimURL(doRemoveURLWhitespace(raw))
+	if relative == "" || relative[0] == '#' {
+		return relative
 	}
-	if IsAbsoluteURL(raw) {
-		return raw
-	}
-	if IsAbsoluteURL(base) {
-		if baseURL, err := url.Parse(base); err == nil {
-			if refURL, err := url.Parse(raw); err == nil {
-				return baseURL.ResolveReference(refURL).String()
-			}
-			return completeUnparsedReference(baseURL, raw)
+	return doResolveRelative(splitBase(base), relative)
+}
+
+// baseURL is a base split into what relative resolution reads of it.
+type baseURL struct {
+	// scheme is the scheme in lower case with its ":", "" for none.
+	scheme string
+	// prefix is what a result has before its path: the scheme, the slashes
+	// and the authority.
+	prefix string
+	// hasHost says prefix holds an authority, be it empty (file:///).
+	hasHost bool
+	// path begins with a slash. A fixture directory's is under a root that
+	// stands for the top directory, and ends with a slash.
+	path string
+	// query is the query with its "?", "" for none.
+	query string
+	// fixture says the base is a fixture directory, not a URL.
+	fixture bool
+	// hierarchical is false for a base nothing is relative to: a scheme
+	// with an opaque path (about:blank, data:).
+	hierarchical bool
+}
+
+// splitBase splits a base as louis14 keeps them (see the package comment).
+// A URL is parsed as Chromium parses one: a file: URL by doParseFileURL,
+// one with a special scheme or two slashes by doParseAfterSpecialScheme;
+// one slash begins a path, and a scheme that is not special with no slash
+// has an opaque path (DoResolveRelative, url/url_util.cc:334-345 @
+// feb46ee8).
+func splitBase(base string) baseURL {
+	if !IsAbsoluteURL(base) {
+		dir := "/" + base
+		if !strings.HasSuffix(dir, "/") {
+			dir += "/"
 		}
+		return baseURL{path: dir, fixture: true, hierarchical: true}
 	}
-	return resolveRelativePath(base, raw)
+	n := schemeLength(base)
+	b := baseURL{scheme: strings.ToLower(base[:n]), hierarchical: true}
+	rest := base[n:]
+	var fullPath string
+	slashes := countConsecutiveSlashesOrBackslashes(rest)
+	switch {
+	case b.scheme == "file:":
+		var host string
+		host, fullPath = doParseFileURL(rest)
+		b.prefix, b.hasHost = "file://"+host, true
+	case isStandardScheme(b.scheme) || slashes >= 2:
+		var authority string
+		authority, fullPath = doParseAfterSpecialScheme(rest)
+		b.prefix, b.hasHost = b.scheme+"//"+authority, true
+	case slashes == 1:
+		b.prefix, fullPath = b.scheme, rest
+	default:
+		return baseURL{scheme: b.scheme}
+	}
+	b.path, b.query, _ = parsePath(fullPath)
+	if b.path == "" || !isSlashOrBackslash(b.path[0]) {
+		b.path = "/" + b.path
+	}
+	return b
 }
 
-// completeUnparsedReference completes ref, a relative reference that net/url
-// rejects, against the absolute base: its path is joined to the directory of
-// base's, and stays below the root. Such is a "%" that escapes nothing, which
-// KURL passes through as it is (DoPartialPathInternal, url/
-// url_canon_path.cc:281-288, the same lines @
-// feb46ee808abee961e9321277b70b55697d3f8ad and @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), or a first segment with a colon
-// that ends no scheme (hasScheme).
-func completeUnparsedReference(base *url.URL, ref string) string {
-	origin := url.URL{Scheme: base.Scheme, User: base.User, Host: base.Host}
-	if ref[0] == '?' {
-		// No path: base's own stays whole.
-		return origin.String() + base.EscapedPath() + ref
+// doResolveRelative resolves relative, a reference that is not empty,
+// against base. Mirrors DoResolveRelative (url/url_util.cc:320-389 @
+// feb46ee8), which canonicalizes a reference that is an absolute URL
+// (:386-388) and fails for one nothing can resolve (:349-354): louis14
+// returns both as written.
+//
+// So is a reference that begins with "/" under a base that has no scheme
+// and no host to give it: the loaders open such a URL as a path in the
+// corpus, and do not decode a percent-encoded one. (A path relative to a
+// root-relative base is percent-encoded all the same, as Chromium's is: so
+// it was before this resolver, and so the loaders find its files.)
+func doResolveRelative(base baseURL, relative string) string {
+	if base.scheme == "" && !base.hasHost && relative[0] == '/' {
+		return relative
 	}
-	dir, _ := path.Split(base.EscapedPath())
-	resolved := resolveRelativePath(strings.TrimPrefix(dir, "/"), ref)
-	for strings.HasPrefix(resolved, "../") {
-		resolved = resolved[len("../"):]
+	component, isRelative := doIsRelativeURL(base, relative)
+	if !isRelative {
+		return relative
 	}
-	return origin.String() + "/" + strings.TrimPrefix(resolved, "./")
+	return doResolveRelativeURL(base, component)
 }
 
-// resolveRelativePath resolves the relative reference ref against the
-// relative directory dir, "" or "." for the top, by the URL Standard's path
-// state (https://url.spec.whatwg.org/#path-state), as KURL canonicalizes a
-// path (DoPartialPathInternal, url/url_canon_path.cc:181, dots at :211-245,
-// the same lines @ feb46ee808abee961e9321277b70b55697d3f8ad and @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
+// doRemoveURLWhitespace removes the tabs and new lines of a URL, other than
+// those of a data: URL, which loses only the ones before its scheme.
+// Mirrors DoRemoveUrlWhitespace (url/url_canon_etc.cc:32-92 @ feb46ee8,
+// :31-97 @ a9f50e52; the data: URL at :68-81, :67-86).
+func doRemoveURLWhitespace(input string) string {
+	const removable = "\t\n\r"
+	if !strings.ContainsAny(input, removable) {
+		return input
+	}
+	const data = "data:"
+	trimmed := strings.TrimLeft(input, removable)
+	if len(trimmed) > len(data) && strings.EqualFold(trimmed[:len(data)], data) {
+		return trimmed
+	}
+	return strings.Map(func(r rune) rune {
+		if strings.ContainsRune(removable, r) {
+			return -1
+		}
+		return r
+	}, input)
+}
+
+// trimURL trims the spaces and control characters around a URL. Mirrors
+// TrimUrl (url/url_parse_internal.h:40-57 @ feb46ee8) with
+// ShouldTrimFromUrl (:29-31).
+func trimURL(s string) string {
+	return strings.TrimFunc(s, func(r rune) bool { return r <= ' ' })
+}
+
+// isSlashOrBackslash mirrors IsSlashOrBackslash
+// (url/url_parse_internal.h:20-25 @ feb46ee8).
+func isSlashOrBackslash(c byte) bool {
+	return c == '/' || c == '\\'
+}
+
+// countConsecutiveSlashesOrBackslashes counts the slashes s begins with.
+// Mirrors CountConsecutiveSlashesOrBackslashes
+// (url/url_parse_internal.h:63-72 @ feb46ee8).
+func countConsecutiveSlashesOrBackslashes(s string) int {
+	n := 0
+	for n < len(s) && isSlashOrBackslash(s[n]) {
+		n++
+	}
+	return n
+}
+
+// isStandardScheme reports whether scheme, in lower case with its ":", is
+// one of Chromium's standard schemes (url/url_util.cc:50-64 @ feb46ee8),
+// filesystem: aside.
+func isStandardScheme(scheme string) bool {
+	switch scheme {
+	case "https:", "http:", "file:", "ftp:", "wss:", "ws:":
+		return true
+	}
+	return false
+}
+
+// doParseAfterSpecialScheme splits what follows a special scheme's ":" into
+// the authority and the rest: any number of slashes, then the authority up
+// to the next slash, "?" or "#". Mirrors DoParseAfterSpecialScheme
+// (url/third_party/mozilla/url_parse.cc:320-348 @ feb46ee8).
+func doParseAfterSpecialScheme(s string) (authority, fullPath string) {
+	s = s[countConsecutiveSlashesOrBackslashes(s):]
+	end := strings.IndexAny(s, `/\?#`)
+	if end < 0 {
+		end = len(s)
+	}
+	return s[:end], s[end:]
+}
+
+// doParseFileURL splits what follows "file:" into the host and the rest:
+// exactly two slashes begin a host, which ends at the next slash; else the
+// path begins at the last of the leading slashes. Mirrors DoParseFileUrl
+// (url/url_parse_file.cc:108-185 @ feb46ee8, the lines that are not
+// Windows') with DoParseUnc (:64-88).
+func doParseFileURL(s string) (host, fullPath string) {
+	slashes := countConsecutiveSlashesOrBackslashes(s)
+	if slashes == 2 {
+		s = s[slashes:]
+		end := strings.IndexAny(s, `/\`)
+		if end < 0 {
+			end = len(s)
+		}
+		return s[:end], s[end:]
+	}
+	return "", s[max(slashes-1, 0):]
+}
+
+// parsePath splits a path with what follows it: the fragment begins at the
+// first "#" and the query at the first "?" before it. Each keeps its
+// delimiter, and is "" when there is none. Mirrors ParsePath
+// (url/third_party/mozilla/url_parse.cc:229-279 @ feb46ee8).
+func parsePath(s string) (path, query, ref string) {
+	if i := strings.IndexByte(s, '#'); i >= 0 {
+		s, ref = s[:i], s[i:]
+	}
+	if i := strings.IndexByte(s, '?'); i >= 0 {
+		s, query = s[:i], s[i:]
+	}
+	return s, query, ref
+}
+
+// doIsRelativeURL reports whether url is relative to base, and returns the
+// part of it to resolve: all of it, or what follows the scheme when that is
+// base's own, a standard one, with no slash or one after it. Mirrors
+// DoIsRelativeUrl (url/url_canon_relative.cc:104-222 @ feb46ee8). A url
+// with a scheme is an absolute URL otherwise (:186-190, :221), and nothing
+// is relative to a base that is no hierarchy (:153-156, :169-172, where
+// Chromium fails).
+func doIsRelativeURL(base baseURL, url string) (component string, isRelative bool) {
+	n := schemeLength(url)
+	if n == 0 {
+		return url, base.hierarchical
+	}
+	if !isStandardScheme(base.scheme) || !strings.EqualFold(url[:n], base.scheme) {
+		return "", false
+	}
+	if countConsecutiveSlashesOrBackslashes(url[n:]) >= 2 {
+		return "", false
+	}
+	return url[n:], true
+}
+
+// doResolveRelativeURL resolves relative, which doIsRelativeURL found
+// relative to base. Mirrors DoResolveRelativeUrl
+// (url/url_canon_relative.cc:539-625 @ feb46ee8, the lines that are not
+// Windows'); an empty relative gives the base without its fragment
+// (:565-572) by doResolveRelativePath.
+func doResolveRelativeURL(base baseURL, relative string) string {
+	if countConsecutiveSlashesOrBackslashes(relative) >= 2 {
+		if base.scheme == "file:" {
+			return doResolveAbsoluteFile(relative)
+		}
+		return doResolveRelativeHost(base, relative)
+	}
+	return doResolveRelativePath(base, relative)
+}
+
+// doResolveRelativeHost resolves relative, which begins with two slashes:
+// it keeps base's scheme alone. Mirrors DoResolveRelativeHost
+// (url/url_canon_relative.cc:478-521 @ feb46ee8).
+func doResolveRelativeHost(base baseURL, relative string) string {
+	authority, fullPath := doParseAfterSpecialScheme(relative)
+	return canonicalizeAfterAuthority(base.scheme+"//"+authority, fullPath)
+}
+
+// doResolveAbsoluteFile resolves relative, which begins with two slashes,
+// against a file: base: it is a file: URL without its scheme. Mirrors
+// DoResolveAbsoluteFile (url/url_canon_relative.cc:526-535 @ feb46ee8),
+// which writes "file://" (DoCanonicalizeFileUrl,
+// url/url_canon_fileurl.cc:139).
+func doResolveAbsoluteFile(relative string) string {
+	host, fullPath := doParseFileURL(relative)
+	return canonicalizeAfterAuthority("file://"+host, fullPath)
+}
+
+// canonicalizeAfterAuthority returns prefix, which ends with an authority,
+// followed by the canonical form of the path, query and fragment in
+// fullPath.
+func canonicalizeAfterAuthority(prefix, fullPath string) string {
+	path, query, ref := parsePath(fullPath)
+	out := doPath([]byte(prefix), path)
+	return string(appendQueryAndRef(out, query, ref))
+}
+
+// doResolveRelativePath resolves relative, a path with a query and a
+// fragment, any of them absent. Mirrors DoResolveRelativePath
+// (url/url_canon_relative.cc:317-472 @ feb46ee8):
 //
-//   - the path ends at the first "?" or "#", which the rest follows as it is;
-//   - a single-dot segment is skipped, a double-dot one takes the segment
-//     before it away, and "%2e" is a dot in either;
-//   - a last segment that is one of those, or empty, names a directory, so
-//     the result ends in "/";
-//   - no other empty segment is dropped.
+//   - a path that begins with a slash replaces base's (:387-393);
+//   - any other is appended to base's, cut at its last slash (:400-413);
+//   - without a path base's stays, and without a query too base's query
+//     (:444-466).
 //
-// A double-dot segment with none before it stays, since a relative directory
-// has directories above it; and the top directory is spelled "./".
-func resolveRelativePath(dir, ref string) string {
-	rest := ""
-	if i := strings.IndexAny(ref, "?#"); i >= 0 {
-		ref, rest = ref[:i], ref[i:]
+// Unlike Chromium's, base's path is not canonical, so it is canonicalized
+// here along with relative's.
+//
+// A fixture directory (see the package comment) is a path under a root that
+// stands for the top directory: the result is the path below that root,
+// "../" before it for each ".." that led above, "./" for the top itself,
+// and the query and fragment as written. A path that begins with a
+// backslash leaves the fixture directory, and is a URL (one that begins with
+// a slash is doResolveRelative's).
+func doResolveRelativePath(base baseURL, relative string) string {
+	path, query, ref := parsePath(relative)
+	fixture := base.fixture
+	switch {
+	case path == "":
+		path = base.path
+		if query == "" {
+			query = base.query
+		}
+	case isSlashOrBackslash(path[0]):
+		fixture = false
+	default:
+		path = copyToLastSlash(base.path) + path
 	}
-	segments := strings.Split(ref, "/")
-	if dir != "" {
-		segments = append(strings.Split(strings.TrimSuffix(dir, "/"), "/"), segments...)
+	out := []byte(base.prefix)
+	pathBegin := len(out)
+	out, above := doPartialPathInternal(out, pathBegin, path, fixture)
+	if fixture {
+		dir := strings.Repeat("../", above) + string(out[pathBegin+1:])
+		if dir == "" {
+			dir = "./"
+		}
+		return dir + query + ref
 	}
-	// The last segment names a directory when it is empty or dots.
-	last := segments[len(segments)-1]
-	directory := last == "" || dotPathSegment(last) != ""
-	if last == "" {
-		segments = segments[:len(segments)-1]
+	// Without a host, a path that begins with two slashes would read as
+	// one: "/." goes before it (:425-432).
+	if !base.hasHost && bytes.HasPrefix(out[pathBegin:], []byte("//")) {
+		out = slices.Insert(out, pathBegin, '/', '.')
 	}
-	resolved := segments[:0]
-	for _, segment := range segments {
-		switch dotPathSegment(segment) {
-		case ".":
-		case "..":
-			if len(resolved) > 0 && resolved[len(resolved)-1] != ".." {
-				resolved = resolved[:len(resolved)-1]
-			} else {
-				resolved = append(resolved, "..")
+	return string(appendQueryAndRef(out, query, ref))
+}
+
+// copyToLastSlash returns path up to and including its last slash, "" when
+// it has none. Mirrors CopyToLastSlash (url/url_canon_relative.cc:230-248 @
+// feb46ee8).
+func copyToLastSlash(path string) string {
+	return path[:strings.LastIndexAny(path, `/\`)+1]
+}
+
+// doPath appends the canonical form of a whole path to out: "/" for an
+// empty one, and with a slash in front when it has none. Mirrors DoPath
+// (url/url_canon_path.cc:319-367 @ feb46ee8) for a special URL.
+func doPath(out []byte, path string) []byte {
+	pathBegin := len(out)
+	if path == "" || !isSlashOrBackslash(path[0]) {
+		out = append(out, '/')
+	}
+	out, _ = doPartialPathInternal(out, pathBegin, path, false)
+	return out
+}
+
+// doPartialPathInternal appends the canonical form of path to out, whose
+// path begins at pathBegin. Mirrors DoPartialPathInternal
+// (url/url_canon_path.cc:181-300 @ feb46ee8) for a special URL:
+//
+//   - a single-dot segment is skipped and a double-dot one takes the
+//     segment before it away, "%2e" being a dot in either (:211-248); any
+//     other dot is copied, "%2e" as written (:226-235, :249-258;
+//     kPreservePercentEncodedDotInPath is on, url/url_features.cc:45-46);
+//   - a backslash is a slash (:260-272);
+//   - a "%" is copied, whether or not it escapes anything (:273-288);
+//   - the characters of kPathCharLookup's ESCAPE (:54-79) are
+//     percent-encoded, a byte at a time (:289-291).
+//
+// No empty segment is dropped. A fixture directory's path (fixture) is a
+// file path, which louis14 leaves as written but for the dots and the
+// backslashes; above counts its double-dot segments that had no segment to
+// take, the output being at its root.
+func doPartialPathInternal(out []byte, pathBegin int, path string, fixture bool) (canonical []byte, above int) {
+	for i := 0; i < len(path); i++ {
+		if dotLen := isDot(path[i:]); dotLen > 0 {
+			disposition, consumed := notADirectory, 0
+			if len(out) > pathBegin && out[len(out)-1] == '/' {
+				disposition, consumed = classifyAfterDot(path[i+dotLen:])
 			}
+			switch disposition {
+			case notADirectory:
+				out = append(out, path[i:i+dotLen]...)
+			case directoryCur:
+			case directoryUp:
+				if len(out)-1 == pathBegin {
+					above++
+				}
+				out = backUpToPreviousSlash(out, pathBegin)
+			}
+			i += dotLen + consumed - 1
+			continue
+		}
+		switch c := path[i]; {
+		case c == '\\':
+			out = append(out, '/')
+		case !fixture && shouldEscapeInPath(c):
+			out = appendEscapedChar(out, c)
 		default:
-			resolved = append(resolved, segment)
+			out = append(out, c)
 		}
 	}
-	if len(resolved) == 0 {
-		resolved = append(resolved, ".")
-	}
-	joined := strings.Join(resolved, "/")
-	if directory {
-		joined += "/"
-	}
-	return joined + rest
+	return out, above
 }
 
-// dotPathSegment returns "." for a single-dot path segment, ".." for a
-// double-dot one and "" for any other, "%2e" in any case being a dot
-// (https://url.spec.whatwg.org/#single-dot-path-segment; ClassifyAfterDot,
-// url/url_canon_path.cc:105, the same line at both SHAs above).
-func dotPathSegment(segment string) string {
-	if len(segment) > len("%2e%2e") {
-		return ""
+// isDot returns the length of the dot s begins with: 1 for ".", 3 for
+// "%2e" in either case, 0 for none. Mirrors IsDot
+// (url/url_canon_internal.h:219-229 @ feb46ee8).
+func isDot(s string) int {
+	switch {
+	case strings.HasPrefix(s, "."):
+		return 1
+	case len(s) >= 3 && strings.EqualFold(s[:3], "%2e"):
+		return 3
 	}
-	switch dots := strings.ReplaceAll(strings.ToLower(segment), "%2e", "."); dots {
-	case ".", "..":
-		return dots
+	return 0
+}
+
+// dotDisposition says what a dot after a slash is. Mirrors DotDisposition
+// (url/url_canon_path.cc:82-92 @ feb46ee8).
+type dotDisposition int
+
+const (
+	// notADirectory: the dot begins a name.
+	notADirectory dotDisposition = iota
+	// directoryCur: a single-dot segment.
+	directoryCur
+	// directoryUp: a double-dot segment.
+	directoryUp
+)
+
+// classifyAfterDot classifies a dot that follows a slash by s, what comes
+// after it, and returns how much of s belongs to the dot segment: a second
+// dot and the slash that ends the segment. Mirrors ClassifyAfterDot
+// (url/url_canon_path.cc:105-136 @ feb46ee8).
+func classifyAfterDot(s string) (disposition dotDisposition, consumed int) {
+	if s == "" {
+		return directoryCur, 0
 	}
-	return ""
+	if isSlashOrBackslash(s[0]) {
+		return directoryCur, 1
+	}
+	if secondDotLen := isDot(s); secondDotLen > 0 {
+		switch afterSecondDot := s[secondDotLen:]; {
+		case afterSecondDot == "":
+			return directoryUp, secondDotLen
+		case isSlashOrBackslash(afterSecondDot[0]):
+			return directoryUp, secondDotLen + 1
+		}
+	}
+	return notADirectory, 0
+}
+
+// backUpToPreviousSlash takes the last segment of out, which ends with a
+// slash, away, and nothing at the first slash, at pathBegin. Mirrors
+// BackUpToPreviousSlash (url/url_canon_path.cc:151-167 @ feb46ee8).
+func backUpToPreviousSlash(out []byte, pathBegin int) []byte {
+	last := len(out) - 1
+	if last == pathBegin {
+		return out
+	}
+	return out[:pathBegin+bytes.LastIndexByte(out[pathBegin:last], '/')+1]
+}
+
+// shouldEscapeInPath reports whether c is percent-encoded in a path:
+// kPathCharLookup's ESCAPE (url/url_canon_path.cc:54-79 @ feb46ee8), without
+// the "%" and the backslash that doPartialPathInternal handles itself.
+func shouldEscapeInPath(c byte) bool {
+	return c <= ' ' || c >= 0x7f || strings.IndexByte("\"#<>?^`{|}", c) >= 0
+}
+
+// shouldEscapeInQuery reports whether c is percent-encoded in a query: it
+// is no query character (IsQueryChar, url/url_canon_internal.h:178-180 @
+// feb46ee8, of kSharedCharTypeTable, :64).
+func shouldEscapeInQuery(c byte) bool {
+	return c <= ' ' || c >= 0x7f || strings.IndexByte("\"#'<>", c) >= 0
+}
+
+// shouldEscapeInFragment reports whether c is percent-encoded in a
+// fragment. Mirrors kShouldEscapeCharInFragment (url/url_canon_etc.cc:268-298
+// @ feb46ee8, :273-303 @ a9f50e52).
+func shouldEscapeInFragment(c byte) bool {
+	return c <= ' ' || c >= 0x7f || strings.IndexByte("\"<>`", c) >= 0
+}
+
+// appendQueryAndRef appends the canonical form of query and ref, each with
+// its delimiter or empty. Mirrors DoCanonicalizeQuery
+// (url/url_canon_query.cc:102-119 @ feb46ee8) and DoCanonicalizeRef
+// (url/url_canon_etc.cc:302-330 @ feb46ee8, :307-335 @ a9f50e52). Neither
+// set holds its own delimiter, so that is copied.
+func appendQueryAndRef(out []byte, query, ref string) []byte {
+	out = appendStringOfType(out, query, shouldEscapeInQuery)
+	return appendStringOfType(out, ref, shouldEscapeInFragment)
+}
+
+// appendStringOfType appends s with the ASCII characters shouldEscape names
+// percent-encoded, and every other character as its UTF-8 bytes
+// percent-encoded, U+FFFD standing for a sequence that is not UTF-8. Mirrors
+// the loop of DoAppendStringOfType (url/url_canon_internal.cc:88-100 @
+// feb46ee8), which DoCanonicalizeRef has too.
+func appendStringOfType(out []byte, s string, shouldEscape func(byte) bool) []byte {
+	// Ranging over a string gives U+FFFD for each byte that is not UTF-8.
+	for _, r := range s {
+		switch {
+		case r >= utf8.RuneSelf:
+			for _, b := range utf8.AppendRune(nil, r) {
+				out = appendEscapedChar(out, b)
+			}
+		case shouldEscape(byte(r)):
+			out = appendEscapedChar(out, byte(r))
+		default:
+			out = append(out, byte(r))
+		}
+	}
+	return out
+}
+
+// appendEscapedChar appends c percent-encoded. Mirrors AppendEscapedChar
+// (url/url_canon_internal.h:243-249 @ feb46ee8).
+func appendEscapedChar(out []byte, c byte) []byte {
+	const hex = "0123456789ABCDEF"
+	return append(out, '%', hex[c>>4], hex[c&0xf])
 }
 
 // URLDir returns the directory portion of a URL. Mirrors taking `path.Dir`
@@ -166,60 +571,55 @@ func URLDir(uri string) string {
 	if !IsAbsoluteURL(uri) {
 		return path.Dir(uri)
 	}
-	u, err := url.Parse(uri)
-	if err != nil {
-		return path.Dir(uri)
-	}
-	if i := strings.LastIndex(u.Path, "/"); i >= 0 {
-		u.Path = u.Path[:i+1]
-	}
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u.String()
+	return CompleteURL(".", uri)
 }
 
 // IsAbsoluteURL reports whether s is an absolute URL form that must not
 // be base-joined: one with a scheme, a scheme-relative one ("//foo") or a
 // root-relative one ("/foo").
 func IsAbsoluteURL(s string) bool {
-	return strings.HasPrefix(s, "/") || hasScheme(s)
+	return strings.HasPrefix(s, "/") || schemeLength(s) > 0
 }
 
-// hasScheme reports whether s starts with a URL scheme and its ":"
-// (RFC 3986 §3.1: a letter, then letters, digits, "+", "-" or ".").
-func hasScheme(s string) bool {
+// schemeLength returns the length of the scheme s starts with, its ":"
+// included, and 0 when it starts with none: what is before the first ":"
+// (DoExtractScheme, url/third_party/mozilla/url_parse.cc:282-300 @
+// feb46ee8) is a letter, then letters, digits, "+", "-" or "."
+// (IsValidScheme, url/url_canon_relative.cc:69-100).
+func schemeLength(s string) int {
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
 		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z':
 		case i > 0 && ('0' <= c && c <= '9' || c == '+' || c == '-' || c == '.'):
+		case c == ':' && i > 0:
+			return i + 1
 		default:
-			return c == ':' && i > 0
+			return 0
 		}
 	}
-	return false
+	return 0
 }
 
 // ResolveBaseDir returns the base that the resource at href gives the URLs
 // in it, href being relative to base: what CompleteURL takes for those. An
-// absolute or root-relative result is the whole URL, whose directory RFC 3986
-// resolution reads. A relative one is the directory of the resolved path, ""
-// for the top, without its slash; href's query and fragment are no part of
-// it.
+// absolute or root-relative result is the whole URL, whose path CompleteURL
+// cuts at its last slash. A relative one is the directory of the resolved
+// path, "" for the top, without its slash; href's query and fragment are no
+// part of it.
 func ResolveBaseDir(href, base string) string {
+	href = trimURL(doRemoveURLWhitespace(href))
 	if !IsAbsoluteURL(href) {
-		if i := strings.IndexAny(href, "?#"); i >= 0 {
-			href = href[:i]
-		}
+		href, _, _ = parsePath(href)
 		if href == "" {
 			return base
 		}
 	}
-	if IsAbsoluteURL(href) || IsAbsoluteURL(base) {
-		return CompleteURL(href, base)
+	resolved := CompleteURL(href, base)
+	if IsAbsoluteURL(resolved) {
+		return resolved
 	}
 	// A path ending in a file name names its directory; one ending in "/"
 	// is a directory itself.
-	resolved := resolveRelativePath(base, href)
 	dir := resolved[:max(strings.LastIndex(resolved, "/"), 0)]
 	if dir == "." {
 		return ""

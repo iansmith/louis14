@@ -60,8 +60,9 @@ func TestCompleteURL(t *testing.T) {
 		{"empty-base-dot-dot", "..", "", "../"},
 		{"empty-base-inner-dots", "./x/../y.png", "", "y.png"},
 
-		// A reference net/url rejects is a path all the same, relative to
-		// the directory of an absolute base, and stays below its root.
+		// A reference with a "%" that escapes nothing is a path all the
+		// same, relative to the directory of an absolute base, and stays
+		// below its root.
 		{"stray-percent-root-relative-base", "100%.png", "/a/i.css", "/a/100%.png"},
 		{"stray-percent-https-base", "100%.png", "https://example.com/a/i.css?v=1/2#f", "https://example.com/a/100%.png"},
 		{"stray-percent-host-only-base", "100%.png", "https://example.com", "https://example.com/100%.png"},
@@ -186,6 +187,12 @@ func TestCompleteURL(t *testing.T) {
 
 		// A scheme-relative base keeps its host.
 		{"host-base", "x.png", "//h/a/i.css", "//h/a/x.png"},
+		// A base with a host and no scheme gives its host as one with a
+		// scheme does (DoResolveRelativePath, url/url_canon_relative.cc:
+		// 387-393 @ feb46ee8), and loses it to a reference's
+		// (DoResolveRelativeHost, :478-521).
+		{"host-base-root-ref", "/r.png", "//h/a/i.css", "//h/r.png"},
+		{"host-base-host-ref", "//h2/x.png", "//h/a/i.css", "//h2/x.png"},
 
 		// A reference that begins with a slash, against a base without a
 		// scheme, is returned as written.
@@ -246,9 +253,11 @@ func TestCompleteURL(t *testing.T) {
 
 		// Tabs and new lines are removed from a reference
 		// (DoRemoveUrlWhitespace, url/url_canon_etc.cc:83-92 @ feb46ee8,
-		// :88-97 @ a9f50e52), other than in a data: URL (:68-81 @ feb46ee8,
-		// :67-86 @ a9f50e52), and spaces and control characters around it
-		// are trimmed (TrimUrl, url/url_parse_internal.h:40-57).
+		// :88-97 @ a9f50e52), and spaces and control characters around it
+		// are trimmed (TrimUrl, url/url_parse_internal.h:40-57). A data:
+		// URL keeps its own (:68-81 @ feb46ee8, :67-86 @ a9f50e52), which
+		// is one that follows nothing but tabs and new lines: after a space
+		// it loses them like any other reference.
 		{"newline-in-ref", "x\n.png", "/a/i.css", "/a/x.png"},
 		{"tab-in-ref", "x\t.png", "/a/i.css", "/a/x.png"},
 		{"carriage-return-in-ref", "x\r.png", "https://h/a/i.css", "https://h/a/x.png"},
@@ -260,7 +269,9 @@ func TestCompleteURL(t *testing.T) {
 		{"spaces-around-fragment-ref", " #f ", "support", "#f"},
 		{"only-spaces", " \n ", "support", ""},
 		{"newline-in-data-ref", "data:text/plain,a\nb", "support", "data:text/plain,a\nb"},
-		{"newline-in-data-ref-uppercase", " DATA:text/plain,a\tb ", "/a/i.css", "DATA:text/plain,a\tb"},
+		{"newline-in-data-ref-uppercase", "DATA:text/plain,a\tb ", "/a/i.css", "DATA:text/plain,a\tb"},
+		{"newline-before-data-ref", "\n\tdata:text/plain,a\nb", "/a/i.css", "data:text/plain,a\nb"},
+		{"space-before-data-ref", " data:text/plain,a\tb", "/a/i.css", "data:text/plain,ab"},
 
 		// "%2e" is a dot in a dot segment (IsDot,
 		// url/url_canon_internal.h:219-229) and is kept where it is none

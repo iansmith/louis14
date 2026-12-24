@@ -1443,6 +1443,18 @@ func (n *Node) HasFallbackContent() bool {
 	})
 }
 
+// FrameURL returns a frame element's url_ when no srcdoc stands before it:
+// the src attribute stripped of leading and trailing HTML spaces
+// (HTMLFrameElementBase::ParseAttribute kSrcAttr,
+// core/html/html_frame_element_base.cc:131-133 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :114-116 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). PlugInURL is the same for a
+// plug-in element.
+func (n *Node) FrameURL() string {
+	src, _ := n.GetAttribute("src")
+	return stripLeadingAndTrailingHTMLSpaces(src)
+}
+
 // stripLeadingAndTrailingHTMLSpaces trims HTML ASCII whitespace. Mirrors
 // WTF's StripLeadingAndTrailingHtmlSpaces.
 func stripLeadingAndTrailingHTMLSpaces(s string) string {

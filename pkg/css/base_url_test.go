@@ -191,9 +191,9 @@ func TestStyleSheetBaseURL_ImportedSheetURLWithQueryOrFragment(t *testing.T) {
 	}
 }
 
-// A url() that net/url rejects, here for a "%" that escapes nothing, is
-// completed against the imported sheet's URL like any other.
-func TestStyleSheetBaseURL_ImportedSheetURLFunctionNetURLRejects(t *testing.T) {
+// A url() with a "%" that escapes nothing is completed against the imported
+// sheet's URL like any other.
+func TestStyleSheetBaseURL_ImportedSheetURLFunctionWithStrayPercent(t *testing.T) {
 	doc, fetched := parseWithBase(t, `<style>@import "/a/i.css";</style>`, "",
 		map[string]string{"/a/i.css": `:root { background-image: url(100%.png) }`})
 	wantBackgrounds(t, doc, "/a/100%.png")

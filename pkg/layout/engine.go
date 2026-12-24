@@ -247,7 +247,8 @@ type NestedDocumentResult struct {
 //
 //   - <iframe srcdoc>: the srcdoc text (srcdoc takes
 //     priority over src, HTMLFrameElementBase::ParseAttribute,
-//     core/html/html_frame_element_base.cc:90-118 @
+//     core/html/html_frame_element_base.cc:107-133 @
+//     feb46ee808abee961e9321277b70b55697d3f8ad, :90-116 @
 //     a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //   - <iframe src> / <object data> (type "" or text/html): the URL
 //     completed against the embedding document's base, as
@@ -267,7 +268,7 @@ func frameOwnerSource(baseDir string, owner *html.Node) (src html.FrameSource, o
 		if srcdoc, has := owner.GetAttribute("srcdoc"); has && srcdoc != "" {
 			return html.FrameSource{Srcdoc: srcdoc}, true
 		}
-		raw, _ = owner.GetAttribute("src")
+		raw = owner.FrameURL()
 	case "object":
 		// Only an object whose content is a frame embeds a document
 		// (HTMLPlugInElement::GetObjectContentType, html_plugin_element.cc:
@@ -336,18 +337,21 @@ func loadedContentDocument(owner *html.Node, src html.FrameSource) *html.Documen
 	return nil
 }
 
-// FrameOwnerAttributeSet is told that owner's attribute name was set, and
-// acts when that is its location (frameOwnerSource): an <iframe>'s src, an
-// <object>'s data. Blink navigates the frame to what the location completes
-// to then (HTMLFrameElementBase::SetLocation,
-// core/html/html_frame_element_base.cc:220-224 @ feb46ee808abee961e9321277b70b55697d3f8ad, :205-209 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), even to the URL it shows.
-// louis14 loads a source once: the loaded document stays owner's while the
-// location names it still, whatever a later <base> makes of it, and else the
-// next layout loads the other URL.
+// FrameOwnerAttributeSet is told that owner's attribute name was set or
+// removed, and acts when that sets its location (frameOwnerSource): an
+// <iframe>'s src or srcdoc, an <object>'s data. Blink navigates the frame to
+// what the location completes to then (HTMLFrameElementBase::SetLocation,
+// core/html/html_frame_element_base.cc:220-224 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :205-209 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), even to the URL it shows; a
+// srcdoc that is removed sets the location to the src again (ParseAttribute,
+// :111-130 @ feb46ee8, :94-113 @ a9f50e52), which a <base> added since
+// completes to another URL. louis14 loads a source once: the loaded document
+// stays owner's while the location names it still, whatever a later <base>
+// makes of it, and else the next layout loads the other URL.
 func FrameOwnerAttributeSet(owner *html.Node, name string) {
 	switch {
-	case owner.TagName == "iframe" && name == "src":
+	case owner.TagName == "iframe" && (name == "src" || name == "srcdoc"):
 	case owner.TagName == "object" && name == "data":
 	default:
 		return
