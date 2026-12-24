@@ -1055,8 +1055,13 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 					}
 				}
 			}
-			// Blink adds the line box of every empty line. One without a
-			// box fragment says nothing here.
+			// Blink keeps the line box of every empty line
+			// (InlineLayoutAlgorithm::Layout,
+			// core/layout/inline/inline_layout_algorithm.cc:1500-1505 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad; :1487-1492 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Here a line box
+			// with no box fragment is not added: caretInEmptyBlock
+			// (pkg/render) takes any child of a block for content.
 			if len(lineFragment.Children) > 0 {
 				bla.containerBuilder.AddChild(lineFragment, lineOffset)
 			}

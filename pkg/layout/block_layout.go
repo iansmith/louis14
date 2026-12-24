@@ -884,7 +884,10 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 					resolveBfcBlockOffset(prevMarginStrut)
 					prevMarginStrut = MarginStrut{}
 					// No break opportunity follows zero-height lines
-					// (HasBreakOpportunityBeforeNextChild).
+					// (HasBreakOpportunityBeforeNextChild,
+					// core/layout/fragmentation_utils.cc:942-949 @
+					// feb46ee808abee961e9321277b70b55697d3f8ad; :885-892 @
+					// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 					if end > lineTop {
 						hasBreakOpportunityBeforeNextChild = true
 					}

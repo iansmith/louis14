@@ -95,7 +95,10 @@ func TestEmptyLineInlineBoxFragments(t *testing.T) {
 			map[string][]fragRect{"s": {{200, 0, 0, 0}}, "a": {{180, 0, 20, 10}}}},
 
 		// The box still moves by relative positioning and vertical-align
-		// (ApplyRelativePositioning; ApplyBaselineShift).
+		// (InlineLayoutStateStack::ApplyRelativePositioning and
+		// ApplyBaselineShift, core/layout/inline/inline_box_state.cc:952 and
+		// :1165 @ feb46ee808abee961e9321277b70b55697d3f8ad; :940 and :1141 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		{"relative offsets", `<div class="h30"></div><span class="rel" style="top:7px;left:9px"><span id="s" class="rel" style="top:1px;left:2px"><a id="a" style="top:0;left:0"></a></span></span>`,
 			map[string][]fragRect{"s": {{11, 38, 0, 0}}, "a": {{11, 38, 20, 10}}}},
 		{"vertical-align length", `<div class="h30"></div><span style="vertical-align:10px">` + relAbs + `</span>`,
