@@ -9,34 +9,35 @@ import (
 func TestDocumentSecurityOrigin(t *testing.T) {
 	unknown := weborigin.SecurityOrigin{}
 	a, b := weborigin.Create("http://a.test:8000"), weborigin.Create("https://b.test")
-	inA := &Document{Source: FrameSource{URL: "http://a.test:8000/dir/x.html"}}
-	top := &Document{}
 	for _, tc := range []struct {
 		name      string
 		url       string
-		container *Document
+		container weborigin.SecurityOrigin
 		want      weborigin.SecurityOrigin
 	}{
-		{"top-level document", "", nil, unknown},
-		{"srcdoc", "", inA, a},
-		{"srcdoc in a top-level document", "", top, unknown},
-		{"about:blank", "about:blank", inA, a},
-		{"about:blank with a fragment", "About:Blank#x", inA, a},
-		{"another about: URL is opaque", "about:other", inA, weborigin.Create("about:other")},
-		{"absolute", "https://b.test/y.html", inA, b},
-		{"absolute in a top-level document", "https://b.test/y.html", top, b},
-		{"relative", "y.html", top, unknown},
-		{"relative in a document with an origin", "y.html", inA, a},
-		{"root-relative", "/y.html", top, unknown},
-		{"root-relative in a document with an origin", "/y.html", inA, a},
-		{"scheme-relative", "//b.test/y.html", inA, weborigin.Create("http://b.test")},
-		{"scheme-relative in a top-level document", "//b.test/y.html", top, unknown},
-		{"data: is opaque", "data:text/html,x", inA, weborigin.Create("data:,")},
+		{"srcdoc", "", a, a},
+		{"srcdoc in a document of unknown origin", "", unknown, unknown},
+		{"about:blank", "about:blank", a, a},
+		{"about:blank with a fragment", "About:Blank#x", a, a},
+		{"another about: URL is opaque", "about:other", a, weborigin.Create("about:other")},
+		{"absolute", "https://b.test/y.html", a, b},
+		{"absolute in a document of unknown origin", "https://b.test/y.html", unknown, b},
+		{"relative", "y.html", unknown, unknown},
+		{"relative in a document with an origin", "y.html", a, a},
+		{"root-relative", "/y.html", unknown, unknown},
+		{"root-relative in a document with an origin", "/y.html", a, a},
+		{"scheme-relative", "//b.test/y.html", a, weborigin.Create("http://b.test")},
+		{"scheme-relative in a document of unknown origin", "//b.test/y.html", unknown, unknown},
+		{"data: is opaque", "data:text/html,x", a, weborigin.Create("data:,")},
 	} {
-		doc := &Document{Source: FrameSource{URL: tc.url, Container: tc.container}}
+		doc := &Document{Source: FrameSource{URL: tc.url}}
+		doc.CommitSecurityOrigin(tc.container)
 		if got := doc.SecurityOrigin(); got != tc.want {
 			t.Errorf("%s: origin %+v, want %+v", tc.name, got, tc.want)
 		}
+	}
+	if got := (&Document{}).SecurityOrigin(); got != unknown {
+		t.Errorf("top-level document: origin %+v, want an unknown one", got)
 	}
 	if got := (*Document)(nil).SecurityOrigin(); got != unknown {
 		t.Errorf("no document: origin %+v, want an unknown one", got)

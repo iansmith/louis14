@@ -28,7 +28,9 @@ import (
 // started, and the posted tasks that will dispatch its pending load and
 // error events (Blink's pending_load_event_ / pending_error_event_).
 type imageLoader struct {
-	started           bool
+	started bool
+	// crossOrigin is the crossorigin state the request was made with.
+	crossOrigin       html.CrossOriginAttributeValue
 	pendingLoadEvent  *postedTask
 	pendingErrorEvent *postedTask
 	// imageLoaded is true once the current request's image has loaded:
@@ -118,6 +120,7 @@ func (e *Engine) updateImageFromElement(ctx *domContext, node *html.Node) {
 		e.imageLoaders[node] = loader
 	}
 	loader.started = true
+	loader.crossOrigin = node.CrossOriginAttribute()
 	loader.imageLoaded = false
 	selectImageSource(ctx, node)
 	src := node.ImageSourceURL()
@@ -138,6 +141,33 @@ func (e *Engine) updateImageFromElement(ctx *domContext, node *html.Node) {
 	default:
 		e.queuePendingImageEvent(ctx, node, &loader.pendingErrorEvent, eventTypeError)
 	}
+}
+
+// crossOriginAttributeChanged starts a new request for the <img> node when
+// its crossorigin attribute changed state; another spelling of the same state
+// starts none (HTMLImageElement::ParseAttribute, html_image_element.cc:399-416
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, :378-395 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (e *Engine) crossOriginAttributeChanged(ctx *domContext, node *html.Node) {
+	if loader := e.imageLoaders[node]; loader == nil || loader.crossOrigin != node.CrossOriginAttribute() {
+		e.updateImageFromElement(ctx, node)
+	}
+}
+
+// crossOriginIDLValue is what img.crossOrigin returns for the state of the
+// attribute it reflects: null, or the state's canonical keyword (`Reflect,
+// ReflectOnly=("anonymous","use-credentials"), ReflectEmpty="anonymous",
+// ReflectInvalid="anonymous"`, core/html/html_image_element.idl:35 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func crossOriginIDLValue(vm *goja.Runtime, state html.CrossOriginAttributeValue) goja.Value {
+	switch state {
+	case html.CrossOriginAttributeNotSet:
+		return goja.Null()
+	case html.CrossOriginAttributeUseCredentials:
+		return vm.ToValue("use-credentials")
+	}
+	return vm.ToValue("anonymous")
 }
 
 // queuePendingImageEvent posts the dispatch of eventType at node into slot,

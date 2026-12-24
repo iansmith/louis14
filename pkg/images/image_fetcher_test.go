@@ -14,6 +14,13 @@ import (
 	"louis14/pkg/weborigin"
 )
 
+// documentAt returns a document that was loaded from url.
+func documentAt(url string) *html.Document {
+	doc := &html.Document{Source: html.FrameSource{URL: url}}
+	doc.CommitSecurityOrigin(weborigin.SecurityOrigin{})
+	return doc
+}
+
 // No fetch function is no fetcher, in every check the loader makes: a nil
 // func in a non-nil interface would be called.
 func TestBytesFetcher_NilFetchIsNoFetcher(t *testing.T) {
@@ -21,7 +28,7 @@ func TestBytesFetcher_NilFetchIsNoFetcher(t *testing.T) {
 	if fetcher != nil {
 		t.Fatal("BytesFetcher(nil) is not nil")
 	}
-	doc := &html.Document{Source: html.FrameSource{URL: "http://a.test/"}}
+	doc := documentAt("http://a.test/")
 	for name, f := range map[string]ImageFetcher{
 		"BytesFetcher":           fetcher,
 		"FetcherForDocument":     FetcherForDocument(fetcher, doc),
@@ -77,7 +84,7 @@ func TestFetchBytes(t *testing.T) {
 
 func TestFetcherRequests(t *testing.T) {
 	fetcher := BytesFetcher(func(string) ([]byte, error) { return nil, nil })
-	doc := &html.Document{Source: html.FrameSource{URL: "http://a.test/x.html"}}
+	doc := documentAt("http://a.test/x.html")
 	origin := weborigin.Create("http://a.test")
 	bound := FetcherForDocument(fetcher, doc)
 	for _, tc := range []struct {
@@ -95,7 +102,7 @@ func TestFetcherRequests(t *testing.T) {
 		{"use-credentials", FetcherWithCrossOrigin(bound, html.CrossOriginAttributeUseCredentials),
 			ImageRequest{"u", origin, cors.RequestModeCors, cors.CredentialsModeInclude}},
 		// A frame's fetcher is made from its container's.
-		{"document in a document", FetcherForDocument(bound, &html.Document{Source: html.FrameSource{URL: "http://b.test/"}}),
+		{"document in a document", FetcherForDocument(bound, documentAt("http://b.test/")),
 			ImageRequest{URL: "u", RequestorOrigin: weborigin.Create("http://b.test")}},
 	} {
 		if got := tc.fetcher.CreateRequest("u"); got != tc.want {

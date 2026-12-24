@@ -54,6 +54,9 @@ func TestMaskImage_FailedLoad(t *testing.T) {
 		wantPixel(t, img, 10, 25, tc.left, tc.name)
 		wantPixel(t, img, 40, 25, tc.right, tc.name)
 	}
+	img := renderMasked(t, `<div><template shadowrootmode="open"><style>.m{width:50px;height:50px;background:green}</style>`+
+		`<div class="m" style="mask-image:url(missing.png#x)"></div></template></div>`)
+	wantPixel(t, img, 25, 25, white, "missing, in a shadow tree")
 }
 
 // Without an image fetcher a mask image is not requested, so it has not

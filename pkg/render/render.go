@@ -1167,19 +1167,17 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 		// per-row colour banding off the element's own paint geometry.
 		maskR.drawLinearGradient(maskVal,
 			box.X-float64(bx), box.Y-float64(by), box.Width, box.Height, box.Style)
-	} else if strings.HasPrefix(maskVal, "url(") {
+	} else if src, rest, ok := css.ConsumeURL(maskVal); ok && rest == "" {
 		// Image mask: load the image and use its alpha channel.
-		src := maskVal
-		src = strings.TrimPrefix(src, "url(")
-		src = strings.TrimSuffix(src, ")")
-		src = strings.Trim(src, `"'`)
 		// A mask image is always an anonymous CORS request
 		// (ElementStyleResources::LoadMaskSource and LoadPendingImages,
 		// core/css/resolver/element_style_resources.cc:436, :541 @
 		// feb46ee808abee961e9321277b70b55697d3f8ad; :387, :498 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		fetcher := images.FetcherWithCrossOrigin(r.layerImageFetcher(layer), html.CrossOriginAttributeAnonymous)
-		if loadedImg, err := images.LoadImageWithFetcher(src, fetcher); err == nil {
+		loadedImg, err := images.LoadImageWithFetcher(src, fetcher)
+		switch {
+		case err == nil:
 			// Scale/stretch mask image to element bounds (default mask-size: auto → cover).
 			maskImg = image.NewRGBA(image.Rect(0, 0, bw, bh))
 			imgBounds := loadedImg.Bounds()
@@ -1206,11 +1204,26 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 					}
 				}
 			}
+		case strings.HasPrefix(src, "#") && layer.Box.Node != nil && layer.Box.Node.IsInShadowTree():
+			// The id may be one of the element's own tree, which
+			// lookupSVGResources, of the document's ids only, does not find.
+		case images.ImageLoadIsAttempted(src, fetcher):
+			// A failed image paints nothing (`image->CanRender()`,
+			// core/paint/box_painter_base.cc:675, :1350 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad, :681, :1366 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), nor does a
+			// reference to no <mask> or to a cyclic one
+			// (SVGMaskPainter::PaintSVGMaskLayer,
+			// core/paint/svg_mask_painter.cc:282-286, :281-285): the mask is
+			// transparent, and the element does not show.
+			return
 		}
 	}
 
 	if maskImg == nil {
-		// No valid mask → just composite the element buffer as-is.
+		// A value not supported (a list of layers, a shorthand with more than
+		// the image, an id in a shadow tree), or an image that is not
+		// requested for want of a fetcher: composite the element as it is.
 		r.dc.DrawImage(buf, bx, by)
 		return
 	}

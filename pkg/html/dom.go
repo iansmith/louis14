@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf16"
+
+	"louis14/pkg/weborigin"
 )
 
 type Node struct {
@@ -499,6 +501,9 @@ type Document struct {
 	// Source is what a frame owner loaded this nested document from; zero
 	// for a top-level document.
 	Source FrameSource
+
+	// securityOrigin is the document's origin (CommitSecurityOrigin).
+	securityOrigin weborigin.SecurityOrigin
 
 	// ParsedStylesheetsCache holds the per-document parse cache populated
 	// lazily by css.ParseDocumentStylesheets. Each entry wraps a

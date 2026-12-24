@@ -429,6 +429,12 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 	}
 	src.Container = owner.GetDocument()
 	doc.Source = src
+	container := src.Container.SecurityOrigin()
+	if container.IsZero() && ctx.ImageFetcher != nil {
+		// Only the image fetcher knows a top-level document's origin.
+		container = ctx.ImageFetcher.CreateRequest("").RequestorOrigin
+	}
+	doc.CommitSecurityOrigin(container)
 	owner.NestedDocument = doc
 	return doc
 }
