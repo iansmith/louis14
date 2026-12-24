@@ -139,3 +139,70 @@ func TestBaseElement_ReinsertedShadowStyle(t *testing.T) {
 		t.Error("the reinserted shadow <style> kept the base URL of the removed sheet")
 	}
 }
+
+// The nodes of an insertion are told of it in tree order, one inserted node
+// after the other, so the base URL changes when the first <base> of the
+// inserted node that holds the document's new <base href> is told: a <style>
+// told before that made its sheet with the old base URL, one told after it
+// makes it with the new (ContainerNode::InsertNodeVector and
+// NotifyNodeInsertedInternal, core/dom/container_node.cc:398-428 and
+// 1402-1433 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// HTMLStyleElement::InsertedInto, core/html/html_style_element.cc:71-82 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestBaseElement_StyleInsertedWithBase(t *testing.T) {
+	for _, c := range []struct {
+		name, markup string
+		newBase      []string // the ids of the <style>s made with the new base URL
+	}{
+		{"one subtree",
+			`<div><style id="before"></style><base href="sub/"><style id="after"></style>` +
+				`<p><style id="nested"></style></p></div>`,
+			[]string{"after", "nested"}},
+		{"a base with no href first in the subtree",
+			`<div><base target="t"><style id="between"></style><base href="sub/"></div>`,
+			[]string{"between"}},
+		{"sibling nodes",
+			`<base target="t"><style id="before"></style><base href="sub/"><style id="after"></style>`,
+			[]string{"after"}},
+		{"a later sibling node",
+			`<p><base href="sub/"></p><style id="after"></style><div><style id="nested"></style></div>`,
+			[]string{"after", "nested"}},
+		{"a shadow tree",
+			`<div><base href="sub/"><span><template shadowrootmode="open"><style id="shadow"></style></template></span></div>`,
+			[]string{"shadow"}},
+	} {
+		doc, err := ParseDocumentWithBaseURL(`<head><style id="existing"></style></head><body></body>`, "text/html", "a", nil, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		body := bodyOf(doc)
+		children, err := ParseFragmentInContext(c.markup, body, false)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		for _, child := range children {
+			child.Parent = body
+		}
+		body.Children = children
+		body.ChildrenChanged()
+		if doc.BaseDir != "a/sub" {
+			t.Fatalf("%s: base = %q, want %q", c.name, doc.BaseDir, "a/sub")
+		}
+		var got []string
+		var walk func(n *Node)
+		walk = func(n *Node) {
+			if n.HasHTMLTagName("style") {
+				if n.styleSheetBase == nil {
+					got = append(got, n.Attributes["id"])
+				} else if *n.styleSheetBase != "a" {
+					t.Errorf("%s: <style id=%s> kept base URL %q, want the old one, %q", c.name, n.Attributes["id"], *n.styleSheetBase, "a")
+				}
+			}
+			n.ForEachShadowIncludingChild(walk)
+		}
+		walk(doc.Root)
+		if !slices.Equal(got, c.newBase) {
+			t.Errorf("%s: the <style>s with the new base URL are %q, want %q", c.name, got, c.newBase)
+		}
+	}
+}

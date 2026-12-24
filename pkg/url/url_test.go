@@ -31,6 +31,32 @@ func TestCompleteURL(t *testing.T) {
 		{"rel-base-parent-ref", "../foo.svg", "support/sub", "support/foo.svg"},
 		{"rel-base-deep-ref", "a/b.svg", "support", "support/a/b.svg"},
 
+		// The URL Standard's path segments: a single-dot one is dropped, a
+		// double-dot one takes the one before it, and either as the last
+		// leaves a directory, which keeps its slash; the path ends at the
+		// first "?" or "#".
+		{"directory-ref", "dir/", "sub", "sub/dir/"},
+		{"dot-ref", ".", "a/b", "a/b/"},
+		{"dot-slash-ref", "./", "a/b", "a/b/"},
+		{"dot-dot-ref", "..", "a/b", "a/"},
+		{"dot-dot-slash-ref", "../", "a/b", "a/"},
+		{"trailing-dot", "y/.", "a", "a/y/"},
+		{"trailing-dot-dot", "y/..", "a", "a/"},
+		{"inner-dot", "x/./y.png", "a", "a/x/y.png"},
+		{"percent-encoded-dots", "%2e%2E/%2E/x.png", "a/b", "a/x.png"},
+		{"half-encoded-dot-dot", ".%2e/x.png", "a/b", "a/x.png"},
+		{"above-the-base", "../../x.png", "sub", "../x.png"},
+		{"to-the-top", "..", "sub", "./"},
+		{"empty-segment", "x//y.png", "a", "a/x//y.png"},
+		{"dots-in-a-name", "..x/.y/z..", "a", "a/..x/.y/z.."},
+		{"query-with-dots", "x.css?v=a/../b", "sub", "sub/x.css?v=a/../b"},
+		{"fragment-with-dots", "x.svg#a/./b", "sub", "sub/x.svg#a/./b"},
+		{"directory-with-query", "dir/?q", "sub", "sub/dir/?q"},
+		{"query-only", "?q", "sub", "sub/?q"},
+		{"empty-base-dot", ".", "", "./"},
+		{"empty-base-dot-dot", "..", "", "../"},
+		{"empty-base-inner-dots", "./x/../y.png", "", "y.png"},
+
 		// Absolute http base + relative ref (the case that broke under path.Join).
 		{
 			"https-base-rel-ref",
@@ -193,6 +219,12 @@ func TestResolveBaseDir(t *testing.T) {
 		{"uppercase scheme", "HTTP://x/y/", "a", "HTTP://x/y/"},
 		{"relative against absolute", "z/", "http://x/y/", "http://x/y/z/"},
 		{"parent against root relative", "../", "/a/b/", "/a/"},
+		{"directory in a directory", "dir/", "sub", "sub/dir"},
+		{"trailing dot", "y/.", "a", "a/y"},
+		{"dot dot to the top", "..", "a", ""},
+		{"dot dot above the top", "../..", "a", ".."},
+		{"percent-encoded dot dot", "%2E%2e", "a/b", "a"},
+		{"name ending in dots", "y/z..", "a", "a/y"},
 	} {
 		if got := ResolveBaseDir(c.href, c.fallback); got != c.want {
 			t.Errorf("%s: ResolveBaseDir(%q, %q) = %q, want %q", c.name, c.href, c.fallback, got, c.want)

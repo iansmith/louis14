@@ -2,6 +2,7 @@ package layout
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"louis14/pkg/html"
@@ -234,27 +235,40 @@ func TestFrameOwner_BaseChangeKeepsContentDocument(t *testing.T) {
 	}
 }
 
-// A frame's base URL comes from the path of its src: a slash in the query or
-// the fragment is no part of it.
-func TestFrameOwner_BaseURLIgnoresQueryAndFragment(t *testing.T) {
-	for src, want := range map[string]string{
-		"sub/child.html?u=a/b": "sub",
-		"sub/child.html#a/b":   "sub",
-		"child.html?u=a/b":     "",
+// A frame's base URL comes from the path of its completed src: a slash in the
+// query or the fragment is no part of it, and a src that names a directory
+// keeps its slash, so that directory is the base and not the one above it
+// (the URL Standard's path state, https://url.spec.whatwg.org/#path-state).
+func TestFrameOwner_BaseURLFromSrc(t *testing.T) {
+	for _, c := range []struct{ fallback, src, wantFetched, wantBase string }{
+		{"", "sub/child.html?u=a/b", "sub/child.html?u=a/b", "sub"},
+		{"", "sub/child.html#a/b", "sub/child.html#a/b", "sub"},
+		{"", "child.html?u=a/b", "child.html?u=a/b", ""},
+		{"sub", "dir/", "sub/dir/", "sub/dir"},
+		{"sub", "dir/.", "sub/dir/", "sub/dir"},
+		{"sub/dir", "..", "sub/", "sub"},
 	} {
-		doc, err := html.Parse(`<!doctype html><body><iframe id="victim" src="` + src + `"></iframe></body>`)
+		doc, err := html.ParseDocumentWithBaseURL(`<!doctype html><body><iframe id="victim" src="`+c.src+`"></iframe></body>`,
+			"text/html", c.fallback, nil, nil)
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
+		var fetched []string
 		e := NewLayoutEngine(400, 400)
-		e.SetDocumentFetcher(func(string) (string, string, error) { return `<!doctype html><p>child</p>`, "", nil })
+		e.SetDocumentFetcher(func(uri string) (string, string, error) {
+			fetched = append(fetched, uri)
+			return `<!doctype html><p>child</p>`, "", nil
+		})
 		e.Layout(doc)
+		if !slices.Equal(fetched, []string{c.wantFetched}) {
+			t.Errorf("%s in %q: fetched %q, want %q", c.src, c.fallback, fetched, c.wantFetched)
+		}
 		nested := elementByID(doc.Root, "victim").NestedDocument
 		if nested == nil {
-			t.Fatalf("%s: no nested document", src)
+			t.Fatalf("%s in %q: no nested document", c.src, c.fallback)
 		}
-		if nested.BaseDir != want {
-			t.Errorf("%s: base = %q, want %q", src, nested.BaseDir, want)
+		if nested.BaseDir != c.wantBase {
+			t.Errorf("%s in %q: base = %q, want %q", c.src, c.fallback, nested.BaseDir, c.wantBase)
 		}
 	}
 }

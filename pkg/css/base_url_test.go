@@ -43,6 +43,19 @@ func wantBackgrounds(t *testing.T, doc *html.Document, want ...string) {
 	}
 }
 
+// wantFetched reports an error unless the sheets asked for are want, in order.
+func wantFetched(t *testing.T, fetched *[]string, want ...string) {
+	t.Helper()
+	if !slices.Equal(*fetched, want) {
+		t.Errorf("fetched %q, want %q", *fetched, want)
+	}
+}
+
+// newElement returns an element in no tree.
+func newElement(tag string, attrs map[string]string) *html.Node {
+	return &html.Node{Type: html.ElementNode, TagName: tag, Attributes: attrs}
+}
+
 // A sheet's base URL is the document's when the sheet is made, and stays
 // (CSSStyleSheet::BaseURL, core/css/css_style_sheet.cc:602 @
 // feb46ee808abee961e9321277b70b55697d3f8ad; CSSStyleSheet::
@@ -55,7 +68,7 @@ func TestStyleSheetBaseURL_BeforeAndAfterBaseElement(t *testing.T) {
 
 	// A <base> a script adds leaves the sheets already made alone.
 	doc, _ = parseWithBase(t, `<style>:root { background-image: url(a.png) }</style>`, "", nil)
-	doc.Root.AddChild(&html.Node{Type: html.ElementNode, TagName: "base", Attributes: map[string]string{"href": "sub/"}})
+	doc.Root.AddChild(newElement("base", map[string]string{"href": "sub/"}))
 	doc.UpdateActiveStyleSheets()
 	wantBackgrounds(t, doc, "a.png")
 
@@ -72,7 +85,7 @@ func TestStyleSheetBaseURL_BeforeAndAfterBaseElement(t *testing.T) {
 func TestStyleSheetBaseURL_ReinsertedStyleElement(t *testing.T) {
 	doc, _ := parseWithBase(t, `<style>:root { background-image: url(x.png) }</style>`, "", nil)
 	style := doc.Stylesheets[0].Owner
-	doc.Root.AddChild(&html.Node{Type: html.ElementNode, TagName: "base", Attributes: map[string]string{"href": "sub/"}})
+	doc.Root.AddChild(newElement("base", map[string]string{"href": "sub/"}))
 	parent := style.Parent
 	parent.RemoveChild(style)
 	parent.AddChild(style)
@@ -108,16 +121,12 @@ func TestStyleSheetBaseURL_Import(t *testing.T) {
 	doc, fetched := parseWithBase(t, `<base href="sub/"><style>@import "i.css";</style>`, "",
 		map[string]string{"sub/i.css": imported})
 	wantBackgrounds(t, doc, "sub/c.png")
-	if want := []string{"sub/i.css"}; !slices.Equal(*fetched, want) {
-		t.Errorf("fetched %q, want %q", *fetched, want)
-	}
+	wantFetched(t, fetched, "sub/i.css")
 
 	doc, fetched = parseWithBase(t, `<link rel="stylesheet" href="dir/s.css"><base href="sub/">`, "",
 		map[string]string{"dir/s.css": `@import "i.css";`, "dir/i.css": imported})
 	wantBackgrounds(t, doc, "dir/c.png")
-	if want := []string{"dir/s.css", "dir/i.css"}; !slices.Equal(*fetched, want) {
-		t.Errorf("fetched %q, want %q", *fetched, want)
-	}
+	wantFetched(t, fetched, "dir/s.css", "dir/i.css")
 }
 
 // A change to a <style>'s children makes a new sheet, with the base in force
@@ -127,8 +136,78 @@ func TestStyleSheetBaseURL_Import(t *testing.T) {
 func TestStyleSheetBaseURL_SameTextSetAgain(t *testing.T) {
 	doc, _ := parseWithBase(t, `<style>:root { background-image: url(x.png) }</style>`, "", nil)
 	style := doc.Stylesheets[0].Owner
-	doc.Root.AddChild(&html.Node{Type: html.ElementNode, TagName: "base", Attributes: map[string]string{"href": "sub/"}})
+	doc.Root.AddChild(newElement("base", map[string]string{"href": "sub/"}))
 	doc.SetTextContent(style, style.TextFromChildren())
 	doc.UpdateActiveStyleSheets()
 	wantBackgrounds(t, doc, "sub/x.png")
+}
+
+// An @import's URL is completed once, against the base of the sheet that
+// holds it, whichever form names it (StyleRuleImport::RequestStyleSheet,
+// core/css/style_rule_import.cc:149-168 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :154-173 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the url()s beside it are
+// completed as before.
+func TestStyleSheetBaseURL_ImportURLFunction(t *testing.T) {
+	const imported = `:root { background-image: url(c.png) }`
+	for _, form := range []string{`url(i.css)`, `url("i.css")`, `url('i.css')`, `URL( i.css )`} {
+		doc, fetched := parseWithBase(t, `<base href="sub/"><style>@import `+form+`;</style>`, "",
+			map[string]string{"sub/i.css": imported})
+		wantBackgrounds(t, doc, "sub/c.png")
+		wantFetched(t, fetched, "sub/i.css")
+	}
+
+	doc, fetched := parseWithBase(t,
+		`<base href="sub/"><style>@import url(i.css); :root { background-image: url(b.png) }</style>`, "",
+		map[string]string{"sub/i.css": imported})
+	wantBackgrounds(t, doc, "sub/b.png")
+	wantFetched(t, fetched, "sub/i.css")
+
+	// A <link> sheet's @import, and the @import of the sheet that one names.
+	doc, fetched = parseWithBase(t, `<link rel="stylesheet" href="dir/s.css">`, "", map[string]string{
+		"dir/s.css":   `@import url(a/i.css);`,
+		"dir/a/i.css": `@import url("j.css");`,
+		"dir/a/j.css": imported,
+	})
+	wantBackgrounds(t, doc, "dir/a/c.png")
+	wantFetched(t, fetched, "dir/s.css", "dir/a/i.css", "dir/a/j.css")
+}
+
+// An imported sheet's base is its own URL, whose query and fragment are no
+// part of the directory (StyleRuleImport::NotifyFinished makes the sheet's
+// CSSParserContext from the response URL, core/css/style_rule_import.cc:83
+// and :122-123 @ feb46ee808abee961e9321277b70b55697d3f8ad, :84 and :127-128 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestStyleSheetBaseURL_ImportedSheetURLWithQueryOrFragment(t *testing.T) {
+	for _, c := range []struct{ href, want string }{
+		{"i.css?v=a/b", "sub/c.png"},
+		{"i.css#a/b", "sub/c.png"},
+		{"d/i.css?v=a/b#c/d", "sub/d/c.png"},
+	} {
+		doc, fetched := parseWithBase(t, `<base href="sub/"><style>@import "`+c.href+`";</style>`, "",
+			map[string]string{"sub/" + c.href: `:root { background-image: url(c.png) }`})
+		wantFetched(t, fetched, "sub/"+c.href)
+		wantBackgrounds(t, doc, c.want)
+	}
+}
+
+// A <style> inserted in one subtree with a <base> before it makes its sheet
+// after the base URL changed, and the sheets made before keep theirs
+// (ContainerNode::NotifyNodeInsertedInternal tells the nodes in tree order,
+// core/dom/container_node.cc:1402-1433 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestStyleSheetBaseURL_StyleInsertedWithBase(t *testing.T) {
+	doc, _ := parseWithBase(t, `<style>:root { background-image: url(a.png) }</style>`, "", nil)
+	style := func(text string) *html.Node {
+		n := newElement("style", map[string]string{})
+		doc.SetTextContent(n, text)
+		return n
+	}
+	div := newElement("div", map[string]string{})
+	div.AddChild(style(`:root { background-image: url(b.png) }`))
+	div.AddChild(newElement("base", map[string]string{"href": "sub/"}))
+	div.AddChild(style(`:root { background-image: url(c.png) }`))
+	doc.Root.AddChild(div)
+	doc.UpdateActiveStyleSheets()
+	wantBackgrounds(t, doc, "a.png", "b.png", "sub/c.png")
 }
