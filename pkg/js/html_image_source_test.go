@@ -16,10 +16,7 @@ func TestImageSourceSelectionFromScript(t *testing.T) {
 	// b is fetched rather than inlined: a data: candidate denser than the one
 	// sizes picks costs no download and would replace it.
 	a, b := pngDataURL(t, 1, 1), "lou1213-b.png"
-	data, _, err := net.DecodeDataURL(pngDataURL(t, 2, 2))
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := pngBytes(t, 2, 2)
 	engine := New()
 	engine.SetImageFetcher(images.BytesFetcher(func(uri string) ([]byte, error) {
 		if uri == b {

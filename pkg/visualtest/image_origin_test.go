@@ -8,6 +8,7 @@ import (
 	"image/draw"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -234,6 +235,7 @@ func TestImageOrigin_FrameDocument(t *testing.T) {
 	writeTestFile(t, filepath.Join(base, "top.html"), contentTop)
 	writeTestFile(t, filepath.Join(base, "other.html"), contentOther)
 
+	otherPortPath := strings.TrimPrefix(otherPortOrigin, "http:") + path
 	render := func(body string) *image.RGBA { return renderRGBASize(t, style+body, base, 200, 220) }
 	stored := render(`<img src="x.jpg"><img src="x.jpg">`)
 	secondOriented := render(`<img src="x.jpg"><img src="x.jpg" class="o">`)
@@ -243,6 +245,9 @@ func TestImageOrigin_FrameDocument(t *testing.T) {
 	}{
 		{"cross-origin frame, image of its container's origin", `src="` + otherPortOrigin + path + `top.html"`, secondOriented},
 		{"cross-origin frame, image of its own origin", `src="` + otherPortOrigin + path + `other.html"`, stored},
+		// A URL without a scheme has the scheme of its container's.
+		{"scheme-relative cross-origin frame, image of its container's origin", `src="` + otherPortPath + `top.html"`, secondOriented},
+		{"scheme-relative cross-origin frame, image of its own origin", `src="` + otherPortPath + `other.html"`, stored},
 		{"same-origin frame, same-origin image", `src="top.html"`, stored},
 		{"same-origin frame, cross-origin image", `src="other.html"`, secondOriented},
 		{"srcdoc frame, same-origin image", `srcdoc="` + stdhtml.EscapeString(contentTop) + `"`, stored},
@@ -283,7 +288,8 @@ img.setAttribute('src', '` + tc.url + `');`)
 // core/css/resolver/element_style_resources.cc:436, :541 @
 // feb46ee808abee961e9321277b70b55697d3f8ad; :387, :498 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so one that no header allows
-// does not load.
+// does not load, and the element does not show
+// (pkg/render's TestMaskImage_FailedLoad).
 func TestImageOrigin_MaskImageIsACORSRequest(t *testing.T) {
 	base := filepath.Join(t.TempDir(), "wpt-css3", "css-x")
 	// The left half is opaque, the right half transparent.
@@ -294,19 +300,22 @@ func TestImageOrigin_MaskImageIsACORSRequest(t *testing.T) {
 	}
 	saveTestImage(t, mask, filepath.Join(base, "mask.png"))
 
-	page := func(url string) *image.RGBA {
-		return renderRGBASize(t, `<!doctype html><style>body{margin:0}</style><div style="width:100px;height:100px;background:green;mask-image:url('`+url+`')"></div>`, base, 100, 100)
+	render := func(body string) *image.RGBA {
+		return renderRGBASize(t, `<!doctype html><style>body{margin:0}</style>`+body, base, 100, 100)
 	}
-	sameOrigin, missing := page("mask.png"), page("no-such-image.png")
-	if samePixels(sameOrigin, missing) {
-		t.Fatal("the mask image does not show")
-	}
+	left := render(`<div style="width:50px;height:100px;background:green"></div>`)
 	const other = otherPortOrigin + "/css/css-x/mask.png"
-	if !samePixels(page(other+allowOrigin("*")), sameOrigin) {
-		t.Error("a mask image its server allows is not used")
-	}
-	if !samePixels(page(other), missing) {
-		t.Error("a mask image its server does not allow is used")
+	for _, tc := range []struct {
+		name, url string
+		want      *image.RGBA
+	}{
+		{"same origin", "mask.png", left},
+		{"other port that allows any origin", other + allowOrigin("*"), left},
+		{"other port, no header", other, render("")},
+	} {
+		if !samePixels(render(`<div style="width:100px;height:100px;background:green;mask-image:url('`+tc.url+`')"></div>`), tc.want) {
+			t.Errorf("%s: wrong mask", tc.name)
+		}
 	}
 }
 

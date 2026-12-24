@@ -7,16 +7,22 @@ import (
 	"image"
 	"image/png"
 	"louis14/pkg/images"
+	"louis14/pkg/network/cors"
 	"testing"
 )
 
-func pngDataURL(t *testing.T, w, h int) string {
+func pngBytes(t *testing.T, w, h int) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, w, h))); err != nil {
 		t.Fatal(err)
 	}
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+	return buf.Bytes()
+}
+
+func pngDataURL(t *testing.T, w, h int) string {
+	t.Helper()
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes(t, w, h))
 }
 
 // runImageScript runs script in a document with a <div id="log">, and
@@ -98,12 +104,11 @@ func TestImageErrorEvent(t *testing.T) {
 // assignment before the event runs replaces the first load (only the
 // latest request dispatches).
 func TestImageLoadUsesEngineFetcher(t *testing.T) {
-	data := pngDataURL(t, 4, 4)
+	data := pngBytes(t, 4, 4)
 	engine := New()
 	engine.SetImageFetcher(images.BytesFetcher(func(uri string) ([]byte, error) {
 		if uri == "ok.png" {
-			b, _ := base64.StdEncoding.DecodeString(data[len("data:image/png;base64,"):])
-			return b, nil
+			return data, nil
 		}
 		return nil, fmt.Errorf("404: %s", uri)
 	}))
@@ -230,5 +235,113 @@ func TestElementLoadHandlersInRegistrationOrder(t *testing.T) {
 		if got := runImageScript(t, New(), script); got != want {
 			t.Fatalf("run %d: log = %q, want %q", run, got, want)
 		}
+	}
+}
+
+// corsRefusingFetcher answers every request but an anonymous CORS one with
+// data, and keeps the requests it was asked, each once.
+type corsRefusingFetcher struct {
+	data     []byte
+	requests map[images.ImageRequest]bool
+}
+
+func (f corsRefusingFetcher) CreateRequest(url string) images.ImageRequest {
+	return images.NewImageRequest(url)
+}
+
+func (f corsRefusingFetcher) Fetch(request images.ImageRequest) (images.ImageResponse, error) {
+	f.requests[request] = true
+	if request.Mode == cors.RequestModeCors && request.Credentials != cors.CredentialsModeInclude {
+		return images.ImageResponse{}, fmt.Errorf("refused: %s", request.URL)
+	}
+	return images.ImageResponse{Data: f.data}, nil
+}
+
+// An image is requested again when the state of its crossorigin attribute
+// changes, and not when another value gives the same state
+// (HTMLImageElement::ParseAttribute, core/html/html_image_element.cc:399-416
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, :378-395 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestImageCrossOriginChangeRestartsRequest(t *testing.T) {
+	const setAnonymous = `img.setAttribute("crossorigin", "")`
+	for i, tc := range []struct {
+		name   string
+		parsed bool // the image is in the markup, not made by script
+		// before runs before src is set, now after it in the same script,
+		// and later when the first load or error event has fired.
+		before, now, later string
+		want               string
+		// requests is how many differ, 0 for not checked: when a load starts,
+		// within the script or after it, decides.
+		requests int
+	}{
+		{name: "set after src", later: setAnonymous, want: "load;error;", requests: 2},
+		{name: "set after src, by property", later: `img.crossOrigin = "anonymous"`, want: "load;error;", requests: 2},
+		{name: "removed after src", before: setAnonymous, later: `img.removeAttribute("crossorigin")`, want: "error;load;", requests: 2},
+		{name: "removed after src, by property", before: `img.crossOrigin = ""`, later: `img.crossOrigin = null`, want: "error;load;", requests: 2},
+		{name: "another state", before: setAnonymous, later: `img.setAttribute("crossorigin", "use-credentials")`, want: "error;load;", requests: 2},
+		{name: "other spellings of the same state", before: setAnonymous,
+			later: `img.setAttribute("crossorigin", "anonymous"); img.setAttribute("crossorigin", "bogus"); img.crossOrigin = "Anonymous"`, want: "error;", requests: 1},
+		{name: "set before src", before: setAnonymous, want: "error;", requests: 1},
+		{name: "set before src, by property", before: `img.crossOrigin = "anonymous"`, want: "error;", requests: 1},
+		{name: "set right after src", now: setAnonymous, want: "error;"},
+		{name: "parsed image", parsed: true, now: setAnonymous, want: "error;"},
+		{name: "parsed image, after its load", parsed: true, later: setAnonymous, want: "load;error;", requests: 2},
+	} {
+		url := fmt.Sprintf("http://a.test/crossorigin-change-%d.png", i)
+		fetcher := corsRefusingFetcher{pngBytes(t, 2, 2), map[images.ImageRequest]bool{}}
+		engine := New()
+		engine.SetImageFetcher(fetcher)
+		markup, img, setSrc := "", "new Image()", fmt.Sprintf("img.src = %q", url)
+		if tc.parsed {
+			markup, img, setSrc = fmt.Sprintf(`<img id="i" src=%q>`, url), `document.getElementById("i")`, ""
+		}
+		got := runMarkupScript(t, engine, markup, fmt.Sprintf(`
+			var img = %s, first = true;
+			img.onload = img.onerror = function(event) {
+				log(event.type);
+				if (first) { first = false; %s }
+			};
+			%s;
+			%s;
+			%s;
+		`, img, tc.later, tc.before, setSrc, tc.now))
+		if got != tc.want {
+			t.Errorf("%s: log = %q, want %q", tc.name, got, tc.want)
+		}
+		if tc.requests != 0 && len(fetcher.requests) != tc.requests {
+			t.Errorf("%s: %d requests, want %d", tc.name, len(fetcher.requests), tc.requests)
+		}
+	}
+}
+
+// crossOrigin reflects the crossorigin attribute, limited to known values
+// (HTMLImageElement.crossOrigin, core/html/html_image_element.idl:35 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestImageCrossOriginProperty(t *testing.T) {
+	got := runImageScript(t, New(), `
+		var img = new Image();
+		function state() { log(JSON.stringify(img.crossOrigin) + " " + JSON.stringify(img.getAttribute("crossorigin"))); }
+		state();
+		for (var value of ["", "anonymous", "bogus", "use-credentials", "USE-Credentials"]) {
+			img.setAttribute("crossorigin", value);
+			state();
+		}
+		for (var value of ["", "Bogus", "use-CREDENTIALS", null, "anonymous", undefined, 1]) {
+			img.crossOrigin = value;
+			state();
+		}
+		var div = document.createElement("div");
+		log(("crossOrigin" in img) + " " + ("crossOrigin" in div) + " " + div.crossOrigin);
+		div.crossOrigin = "own";
+		log(div.crossOrigin + " " + div.getAttribute("crossorigin"));
+	`)
+	want := `null null;` +
+		`"anonymous" "";"anonymous" "anonymous";"anonymous" "bogus";"use-credentials" "use-credentials";"use-credentials" "USE-Credentials";` +
+		`"anonymous" "";"anonymous" "Bogus";"use-credentials" "use-CREDENTIALS";null null;"anonymous" "anonymous";null null;"anonymous" "1";` +
+		`true false undefined;own null;`
+	if got != want {
+		t.Errorf("log = %q,\nwant  %q", got, want)
 	}
 }
