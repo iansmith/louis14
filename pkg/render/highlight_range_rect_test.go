@@ -14,7 +14,7 @@ import (
 
 // Where a highlight over a DOM range of a text fragment is painted
 // (LOU-853). A highlight part is a range of logical offsets
-// (HighlightOverlay::HighlightPart, core/paint/highlight_overlay.h @
+// (HighlightOverlay::HighlightPart, core/paint/highlight_overlay.h:179 @
 // feb46ee808abee961e9321277b70b55697d3f8ad); the distance of its two ends
 // from the fragment's line-left edge is
 // FragmentItem::LineLeftAndRightForOffsets (core/layout/inline/
@@ -71,6 +71,12 @@ type rangeRectCase struct {
 // fragment's direction the element's whatever its characters.
 func (c rangeRectCase) page(t *testing.T, spanRules, highlightRules string) *image.RGBA {
 	t.Helper()
+	return c.render(t, spanRules, highlightRules, true)
+}
+
+// render is page, with the highlight only if highlighted.
+func (c rangeRectCase) render(t *testing.T, spanRules, highlightRules string, highlighted bool) *image.RGBA {
+	t.Helper()
 	doc := render.ParsePage(t, fmt.Sprintf(`<!DOCTYPE html><style>
 	body { margin: 0 }
 	div { font: %[1]dpx/%[1]dpx Ahem; color: black; writing-mode: %[3]s; direction: %[4]s; inline-size: %[2]dpx }
@@ -80,7 +86,9 @@ func (c rangeRectCase) page(t *testing.T, spanRules, highlightRules string) *ima
 </style><div><span id="d">%[8]s</span></div>`,
 		rangeRectCellSize, rangeRectCellSize*len(rangeRectCharacters), c.writingMode, c.direction,
 		c.kind, spanRules, highlightRules, string(rangeRectCharacters)))
-	highlightRange(doc, c.kind, doc.Root.ElementByID("d").Children[0], c.start, c.start+1)
+	if highlighted {
+		highlightRange(doc, c.kind, doc.Root.ElementByID("d").Children[0], c.start, c.start+1)
+	}
 	side := rangeRectCellSize * (len(rangeRectCharacters) + 2)
 	img, _ := render.RenderDocument(t, doc, side, side, render.WithEditingState())
 	return img
@@ -92,6 +100,7 @@ func (c rangeRectCase) page(t *testing.T, spanRules, highlightRules string) *ima
 // bottom of a sideways-lr one
 // (LineRelativeRect::ComputeRelativeToPhysicalTransform,
 // core/paint/line_relative_rect.cc:19-75 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a right-to-left fragment's
 // first character is at its line-right end.
 func (c rangeRectCase) cell(i int) int {
@@ -231,7 +240,7 @@ func (c rangeRectCase) wantDecoratedCells(t *testing.T, img *image.RGBA, what st
 // A highlight's own decoration is painted over the part's rectangle
 // (HighlightPainter::PaintHighlightOverlays paints each part's decorations
 // clipped to LineRelativeWorldRect(part.range),
-// core/paint/highlight_painter.cc:864-1012 @
+// core/paint/highlight_painter.cc:863-1012 @
 // feb46ee808abee961e9321277b70b55697d3f8ad; :847-996 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so it crosses the highlighted
 // character's cell and no other. line-through is painted over the text.
@@ -244,7 +253,8 @@ func TestHighlightRangeRect_LayerDecorationCrossesItsCharacters(t *testing.T) {
 
 // An originating decoration is painted in the part's current color where a
 // highlight covers it (HighlightPainter::PaintDecorationsOnlyLineThrough,
-// core/paint/highlight_painter.cc:1200-1255 @
+// core/paint/highlight_painter.cc:1216-1271 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1200-1255 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the originating
 // line-through keeps its own color across every cell but the highlighted
 // character's. There it is the highlight's blue: across the "p", which has
@@ -257,6 +267,25 @@ func TestHighlightRangeRect_OriginatingDecorationTakesPartColorOverItsCharacters
 			t.Errorf("no line-through in the highlight's color above the baseline of the highlighted %q (cell %d)", 'p', c.cell(c.start))
 		}
 	})
+}
+
+// Sideways text paints its line-through in both directions, with no
+// highlight too: a fragment's line-through is painted after its text
+// whatever the side its underline is on
+// (TextDecorationPainter::PaintExceptLineThrough, the text, then
+// PaintOnlyLineThrough, core/paint/text_fragment_painter.cc:760-770 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :749-759 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestHighlightRangeRect_SidewaysLineThroughWithoutHighlight(t *testing.T) {
+	for _, writingMode := range []string{"sideways-rl", "sideways-lr"} {
+		for _, direction := range bothDirections {
+			t.Run(writingMode+"/"+direction, func(t *testing.T) {
+				c := rangeRectCase{kind: highlightKinds[0], writingMode: writingMode, direction: direction}
+				img := c.render(t, "text-decoration: line-through fuchsia", "", false)
+				c.wantDecoratedCells(t, img, "the line-through", func(bool) bool { return true })
+			})
+		}
+	}
 }
 
 // highlightTextPage renders text in a div at the page's origin, in the
@@ -374,25 +403,39 @@ func imageDifference(a, b *image.RGBA) image.Rectangle {
 }
 
 // A range's edge inside a grapheme cluster is painted at an edge of the
-// cluster, so the range paints as one that ends there does.
+// cluster.
 //
-// Its end is painted at the cluster's end, whatever paints it: a part's
-// edges are ShapeResult::CaretPositionForOffset with
-// AdjustMidCluster::kToEnd (the HighlightPainter constructor's edges_info_,
+// Its end is painted at the cluster's end, whatever paints it, so the range
+// paints as one that ends there does: a part's edges are
+// ShapeResult::CaretPositionForOffset with AdjustMidCluster::kToEnd (the
+// HighlightPainter constructor's edges_info_,
 // core/paint/highlight_painter.cc:516-548 @
 // feb46ee808abee961e9321277b70b55697d3f8ad; :505-534 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a selection painted alone
-// has FragmentItem::LocalRect, whose LineLeftAndRightForOffsets
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a background has
+// FragmentItem::LocalRect, whose LineLeftAndRightForOffsets
 // (core/layout/inline/fragment_item.cc:1169-1236 @ feb46ee8; :1132-1199 @
 // a9f50e52) moves the end the same way.
 //
-// Its start is painted at the cluster's end too where parts are painted
-// (edges_info_ again), but at the cluster's start in a selection painted
-// alone: LineLeftAndRightForOffsets moves the start with
-// AdjustMidCluster::kToStart, and the selected glyphs are the range's
-// widened to whole glyphs, clipped to that rectangle
+// Its start is two edges. The background starts at the cluster's start:
+// LineLeftAndRightForOffsets moves the start with AdjustMidCluster::kToStart
+// (HighlightPainter::ComputeBackgroundRect and
+// ComputeBackgroundRectForSelection, highlight_painter.cc:850-861 @
+// feb46ee8; :829-840 @ a9f50e52). The text in the highlight's style starts
+// at the cluster's end: a glyph is painted with the range that holds the
+// start of its cluster (ShapeResult::ForEachGlyphImpl,
+// platform/fonts/shaping/shape_result.cc:930-973 @ feb46ee8; :808-851 @
+// a9f50e52), which is how both a part's text and a selection painted alone
 // (TextPainter::PaintSelectedText, core/paint/text_painter.cc:432-507 @
-// feb46ee8; :433-508 @ a9f50e52).
+// feb46ee8; :433-508 @ a9f50e52) are cut. So the cluster is painted in the
+// originating color.
+//
+// Under ::target-text and ::highlight() it shows over the highlight's
+// background, the part's text being painted after its background. Under a
+// selection painted alone it does not show: the text outside the selection
+// is painted first, and the selection's background over it
+// (PaintSuppressingTextProperWhereSelected, then PaintSelectionBackground,
+// core/paint/text_fragment_painter.cc:776-797 @ feb46ee8; :765-786 @
+// a9f50e52).
 func TestHighlightRangeRect_EdgeInsideAClusterIsAtTheClusterEdge(t *testing.T) {
 	texts := []struct{ name, family, text string }{
 		// e + combining acute accent, X.
@@ -401,30 +444,52 @@ func TestHighlightRangeRect_EdgeInsideAClusterIsAtTheClusterEdge(t *testing.T) {
 		{"reordered vowel sign", `"Noto Sans Devanagari"`, "\u0915\u093fX"},
 	}
 	for _, kind := range highlightKinds {
-		startAtClusterEdge := [2]int{2, 3}
-		if kind == "selection" {
-			startAtClusterEdge = [2]int{0, 3}
-		}
-		ranges := []struct {
-			name                  string
-			inside, atClusterEdge [2]int
-		}{
-			{"end", [2]int{0, 1}, [2]int{0, 2}},
-			{"start", [2]int{1, 3}, startAtClusterEdge},
-		}
 		for _, text := range texts {
-			for _, r := range ranges {
-				t.Run(fmt.Sprintf("%s/%s/%s", kind, text.name, r.name), func(t *testing.T) {
-					got, _ := highlightTextPage(t, kind, text.family, "blue", text.text, r.inside[0], r.inside[1])
-					want, _ := highlightTextPage(t, kind, text.family, "blue", text.text, r.atClusterEdge[0], r.atClusterEdge[1])
-					if pixelBounds(want, func(p color.RGBA) bool { return p == inlineLayerLime }).Empty() {
-						t.Fatalf("range %v paints no highlight", r.atClusterEdge)
-					}
-					if diff := imageDifference(got, want); !diff.Empty() {
-						t.Errorf("range %v is not painted as range %v: the images differ within %v", r.inside, r.atClusterEdge, diff)
-					}
-				})
+			page := func(t *testing.T, start, end int) *image.RGBA {
+				t.Helper()
+				img, _ := highlightTextPage(t, kind, text.family, "blue", text.text, start, end)
+				return img
 			}
+			// bounds is where img holds c, which it must.
+			bounds := func(t *testing.T, img *image.RGBA, c color.RGBA, what string) image.Rectangle {
+				t.Helper()
+				b := pixelBounds(img, func(p color.RGBA) bool { return p == c })
+				if b.Empty() {
+					t.Fatalf("no %s", what)
+				}
+				return b
+			}
+			t.Run(fmt.Sprintf("%s/%s/end", kind, text.name), func(t *testing.T) {
+				got, want := page(t, 0, 1), page(t, 0, 2)
+				bounds(t, want, inlineLayerLime, "highlight over the cluster")
+				if diff := imageDifference(got, want); !diff.Empty() {
+					t.Errorf("the range that ends inside the cluster is not painted as the one that ends at its end: the images differ within %v", diff)
+				}
+			})
+			t.Run(fmt.Sprintf("%s/%s/start", kind, text.name), func(t *testing.T) {
+				got, fromClusterStart, fromClusterEnd := page(t, 1, 3), page(t, 0, 3), page(t, 2, 3)
+				for _, c := range []struct {
+					color color.RGBA
+					edge  *image.RGBA
+					what  string
+				}{
+					{inlineLayerLime, fromClusterStart, "the background, as that of the range from the cluster's start"},
+					{gutterTestBlue, fromClusterEnd, "the text in the highlight's color, as that of the range from the cluster's end"},
+				} {
+					if got, want := bounds(t, got, c.color, c.what), bounds(t, c.edge, c.color, c.what); got != want {
+						t.Errorf("%s, is within %v, want %v", c.what, got, want)
+					}
+				}
+				isBlack := func(p color.RGBA) bool { return p == black }
+				cluster := pixelBounds(got, isBlack)
+				if kind == "selection" {
+					if !cluster.Empty() {
+						t.Errorf("the cluster shows in the originating color within %v, want it under the selection's background", cluster)
+					}
+				} else if want := bounds(t, fromClusterEnd, black, "cluster in the originating color before the range from its end"); cluster != want {
+					t.Errorf("the cluster in the originating color is within %v, want %v as before the range from its end", cluster, want)
+				}
+			})
 		}
 	}
 }
