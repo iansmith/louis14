@@ -367,6 +367,16 @@ type LazyLineBreakIterator struct {
 	// first asked for (Blink's iterator_ and character_iterator_).
 	lineBreaks   []bool
 	graphemeEnds []int
+
+	// phraseStartOffset is where the phrases start (SetPhraseStartOffset),
+	// and phrasesFrom where those of lineBreaks do: restartPhrases changed
+	// the entries restartedLineBreaks of it, which it found by ruleBreaks,
+	// the breaks of the rules alone, that only an iterator between phrases
+	// has.
+	phraseStartOffset   int
+	phrasesFrom         int
+	restartedLineBreaks []int
+	ruleBreaks          []bool
 }
 
 // NewLazyLineBreakIterator returns an iterator over text. The locale is a
@@ -390,8 +400,38 @@ func (it *LazyLineBreakIterator) SetStartOffset(offset int) {
 }
 
 // SetPhraseStartOffset has the phrases after offset be those of an iterator
-// that starts there.
-func (it *LazyLineBreakIterator) SetPhraseStartOffset(offset int) {}
+// that starts there, whose model reads no text before it, while the rules
+// still look back past it and the table of breaks is kept. It is for the
+// start of a line: Blink's iterator starts with each line, and with each
+// word of min-content (break_iterator_.SetStartOffset in the constructor of
+// LineBreaker and in LineBreaker::HandleTextForFastMinContent,
+// core/layout/inline/line_breaker.cc:550, :1922 @ a9f50e52, :557, :1963 @
+// feb46ee8), which SetStartOffset is too slow for. An offset at or before
+// the start offset has no effect.
+func (it *LazyLineBreakIterator) SetPhraseStartOffset(offset int) {
+	if offset < 0 || offset > len(it.text) {
+		panic("text: LazyLineBreakIterator phrase start offset out of range")
+	}
+	it.phraseStartOffset = offset
+}
+
+// restartPhrases makes lineBreaks, of an iterator between phrases, have the
+// phrases of the text from start, an offset at or after the start offset,
+// for phrasesFrom.
+func (it *LazyLineBreakIterator) restartPhrases(start int) {
+	for _, i := range it.restartedLineBreaks {
+		it.lineBreaks[i] = !it.lineBreaks[i]
+	}
+	it.restartedLineBreaks = it.restartedLineBreaks[:0]
+	it.phrasesFrom = start
+	offsets, breakBefore := phraseBreaksFromStart(it.text[it.startOffset:], start-it.startOffset, it.ruleBreaks)
+	for i, offset := range offsets {
+		if it.lineBreaks[offset] != breakBefore[i] {
+			it.lineBreaks[offset] = breakBefore[i]
+			it.restartedLineBreaks = append(it.restartedLineBreaks, offset)
+		}
+	}
+}
 
 func (it *LazyLineBreakIterator) Locale() string { return it.locale }
 
@@ -581,7 +621,12 @@ func (it *LazyLineBreakIterator) nextBreakablePosition(pos, length int) int {
 // (text_break_iterator.cc:350-380 @ a9f50e52).
 func (it *LazyLineBreakIterator) followingLineBreak(i int) int {
 	if it.lineBreaks == nil {
-		it.lineBreaks = uax14LineBreaks(it.text[it.startOffset:], it.lineBreakRules())
+		it.lineBreaks, it.ruleBreaks = uax14LineBreaks(it.text[it.startOffset:], it.lineBreakRules())
+		it.restartedLineBreaks = it.restartedLineBreaks[:0]
+		it.phrasesFrom = it.startOffset
+	}
+	if start := max(it.phraseStartOffset, it.startOffset); it.ruleBreaks != nil && start != it.phrasesFrom {
+		it.restartPhrases(start)
 	}
 	for ; i < len(it.text); i++ {
 		if !it.lineBreaks[i-it.startOffset] {
@@ -932,7 +977,10 @@ func IsLineBreakCombiningMark(r rune) bool {
 // breaks between the words of those ICU has a dictionary for: Thai, Lao,
 // Khmer and Myanmar. With lineBreakPhrase it has those between the phrases
 // of Japanese too.
-func uax14LineBreaks(text string, rules lineBreakRules) []bool {
+//
+// With lineBreakPhrase it returns the breaks of the rules alone too, which
+// are where the model's text ends (phraseBreaksFromStart).
+func uax14LineBreaks(text string, rules lineBreakRules) (breaks, ruleBreaks []bool) {
 	runes := []rune(text)
 	isPhraseBreaking := rules&lineBreakPhrase != 0
 	breakBefore := ruleLineBreaks(runes, rules&^lineBreakPhrase)
@@ -944,8 +992,16 @@ func uax14LineBreaks(text string, rules lineBreakRules) []bool {
 			breakBefore[i] = breakBefore[i] && asLetters
 		}
 	}
+	if isPhraseBreaking {
+		ruleBreaks = lineBreaksByOffset(text, breakBefore)
+	}
 	addDictionaryLineBreaks(runes, breakBefore, isPhraseBreaking)
+	return lineBreaksByOffset(text, breakBefore), ruleBreaks
+}
 
+// lineBreaksByOffset returns breakBefore, which is by character of text and
+// has its end, by byte offset.
+func lineBreaksByOffset(text string, breakBefore []bool) []bool {
 	breaks := make([]bool, len(text)+1)
 	i := 0
 	for offset := range text {

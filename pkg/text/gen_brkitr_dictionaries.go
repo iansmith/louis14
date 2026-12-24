@@ -22,10 +22,10 @@
 //
 // jaml.model has the tables of jaml.txt, which genrb makes a resource bundle
 // of, in the order MlBreakEngine::loadMLModel reads them (source/common/
-// mlbe.cpp:220-232 @ d578f2e8). A table is the number of its entries in two
-// bytes, then the entries in the order of jaml.txt: the characters of the
-// key in UTF-8, as many as modelTables says, and the score in two bytes. The
-// numbers have the high byte first.
+// mlbe.cpp:220-232 @ d578f2e8). A table is the number of characters of its
+// keys in a byte and the number of its entries in two, then the entries in
+// the order of jaml.txt: the characters of the key in UTF-8 and the score in
+// two bytes. The numbers of two bytes have the high byte first.
 package main
 
 import (
@@ -86,7 +86,8 @@ func (n *node) child(char byte) *node {
 }
 
 // modelTables are the tables of jaml.txt and the number of characters of
-// their keys: BudouX's features, of one, two and three characters.
+// their keys: BudouX's features, of one, two and three characters. The file
+// has the number, for the reader.
 var modelTables = []struct {
 	name      string
 	keyLength int
@@ -125,6 +126,7 @@ func writeModel(lists, out string) {
 		if len(keys) != len(values) || len(keys) > 0xFFFF {
 			log.Fatalf("jaml: %s has %d keys and %d values", table.name, len(keys), len(values))
 		}
+		model = append(model, byte(table.keyLength))
 		model = binary.BigEndian.AppendUint16(model, uint16(len(keys)))
 		for i, key := range keys {
 			if utf8.RuneCountInString(key[1]) != table.keyLength || strings.ContainsRune(key[1], utf8.RuneError) {

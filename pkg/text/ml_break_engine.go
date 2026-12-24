@@ -25,7 +25,6 @@ const (
 	modelIndexUWStart = 0
 	modelIndexBWStart = 6
 	modelIndexTWStart = 9
-	modelTableCount   = 13
 )
 
 // modelKey is a feature of the model: the characters of a key, in the table
@@ -56,15 +55,11 @@ func loadMLModel() *mlBreakEngine {
 		data = data[2:]
 		return n
 	}
-	for table := 0; table < modelTableCount; table++ {
-		keyLength := 1
-		if table >= modelIndexTWStart {
-			keyLength = 3
-		} else if table >= modelIndexBWStart {
-			keyLength = 2
-		}
+	for table := uint8(0); data != ""; table++ {
+		keyLength := int(data[0])
+		data = data[1:]
 		for entries := number(); entries > 0; entries-- {
-			key := modelKey{table: uint8(table)}
+			key := modelKey{table: table}
 			for i := 0; i < keyLength; i++ {
 				c, size := utf8.DecodeRuneInString(data)
 				key.chars[i] = c

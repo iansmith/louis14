@@ -882,7 +882,8 @@ func (lb *LineBreaker) newLineBreakSettings(style *css.Style) lineBreakSettings 
 // rest of the text again, and there is one for each locale and strictness,
 // and for the breaks between phrases, for the same reason: their setters
 // drop the table of breaks. The other settings are cheap, and set on every
-// call.
+// call, the line's start among them: the phrases of a line are those of the
+// text from there.
 func (lb *LineBreaker) breakIterator(settings lineBreakSettings) *text.LazyLineBreakIterator {
 	root := lb.root()
 	key := breakIteratorCacheKey{settings.breakIteratorKey, settings.breakType == text.LineBreakPhrase}
@@ -893,11 +894,12 @@ func (lb *LineBreaker) breakIterator(settings lineBreakSettings) *text.LazyLineB
 			root.breakIterators = map[breakIteratorCacheKey]*text.LazyLineBreakIterator{}
 		}
 		root.breakIterators[key] = it
-		return it
+	} else {
+		it.SetBreakType(settings.breakType)
+		it.SetBreakSpace(settings.breakSpace)
+		it.EnableSoftHyphen(settings.softHyphen)
 	}
-	it.SetBreakType(settings.breakType)
-	it.SetBreakSpace(settings.breakSpace)
-	it.EnableSoftHyphen(settings.softHyphen)
+	it.SetPhraseStartOffset(lb.lineStartOffset)
 	return it
 }
 
