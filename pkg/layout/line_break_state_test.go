@@ -256,6 +256,17 @@ func (c canBreakAfterCase) describeLinesWithSizes(t *testing.T, mode LineBreaker
 	return strings.Join(lines, " / ")
 }
 
+// checkLinesWithSizes breaks each case into lines as mode does and compares
+// what describeLinesWithSizes writes of them with the want of the case.
+func checkLinesWithSizes(t *testing.T, mode LineBreakerMode, cases []canBreakAfterCase) {
+	t.Helper()
+	for _, c := range cases {
+		if got := c.describeLinesWithSizes(t, mode); got != c.want {
+			t.Errorf("%q (%s) at %vpx:\n got %s\nwant %s", c.markup, c.style, c.width, got, c.want)
+		}
+	}
+}
+
 // TestCollapsibleSpaceAfterHangingSpaces has U+3000 and a collapsible space
 // end a line. HandleTrailingSpaces takes both as one result that hangs, with
 // no size where the line sizes its block to min-content, and leaves
@@ -318,6 +329,102 @@ func TestMinContentLineEndsBeforeOutOfFlowBox(t *testing.T) {
 	if got, want := c.describeLinesWithSizes(t, LineBreakerMinContent), `"XX" <> "" </> =0 / A "YY ZZ" =20`; got != want {
 		t.Errorf("%q:\n got %s\nwant %s", c.markup, got, want)
 	}
+}
+
+// TestSpacesAfterOverflow has a line overflow before spaces, or with nowhere
+// to end before U+3000, and checks where it ends. The wants follow from
+// reading Blink (core/layout/inline/line_breaker.cc; the lines are in the
+// cases, at a9f50e52 and at feb46ee8): they have not been measured in Chrome.
+func TestSpacesAfterOverflow(t *testing.T) {
+	const wideBox = `<s style="display:inline-block;width:70px;height:10px"></s>`
+	checkLinesWithSizes(t, LineBreakerContent, []canBreakAfterCase{
+		// A box overflows a line with nowhere to end before it. The
+		// collapsible space after it is skipped, which lets the line break
+		// after the box (HandleTrailingSpaces, :2458-2470 @ a9f50e52,
+		// :2493-2505 @ feb46ee8), so the line is in its trailing items
+		// (HandleText, :1363-1371 @ a9f50e52, :1399-1407 @ feb46ee8;
+		// HandleOverflow, :4284-4287 @ a9f50e52, :4353-4356 @ feb46ee8) and
+		// the U+3000 after the space hangs on it (:2471-2515 @ a9f50e52,
+		// :2506-2550 @ feb46ee8).
+		{50, "", wideBox + " \u3000", "[] \"\u3000\" =80"},
+		{50, "", "XX " + wideBox + " \u3000", "\"XX\" =20 / [] \"\u3000\" =80"},
+		{50, "", wideBox + " \u3000YY", "[] \"\u3000\" =80 / \"YY\" =20"},
+		// Text overflows with no opportunity, and U+3000 follows it in an
+		// item of its own. Only a break at a breakable space leaves a result
+		// of trailing spaces alone (ShapeLine, platform/fonts/shaping/
+		// shaping_line_breaker.cc:433-439 @ a9f50e52, :453-459 @ feb46ee8),
+		// which is what puts the line in its trailing items (HandleText,
+		// :1445-1447 @ a9f50e52, :1481-1483 @ feb46ee8). U+3000 is none: the
+		// line goes on to its first opportunity (:1459-1464 @ a9f50e52,
+		// :1495-1500 @ feb46ee8), and there is none before "!", though
+		// there is one before a letter. word-break: break-all changes none of this.
+		{50, "", "XXXXXXXX<b>\u3000</b>!", "\"XXXXXXXX\" <> \"\u3000\" </> \"!\" =100"},
+		{50, "", "XXXXXXXX<b style=\"word-break:break-all\">\u3000</b>!", "\"XXXXXXXX\" <> \"\u3000\" </> \"!\" =100"},
+		{50, "", "XXXXXXXX<b>\u3000</b>Y", "\"XXXXXXXX\" <> \"\u3000\" </> =90 / \"Y\" =10"},
+		{50, "", "XXXXXXXX<b style=\"word-break:break-all\">\u3000</b>Y", "\"XXXXXXXX\" <> \"\u3000\" </> =90 / \"Y\" =10"},
+		// A preserved space is a breakable space: the line ends after it.
+		{50, "", `XXXXXXXX<b style="` + preWrapStyle + `"> </b>!`, `"XXXXXXXX" <> " " </> =90 / "!" =10`},
+		// The margin of an open tag overflows the line, and a collapsible
+		// space follows it. The space is skipped before anything is rewound,
+		// and the line is done (HandleText, :1363-1371 @ a9f50e52,
+		// :1399-1407 @ feb46ee8): the open tag, with nothing after it, starts
+		// the next line. overflow-wrap: anywhere, which breaks "X" from the
+		// U+3000 in Blink, leaves the two lines what they are.
+		{30, "", "X\u3000<b style=\"margin-left:60px\"> Y</b>", "\"X\u3000\" =20 / <> \"Y\" </> =70"},
+		{30, "overflow-wrap:anywhere", "X\u3000<b style=\"margin-left:60px\"> Y</b>", "\"X\u3000\" =20 / <> \"Y\" </> =70"},
+		// A line that has overflowed takes its first opportunity, here after
+		// a <wbr> or a close tag before a space, and is in its trailing items
+		// from there (BreakLine, :1045-1050 @ a9f50e52, :1060-1065 @
+		// feb46ee8): a collapsible space is skipped, and leaves an empty
+		// result where it is all of its item (HandleTrailingSpaces,
+		// :2458-2470 and :2525-2532 @ a9f50e52, :2493-2505 and :2560-2567 @
+		// feb46ee8).
+		{0, "", "XX<wbr> <b>\u3000</b>", "\"XX\" ~ \"\" <> \"\u3000\" </> =30"},
+		{0, "", "<b style=\"margin-right:-30px\">-</b> <b>\u3000</b>", "<> \"-\" </> \"\" <> \"\u3000\" </> =-10"},
+	})
+}
+
+// TestMinContentLineEndsAtFirstOpportunity breaks lines that size their block
+// to min-content. Such a line starts as one that has overflowed (BreakLine,
+// core/layout/inline/line_breaker.cc:1012-1018 @ a9f50e52, :1027-1033 @
+// feb46ee8): it ends at its first opportunity (:1045-1050 @ a9f50e52,
+// :1060-1065 @ feb46ee8), and from there takes only trailing items, with
+// spaces that hang at no size (HandleTrailingSpaces, :2500-2511 @ a9f50e52,
+// :2535-2546 @ feb46ee8). The cases are those the fast path of a word does
+// not take (HandleTextForFastMinContent, :1872-1876 @ a9f50e52, :1913-1917 @
+// feb46ee8, after a negative margin) or does not reach (the line is in its
+// trailing items before the text). The wants follow from reading these: they
+// have not been measured in Chrome.
+func TestMinContentLineEndsAtFirstOpportunity(t *testing.T) {
+	const pulled = `<b style="margin-left:-60px">`
+	checkLinesWithSizes(t, LineBreakerMinContent, []canBreakAfterCase{
+		// After a negative margin the words fit the line, which ends at the
+		// first opportunity all the same: after a close tag before a space
+		// (HandleCloseTag, :4046-4060 @ a9f50e52, :4115-4129 @ feb46ee8),
+		// after a hyphen, after a box (CanBreakAfterAtomicInline, :1168-1186
+		// @ a9f50e52, :1183-1201 @ feb46ee8). Before a hyphen there is none.
+		{0, "", pulled + `XX</b> YY`, `<> "XX" </> =0 / "YY" =20`},
+		{0, "", pulled + `XX </b>YY`, `<> "XX" </> =0 / "YY" =20`},
+		{0, "", pulled + `XX-</b>YY`, `<> "XX-" </> =0 / "YY" =20`},
+		{0, "", pulled + inlineBlockBox + ` YY</b>`, `<> [] =0 / "YY" </> =20`},
+		{0, "", pulled + `XX</b>-YY`, `<> "XX" </> "-YY" =0`},
+		// A <wbr> is an opportunity, in text that does not wrap too
+		// (HandleControlItem, :2976-2986 @ a9f50e52, :3010-3020 @ feb46ee8):
+		// the text after it starts the next line, and a collapsible space
+		// before that text is skipped.
+		{0, "white-space:nowrap", `<b style="margin-left:60px"><wbr>YY</b>`, `<> ~ =60 / "YY" </> =20`},
+		{0, "", "<b style=\"margin-left:60px\"><wbr> \u00ad</b>", "<> ~ =60 / \"\u00ad\" </> =0"},
+		// U+3000 after a <wbr> hangs at no size, with the spaces after it,
+		// and the line is done at other text.
+		{0, "", "<wbr>\u3000-", "~ \"\u3000\" =0 / \"-\" =10"},
+		{0, "", "<b><wbr>\u3000 \u3000</b>", "<> ~ \"\u3000 \u3000\" </> =0"},
+		// The U+3000 that ends an item hangs at no size; the line is done at
+		// the text after it, which has a space before it, so that space is
+		// removed and the result that had it is measured again, at its size
+		// (RemoveTrailingCollapsibleSpace, :2580-2586 @ a9f50e52, :2616-2622
+		// @ feb46ee8).
+		{0, "", "<b>\u3000 </b>\u3000 <b>Y</b>", "<> \"\u3000\" </> \"\u3000\" =20 / <> \"Y\" </> =10"},
+	})
 }
 
 // TestNoBreakBeforeFirstResult breaks three lines sized to min-content with
