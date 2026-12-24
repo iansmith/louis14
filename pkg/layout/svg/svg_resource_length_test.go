@@ -132,6 +132,13 @@ func TestResourceLengths(t *testing.T) {
 		{"2cap", fixed(28)},
 		{"2lh", fixed(48)},
 		{"2rem", fixed(32)},
+		// The root forms. A style built outside the cascade has its own
+		// font stand for the root's.
+		{"2rex", fixed(16)},
+		{"3rch", fixed(30)},
+		{"2ric", fixed(36)},
+		{"2rcap", fixed(28)},
+		{"calc(10% + 1rch)", percentPlus(10, 10)},
 		// Viewport units.
 		{"10vw", fixed(80)},
 		{"10vh", fixed(60)},
@@ -156,6 +163,9 @@ func TestResourceLengths(t *testing.T) {
 		{"calc(2em)", fixed(40)},
 		{"calc(1rem + 1vw)", fixed(24)},
 		{"calc(5)", fixed(5)},
+		// The end of the value closes an open function (CSS Syntax 3,
+		// "consume a function").
+		{"calc(1px", fixed(1)},
 		{"min(50%, 20px)", func(b float64) float64 { return math.Min(b/2, 20) }},
 		{"max(10%, 2em)", func(b float64) float64 { return math.Max(b/10, 40) }},
 		{"clamp(10px, 50%, 40px)", func(b float64) float64 { return math.Min(math.Max(b/2, 10), 40) }},
@@ -199,8 +209,8 @@ func TestResourceLengths_Invalid(t *testing.T) {
 	for _, owner := range resourceLengthOwners {
 		t.Run(owner.name, func(t *testing.T) {
 			for _, value := range []string{
-				"", "foo", "10 px", "1e", "10foo", "10deg", "30px 40px", "5,", "calc(1px + 1)", "calc(1px",
-				"min()", "var(--x)",
+				"", "foo", "10 px", "1e", "10foo", "10deg", "30px 40px", "5,", "calc(1px + 1)", "min()",
+				"var(--x)",
 			} {
 				for _, l := range owner.build(value, resourceLengthStyle) {
 					want := fixed(missingLength)
@@ -221,5 +231,16 @@ func TestResourceLengths_ZeroPercentageBasis(t *testing.T) {
 		NewSVGLengthContext(geometry.SizeF{}), missingLength)
 	if got != 10 {
 		t.Errorf("max(10px, 50%%) of 0 = %v, want 10", got)
+	}
+}
+
+// A filter of a tree with no style resolver, such as one in an external
+// document, still reads its own font-size attribute.
+func TestResourceLengths_FilterFontSizeAttributeWithoutStyles(t *testing.T) {
+	f := NewSVGResourceFilter(svgElement("filter", map[string]string{"font-size": "10px", "width": "2em"}),
+		SVGLengthContext{}, nil)
+	got := f.Width.ResolveAgainst(SVGUnitUserSpaceOnUse, LengthModeWidth, testLengthContext, missingLength)
+	if got != 20 {
+		t.Errorf("width=2em at font-size=10px = %v, want 20", got)
 	}
 }
