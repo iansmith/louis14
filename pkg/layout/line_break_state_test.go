@@ -243,6 +243,83 @@ func TestHangingSpacesInMinContent(t *testing.T) {
 	})
 }
 
+// describeLinesWithSizes breaks c into lines as mode does and writes the
+// results of each as describeResults does, without the opportunities, then
+// "=" and the size of the line.
+func (c canBreakAfterCase) describeLinesWithSizes(t *testing.T, mode LineBreakerMode) string {
+	t.Helper()
+	noFlag := func(*LineBreaker, *LineInfo, int) bool { return false }
+	var lines []string
+	c.breakIntoLines(t, mode, false, func(lb *LineBreaker, line *LineInfo) {
+		lines = append(lines, fmt.Sprintf("%s =%v", describeResults(lb, line, noFlag), line.Width))
+	})
+	return strings.Join(lines, " / ")
+}
+
+// TestCollapsibleSpaceAfterHangingSpaces has U+3000 and a collapsible space
+// end a line. HandleTrailingSpaces takes both as one result that hangs, with
+// no size where the line sizes its block to min-content, and leaves
+// trailing_whitespace_ at kPreserved (core/layout/inline/line_breaker.cc:
+// 2471-2515 @ a9f50e52, :2506-2550 @ feb46ee8), so that
+// ComputeTrailingCollapsibleSpace finds no space to remove (:2651-2657 @
+// a9f50e52, :2687-2693 @ feb46ee8): the result keeps its text and its size.
+// That holds where the item goes on after the spaces, and where a box or text
+// that does not wrap follows them. Where they end their item and text that
+// collapses follows, the line is done at that text, which sets kCollapsible
+// because a space is before it (:2449-2455 @ a9f50e52, :2484-2490 @ feb46ee8):
+// the space is removed, and the result takes the size of what is left, to
+// min-content too (RemoveTrailingCollapsibleSpace, :2580-2586 @ a9f50e52,
+// :2616-2622 @ feb46ee8). The wants follow from reading these: they have not
+// been measured in Chrome.
+func TestCollapsibleSpaceAfterHangingSpaces(t *testing.T) {
+	for _, c := range []struct {
+		markup                   string
+		wantContent, wantMinimum string
+	}{
+		{"XX <b>\u3000 YY</b>",
+			"\"XX \" <> \"\u3000 \" =50 / \"YY\" </> =20",
+			"\"XX\" <> \"\u3000 \" =20 / \"YY\" </> =20"},
+		{"XX <b>\u3000 </b>" + inlineBlockBox,
+			"\"XX \" <> \"\u3000 \" </> =50 / [] =10",
+			"\"XX\" <> \"\u3000 \" </> =20 / [] =10"},
+		{"XX <b>\u3000 </b><i style=\"white-space:nowrap\">YY</i>",
+			"\"XX \" <> \"\u3000 \" </> =50 / <> \"YY\" </> =20",
+			"\"XX\" <> \"\u3000 \" </> =20 / <> \"YY\" </> =20"},
+		{"XX <b>\u3000 </b>YY",
+			"\"XX \" <> \"\u3000\" </> =40 / \"YY\" =20",
+			"\"XX\" <> \"\u3000\" </> =30 / \"YY\" =20"},
+		{"XX <b>\u3000 </b><i>YY</i>",
+			"\"XX \" <> \"\u3000\" </> =40 / <> \"YY\" </> =20",
+			"\"XX\" <> \"\u3000\" </> =30 / <> \"YY\" </> =20"},
+	} {
+		lines := canBreakAfterCase{width: 20, markup: c.markup}
+		if got := lines.describeLinesWithSizes(t, LineBreakerContent); got != c.wantContent {
+			t.Errorf("%q:\n got %s\nwant %s", c.markup, got, c.wantContent)
+		}
+		if got := lines.describeLinesWithSizes(t, LineBreakerMinContent); got != c.wantMinimum {
+			t.Errorf("%q, min-content:\n got %s\nwant %s", c.markup, got, c.wantMinimum)
+		}
+	}
+}
+
+// TestMinContentLineEndsBeforeOutOfFlowBox has an out-of-flow box follow the
+// space after a word, on a line that sizes its block to min-content. The word
+// leaves the line looking for its first opportunity (HandleTextForFastMinContent,
+// core/layout/inline/line_breaker.cc:2014-2019 @ a9f50e52, :2055-2060 @
+// feb46ee8), the space is one (BreakLine, :1045-1050 @ a9f50e52, :1060-1065 @
+// feb46ee8), and the box is no trailing item, so the line ends before it
+// (IsTrailableItemType, :226-231 @ a9f50e52, :227-232 @ feb46ee8; BreakLine,
+// :1099-1105 @ a9f50e52, :1114-1120 @ feb46ee8). The negative margin keeps
+// the space out of the fast path of the word (:1872-1876 @ a9f50e52,
+// :1913-1917 @ feb46ee8). The want follows from reading these: it has not
+// been measured in Chrome.
+func TestMinContentLineEndsBeforeOutOfFlowBox(t *testing.T) {
+	c := canBreakAfterCase{markup: `XX<b style="margin-left:-30px"> </b><a style="position:absolute"></a>YY ZZ`}
+	if got, want := c.describeLinesWithSizes(t, LineBreakerMinContent), `"XX" <> "" </> =0 / A "YY ZZ" =20`; got != want {
+		t.Errorf("%q:\n got %s\nwant %s", c.markup, got, want)
+	}
+}
+
 // TestNoBreakBeforeFirstResult breaks three lines sized to min-content with
 // one LineInfo: the first can break in its trailing spaces, and the second, a
 // box, has none. None has an opportunity before its first result: Blink has
