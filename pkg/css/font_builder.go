@@ -59,6 +59,13 @@ type computedFontSize struct {
 	source string
 }
 
+// setComputedFontSize writes text, a computed font-size, and keeps size, the
+// size it was computed from, beside it.
+func (s *Style) setComputedFontSize(size fontDescriptionSize, text string) {
+	s.Set("font-size", text)
+	s.fontSize = computedFontSize{size: size, source: text}
+}
+
 // getSize is FontDescription::GetSize (platform/fonts/font_description.h:
 // 210-212 @ feb46ee808abee961e9321277b70b55697d3f8ad, :209-211 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the specified size with its

@@ -32,6 +32,11 @@ func (v *CSSMathFunctionValue) IsInteger() bool { return v.IsNumber() }
 // IsLength mirrors CSSMathFunctionValue::IsLength (css_math_function_value.h).
 func (v *CSSMathFunctionValue) IsLength() bool { return v.Category() == CalcLength }
 
+// IsPercentage mirrors CSSMathFunctionValue::IsPercentage
+// (css_math_function_value.h:42 @ feb46ee808abee961e9321277b70b55697d3f8ad
+// and @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (v *CSSMathFunctionValue) IsPercentage() bool { return v.Category() == CalcPercent }
+
 // IsResolution mirrors CSSMathFunctionValue::IsResolution
 // (css_math_function_value.h).
 func (v *CSSMathFunctionValue) IsResolution() bool { return v.Category() == CalcResolution }

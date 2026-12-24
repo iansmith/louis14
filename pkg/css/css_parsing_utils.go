@@ -1384,8 +1384,7 @@ func ConsumePercent(stream *CSSParserTokenStream, valueRange CSSPrimitiveValueRa
 		}
 		return newCSSNumericLiteralValue(stream.ConsumeIncludingWhitespace().NumericValue(), "%", false)
 	}
-	isPercentage := func(v *CSSMathFunctionValue) bool { return v.Category() == CalcPercent }
-	if value := consumeMathFunction(stream, valueRange, true, isPercentage); value != nil {
+	if value := consumeMathFunction(stream, valueRange, true, (*CSSMathFunctionValue).IsPercentage); value != nil {
 		return value
 	}
 	return nil

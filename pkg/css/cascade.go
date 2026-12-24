@@ -3321,6 +3321,22 @@ func firstElementChild(n *html.Node) *html.Node {
 	return nil
 }
 
+// inheritFontFamily gives style its parent's font-family when it declares
+// none, or an `inherit` that is not resolved yet (the animations' underlying
+// style). The family is inherited before the size is computed: the size
+// depends on whether the family is the generic monospace (convertFontSize).
+func inheritFontFamily(style, parent *Style) {
+	if parent == nil {
+		return
+	}
+	if own, hasOwn := style.Get("font-family"); hasOwn && !isInheritKeyword(own) {
+		return
+	}
+	if family, ok := parent.Get("font-family"); ok {
+		style.Set("font-family", family)
+	}
+}
+
 // ApplyInheritedProperties computes style's font-size against its parent
 // (convertFontSize), then copies inheritable properties from the parent that
 // style does not set.
@@ -3332,13 +3348,7 @@ func ApplyInheritedProperties(node *html.Node, style *Style, styles map[*html.No
 	parentStyle := styles[parent]
 	applyTextAlignValue(style, parentStyle, isRootElement(node))
 
-	// The family is inherited before the size is computed: the size depends
-	// on whether the family is the generic monospace (convertFontSize).
-	if _, hasOwn := style.Get("font-family"); !hasOwn && parentStyle != nil {
-		if family, ok := parentStyle.Get("font-family"); ok {
-			style.Set("font-family", family)
-		}
-	}
+	inheritFontFamily(style, parentStyle)
 
 	// font-size computes against fontParentStyle (CSS Fonts 4 §2.5) — the
 	// initial style for the root — so this runs before the nil-parent
@@ -4996,6 +5006,9 @@ func convertFontSize(s, parent *Style) {
 	}
 	size, converted := parentSize, true
 	text, declared := s.Get("font-size")
+	// An `inherit` that is not resolved yet (the animations' underlying
+	// style) is the parent's size too.
+	declared = declared && !isInheritKeyword(text)
 	switch {
 	case !declared:
 		if parent != nil {
@@ -5012,8 +5025,7 @@ func convertFontSize(s, parent *Style) {
 		if px, ok := ParseLength(text); !ok || !isPxLiteral(text) || px != specified {
 			text = fmt.Sprintf("%.6gpx", specified)
 		}
-		s.Set("font-size", text)
-		s.fontSize = computedFontSize{size: size, source: text}
+		s.setComputedFontSize(size, text)
 	}
 	if parent == nil {
 		s.remFontSize = optionalFloat{value: s.GetFontSize(), ok: true}
