@@ -323,14 +323,14 @@ func (a *gridBaselineAccumulator) accumulate(item *gridItem, result *LayoutResul
 }
 
 // accumulateRows records the rows' shared baselines, row i starting at
-// contentStart+rowOffsets[i] and rowSizes[i] long
+// contentStart+rows.offsets[i] and rows.sizes[i] long
 // (GridBaselineAccumulator::AccumulateRows).
-func (a *gridBaselineAccumulator) accumulateRows(contentStart float64, rowOffsets, rowSizes []float64, b *gridTrackBaselines) {
+func (a *gridBaselineAccumulator) accumulateRows(contentStart float64, rows *gridLayoutTrackCollection, b *gridTrackBaselines) {
 	if b == nil {
 		return
 	}
-	for i := range rowOffsets {
-		start := contentStart + rowOffsets[i]
+	for i := range rows.offsets {
+		start := contentStart + rows.offsets[i]
 		if major := b.major[i]; !math.IsInf(major, -1) {
 			sb := &gridSetBaseline{i, start + major}
 			if a.firstMajor == nil {
@@ -339,7 +339,7 @@ func (a *gridBaselineAccumulator) accumulateRows(contentStart float64, rowOffset
 			a.lastMajor = sb
 		}
 		if minor := b.minor[i]; !math.IsInf(minor, -1) {
-			sb := &gridSetBaseline{i, start + rowSizes[i] - minor}
+			sb := &gridSetBaseline{i, start + rows.sizes[i] - minor}
 			if a.firstMinor == nil {
 				a.firstMinor = sb
 			}
@@ -557,13 +557,13 @@ func hasAutoOrContentOrIntrinsicBlockSize(style *css.Style, wdm WritingDirection
 // @ feb46ee808abee961e9321277b70b55697d3f8ad; the lambda
 // MinBlockSizeShouldEncompassIntrinsicSize of GridLayoutAlgorithm::
 // PlaceGridItemsForFragmentation, grid_layout_algorithm.cc:1994-2037 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). rows is Blink's
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). layoutData.rows is Blink's
 // opt_row_track_collection, which louis14's one caller always has; a row's
 // track size stands in for its range's TrackSpanProperties (set from the
 // track sizes in grid_track_collection.cc:1121-1143 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), every louis14 range holding one
 // track.
-func MinBlockSizeShouldEncompassIntrinsicSize(item *gridItem, containerStyle *css.Style, hasDescendantThatDependsOnPercentageBlockSize bool, rows *gridTrackGeometry) bool {
+func MinBlockSizeShouldEncompassIntrinsicSize(item *gridItem, containerStyle *css.Style, hasDescendantThatDependsOnPercentageBlockSize bool, layoutData *gridTrackGeometry) bool {
 	if hasDescendantThatDependsOnPercentageBlockSize {
 		return false
 	}
@@ -578,7 +578,7 @@ func MinBlockSizeShouldEncompassIntrinsicSize(item *gridItem, containerStyle *cs
 	if item.rowEnd-item.rowStart > 1 {
 		return false
 	}
-	row := rows.rowTrackSizes[item.rowStart]
+	row := layoutData.rows.trackSizes[item.rowStart]
 	// A fixed maximum track with no intrinsic sizing function does not grow.
 	if row.hasFixedMax() && !row.hasIntrinsicMin() && !row.hasIntrinsicMax() {
 		return false

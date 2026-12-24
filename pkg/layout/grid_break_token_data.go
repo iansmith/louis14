@@ -95,8 +95,7 @@ type GridBreakTokenData struct {
 func (d *GridBreakTokenData) cloneForResume() *GridBreakTokenData {
 	c := *d
 	layoutData := *d.GridLayoutSubtree
-	layoutData.rowOffsets = slices.Clone(layoutData.rowOffsets)
-	layoutData.rowSizes = slices.Clone(layoutData.rowSizes)
+	layoutData.rows = layoutData.rows.clone()
 	c.GridLayoutSubtree = &layoutData
 	c.GridItemsPlacementData = slices.Clone(d.GridItemsPlacementData)
 	c.RowOffsetAdjustments = slices.Clone(d.RowOffsetAdjustments)
