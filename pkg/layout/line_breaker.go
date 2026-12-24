@@ -202,6 +202,12 @@ type LineBreaker struct {
 	// rubyColumnBreakKey describes.
 	breakableAfterRubyColumn map[rubyColumnBreakKey]bool
 
+	// appliedTextIndent is the text-indent of the line being broken. Positions
+	// on the line are without it, Blink's position_ starts at it (LineBreaker::
+	// applied_text_indent_, inline/line_breaker.cc:876-879 @ a9f50e52, :880-883 @
+	// feb46ee8).
+	appliedTextIndent float64
+
 	// floatContext positions the floats of the line being broken; nil when
 	// the breaker only sizes (min/max-content).
 	floatContext *inlineFloatContext
@@ -361,9 +367,10 @@ type inlineFloatContext struct {
 	// available is the line's available width in the current exclusion
 	// space (the line opportunity, less text-indent).
 	available func() float64
-	// tabStopOffset is the offset of the line's position 0 from the edge of
-	// the block, where the first tab stop is.
-	tabStopOffset func() float64
+	// floatOffset is what the floats take off the line's start:
+	// ComputeFloatOffset (inline/line_breaker.cc:674-694 @ a9f50e52, :678-698 @
+	// feb46ee8).
+	floatOffset func() float64
 }
 
 // measuringStyle returns the style the breaker should measure item with. On
@@ -3403,10 +3410,11 @@ func (lb *LineBreaker) measureItemTextFrom(item *InlineItem, start float64, cont
 	features := text.GetFontFeatures(measureStyle)
 	orientation := lb.measurementOrientation(item.Style)
 	if item.isTab() {
+		start += lb.appliedTextIndent
 		if lb.floatContext != nil {
-			start += lb.floatContext.tabStopOffset()
+			start += lb.floatContext.floatOffset()
 		}
-		return tabStopsOf(item.Style, fontSize, font, features, orientation).tabsWidth(start, len(content))
+		return tabStopsOf(measureStyle, fontSize, font, features, orientation).tabsWidth(start, len(content))
 	}
 	letterSpacing, wordSpacing := 0.0, 0.0
 	if measureStyle != nil {
@@ -3925,29 +3933,35 @@ func usedFontPaths(style *css.Style, fonts text.FontConfig, textContent string, 
 var unshapedCharacters = strings.NewReplacer("\t", "", "\n", "", string(text.SoftHyphen), "")
 
 // tabStops are the stops that the tabs of a text go to: interval apart from the
-// edge of the block. spaceWidth is the width of a space of the text's font.
+// edge of the block, 0 for tabs of no width. spaceWidth is the width of a space
+// of the text's font.
 type tabStops struct{ interval, spaceWidth float64 }
 
 // tabStopsOf returns the tab stops of text of style: tab-size spaces of font
-// apart, or the length it is (TabSize::GetPixelSize, platform/text/
-// tab_size.h:24-33 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :23-29 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
+// apart, their spacing included, or the length it is (TabSize::GetPixelSize,
+// platform/text/tab_size.h:24-33 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :23-29 @ feb46ee808abee961e9321277b70b55697d3f8ad; the spacing is behind the
+// flag TabSizeWithSpacing at the first). Where that is 0 they are the letter
+// spacing apart (Font::TabWidthInternal, platform/fonts/font.cc:303-317,
+// :365-379 @ same SHAs).
 func tabStopsOf(style *css.Style, fontSize float64, font *text.Font, features []textshape.FontFeature, orientation css.FontOrientation) tabStops {
-	tabSize, isLength := 8.0, false
+	interval, isLength := 8.0, false
+	letterSpacing, wordSpacing := 0.0, 0.0
 	if style != nil {
-		tabSize, isLength = style.GetTabSize()
+		interval, isLength = style.GetTabSize()
+		letterSpacing, wordSpacing = style.GetLetterSpacing(), style.GetWordSpacing()
 	}
 	spaceWidth := measureRun(font, " ", fontSize, features, orientation)
 	if spaceWidth <= 0 {
 		spaceWidth = fontSize
 	}
 	if !isLength {
-		tabSize *= spaceWidth
+		interval *= spaceWidth + letterSpacing + wordSpacing
 	}
-	if tabSize <= 0 {
-		tabSize = fontSize * 8
+	if interval == 0 {
+		interval = letterSpacing
 	}
-	return tabStops{interval: tabSize, spaceWidth: spaceWidth}
+	return tabStops{interval: interval, spaceWidth: spaceWidth}
 }
 
 // tabsWidth returns the inline size of n tabs that start at start on the line:
@@ -3958,7 +3972,7 @@ func tabStopsOf(style *css.Style, fontSize float64, font *text.Font, features []
 // the stops are apart (ShapeResult::CreateForTabulationCharacters,
 // platform/fonts/shaping/shape_result.cc:1897-1943, :2093-2139 @ same SHAs).
 func (s tabStops) tabsWidth(start float64, n int) float64 {
-	if n == 0 {
+	if n == 0 || s.interval == 0 {
 		return 0
 	}
 	past := math.Mod(start, s.interval)

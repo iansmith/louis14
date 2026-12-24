@@ -711,6 +711,13 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	// (orthogonalChildBlockSizes), so an atomic is sized against what it is
 	// laid out against: computed on the first atomic that needs them.
 	orthogonal := newLazyOrthogonalSizes(ctx, node, wdm, space)
+	// CSS Text §7.1: text-indent contributes to the intrinsic inline-size of
+	// the first line. For intrinsic sizing, percentage components resolve to
+	// zero (CSS Values §10.2 / Blink InlineNode::ComputeMinMaxSizes treats
+	// HasPercent() text-indent as 0). Length and calc() length portions
+	// contribute their resolved value. The breakers need it for the first
+	// line's tabs, whose stops are measured from the edge of the block.
+	indent := node.Style().ResolveTextIndentIntrinsic()
 	minSpace := lineSpace(0)
 	minLB := NewLineBreaker(itemsData, ctx, minSpace, fonts, LineBreakerMinContent)
 	minLB.orthogonalSizes = orthogonal
@@ -718,7 +725,9 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	var line LineInfo
 	// The max-content of each block-in-inline, measured with its min.
 	blockInInlineMax := map[*InlineItem]float64{}
+	minLB.appliedTextIndent = indent
 	for minLB.NextLine(&line) {
+		minLB.appliedTextIndent = 0
 		if line.IsBlockInInline {
 			// A block-in-inline line contributes the block's own
 			// min-content (LineBreaker::HandleBlockInInline →
@@ -747,7 +756,9 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	maxLB.orthogonalSizes = orthogonal
 	var maxContent float64
 	cbDirection := node.Style().GetDirection()
+	maxLB.appliedTextIndent = indent
 	for maxLB.NextLine(&line) {
+		maxLB.appliedTextIndent = 0
 		if line.IsBlockInInline {
 			maxContent = math.Max(maxContent, blockInInlineMax[line.Results[0].Item])
 			continue
@@ -755,16 +766,10 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 		maxContent = floatsMaxSizeForLine(lineFloats(ctx, &line, space, availBlock, blockForPct), cbDirection, line.Width, maxContent)
 	}
 
-	// CSS Text §7.1: text-indent contributes to the intrinsic inline-size of
-	// the first line. For intrinsic sizing, percentage components resolve to
-	// zero (CSS Values §10.2 / Blink InlineNode::ComputeMinMaxSizes treats
-	// HasPercent() text-indent as 0). Length and calc() length portions
-	// contribute their resolved value. Apply to both min and max content,
-	// since text-indent is always applied to the first formatted line.
-	if indent := node.Style().ResolveTextIndentIntrinsic(); indent != 0 {
-		minContent += indent
-		maxContent += indent
-	}
+	// Apply the indent to both min and max content, since text-indent is always
+	// applied to the first formatted line.
+	minContent += indent
+	maxContent += indent
 
 	// A negative inline-end margin or text-indent can make min > max: the
 	// max-content encompasses the min-content. Mirrors

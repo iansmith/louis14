@@ -773,8 +773,6 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	opportunities := lineOpportunities{inlineStart: bfcInlineOrigin, inlineEnd: bfcInlineOrigin + contentInlineSize}
 	// retryAfterFloats is lb.afterLeadingFloats of the next pass.
 	retryAfterFloats := false
-	// lineTextIndent is the text-indent taken off the line being broken.
-	lineTextIndent := 0.0
 	lb.floatContext = &inlineFloatContext{
 		shouldPush: func(item *InlineItem, position float64) bool {
 			pf, ok := pendingFloats[item]
@@ -782,7 +780,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 				return false
 			}
 			lineTopBFC := bfcBlockOrigin + blockOffset
-			canFitFloat := position+pf.marginBoxInlineSize <= opportunity.inlineSize()-lineTextIndent+layoutunit.Epsilon
+			canFitFloat := position+pf.marginBoxInlineSize <= opportunity.inlineSize()-lb.appliedTextIndent+layoutunit.Epsilon
 			clearType := pf.unpositioned.ClearType()
 			isMovedByClearance := clearType != css.ClearNone &&
 				exclusionSpace.ClearanceOffset(clearType, layoutunit.FromFloat64Round(lineTopBFC), wdm).Float64() > lineTopBFC
@@ -820,15 +818,12 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			// Below 0 where the indent alone does not fit (position_ starts at
 			// applied_text_indent_, inline/line_breaker.cc:879 @ a9f50e52,
 			// :883 @ feb46ee8).
-			return opportunity.inlineSize() - lineTextIndent
+			return opportunity.inlineSize() - lb.appliedTextIndent
 		},
-		tabStopOffset: func() float64 {
-			// position_ starts at applied_text_indent_ (see available), and
-			// ComputeFloatOffset (inline/line_breaker.cc:674-694 @ a9f50e52,
-			// :678-698 @ feb46ee8) adds what the floats take off the line's
-			// start. It takes that from the side baseDir starts on; the
-			// opportunity here is in inline-start offsets already.
-			return lineTextIndent + opportunity.inlineStart - bfcInlineOrigin
+		floatOffset: func() float64 {
+			// ComputeFloatOffset takes it from the side baseDir starts on;
+			// the opportunity here is in inline-start offsets already.
+			return opportunity.inlineStart - bfcInlineOrigin
 		},
 	}
 	// The first formatted line is the first line of the inline formatting
@@ -928,11 +923,11 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		lb.afterLeadingFloats, retryAfterFloats = retryAfterFloats, false
 
 		// Set available width for the line breaker, including text-indent on first line.
-		lineTextIndent = 0
+		lb.appliedTextIndent = 0
 		if isFirstLine {
-			lineTextIndent = textIndent
+			lb.appliedTextIndent = textIndent
 		}
-		lb.availableWidth = opportunity.inlineSize() - lineTextIndent
+		lb.availableWidth = opportunity.inlineSize() - lb.appliedTextIndent
 
 		// CSS Pseudo 4 §3.2: measure the first formatted line with the
 		// ::first-line font so it breaks at the correct character count when
@@ -1001,14 +996,14 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			finalOpportunity = opportunity
 		}
 		lineInlineOffset := finalOpportunity.inlineStart - bfcInlineOrigin
-		lineAvailableInline := finalOpportunity.inlineSize() - lineTextIndent
+		lineAvailableInline := finalOpportunity.inlineSize() - lb.appliedTextIndent
 		// The text-indent is at the line's own start edge, so it moves the
 		// line only where that is the block's start edge too
 		// (InlineLayoutAlgorithm::CreateLine, inline/
 		// inline_layout_algorithm.cc:479-486 @ a9f50e52, :492-496 @
 		// feb46ee8: it is in the line-left offset of an LTR line only).
 		if line.BaseDirection == wdm.Dir {
-			lineInlineOffset += lineTextIndent
+			lineInlineOffset += lb.appliedTextIndent
 		}
 		// lineBoxInlineOffset is the inline offset in the block of the line
 		// box, inlineSize wide, that text-align moves by offsetForTextAlign
@@ -4330,8 +4325,9 @@ func lineHasOnlyOutOfFlow(line *LineInfo, itemsData *InlineItemsData, wdm Writin
 			return r.Item.isGeneratedForLineBreak
 		case InlineItemText:
 			if r.TextEnd > r.TextStart && r.TextEnd <= len(itemsData.TextContent) {
+				// Tabs do, also those of no width.
 				content := itemsData.TextContent[r.TextStart:r.TextEnd]
-				if !isCSSWhitespaceOnly(content) {
+				if r.Item.isTab() || !isCSSWhitespaceOnly(content) {
 					return false
 				}
 			}
