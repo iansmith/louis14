@@ -609,6 +609,13 @@ type cssInterpolationEnvironment struct {
 	// names have the scope they have in base, not the one of the effect's
 	// @keyframes rule. One that base does not hold has no value in the result.
 	underlying map[string]bool
+	// stacked holds the values that the samples applied so far gave the
+	// interpolableProperties, the underlying values of the next sample's
+	// neutral keyframes. Mirrors the UnderlyingValueOwner of
+	// InvalidatableInterpolation::ApplyStack
+	// (core/animation/invalidatable_interpolation.cc:332-399 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	stacked map[string]string
 }
 
 // keyframeSample is a keyframe effect at a simple iteration progress.
@@ -630,7 +637,7 @@ type keyframeSample struct {
 // (style_cascade.cc:859-892 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
 // :892-925 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func newCSSInterpolationEnvironment(base *Style, cascade *styleCascade, samples []keyframeSample, importantProps map[string]bool) *cssInterpolationEnvironment {
-	env := &cssInterpolationEnvironment{base: base, conversion: base, cascade: cascade}
+	env := &cssInterpolationEnvironment{base: base, conversion: base, cascade: cascade, stacked: make(map[string]string)}
 	if cascade == nil {
 		return env
 	}
@@ -741,8 +748,7 @@ func (env *cssInterpolationEnvironment) interpolate(sample keyframeSample, prop 
 	var list []propertySpecificKeyframe
 	for _, kf := range eff.Keyframes {
 		v, known := kf.Declarations[prop]
-		underlying := !known
-		if underlying {
+		if !known {
 			// A property's keyframes are those that declare it, with a
 			// neutral keyframe (the underlying value) only at offset 0 or
 			// 1 when its first or last keyframe is not there. eff holds a
@@ -754,6 +760,10 @@ func (env *cssInterpolationEnvironment) interpolate(sample keyframeSample, prop 
 			if base == nil || kf.Offset != 0 && kf.Offset != 1 {
 				continue
 			}
+			v, known = env.stacked[prop]
+		}
+		underlying := !known
+		if underlying {
 			v, known = env.underlyingValue(prop)
 		}
 		declared := v
@@ -1635,7 +1645,8 @@ func (a *activeInterpolations) animatesCorner() bool {
 
 // addInterpolations enters the custom properties among a's into cascade, the
 // element's, with the environment that the keyframes are sampled in
-// (StyleCascade::AddInterpolations).
+// (StyleCascade::AddInterpolations, core/css/resolver/style_cascade.cc:290 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *activeInterpolations) addInterpolations(cascade *styleCascade) {
 	env := newCSSInterpolationEnvironment(a.base, cascade, a.samples, a.importantProps)
 	env.transitions = a.transitions
@@ -1720,6 +1731,45 @@ var highPriorityProperties = map[string]bool{
 	"writing-mode":              true,
 	"zoom":                      false,
 }
+
+// interpolableProperties are the properties with an interpolation type besides
+// CSSDefaultInterpolationType, which flips between two values and knows no
+// underlying one (InterpolationTypesMap::Get,
+// core/animation/interpolation_types_map.cc:132-500 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), of those that louis14 has, and
+// the shorthands of such properties that it holds whole. Blink decides by the
+// value too: one that a property's own type cannot convert, as a z-index of
+// `auto`, is of the default type.
+var interpolableProperties = func() map[string]bool {
+	properties := make(map[string]bool)
+	for _, property := range strings.Fields(`
+	accent-color aspect-ratio backdrop-filter background-color background-image
+	background-position background-size border-bottom-color border-bottom-left-radius
+	border-bottom-right-radius border-bottom-width border-image-outset border-image-slice
+	border-image-source border-image-width border-left-color border-left-width
+	border-right-color border-right-width border-spacing border-top-color
+	border-top-left-radius border-top-right-radius border-top-width bottom box-shadow
+	caret-color clip clip-path color column-count column-gap column-height column-rule-color
+	column-rule-width column-width contain-intrinsic-height contain-intrinsic-width cx cy d
+	display fill fill-opacity filter flex-basis flex-grow flex-shrink flood-color
+	flood-opacity font-palette font-size font-size-adjust font-stretch font-style
+	font-variation-settings font-weight grid-template-columns grid-template-rows height left
+	letter-spacing lighting-color line-height list-style-image margin-bottom margin-left
+	margin-right margin-top math-depth max-height max-width min-height min-width
+	object-position object-view-box offset-path offset-position opacity order orphans
+	outline-color outline-offset outline-width overlay padding-bottom padding-left
+	padding-right padding-top perspective perspective-origin r right rotate row-gap rx ry
+	scale scrollbar-color stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset
+	stroke-miterlimit stroke-opacity stroke-width tab-size text-decoration-color
+	text-decoration-thickness text-emphasis-color text-indent text-shadow text-size-adjust
+	text-underline-offset top transform transform-origin translate vertical-align visibility
+	-webkit-mask-box-image-source -webkit-text-fill-color widows width word-spacing x y
+	z-index zoom
+`) {
+		properties[property] = true
+	}
+	return properties
+}()
 
 // interpolationPhaseOf is the phase of property; of a shorthand held whole,
 // that of its first longhand.
@@ -1853,11 +1903,15 @@ func (a *activeInterpolations) applySample(style *Style, env *cssInterpolationEn
 			// base has no value for it, also when an animated custom property
 			// gives the element's declaration one.
 			delete(style.Properties, property)
+			delete(env.stacked, property)
 		}
 	}
 	// In this order `overflow`, which is held whole too, comes before its
 	// longhands, which win.
 	for _, property := range sortedKeys(values) {
+		if interpolableProperties[property] {
+			env.stacked[property] = values[property]
+		}
 		// expandShorthand may expand property into longhands; an animated
 		// shorthand must not overwrite a longhand protected by !important.
 		// Expand into a scratch style, then copy only the unprotected keys.
@@ -1909,7 +1963,9 @@ func (env *cssInterpolationEnvironment) updateConversionFont(style, fontParent *
 }
 
 // updateConversionLineHeight computes the line-height of style, for the `lh`
-// of the properties that come after it (StyleResolverState::UpdateLineHeight).
+// of the properties that come after it (StyleResolverState::UpdateLineHeight,
+// core/css/resolver/style_resolver_state.cc:529 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (env *cssInterpolationEnvironment) updateConversionLineHeight(style, fontParent *Style) {
 	copyInheritedOrDeclared(env.conversion, style, fontParent, "line-height")
 	if node := env.cascade.revert.node; node != nil {

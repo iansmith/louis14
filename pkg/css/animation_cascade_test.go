@@ -153,6 +153,60 @@ func TestAnimationInCascade_Filter(t *testing.T) {
 	}
 }
 
+// A keyframe left out is the value of the animations before it, or the base
+// style's when the property has no interpolation type but the discrete default
+// (InvalidatableInterpolation::ApplyStack,
+// core/animation/invalidatable_interpolation.cc:332-399 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). `revert-layer` is always the base
+// style's. Measured in Chrome 159 (feb46ee8).
+func TestAnimationInCascade_StackedAnimations(t *testing.T) {
+	for _, tc := range []struct{ property, declared, first, second, want string }{
+		{"display", "", "display: flex", "to { display: block }", "flex"},
+		{"float", "", "float: left", "to { float: right }", ""},
+		{"color", "", "color: rgb(0,0,100)", "to { color: rgb(0,0,200) }", "rgb(0, 0, 130)"},
+		{"color", "", "color: blue", "to { color: unset }", "rgb(77, 0, 179)"},
+		{"color", "", "color: inherit", "to { color: rgb(0,0,200) }", "rgb(179, 0, 60)"},
+		{"line-height", "", "line-height: 30px", "to { line-height: 40px }", "33px"},
+		{"width", "", "width: 50px", "to { width: auto }", "50px"},
+		{"width", "", "width: 50px", "to { width: 100px }", "65px"},
+		{"width", "width: 10px", "width: 50px", "to { width: 100px }", "65px"},
+		{"width", "", "width: 50px", "to { width: revert-layer }", "50px"},
+		{"width", "width: 10px", "width: 50px", "from, to { width: revert-layer }", "10px"},
+		{"width", "", "width: 50px", "from, to { width: revert-layer }", ""},
+		{"width", "width: 10px !important", "width: 50px", "to { width: 100px }", "10px"},
+		{"width", "font-size: 20px", "width: 5em; font-size: 10px", "to { width: 100px; font-size: 40px }", "96.5px"},
+		{"font-size", "font-size: 20px", "font-size: 10px", "to { font-size: 40px }", "19px"},
+		{"margin-left", "", "margin: 20px", "to { margin-left: 40px }", "26px"},
+		{"border-radius", "", "border-radius: 20px", "to { border-radius: 40px }", "26px"},
+		{"border-top-left-radius", "", "border-top-left-radius: 20px", "to { border-radius: 40px }", "26px"},
+		{"border-top-right-radius", "", "border-top-left-radius: 20px", "to { border-radius: 40px }", "12px"},
+		{"border-top-left-radius", "", "border-radius: 20px", "to { border-top-left-radius: 40px }", "26px"},
+		{"border-top-right-radius", "", "border-radius: 20px", "to { border-top-left-radius: 40px }", "20px"},
+		{"border-spacing", "", "border-spacing: 20px", "to { border-spacing: 40px }", "26px"},
+		{"filter", "", "filter: blur(10px)", "to { filter: blur(20px) }", "blur(13px)"},
+	} {
+		f := newChildDocument(t, `body { color: red; font-size: 10px; } #t { `+tc.declared+`; animation: k 1s linear paused -0.5s, j 1s linear paused -0.3s; }
+@keyframes k { from, to { `+tc.first+` } } @keyframes j { `+tc.second+` }`)
+		t.Run(tc.second+" over "+tc.first, func(t *testing.T) {
+			wantProperty(t, styleByID(t, f.recalc(), "t"), tc.property, tc.want)
+		})
+	}
+}
+
+// The value of the animations before it is the base style's when the last of
+// them goes back to that.
+func TestAnimationInCascade_StackedOverRevertLayer(t *testing.T) {
+	f := newChildDocument(t, `#t, #c { animation: k 1s linear paused, r 1s linear paused, j 1s linear paused -0.3s; } #c { margin-left: 10px; width: 10px; }
+@keyframes k { from, to { margin-left: 50px; width: 50px; } } @keyframes r { from, to { margin-left: revert-layer; width: revert-layer; } } @keyframes j { to { margin-left: 100px; width: 100px; } }`)
+	styles := f.recalc()
+	wantLength(t, "undeclared", styleByID(t, styles, "t"), "margin-left", 30)
+	if got, ok := styleByID(t, styles, "t").Get("width"); ok {
+		t.Errorf("undeclared: width = %q, want none", got)
+	}
+	wantLength(t, "declared", styleByID(t, styles, "c"), "margin-left", 37)
+	wantLength(t, "declared", styleByID(t, styles, "c"), "width", 37)
+}
+
 // An element that its animation hides through a custom property is not
 // displayed: shown again, it starts no transition, and while it is hidden none
 // starts either. Measured in Chrome 159 (feb46ee8).
