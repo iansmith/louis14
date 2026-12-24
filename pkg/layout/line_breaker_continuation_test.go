@@ -166,8 +166,8 @@ func TestInlineLayout_UnspacedSpans_NormalWrap_Overflows(t *testing.T) {
 // overflow-wrap:anywhere EVERY character position is a valid break
 // opportunity per CSS Text 3 §4.1 — including inside a word glued across
 // item boundaries — so the 400px run in a 300px container must wrap (the
-// continuation force-include must NOT apply; breakTextAtWord dispatches
-// glued anywhere/break-word overflow to breakTextAtCharacter, mirroring
+// continuation force-include must NOT apply; retryAfterOverflow breaks the
+// line again at any character, mirroring
 // Blink's kBreakCharacter break type on its one global iterator). Also
 // asserts no dropped/duplicated characters across the item-boundary
 // fragmentation. overflow-wrap is set on the spans directly: the makeStyle

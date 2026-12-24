@@ -58,20 +58,6 @@ func maxLineWidth(baseLine *LineInfo, annotationLines []*LineInfo) float64 {
 	return width
 }
 
-// canBreakBeforeRubyColumn reports whether the line may break before the
-// ruby column that item opens. Blink asks its break iterator, which reads
-// the text before the column and the base text as one string
-// (ComputeCanBreakAfter, inline/line_breaker.cc:270-275 @ a9f50e52), as
-// startsAfterBreakOpportunity does: the base text is what follows the
-// column's start in TextContent, and after a column with ruby-text the
-// text before is that column's base text, not its annotation's
-// (CanBreakAfterRubyColumn, line_breaker.cc:3640-3665 @ a9f50e52). So there
-// is no break between an opening bracket and a ruby (UAX #14 LB14), nor
-// between a letter and a base that starts with one.
-func (lb *LineBreaker) canBreakBeforeRubyColumn(item *InlineItem) bool {
-	return lb.startsAfterBreakOpportunity(item.StartOffset)
-}
-
 // handleRuby processes the InlineItemOpenRubyColumn currently at
 // lb.currentItemIndex. It builds base + annotation sub-LineInfos,
 // computes the column's inline size (= max of base/annotation
@@ -79,13 +65,13 @@ func (lb *LineBreaker) canBreakBeforeRubyColumn(item *InlineItem) bool {
 // the outer line, and advances currentItemIndex past the matching
 // InlineItemCloseRubyColumn.
 //
-// Returns true if the column doesn't fit and the line should end
-// before it (then the column is re-processed on the next line).
+// Returns false, with nothing done, for a column without ruby-text: its items
+// are the line's.
 //
-// Mirrors Blink's `LineBreaker::HandleRuby` at
-// `core/layout/inline/line_breaker.cc:3278-3449`. Phase 2 implements
-// the fits-in-line path; the proportional-break + `RubyBreakTokenData`
-// branch at `:3372-3438` is deferred to Phase 7.
+// LineBreaker::HandleRuby, core/layout/inline/line_breaker.cc:3314-3486
+// @ a9f50e52, :3365-3537 @ feb46ee8.
+// Blink also breaks inside a column that does not fit (RubyBreakTokenData);
+// here a column stays whole.
 func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	idx := ParseRubyInInlineItems(lb.itemsData.Items, lb.currentItemIndex)
 	if !idx.HasAnnotation() {
@@ -114,19 +100,15 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	baseLine.IsRubyBase = true
 	baseLine.TextAlign = baseLine.GetTextAlign()
 
-	var annotationLines []*LineInfo
-	var positionList []RubyPosition
-	if idx.HasAnnotation() {
-		annoLine := lb.CreateSubLineInfo(idx.AnnotationStart+1, idx.ColumnEnd, false)
-		annoLine.LineStyle = lb.itemsData.Items[idx.AnnotationStart].Style
-		annoLine.IsRubyText = true
-		annoLine.TextAlign = annoLine.GetTextAlign()
-		annotationLines = append(annotationLines, annoLine)
-		// The annotation is on the side its ruby's ruby-position names,
-		// in the ruby's first-line style on the first line
-		// (line_breaker.cc:3599-3603, same SHA).
-		positionList = append(positionList, rubyPositionOf(rubyStyle))
-	}
+	annoLine := lb.CreateSubLineInfo(idx.AnnotationStart+1, idx.ColumnEnd, false)
+	annoLine.LineStyle = lb.itemsData.Items[idx.AnnotationStart].Style
+	annoLine.IsRubyText = true
+	annoLine.TextAlign = annoLine.GetTextAlign()
+	annotationLines := []*LineInfo{annoLine}
+	// The annotation is on the side its ruby's ruby-position names, in the
+	// ruby's first-line style on the first line (line_breaker.cc:3599-3603,
+	// same SHA).
+	positionList := []RubyPosition{rubyPositionOf(rubyStyle)}
 
 	rubySize := maxLineWidth(baseLine, annotationLines)
 
@@ -137,30 +119,6 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	overhang := lb.getOverhang(rubySize, baseLine, annotationLines, line, rubyIndex)
 	if !lb.canApplyStartOverhang(line, rubyIndex, rubyStyle, &overhang.Start) {
 		overhang.Start = 0
-	}
-
-	// Check fit and break-before if needed. Mirrors the atomic-inline
-	// fit check in handleAtomicInline. Phase 2 doesn't yet attempt
-	// proportional-break inside the column (Phase 7). The
-	// `mode != LineBreakerMaxContent` guard is for the OUTER mode:
-	// the sub-LineBreakers built by CreateSubLineInfo always run in
-	// MaxContent so they never reach this branch — they're a separate
-	// LineBreaker instance, not this one.
-	//
-	// Blink adds a monolithic column to the line whether it fits or not,
-	// and HandleOverflow then ends the line at the last result that can
-	// break after (line_breaker.cc:3377-3405, :4090-4102 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Here the line ends before
-	// the column where it may break there, else at its last opportunity,
-	// else the column overflows on it. A line that starts with the column has
-	// no opportunity but the one after its leading floats.
-	remaining := lb.availableWidth - lb.position
-	if rubySize > remaining+overhang.Start && len(line.Results) > 0 && lb.mode != LineBreakerMaxContent {
-		startsLine := !line.HasContent || lb.beforeBidiControls(item.StartOffset) <= line.textStart()
-		if startsLine && lb.breakAfterLeadingFloats(line) ||
-			!startsLine && (lb.canBreakBeforeRubyColumn(item) || lb.rewindToBreakOpportunity(line)) {
-			return true
-		}
 	}
 
 	// The start overhang is applied now and the end overhang is left for
@@ -195,10 +153,8 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	line.HasContent = true
 	line.RubyColumns = append(line.RubyColumns, column)
 	lb.position += resultSize
-	line.Width = lb.position
+	lb.trailingWhitespace = whitespaceUnknown
 
-	// Advance currentItemIndex to the CloseRubyColumn. The outer
-	// NextLine loop will increment past it.
-	lb.currentItemIndex = idx.ColumnEnd
-	return false
+	lb.moveTo(idx.ColumnEnd+1, lb.itemsData.Items[idx.ColumnEnd].EndOffset)
+	return true
 }

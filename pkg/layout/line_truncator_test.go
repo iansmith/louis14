@@ -125,16 +125,19 @@ func TestLineTruncator_TruncateLine(t *testing.T) {
 		{
 			// LineInfo::HasOverflow leaves out the preserved trailing spaces
 			// (inline/line_info.h:182-183 @ a9f50e52, :176-177 @ feb46ee8).
+			// They are a result, and so a painted run, of their own
+			// (LineBreaker::HandleTrailingSpaces, inline/line_breaker.cc:
+			// 2494 @ a9f50e52, :2529 @ feb46ee8).
 			name:  "spaces that hang do not overflow the line",
 			style: "white-space:pre-wrap",
 			body:  "pppp  ",
-			want:  `"pppp  "@0+600`,
+			want:  `"pppp"@0+400 "  "@400+200`,
 		},
 		{
 			name:  "U+3000 that hangs does not overflow the line",
 			style: "white-space:normal",
 			body:  "pppp\u3000",
-			want:  `"pppp\u3000"@0+500`,
+			want:  `"pppp"@0+400 "\u3000"@400+100`,
 		},
 		{
 			name: "U+3000 does not hang in white-space:pre",

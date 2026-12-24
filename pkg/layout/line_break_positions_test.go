@@ -458,10 +458,26 @@ func TestSoftHyphenAtTextEnd(t *testing.T) {
 		{"20px", "", `xab&shy;<br>X`, "20x20 |0:@0xab |10:@0X"},
 		{"20px", "white-space:pre-line", `xab&shy;&#10;X`, "20x20 |0:@0xab |10:@0X"},
 		{"20px", "", `XXX&shy; &shy; `, "20x20 |0:@0XXX-"},
-		{"20px", "", `XXX&shy;<ruby></ruby>`, "20x10 |0:@0XXX"},
+		// The line may end after the text, past the controls of the ruby
+		// column (CanBreakAfter, :1238-1263 @ feb46ee8), so it ends before
+		// the column, with the hyphen (40px of overflow in Chrome 159).
+		{"20px", "", `XXX&shy;<ruby></ruby>`, "20x10 |0:@0XXX-"},
 		{"20px", "", `XXX&shy;<ruby><rt></rt></ruby>`, "20x20 |0:@0XXX-"},
 		{"min-content", "", `XXX&shy;<b></b>`, "40x10 |0:@0XXX"},
 		{"min-content", "", `XX&shy;<b>X</b>`, "30x10 |0:@0XXX"},
+		// Beside text of the same font, which it is measured with.
+		{"min-content", "", `<n>X XX</>XXX&shy;`, "80x10 |0:@0X@20XXXXX"},
+		{"min-content", "", `<n>X XX</>&shy;X`, "50x10 |0:@0X@20XXX"},
+	})
+}
+
+// TestMinContentWordsBesideEmptyText checks that text sized as its widest word
+// keeps that size beside text of the same font that takes no width
+// (HandleTextForFastMinContent, core/layout/inline/line_breaker.cc:1884-2073 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestMinContentWordsBesideEmptyText(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"min-content", "", `<n>&zwnj;</>XX YYY<br>X`, "30x30 |0:@0\u200c@0XX |10:@0YYY |20:@0X"},
 	})
 }
 
@@ -1409,11 +1425,28 @@ func TestBreakAfterSoftHyphenAtItemEnd(t *testing.T) {
 	})
 }
 
+// TestSoftHyphenUnderHyphensNone: a line that breaks at any character may end
+// after a soft hyphen although hyphens is none, and then shows its hyphen
+// (ShapingLineBreaker::SetBreakOffset, platform/fonts/shaping/
+// shaping_line_breaker.cc:210-224 @ a9f50e52, :214-228 @ feb46ee8, looks only at
+// the character). Where the hyphen does not fit, the text before it breaks
+// earlier. The numbers are Chrome 159's.
+func TestSoftHyphenUnderHyphensNone(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"40px", "hyphens:none;word-break:break-all", `XXXX&shy;XX`, "40x20 |0:@0XXX |10:@0XXX"},
+		{"50px", "hyphens:none;line-break:anywhere", `XXXXX&shy;XX XXXXX`, "50x30 |0:@0XXXX |10:@0XXX@40X |20:@0XXXX"},
+		{"50px", "hyphens:none", `XX-XX<span style="line-break:anywhere">&shy;XX</span>`, "50x20 |0:@0XX- |10:@0XXXX"},
+		{"50px", "hyphens:none", `XX-XX<span style="word-break:break-all">&shy;XX</span>`, "50x20 |0:@0XX- |10:@0XXXX"},
+	})
+}
+
 // TestSoftHyphenBeforeWbr has the opportunity of a soft hyphen and that of a <wbr> at
 // one place. The line ends after both, with the hyphen.
 func TestSoftHyphenBeforeWbr(t *testing.T) {
 	checkLinePositions(t, []linePositionCase{
-		{"20px", "", `XXX&shy;<wbr>`, "20x10 |0:@0XXX-"},
+		// At the end of the block the hyphen is removed (BreakLine,
+		// core/layout/inline/line_breaker.cc:1050-1052 @ feb46ee8).
+		{"20px", "", `XXX&shy;<wbr>`, "20x10 |0:@0XXX"},
 		{"100px", "text-align:right", `XXX&shy;<wbr>YYYYYYYYY`, "100x20 |0:@60XXX- |10:@10YYYYYYYYY"},
 		{"30px", "text-align:right", `X<wbr>XXX&shy;<wbr>Y`, "30x30 |0:@20X |10:@0XXX- |20:@20Y"},
 	})
@@ -1479,6 +1512,23 @@ func TestManySoftHyphens(t *testing.T) {
 		}); got != c.want {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
 		}
+	}
+}
+
+// TestNestedAtomicInlinesLaidOutOnce checks that an atomic inline is laid out
+// once when its line is broken again to break at any character
+// (LineBreaker::RetryAfterOverflow, core/layout/inline/line_breaker.cc:4366-4389
+// @ feb46ee808abee961e9321277b70b55697d3f8ad), so that the layouts do not double
+// at every level of nested ones. In Blink the layout cache of the box answers
+// the second time.
+func TestNestedAtomicInlinesLaidOutOnce(t *testing.T) {
+	runs := func(depth int) int64 {
+		return nestedLayoutRuns(t, "width:100px;overflow-wrap:anywhere", func(level int) string {
+			return fmt.Sprintf(`<div style="display:inline-block;width:%dpx">`, 110+10*level)
+		}, depth)
+	}
+	if once, twice := runs(6), runs(12); twice > 3*once {
+		t.Errorf("12 nested inline-blocks took %d layouts, 6 took %d", twice, once)
 	}
 }
 
