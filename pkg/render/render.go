@@ -4728,7 +4728,7 @@ func (r *Renderer) fontOfLayer(layer *PaintLayer) *text.Font {
 	if layer.font == nil {
 		fonts := r.fonts.WithLocale(layer.FontLocale)
 		if layer.Box != nil && layer.Box.Style != nil {
-			fonts = fonts.WithFontSizeAdjust(layer.Box.Style.GetFontSizeAdjust(), layer.Box.Style.GetFontSize())
+			fonts = fonts.WithFontSizeAdjust(layer.Box.Style.GetFontSizeAdjust(), layer.Box.Style.GetFontSize(), layer.Box.Style.UsedFontSize, layer.Box.Style.ComputeFontOrientation())
 		}
 		layer.font = fonts.NewFont(
 			layer.FontFamily, layer.FontSelection, layer.FontMono, layer.FontAhem, layer.FontSynthesisWeight, layer.FontSynthesisStyle)

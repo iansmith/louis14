@@ -47,12 +47,14 @@ func NewCSSFontSelector(fc FontConfig) *CSSFontSelector {
 func (fs *CSSFontSelector) CreateFont(s *css.Style) css.Font {
 	adjust := s.GetFontSizeAdjust()
 	specifiedSize := s.GetFontSize()
-	fc := fs.fc.WithFontSizeAdjust(adjust, specifiedSize).WithLocale(s.Locale())
+	orientation := s.ComputeFontOrientation()
+	// The adjusted size is not known before the primary font is, so no font of
+	// the list is sized by its own aspect value while finding it.
+	fc := fs.fc.WithFontSizeAdjust(adjust, specifiedSize, 0, orientation).WithLocale(s.Locale())
 	family, _ := s.Get("font-family")
 	request := s.GetFontSelectionRequest()
 	ahem := s.IsAhemFamily()
 	synth := s.GetFontSynthesis()
-	orientation := s.ComputeFontOrientation()
 	// The primary font for a probe character: Blink's Font::PrimaryFont()
 	// (U+0020), PrimaryFontWithDigitZero() (U+0030) and
 	// PrimaryFontWithCjkWater() (U+6C34), platform/fonts/font.h:231/:237/:243
@@ -60,26 +62,36 @@ func (fs *CSSFontSelector) CreateFont(s *css.Style) css.Font {
 	primaryFontFor := func(lookupChar rune) string {
 		return fc.FontPathForCovering(family, request, false, ahem, synth.Weight, synth.Style, lookupChar)
 	}
-	spacePath, zeroPath, icPath := primaryFontFor(kSpace), primaryFontFor(kDigitZero), primaryFontFor(kCjkWater)
+	spacePath := primaryFontFor(kSpace)
 
 	// Measure at the specified size so we can read the primary font's actual
 	// aspect ratio for font-size-adjust resolution.
 	baseData := fs.simpleFontData(spacePath, specifiedSize, orientation)
 
-	// CSS Fonts 5 §1.7: derive the used font-size from font-size-adjust.
-	// `none` and `from-font` leave the used size equal to the specified
-	// size (from-font matches the first font's own aspect → factor 1).
-	usedSize := specifiedSize
-	if adjust.IsActive() && specifiedSize > 0 {
-		// A zero aspect (a present metric that measures 0) leaves the size
-		// unadjusted: FontSizeFunctions::MetricsMultiplierAdjustedFontSize
-		// returns nullopt for !aspect_value
-		// (core/css/font_size_functions.cc:292-296 @
-		// 5992657f556bcd9d207a4aca187488462f027cab).
-		if aspect := firstFontAspectRatio(adjust.Metric, baseData); aspect != 0 {
-			usedSize = specifiedSize * adjust.Value / aspect
-		}
+	// The primary font's aspect value, 0 when there is nothing to adjust.
+	var aspect float64
+	if !adjust.None {
+		aspect = firstFontAspectRatio(adjust.Metric, baseData)
 	}
+	// `from-font` is that value (FontBuilder::UpdateAdjustedSize).
+	var fromFont float64
+	if adjust.FromFont && aspect != 0 {
+		fromFont = aspect
+		adjust.FromFont, adjust.Value = false, aspect
+	}
+
+	// CSS Fonts 5 §1.7: derive the used font-size from font-size-adjust. A
+	// zero aspect (a present metric that measures 0) leaves the size
+	// unadjusted: FontSizeFunctions::MetricsMultiplierAdjustedFontSize returns
+	// nullopt for !aspect_value (core/css/font_size_functions.cc:292-296 @
+	// 5992657f556bcd9d207a4aca187488462f027cab).
+	usedSize := specifiedSize
+	if adjust.IsActive() && specifiedSize > 0 && aspect != 0 {
+		usedSize = specifiedSize * sizeAdjustFactor(adjust.Value, aspect)
+	}
+	// The other fonts of the list are sized from the adjusted size.
+	fc = fc.WithFontSizeAdjust(adjust, specifiedSize, usedSize, orientation)
+	zeroPath, icPath := primaryFontFor(kDigitZero), primaryFontFor(kCjkWater)
 
 	usedData := baseData
 	if usedSize != specifiedSize {
@@ -89,6 +101,7 @@ func (fs *CSSFontSelector) CreateFont(s *css.Style) css.Font {
 
 	return css.Font{
 		AdjustedSize:             usedSize,
+		FromFontSizeAdjust:       fromFont,
 		ZeroWidth:                fs.simpleFontData(zeroPath, usedSize, orientation).ZeroInlineSize(),
 		XHeight:                  usedData.xHeight,
 		CapHeight:                usedData.capHeight,
@@ -108,16 +121,33 @@ func (fs *CSSFontSelector) simpleFontData(fontPath string, fontSize float64, o c
 	p := fontPlatformData{fontPath: fontPath, size: fontSize, orientation: o}
 	d, ok := fs.cache[p]
 	if !ok {
-		d = simpleFontData{
-			platformData: p,
-			xHeight:      FontXHeightFromFont(fontSize, fontPath),
-			capHeight:    FontCapHeightFromFont(fontSize, fontPath),
-			ideographic:  new(ideographicAdvance),
-		}
-		d.zeroGlyph, d.zeroAdvance = glyphAdvance(fontPath, fontSize, kDigitZero)
+		d = newSimpleFontData(p)
 		fs.cache[p] = d
 	}
 	return d
+}
+
+// newSimpleFontData measures the font of p.
+func newSimpleFontData(p fontPlatformData) simpleFontData {
+	d := simpleFontData{
+		platformData: p,
+		xHeight:      FontXHeightFromFont(p.size, p.fontPath),
+		capHeight:    FontCapHeightFromFont(p.size, p.fontPath),
+		ideographic:  new(ideographicAdvance),
+	}
+	d.zeroGlyph, d.zeroAdvance = glyphAdvance(p.fontPath, p.size, kDigitZero)
+	return d
+}
+
+// sizeAdjustFactor is what font-size-adjust multiplies the computed size of a
+// font with aspect value aspect by. It divides in float, as
+// FontSizeFunctions::MetricsMultiplierAdjustedFontSize does
+// (core/css/font_size_functions.cc:281-301 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and @
+// feb46ee808abee961e9321277b70b55697d3f8ad), so that a value which is the
+// font's own aspect, after `from-font`, is a factor of exactly 1.
+func sizeAdjustFactor(value, aspect float64) float64 {
+	return float64(float32(value) / float32(aspect))
 }
 
 // firstFontAspectRatio returns the first available font's actual aspect ratio

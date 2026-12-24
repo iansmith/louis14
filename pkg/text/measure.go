@@ -150,7 +150,7 @@ type fontIDKey struct {
 // providers like mazzy fontsvc receive an unparseable path string as the
 // "family" argument.
 func FontPathToFamilyVariant(fontPath string) (string, int32) {
-	base := filepath.Base(fontPath)
+	base := filepath.Base(unsizedFontPath(fontPath))
 	ext := filepath.Ext(base)
 	name := strings.TrimSuffix(base, ext)
 
@@ -216,6 +216,7 @@ func openFont(fontPath string, fontSize float64) textshape.FontMetrics {
 // openFontAtSize is openFont for a size that is already the effective one
 // (EffectiveFontSize).
 func openFontAtSize(fontPath string, fontSize float64) textshape.FontMetrics {
+	fontPath = unsizedFontPath(fontPath)
 	size := int32(math.Round(fontSize))
 	key := fontIDKey{path: fontPath, size: size}
 	fontIDCacheMu.Lock()
@@ -271,23 +272,33 @@ func (fc FontConfig) WithLocale(locale string) FontConfig {
 }
 
 // sizeAdjustment is what FontDescription holds for font-size-adjust: the
-// value, and the computed font-size it sizes a font from.
+// value, the computed font-size it sizes a font from, the adjusted font-size
+// the primary font gave, and the orientation a font's aspect value is
+// measured in.
 type sizeAdjustment struct {
 	adjust       css.FontSizeAdjust
 	computedSize float64
+	adjustedSize float64
+	orientation  css.FontOrientation
 }
 
 // WithFontSizeAdjust returns fc for the fonts of a style with this
-// font-size-adjust and computed font-size (css.Style.GetFontSizeAdjust and
-// GetFontSize).
+// font-size-adjust, computed font-size, adjusted font-size and font
+// orientation (css.Style.GetFontSizeAdjust, GetFontSize, UsedFontSize and
+// ComputeFontOrientation).
+//
+// The fonts are to be used at the adjusted size, the computed one adjusted by
+// the primary font's aspect value. Some fonts of the list are sized by their
+// own instead (FontFallbackList.sizedByOwnAspect), none while the adjusted
+// size is 0, not yet known.
 //
 // For an adjust other than none the @font-face faces are the ones without
 // their size-adjust descriptor, as
 // FontDescription::SizeAdjustedFontDescription leaves the description of
 // such a style alone (platform/fonts/font_description.cc:297-298 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). See EffectiveFontSize.
-func (fc FontConfig) WithFontSizeAdjust(adjust css.FontSizeAdjust, computedSize float64) FontConfig {
-	fc.sizeAdjust = sizeAdjustment{adjust: adjust, computedSize: computedSize}
+func (fc FontConfig) WithFontSizeAdjust(adjust css.FontSizeAdjust, computedSize, adjustedSize float64, orientation css.FontOrientation) FontConfig {
+	fc.sizeAdjust = sizeAdjustment{adjust: adjust, computedSize: computedSize, adjustedSize: adjustedSize, orientation: orientation}
 	return fc
 }
 

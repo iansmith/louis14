@@ -39,7 +39,7 @@ func styleWithBuiltFont(fc FontConfig, family, adjust string) *css.Style {
 // fontOfStyle is the Font layout and paint shape s's text with.
 func fontOfStyle(fc FontConfig, s *css.Style) *Font {
 	family, _ := s.Get("font-family")
-	return fontOfFamily(fc.WithFontSizeAdjust(s.GetFontSizeAdjust(), s.GetFontSize()), family, fontselection.NormalRequest)
+	return fontOfFamily(fc.WithFontSizeAdjust(s.GetFontSizeAdjust(), s.GetFontSize(), s.UsedFontSize, s.ComputeFontOrientation()), family, fontselection.NormalRequest)
 }
 
 // sizeOfCharacter is the size the font that draws c is instantiated at.
@@ -112,7 +112,6 @@ func TestFontSizeAdjustSizesEachFontOfTheList(t *testing.T) {
 		{"named family", ex500Space + ", Liberation Serif", "from-font", 'a', 50},
 		{"quoted generic keyword", ex500Space + `, "serif"`, "from-font", 'a', 50},
 		{"named family, a number", ex500Space + ", Liberation Serif", "1", 'a', 100},
-		{"system fallback", ex500Space + ", serif", "from-font", '水', 50},
 		{"primary without the metric measured", zeroChWide + ", serif", "ch-width 1", 'a', 100},
 		{"primary without the metric measured, from-font", zeroChWide + ", serif", "ch-width from-font", 'a', 50},
 		{"none", ex500Space + ", serif", "none", 'a', 50},
@@ -121,6 +120,14 @@ func TestFontSizeAdjustSizesEachFontOfTheList(t *testing.T) {
 		if got := sizeOfCharacter(fc, s, tc.c); math.Abs(got-tc.want) > 1e-3 {
 			t.Errorf("%s (%s / %s): %q at %vpx, want %vpx", tc.name, tc.family, tc.adjust, tc.c, got, tc.want)
 		}
+	}
+
+	// The system's fallback font for a character no font of the list has stays
+	// at the primary font's used size. Only shaping reaches it.
+	fallback := styleWithBuiltFont(fc, ex500Space+", serif", "from-font")
+	run := fontOfStyle(fc, fallback).Shape("水", nil, fallback.GetUsedFontSize(), nil).Runs[0]
+	if size := EffectiveFontSize(run.FontPath, fallback.GetUsedFontSize()); run.FontPath == unsizedFontPath(serif) || size != 50 {
+		t.Errorf("system fallback: %s at %vpx, want a font other than serif at 50px", run.FontPath, size)
 	}
 
 	// A fallback face whose aspect value is 0 keeps the primary font's size.
