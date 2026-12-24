@@ -4905,9 +4905,10 @@ const (
 // parts) the originating shadow is painted for the whole fragment
 // (HighlightPainter::PaintOriginatingShadow), then the highlight overlays
 // (HighlightPainter::PaintHighlightOverlays, core/paint/
-// highlight_painter.cc:847-996): each layer's backgrounds and then its own
-// shadows, bottom layer first, and last each part's decorations and text
-// proper, clipped to the part.
+// highlight_painter.cc:863-1012 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :847-996 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): each layer's
+// backgrounds and then its own shadows, bottom layer first, and last each
+// part's decorations and text proper, clipped to the part.
 func (r *Renderer) drawText(layer *PaintLayer) {
 	box := layer.Box
 	if box == nil {
@@ -4950,7 +4951,7 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 	for index := range layerCount {
 		// Parts merge where the layer paints them alike, so a
 		// half-transparent background has no seam and a shadow run is not
-		// cut (MergedHighlightPart, highlight_painter.cc:234-272).
+		// cut (MergedHighlightPart; see forEachMergedHighlightPart).
 		forEachMergedHighlightPart(segs, index,
 			func(a, b *highlightPartLayer) bool {
 				return a.background != nil && b.background != nil && *a.background == *b.background
@@ -4960,8 +4961,8 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 					return
 				}
 				// Only the ::selection rect reaches a selected soft line
-				// break (ComputeBackgroundRectForSelection,
-				// highlight_painter.cc:836-845).
+				// break (ComputeBackgroundRectForSelection; see
+				// backgroundRect).
 				widen := pl.id.kind == "selection" && segs[last].selectsSoftLineBreak
 				x, y, w, h := p.backgroundRect(segs[first].start, segs[last].end, widen)
 				r.fillHighlightBackground(*pl.background, x, y, w, h)
@@ -5150,24 +5151,18 @@ func (p *highlightPainter) drawRange(rangeLayer PaintLayer, mode textShadowMode)
 // line break when selectsSoftLineBreak, not pixel-snapped
 // (HighlightPainter::ComputeBackgroundRect and
 // ComputeBackgroundRectForSelection, core/paint/highlight_painter.cc:850-861
-// @ feb46ee808abee961e9321277b70b55697d3f8ad, :829-840 @
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, :829-845 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, both FragmentItem::LocalRect of
 // the offsets).
+//
+// It starts at the range's line-left edge (newHighlightPainter) and is as
+// long as the range's own visual width, not the distance to its line-right
+// edge: the spacing between its characters is covered and the spacing after
+// the last one is not (measureSegmentVisualWidth,
+// measureSegmentVisualWidthWithTabs; selection-intercharacter-011/-012).
 func (p *highlightPainter) backgroundRect(startOffset, endOffset int, selectsSoftLineBreak bool) (x, y, w, h float64) {
 	r, layer, box := p.r, p.layer, p.layer.Box
 	lineLeft, lineRight := p.lineLeftAndRightForOffsets(startOffset, endOffset)
-	// measureSegmentAdvance (not the plain measureTextStr) mirrors
-	// drawTextSegment's own per-character advance loop under
-	// letter-spacing/word-spacing — plain string measurement ignores
-	// the extra per-character gap drawTextSegment's letter-spacing path
-	// inserts, which under-measured the highlight rect down to isolated
-	// per-glyph boxes instead of one continuous band spanning the
-	// intercharacter spacing too (selection-intercharacter-011/-012's
-	// whole point: the spacing itself must be highlighted, per CSS
-	// Pseudo-4 §highlight-bounds). CSS Text 3 §4.2: a tab character's
-	// highlighted width is its EXPANDED tab-stop span, not its raw glyph
-	// advance — see measureSegmentVisualWidthWithTabs's doc comment
-	// (active-selection-063.html).
 	covered := box.Text[lineLeft.visual:lineRight.visual]
 	var inlineSize float64
 	if strings.Contains(covered, "\t") {
@@ -5212,7 +5207,8 @@ func localRect(layer *PaintLayer, lineLeft, inlineSize, crossOrigin, crossExtent
 // segments first..last over which the highlight layer at index is active
 // and same holds between neighbours, with the layer's entry in the run's
 // first segment (MergedHighlightPart::Merge and Take, core/paint/
-// highlight_painter.cc:234-272 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// highlight_painter.cc:238-277 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :234-272 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func forEachMergedHighlightPart(segs []selectionSegment, index int, same func(a, b *highlightPartLayer) bool, paint func(first, last int, pl *highlightPartLayer)) {
 	var merged *highlightPartLayer
 	first := 0
@@ -5516,9 +5512,8 @@ func (r *Renderer) drawTextRunsWithSpacing(dc textshape.DrawContext, text string
 // by the character-by-character loop; drawText's segment-splitting (used
 // to position later segments and to size the ::selection background rect)
 // needs the same total advance the draw loop actually produces, or the
-// background rect and the next segment's X both land short — see
-// selection-intercharacter-011/-012's comment at this function's call
-// site. Falls back to plain measureTextStr when letter-spacing and
+// background rect and the next segment's X both land short
+// (selection-intercharacter-011/-012). Falls back to plain measureTextStr when letter-spacing and
 // word-spacing are both zero (the overwhelmingly common case), since the
 // per-character loop and the whole-string measurement agree exactly there
 // — using the cheaper path keeps every non-letter-spacing target test's

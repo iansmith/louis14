@@ -821,7 +821,8 @@ func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []s
 	// The edges are made from line-left to line-right: in logical order, or
 	// last first in a right-to-left fragment, whose visual text is the
 	// logical text with its characters in reverse, so that what is before
-	// an edge in the one is what is after it in the other.
+	// an edge in the one is what is after it in the other, and as many
+	// bytes: a character and its mirror are the same length.
 	if p.rtl {
 		slices.Reverse(offsets)
 	}
@@ -830,7 +831,7 @@ func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []s
 		edge := &p.edgesInfo[i]
 		edge.offset, edge.visual = offset, offset
 		if p.rtl {
-			edge.visual = len(layout.ReverseAndMirrorRunes(p.text[offset:]))
+			edge.visual = len(p.text) - offset
 		}
 		if i == 0 {
 			continue
