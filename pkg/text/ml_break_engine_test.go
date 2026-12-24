@@ -193,6 +193,57 @@ func TestPhraseLineBreaksFromStartOffset(t *testing.T) {
 	}
 }
 
+// Blink's iterator starts with each line, and with each word of min-content
+// (break_iterator_.SetStartOffset in the constructor of LineBreaker and in
+// LineBreaker::HandleTextForFastMinContent, core/layout/inline/
+// line_breaker.cc:550, :1922 @ a9f50e52, :557, :1963 @ feb46ee8), so the
+// model reads no text before a line's start. SetPhraseStartOffset has the
+// phrases after an offset be those of an iterator that starts there, and
+// leaves the rules the text before it.
+func TestPhraseLineBreaksFromPhraseStartOffset(t *testing.T) {
+	const text = "一生懸命働きます"
+	it := NewLazyLineBreakIterator(text, "ja", LineBreakPhrase)
+	for _, c := range []struct{ before, want string }{
+		{"一生", text},
+		{"一生懸", text},
+		{"一生懸命", "一生懸命•働きます"},
+		// The break before the offset stays: the iterator is over all the text.
+		{"一生懸命働き", "一生懸命•働きます"},
+		{"一", "一生懸命•働きます"},
+		{"", "一生懸命•働きます"},
+	} {
+		it.SetPhraseStartOffset(len(c.before))
+		checkIteratorLineBreaks(t, it, text, c.want)
+	}
+
+	for _, text := range []string{
+		"今日は良い天気ですね。明日も晴れるでしょう",
+		"あのイーハトーヴォのすきとおった風、夏でも底に冷たさをもつ青いそら",
+		"東京特許許可局で働いています abc 楽しいドライブ、楽しいドライブ。",
+		"ﾊﾟﾝｹｰｷを食べます。ﾄﾞﾗｲﾌﾞは楽しい",
+		"㍿の社員です",
+	} {
+		it := NewLazyLineBreakIterator(text, "ja", LineBreakPhrase)
+		whole := withLineBreaks(text, isBreakablePositions(it, text))
+		for start := range text {
+			it.SetPhraseStartOffset(start)
+			rest := text[start:]
+			var after []int
+			for _, position := range isBreakablePositions(it, text) {
+				if position > start {
+					after = append(after, position-start)
+				}
+			}
+			want := withLineBreaks(rest, isBreakablePositions(NewLazyLineBreakIterator(rest, "ja", LineBreakPhrase), rest))
+			if got := withLineBreaks(rest, after); got != want {
+				t.Errorf("phrase start offset %d of %q: breaks after it\n     %s\nwant %s", start, text, got, want)
+			}
+		}
+		it.SetPhraseStartOffset(0)
+		checkIteratorLineBreaks(t, it, text, whole)
+	}
+}
+
 // The model is read when a text is first broken between phrases, and by
 // nothing else: not by Japanese under another word-break, by the
 // dictionaries, nor by word-break: auto-phrase in a language without phrases.

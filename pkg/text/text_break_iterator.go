@@ -389,6 +389,10 @@ func (it *LazyLineBreakIterator) SetStartOffset(offset int) {
 	it.releaseIterator()
 }
 
+// SetPhraseStartOffset has the phrases after offset be those of an iterator
+// that starts there.
+func (it *LazyLineBreakIterator) SetPhraseStartOffset(offset int) {}
+
 func (it *LazyLineBreakIterator) Locale() string { return it.locale }
 
 func (it *LazyLineBreakIterator) SetLocale(locale string) {

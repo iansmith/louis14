@@ -82,6 +82,20 @@ func TestPhraseLinesRetryAfterOverflow(t *testing.T) {
 	})
 }
 
+// The phrases of a line are those of the text from its start: Blink's
+// iterator starts with the line (break_iterator_.SetStartOffset in the
+// constructor of LineBreaker, core/layout/inline/line_breaker.cc:550 @
+// a9f50e52, :557 @ feb46ee8), so ICU's model reads nothing before it. 懸命
+// ends a phrase after 一生 and not at the start of a line, so the line
+// 命働きます has no break and is broken again as word-break: normal.
+func TestPhraseLinesFromLineStart(t *testing.T) {
+	checkPhraseLines(t, []phraseCase{
+		{"ja", "word-break:auto-phrase;width:70px", "一生懸命働きます", "70: 一生懸命/働きます"},
+		{"ja", "word-break:auto-phrase;width:30px", "一生懸命働きます", "30: 一生懸/命働き/ます"},
+		{"ja", "word-break:auto-phrase;width:60px", "をもつ青いそら", "60: をもつ青い/そら"},
+	})
+}
+
 // word-break: auto-phrase turns the soft hyphens off (hyphens =
 // Hyphens::kNone, core/layout/inline/line_breaker.cc:4659 @ feb46ee8), and
 // the second pass has them again: the word breaks as it does under
