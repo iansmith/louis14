@@ -75,6 +75,7 @@ func TestMaskImage_NoImageFetcher(t *testing.T) {
 		want       color.RGBA
 	}{
 		{"nothing requested", "url(mask.png)", canvasGreen},
+		{"no such <mask>, which needs no request", "url(#missing)", white},
 		{"a data: URL that is not an image", "url(data:image/png;base64,AAAA)", white},
 	} {
 		img := render.RenderPage(t, maskPageStyle+`<div class="m" style="mask-image:`+tc.mask+`"></div>`, 60, 60)
@@ -85,7 +86,8 @@ func TestMaskImage_NoImageFetcher(t *testing.T) {
 // Masks louis14 does not support leave the box as it is; they must not hide
 // it like one that failed to load. Blink masks the box in every row, so a row
 // is to be replaced when its support lands: lists and the longer shorthand
-// (LOU-798), and an id in the element's own shadow tree.
+// (LOU-798), and an id in a shadow tree, whose style sheets style the elements
+// in it, its host and the host's children.
 func TestMaskImage_UnsupportedValuesDoNotMask(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"two layers", `<div class="m" style="mask-image:url(mask.png),url(mask.png)"></div>`},
@@ -95,6 +97,11 @@ func TestMaskImage_UnsupportedValuesDoNotMask(t *testing.T) {
 			`<style>.m{width:50px;height:50px;background:green;mask-image:url(#half)}</style>` +
 			leftHalfMask("half") +
 			`<div class="m"></div></template></div>`},
+		{"a <mask> in the host's shadow tree", `<div class="m"><template shadowrootmode="open">` +
+			`<style>:host{mask-image:url(#half)}</style>` + leftHalfMask("half") + `</template></div>`},
+		{"a <mask> in the slot's shadow tree", `<div><template shadowrootmode="open">` +
+			`<style>::slotted(.m){mask-image:url(#half)}</style>` + leftHalfMask("half") +
+			`<slot></slot></template><div class="m"></div></div>`},
 	} {
 		img := renderMasked(t, tc.body)
 		for _, x := range []int{10, 40} {
