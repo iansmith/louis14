@@ -11,11 +11,11 @@ import (
 )
 
 // canBreakAfterCase is a block of 10px Ahem, width px wide and with the
-// declarations of style, holding markup, and the results of each of its lines: a text as its characters in quotes,
-// <> and </> an open and a close tag, [] an atomic inline, F a float, A an
-// out-of-flow box, \n a forced break and ~ the opportunity of a <wbr>, and R
-// a ruby column. A "|" follows each result the line may break after; " / "
-// is between two lines.
+// declarations of style, holding markup, and the results of each of its
+// lines: a text as its characters in quotes, <> and </> an open and a close
+// tag, [] an atomic inline, F a float, A an out-of-flow box, \n a forced break
+// and ~ the opportunity of a <wbr>, and R a ruby column. A "|" follows each
+// result the line may break after; " / " is between two lines.
 type canBreakAfterCase struct {
 	width         float64
 	style, markup string
@@ -116,6 +116,17 @@ var canBreakAfterCases = []canBreakAfterCase{
 	{50, "", `XX<b> </b><u>ZZZZ</u>`, `"XX" <> "" </>| / <> "ZZZZ"| </>|`},
 	{20, "", `XX<b> </b><u>ZZZZ</u>`, `"XX" <> "" </>| / <> "ZZZZ"| </>|`},
 	{40, "", "\u3000<b> </b><u><ruby>XX <rt>y</rt></ruby></u>", "\"\u3000\" <> \"\" </>| / <> <> R| </> </>"},
+	// A text the line is broken inside after the breaker has answered for
+	// the whole of it has the opportunity of the part that stays
+	// (knownResults.cut forgets the one it had): the text after it overflows,
+	// and the line goes back to the last opportunity, which is inside the
+	// first text. That is after a space that hangs, after one that does not,
+	// and after a hyphen; in the last case the second text has an opportunity
+	// of its own, which is too far.
+	{60, "white-space:pre-wrap", `XX YY<!-- -->XXX`, `"XX "| / "YY" "XXX"|`},
+	{60, "white-space:break-spaces", `XX YY<!-- -->XXX`, `"XX "| / "YY" "XXX"|`},
+	{40, "", `-XX<!-- -->XX`, `"-"| / "XX" "XX"|`},
+	{60, "", "\u3000-XX<!-- -->XX-YY", "\"\u3000-\"| / \"XX\" \"XX-\"| / \"YY\"|"},
 }
 
 // canBreakAfterBidiCases are lines whose trailing spaces are split off the
@@ -239,12 +250,12 @@ func TestInlineItemResultCanBreakAfter(t *testing.T) {
 	checkCanBreakAfter(t, func(_ *LineBreaker, line *LineInfo, i int) bool {
 		return line.Results[i].CanBreakAfter
 	})
-	// Asked for each result in turn.
+	// Asked again for each result in turn: that changes nothing.
 	checkCanBreakAfter(t, func(lb *LineBreaker, line *LineInfo, i int) bool {
 		lb.resultCanBreakAfter(line, i)
 		return line.Results[i].CanBreakAfter
 	})
-	// Asked for the last result alone.
+	// Asked again for the last result alone.
 	checkCanBreakAfter(t, func(lb *LineBreaker, line *LineInfo, i int) bool {
 		if i == 0 {
 			lb.resultCanBreakAfter(line, len(line.Results)-1)

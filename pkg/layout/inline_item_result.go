@@ -39,7 +39,10 @@ type InlineItemResult struct {
 	// and @ a9f50e52). Every result of a line NextLine has returned to be
 	// laid out (LineBreakerContent) has it. On a line that is being broken, or
 	// that only sizes its block, only the results the line breaker has
-	// answered for: read it with LineBreaker.resultCanBreakAfter there.
+	// answered for: read it with LineBreaker.resultCanBreakAfter there. The
+	// results of the lines of a ruby column (RubyColumn.BaseLine,
+	// AnnotationLines) do not have it: their own breaker made them, and it
+	// does not wrap (LineBreakerMaxContent).
 	CanBreakAfter bool
 	// HasHyphen indicates the text was broken at a soft hyphen (U+00AD) or
 	// auto-hyphenation point and a visible "-" should be appended at the end.
