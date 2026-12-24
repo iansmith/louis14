@@ -254,7 +254,9 @@ func TestFragmentRangeCutsAreJoints(t *testing.T) {
 		}},
 	}
 	segs := []selectionSegment{{start: 0, end: 2}, {start: 2, end: 4}, {start: 4, end: 6}}
-	starts := []float64{0, 20.4, 40.4, 60}
+	p := &highlightPainter{layer: layer, text: layer.Box.Text, edgesInfo: []highlightEdgeInfo{
+		{offset: 0, visual: 0, x: 0}, {offset: 2, visual: 2, x: 20.4}, {offset: 4, visual: 4, x: 40.4}, {offset: 6, visual: 6, x: 60},
+	}}
 	for _, tc := range []struct {
 		first, last int
 		left, right bool
@@ -264,7 +266,7 @@ func TestFragmentRangeCutsAreJoints(t *testing.T) {
 		{2, 2, true, false},  // cut on the left, the fragment's own right edge
 		{0, 2, false, false}, // the whole fragment
 	} {
-		td := fragmentRangeLayer(layer, segs, starts, tc.first, tc.last).AppliedTextDecorations[0]
+		td := p.rangeLayer(p.partEdges(segs[tc.first].start, segs[tc.last].end)).AppliedTextDecorations[0]
 		if td.JoinedAtLeft != tc.left || td.JoinedAtRight != tc.right {
 			t.Errorf("segments %d..%d: joined left=%v right=%v, want %v %v", tc.first, tc.last, td.JoinedAtLeft, td.JoinedAtRight, tc.left, tc.right)
 		}

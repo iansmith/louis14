@@ -4707,7 +4707,7 @@ func (r *Renderer) measureInFont(run string, fontID int32, in fontFeatureInputs)
 }
 
 // shapeResultCovers reports whether result is the shape result of a text of
-// n bytes. A box that paints a part of a fragment (fragmentRangeLayer) has
+// n bytes. A box that paints a part of a fragment (highlightPainter.rangeLayer) has
 // the part as its text and the whole fragment's result.
 func shapeResultCovers(result *text.ShapeResult, n int) bool {
 	runs := result.Runs
@@ -4914,7 +4914,7 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 		return
 	}
 
-	segs, selectionOnly := r.computeSelectionSegments(box, box.Text)
+	segs, selectionOnly := r.computeSelectionSegments(box)
 	if len(segs) == 1 && !segs[0].highlighted() {
 		r.drawTextSegment(layer, bothShadowsAndTextProper)
 		return
@@ -4927,20 +4927,8 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 		// run with an invalid font ID before that guard would ever fire.
 		return
 	}
-	// starts[i] is segment i's advance from the fragment start, each the
-	// last one's plus that segment's own advance; the last entry is the
-	// fragment's own inline size, where the last segment ends. A tab's
-	// advance depends on where it sits, so a segment holding one is
-	// measured as the whole prefix up to its end.
-	starts := make([]float64, len(segs)+1)
-	for i, seg := range segs[:len(segs)-1] {
-		if text := box.Text[seg.start:seg.end]; strings.Contains(text, "\t") {
-			starts[i+1] = r.measureSegmentAdvanceWithTabs(box.Text[:seg.end], box, fontID, layer)
-		} else {
-			starts[i+1] = starts[i] + r.measureSegmentAdvance(text, fontID, layer)
-		}
-	}
-	starts[len(segs)] = layer.decorationInlineSize()
+	// Where each part lies along the line.
+	p := r.newHighlightPainter(layer, fontID, segs)
 
 	// The originating shadows, below everything else in both cases
 	// (PaintOriginatingShadow; the first step of
@@ -4949,14 +4937,8 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 		r.drawTextSegment(layer, shadowsOnly)
 	}
 
-	// selectionRectCrossAxis: Blink's selection rect, the text fragment
-	// united with its line box in the block direction. Cross axis =
-	// Y/Height for horizontal text, X/Width for vertical text (box.Width,
-	// not box.Height, carries the cross/block-progression extent under any
-	// vertical writing mode).
-	crossOrigin, crossExtent := selectionRectCrossAxis(box, layer.IsVerticalText)
 	if selected := fastSelectionSegment(layer, segs, selectionOnly); selected >= 0 {
-		r.drawFastSelection(layer, segs, starts, selected, fontID, crossOrigin, crossExtent)
+		r.drawFastSelection(p, segs, selected)
 		return
 	}
 	layerCount := 0
@@ -4980,9 +4962,8 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 				// Only the ::selection rect reaches a selected soft line
 				// break (ComputeBackgroundRectForSelection,
 				// highlight_painter.cc:836-845).
-				widen := pl.id.kind == "selection" && (segs[first].selectsSoftLineBreak || segs[last].selectsSoftLineBreak)
-				run := fragmentRangeLayer(layer, segs, starts, first, last)
-				x, y, w, h := r.selectionRect(box, run.Box, widen, fontID, layer, crossOrigin, crossExtent)
+				widen := pl.id.kind == "selection" && segs[last].selectsSoftLineBreak
+				x, y, w, h := p.backgroundRect(segs[first].start, segs[last].end, widen)
 				r.fillHighlightBackground(*pl.background, x, y, w, h)
 			})
 		forEachMergedHighlightPart(segs, index,
@@ -4991,18 +4972,20 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 				if len(pl.textShadows) == 0 {
 					return
 				}
-				run := fragmentRangeLayer(layer, segs, starts, first, last)
+				run := p.rangeLayer(p.partEdges(segs[first].start, segs[last].end))
 				run.TextShadows = pl.textShadows
-				r.drawTextSegment(&run, shadowsOnly)
+				p.drawRange(run, shadowsOnly)
 			})
 	}
 
-	for i, seg := range segs {
-		// The part's stretch of the fragment's inline size, the last one
-		// reaching the fragment's end: what paints across the inline size
-		// (decorations) paints each stretch once. The box keeps its size,
-		// so the glyph buffers it sizes still hold the glyphs' tails.
-		segLayer := fragmentRangeLayer(layer, segs, starts, i, i)
+	for _, seg := range segs {
+		// The part's stretch of the fragment's inline size, the one at the
+		// line-right edge reaching the fragment's end: what paints across
+		// the inline size (decorations) paints each stretch once. The box
+		// keeps its size, so the glyph buffers it sizes still hold the
+		// glyphs' tails.
+		lineLeft, lineRight := p.partEdges(seg.start, seg.end)
+		segLayer := p.rangeLayer(lineLeft, lineRight)
 		if seg.highlighted() {
 			originatingColor := segLayer.CurrentColor
 			segLayer.setHighlightColor(seg.foreground)
@@ -5013,13 +4996,11 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 		// Clip this part's glyph/decoration paint to its own ADVANCE-axis
 		// span (LOU-348) — see segmentClipRect's doc comment for the full
 		// Blink-mirroring rationale.
-		clipMinX, clipMinY, clipMaxX, clipMaxY := segmentClipRect(
-			*segLayer.Box, segLayer.segmentInlineSize, crossOrigin, crossExtent,
-			layer.IsVerticalText, layer.FontSize, i == 0, i == len(segs)-1)
+		clipMinX, clipMinY, clipMaxX, clipMaxY := p.segmentClipRect(lineLeft, lineRight)
 		r.dc.Push()
 		r.dc.DrawRectangle(clipMinX, clipMinY, clipMaxX-clipMinX, clipMaxY-clipMinY)
 		r.dc.Clip()
-		r.drawTextSegment(&segLayer, textProperOnly)
+		p.drawRange(segLayer, textProperOnly)
 		r.dc.Pop()
 	}
 }
@@ -5046,93 +5027,185 @@ func fastSelectionSegment(layer *PaintLayer, segs []selectionSegment, selectionO
 // drawFastSelection paints a text fragment whose only highlight is the
 // selection over segs[selected], after its originating shadows, as
 // TextFragmentPainter::Paint does for kFastSelection
-// (core/paint/text_fragment_painter.cc:764-803 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
+// (core/paint/text_fragment_painter.cc:775-814 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :764-803 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the line numbers below are at
+// the first SHA, then the second):
 //
 //  1. the unselected text, whole (SelectionPaintState::
 //     PaintSuppressingTextProperWhereSelected, core/paint/
-//     highlight_painter.cc:374-401);
+//     highlight_painter.cc:388-416, :373-401);
 //  2. the selection background over it (PaintSelectionBackground,
-//     :342-356), so a glyph of the unselected text reaching into the
-//     selection shows through a translucent background;
+//     :357-370, :342-355), so a glyph of the unselected text reaching into
+//     the selection shows through a translucent background, and a cluster
+//     the selection starts inside of, which is unselected text, is under
+//     it;
 //  3. the selected text (TextPainter::PaintSelectedText, core/paint/
-//     text_painter.cc:433-508): in the selection's style when it is the
+//     text_painter.cc:432-507, :433-508): in the selection's style when it is the
 //     whole fragment or the selection rect holds all the fragment's ink;
 //     otherwise the selection's shadows clipped to the rect grown by them,
 //     then the text in the originating style outside the rect and in the
 //     selection's style inside it.
 //
 // The fragment's ink is textInkOverflowRect, which has no glyph bounds.
-func (r *Renderer) drawFastSelection(layer *PaintLayer, segs []selectionSegment, starts []float64, selected int, fontID int32, crossOrigin, crossExtent float64) {
-	last := len(segs) - 1
+func (r *Renderer) drawFastSelection(p *highlightPainter, segs []selectionSegment, selected int) {
+	layer, seg := p.layer, &segs[selected]
+	// Slices of the fragment's text, each holding the clusters that start
+	// in it.
 	if selected > 0 {
-		before := fragmentRangeLayer(layer, segs, starts, 0, selected-1)
-		r.drawTextSegment(&before, textProperOnly)
+		p.drawRange(p.rangeLayer(p.partEdges(0, seg.start)), textProperOnly)
 	}
-	if selected < last {
-		after := fragmentRangeLayer(layer, segs, starts, selected+1, last)
-		r.drawTextSegment(&after, textProperOnly)
+	if selected < len(segs)-1 {
+		p.drawRange(p.rangeLayer(p.partEdges(seg.end, len(p.text))), textProperOnly)
 	}
 
-	seg := &segs[selected]
-	// Painted in the originating style.
-	originating := fragmentRangeLayer(layer, segs, starts, selected, selected)
-	x, y, w, h := r.selectionRect(layer.Box, originating.Box, seg.selectsSoftLineBreak, fontID, layer, crossOrigin, crossExtent)
+	x, y, w, h := p.backgroundRect(seg.start, seg.end, seg.selectsSoftLineBreak)
 	// The selection is the fragment's only highlight layer.
 	selection := &seg.layers[0]
 	if selection.background != nil && selection.background.A != 0 {
 		r.fillHighlightBackground(*selection.background, x, y, w, h)
 	}
 
-	// Painted in the selection's style.
-	styled := originating
-	styled.setHighlightColor(seg.foreground)
-	styled.TextShadows = selection.textShadows
+	// styled is a range painted in the selection's style.
+	styled := func(originating PaintLayer) PaintLayer {
+		originating.setHighlightColor(seg.foreground)
+		originating.TextShadows = selection.textShadows
+		return originating
+	}
 
 	holdsInk := geometry.PhysicalRectEnclosingRect(geometry.NewRectF(pixelSnap(x, y, w, h)).Outset(1)).Contains(r.textInkOverflowRect(layer))
 	if holdsInk || len(segs) == 1 {
-		r.drawTextSegment(&styled, bothShadowsAndTextProper)
+		p.drawRange(styled(p.rangeLayer(p.partEdges(seg.start, seg.end))), bothShadowsAndTextProper)
 		return
 	}
-	if len(styled.TextShadows) > 0 {
+	// Every cluster the selection reaches into, the rect being what cuts
+	// it (ShapeResult::ExpandRangeToIncludePartialGlyphs): the range the
+	// rect covers.
+	originating := p.rangeLayer(p.lineLeftAndRightForOffsets(seg.start, seg.end))
+	selectedText := styled(originating)
+	if len(selectedText.TextShadows) > 0 {
 		// ShadowList::AdjustRectForShadow.
-		top, right, bottom, left := textShadowOutsets(styled.TextShadows)
+		top, right, bottom, left := textShadowOutsets(selectedText.TextShadows)
 		r.dc.Push()
 		r.clip(x-left, y-top, w+left+right, h+top+bottom)
-		r.drawTextSegment(&styled, shadowsOnly)
+		p.drawRange(selectedText, shadowsOnly)
 		r.dc.Pop()
 	}
 	r.dc.Push()
 	r.clipOut(x, y, w, h)
-	r.drawTextSegment(&originating, textProperOnly)
+	p.drawRange(originating, textProperOnly)
 	r.dc.Pop()
 	r.dc.Push()
 	r.clip(x, y, w, h)
-	r.drawTextSegment(&styled, textProperOnly)
+	p.drawRange(selectedText, textProperOnly)
 	r.dc.Pop()
 }
 
-// fragmentRangeLayer is layer cut down to the segments first..last of its
-// fragment: their text, placed at their advance from the fragment start
-// along the ADVANCE axis — physical X for horizontal text, physical Y for
-// vertical text (box.Height, not box.Width, carries the advance-axis extent
-// under any vertical writing mode, per pkg/layout/
-// writing_mode_converter.go's ToPhysicalSize).
-func fragmentRangeLayer(layer *PaintLayer, segs []selectionSegment, starts []float64, first, last int) PaintLayer {
+// rangeBox is the fragment's box cut down to the text between two of its
+// edges, lineLeft before lineRight along the line, and moved along the line
+// to where the range starts: down the page in vertical-rl, vertical-lr and
+// sideways-rl and up it in sideways-lr, whose line-left is the bottom
+// (FragmentItem::LocalRect's kSidewaysLr case, below). no Blink analog:
+// Blink paints a part as a range of the fragment's one shape result, at the
+// fragment's own origin.
+func (p *highlightPainter) rangeBox(lineLeft, lineRight highlightEdgeInfo) *layout.Box {
 	// The part's box keeps the whole fragment's TextShapeResult: fontRuns
 	// reads it only for the fragment's whole text (shapeResultCovers).
-	rangeBox := *layer.Box
-	rangeBox.Text = layer.Box.Text[segs[first].start:segs[last].end]
-	if layer.IsVerticalText {
-		rangeBox.Y += starts[first]
-	} else {
-		rangeBox.X += starts[first]
+	rangeBox := *p.layer.Box
+	rangeBox.Text = rangeBox.Text[lineLeft.visual:lineRight.visual]
+	switch {
+	case !p.layer.IsVerticalText:
+		rangeBox.X += lineLeft.x
+	case p.layer.IsSidewaysLR:
+		rangeBox.Y -= lineLeft.x
+	default:
+		rangeBox.Y += lineLeft.x
 	}
-	rangeLayer := *layer
-	rangeLayer.Box = &rangeBox
-	rangeLayer.segmentInlineSize, rangeLayer.hasSegmentInlineSize = starts[last+1]-starts[first], true
-	rangeLayer.AppliedTextDecorations = rebaseDecoratingBoxes(layer.AppliedTextDecorations, starts[first], first > 0, last < len(segs)-1)
+	return &rangeBox
+}
+
+// rangeLayer is the fragment's layer cut down to the text between two of
+// its edges: its rangeBox, the range's stretch of the fragment's inline
+// size, and the decorating boxes where the fragment put them.
+func (p *highlightPainter) rangeLayer(lineLeft, lineRight highlightEdgeInfo) PaintLayer {
+	rangeLayer := *p.layer
+	rangeLayer.Box = p.rangeBox(lineLeft, lineRight)
+	rangeLayer.segmentInlineSize, rangeLayer.hasSegmentInlineSize = lineRight.x-lineLeft.x, true
+	rangeLayer.AppliedTextDecorations = rebaseDecoratingBoxes(p.layer.AppliedTextDecorations, lineLeft.x,
+		!p.atLineLeft(lineLeft), !p.atLineRight(lineRight))
 	return rangeLayer
+}
+
+// drawRange paints a rangeLayer. A range with no text paints nothing: a
+// part that lies inside one cluster, which the part holding the cluster's
+// start paints.
+func (p *highlightPainter) drawRange(rangeLayer PaintLayer, mode textShadowMode) {
+	if rangeLayer.Box.Text != "" {
+		p.r.drawTextSegment(&rangeLayer, mode)
+	}
+}
+
+// backgroundRect is the rect of a highlight's background over the
+// fragment's text from startOffset to endOffset, widened for a selected soft
+// line break when selectsSoftLineBreak, not pixel-snapped
+// (HighlightPainter::ComputeBackgroundRect and
+// ComputeBackgroundRectForSelection, core/paint/highlight_painter.cc:850-861
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, :829-840 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, both FragmentItem::LocalRect of
+// the offsets).
+func (p *highlightPainter) backgroundRect(startOffset, endOffset int, selectsSoftLineBreak bool) (x, y, w, h float64) {
+	r, layer, box := p.r, p.layer, p.layer.Box
+	lineLeft, lineRight := p.lineLeftAndRightForOffsets(startOffset, endOffset)
+	// measureSegmentAdvance (not the plain measureTextStr) mirrors
+	// drawTextSegment's own per-character advance loop under
+	// letter-spacing/word-spacing — plain string measurement ignores
+	// the extra per-character gap drawTextSegment's letter-spacing path
+	// inserts, which under-measured the highlight rect down to isolated
+	// per-glyph boxes instead of one continuous band spanning the
+	// intercharacter spacing too (selection-intercharacter-011/-012's
+	// whole point: the spacing itself must be highlighted, per CSS
+	// Pseudo-4 §highlight-bounds). CSS Text 3 §4.2: a tab character's
+	// highlighted width is its EXPANDED tab-stop span, not its raw glyph
+	// advance — see measureSegmentVisualWidthWithTabs's doc comment
+	// (active-selection-063.html).
+	covered := box.Text[lineLeft.visual:lineRight.visual]
+	var inlineSize float64
+	if strings.Contains(covered, "\t") {
+		// A tab's stop is counted from where the range starts.
+		inlineSize = r.measureSegmentVisualWidthWithTabs(p.rangeBox(lineLeft, lineRight), p.fontID, layer)
+	} else {
+		inlineSize = r.measureSegmentVisualWidth(covered, p.fontID, layer)
+	}
+	inlineStart := lineLeft.x
+	if selectsSoftLineBreak {
+		inlineStart, inlineSize = p.widenForSoftLineBreak(inlineStart, inlineSize)
+	}
+	return localRect(layer, inlineStart, inlineSize, p.crossOrigin, p.crossExtent)
+}
+
+// localRect is the physical rect of the stretch of layer's fragment that
+// starts lineLeft from its line-left edge and is inlineSize long, as
+// FragmentItem::LocalRect makes it of the positions
+// LineLeftAndRightForOffsets returns (core/layout/inline/
+// fragment_item.cc:1238-1272 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :1201-1235 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and
+// ComputeBackgroundRect moves it to the fragment's place: along X for
+// horizontal text; down Y from the fragment's top in vertical-rl,
+// vertical-lr and sideways-rl; and up Y from the fragment's bottom in
+// sideways-lr ("height - end_position"). Across the line it is crossOrigin
+// and crossExtent, the caller's, where Blink's is the fragment's own extent.
+// box.Height, not box.Width, is the fragment's inline size under any vertical
+// writing mode (pkg/layout/writing_mode_converter.go's ToPhysicalSize).
+func localRect(layer *PaintLayer, lineLeft, inlineSize, crossOrigin, crossExtent float64) (x, y, w, h float64) {
+	box := layer.Box
+	switch {
+	case !layer.IsVerticalText:
+		return box.X + lineLeft, crossOrigin, inlineSize, crossExtent
+	case layer.IsSidewaysLR:
+		return crossOrigin, box.Y + box.Height - (lineLeft + inlineSize), crossExtent, inlineSize
+	default:
+		return crossOrigin, box.Y + lineLeft, crossExtent, inlineSize
+	}
 }
 
 // forEachMergedHighlightPart calls paint for each maximal run of adjacent
@@ -5200,48 +5273,6 @@ func (r *Renderer) fillHighlightBackground(c css.Color, x, y, w, h float64) {
 	r.dc.Fill()
 }
 
-// selectionRect is the highlight rect of the run of segments whose box is
-// segBox, cut from the fragment box, widened for a selected soft line break
-// when selectsSoftLineBreak, not pixel-snapped.
-func (r *Renderer) selectionRect(box, segBox *layout.Box, selectsSoftLineBreak bool, fontID int32, layer *PaintLayer, crossOrigin, crossExtent float64) (x, y, w, h float64) {
-	// measureSegmentAdvance (not the plain measureTextStr) mirrors
-	// drawTextSegment's own per-character advance loop under
-	// letter-spacing/word-spacing — plain string measurement ignores
-	// the extra per-character gap drawTextSegment's letter-spacing path
-	// inserts, which under-measured the highlight rect down to isolated
-	// per-glyph boxes instead of one continuous band spanning the
-	// intercharacter spacing too (selection-intercharacter-011/-012's
-	// whole point: the spacing itself must be highlighted, per CSS
-	// Pseudo-4 §highlight-bounds). CSS Text 3 §4.2: a tab character's
-	// highlighted width is its EXPANDED tab-stop span, not its raw glyph
-	// advance — see measureSegmentVisualWidthWithTabs's doc comment
-	// (active-selection-063.html).
-	var segWidth float64
-	if strings.Contains(segBox.Text, "\t") {
-		segWidth = r.measureSegmentVisualWidthWithTabs(segBox, fontID, layer)
-	} else {
-		segWidth = r.measureSegmentVisualWidth(segBox.Text, fontID, layer)
-	}
-	// Under a vertical writing mode the segment's measured advance-axis
-	// extent (segWidth, despite the horizontal-sounding name — it's the
-	// segment's length along whichever axis is "inline" here) becomes
-	// the rect's HEIGHT, and the cross-axis extent becomes its WIDTH,
-	// mirroring drawTextSegment's own physical-axis swap for vertical
-	// text (box.Width=lineHeight/cross, box.Height=textAdvance/inline —
-	// see drawTextSegment's sideways branch).
-	advanceOrigin, advanceExtent := segBox.X, segWidth
-	if layer.IsVerticalText {
-		advanceOrigin = segBox.Y
-	}
-	if selectsSoftLineBreak {
-		advanceOrigin, advanceExtent = r.widenForSoftLineBreak(box, fontID, advanceOrigin, advanceExtent)
-	}
-	if layer.IsVerticalText {
-		return crossOrigin, advanceOrigin, crossExtent, advanceExtent
-	}
-	return advanceOrigin, crossOrigin, advanceExtent, crossExtent
-}
-
 // widenForSoftLineBreak widens a selected segment's background extent
 // along the advance axis by the font's space width at its inline end, so a
 // selection running past a soft line break visibly reaches it
@@ -5249,11 +5280,12 @@ func (r *Renderer) selectionRect(box, segBox *layout.Box, selectsSoftLineBreak b
 // core/layout/inline/inline_cursor.cc:38-54 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, which grows the logical inline
 // size before the rect is snapped; SpaceWidth is the space glyph's advance,
-// without letter- or word-spacing). The inline end is the advance-axis end
-// of LTR text and its start for RTL text.
-func (r *Renderer) widenForSoftLineBreak(box *layout.Box, fontID int32, origin, extent float64) (float64, float64) {
-	space := r.dc.MeasureText(" ", fontID)
-	if layout.DirectionFromLevel(box.BidiLevel) == layout.DirectionRTL {
+// without letter- or word-spacing). origin and extent are along the line,
+// from the fragment's line-left edge; the inline end is the line-right end
+// of LTR text and the line-left one of RTL text.
+func (p *highlightPainter) widenForSoftLineBreak(origin, extent float64) (float64, float64) {
+	space := p.r.dc.MeasureText(" ", p.fontID)
+	if p.rtl {
 		origin -= space
 	}
 	return origin, extent + space
@@ -5278,13 +5310,13 @@ func (r *Renderer) widenForSoftLineBreak(box *layout.Box, fontID int32, origin, 
 // rect and painting solid opaque orange there instead of leaving the
 // transparent segment's (correctly invisible) pixels alone.
 //
-// segBox is this segment's box, its advance-axis origin at the segment's
-// start; stretch is the segment's stretch of the fragment's inline size
-// (drawText's starts), so neighbouring segments' clips meet with no gap
-// between them where one's trailing letter- or word-spacing lies;
-// crossOrigin/crossExtent are the cross-axis origin/extent
-// (selectionRectCrossAxis's result, shared with the highlight
-// fill rect); isFirst/isLast mark the first/last segment of the fragment.
+// lineLeft and lineRight are the segment's edges (highlightPainter.
+// partEdges), so neighbouring segments' clips meet with no gap between them
+// where one's trailing letter- or word-spacing lies; across the line the
+// rect starts from the painter's crossOrigin/crossExtent
+// (selectionRectCrossAxis's result, shared with the highlight fill rect).
+// The rect is made along the line and then placed as localRect places one,
+// so in sideways-lr its line-left edge is its bottom.
 //
 // The CROSS axis is deliberately left unclipped (padded a full fontSize
 // past crossOrigin/crossExtent) rather than clipping tightly to it: Blink's
@@ -5309,17 +5341,39 @@ func (r *Renderer) widenForSoftLineBreak(box *layout.Box, fontID int32, origin, 
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
 // The ADVANCE axis is ALSO padded outward at the fragment's own outer
-// edges (isFirst's leading edge, isLast's trailing edge) — Blink's ClipToPartRect does the same ("expanded slightly
-// at the far left or right end of a fragment"), since a glyph's natural
-// overhang at the very start/end of the WHOLE fragment has no adjacent
-// segment to bleed into, so there is nothing to protect against by
-// clipping it. Confirmed empirically: without this widening, the
-// unselected "∫∫" run's own trailing glyph's top-hook overhang (past
-// the last segment's end) was clipped away. INTERIOR
-// boundaries stay tight — that boundary is exactly where this bug's
+// edges (an edge atLineLeft at line-left, one atLineRight at line-right), as
+// Blink's PaintHighlightOverlays grows the text's clip to the fragment's ink
+// overflow there ("If we're at the far left or right end of a fragment,
+// expand the clip": AdjustLineStartToInkOverflow and
+// AdjustLineEndToInkOverflow, core/paint/highlight_painter.cc:986-993 and
+// core/paint/line_relative_rect.cc:107-154 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :970-977 and :107-154 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A glyph's natural overhang at
+// the very start/end of the WHOLE fragment has no adjacent segment to bleed
+// into, so there is nothing to protect against by clipping it. Confirmed
+// empirically: without this widening, the unselected "∫∫" run's own trailing
+// glyph's top-hook overhang (past the last segment's end) was clipped away.
+// INTERIOR boundaries stay tight — that boundary is exactly where this bug's
 // cross-segment glyph-ink bleed happens and must stay clipped.
 //
-// The advance-axis origin/extent used below is segBox.X/stretch — the
+// Two differences from Blink, both because this one clip is around a part's
+// text and its decorations alike (drawTextSegment paints both), where Blink
+// clips a part's decorations to the part's own rect and grows only the
+// text's clip (PaintDecorationsExceptLineThrough and
+// PaintDecorationsOnlyLineThrough's ClipToPartRect, highlight_painter.cc:
+// 1142-1271 @ feb46ee8, :1126-1255 @ a9f50e52):
+//
+//   - the growth is by the edge the part has on the line, where Blink's is
+//     by the part's place in logical order (its range starting or ending the
+//     fragment's), which is the same in left-to-right text. In right-to-left
+//     text Blink grows the interior edge of the part at each end by the ink
+//     overflow of the fragment's opposite edge; with it a decoration, which
+//     here is laid out over the whole decorating box and cut to its part by
+//     this clip alone, would run across the neighbouring parts.
+//   - the growth is four font sizes, not the fragment's ink overflow, which
+//     this engine does not keep.
+//
+// The advance-axis origin/extent used below is the edges' own x — the
 // SAME raw (non-pixel-snapped) values drawTextStr positions this segment's
 // glyphs from (drawTextStr's own doc comment: "X is passed through
 // fractionally so the rasterizer's subpixel pen carry... produces
@@ -5329,7 +5383,7 @@ func (r *Renderer) widenForSoftLineBreak(box *layout.Box, fontID int32, origin, 
 // a pixel, clipping one extra antialiased fringe pixel at every INTERIOR
 // segment boundary vs. an unclipped reference (highlight-painting-
 // currentcolor-003a's 13-pixel regression, confirmed empirically:
-// switching this from a pixel-snapped rect to segBox.X and the segment's
+// switching this from a pixel-snapped rect to the segment's raw origin and
 // extent took it to
 // 0 diff pixels with no change to the main LOU-348 target's result).
 //
@@ -5342,21 +5396,16 @@ func (r *Renderer) widenForSoftLineBreak(box *layout.Box, fontID int32, origin, 
 // to clipRect.Max.X=45, dropping pixel 45 itself). Rounding the min corner
 // down and the max corner up guarantees the integer clip rect always
 // CONTAINS the intended fractional span, never truncates into it.
-func segmentClipRect(segBox layout.Box, stretch, crossOrigin, crossExtent float64, isVerticalText bool, fontSize float64, isFirst, isLast bool) (minX, minY, maxX, maxY float64) {
-	pad := fontSize
+func (p *highlightPainter) segmentClipRect(lineLeft, lineRight highlightEdgeInfo) (minX, minY, maxX, maxY float64) {
+	pad := p.layer.FontSize
 	var advStart, advEnd float64
-	if isFirst {
+	if p.atLineLeft(lineLeft) {
 		advStart = pad * 4
 	}
-	if isLast {
+	if p.atLineRight(lineRight) {
 		advEnd = pad * 4
 	}
-	var clipX, clipY, clipW, clipH float64
-	if isVerticalText {
-		clipX, clipY, clipW, clipH = crossOrigin-pad, segBox.Y-advStart, crossExtent+2*pad, stretch+advStart+advEnd
-	} else {
-		clipX, clipY, clipW, clipH = segBox.X-advStart, crossOrigin-pad, stretch+advStart+advEnd, crossExtent+2*pad
-	}
+	clipX, clipY, clipW, clipH := localRect(p.layer, lineLeft.x-advStart, lineRight.x-lineLeft.x+advStart+advEnd, p.crossOrigin-pad, p.crossExtent+2*pad)
 	return math.Floor(clipX), math.Floor(clipY), math.Ceil(clipX + clipW), math.Ceil(clipY + clipH)
 }
 
@@ -6000,8 +6049,13 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 		//
 		// Underline painting is split by `underBelow` (the buffer side where
 		// the underline sits before rotation). The below-text path's phase 1
-		// (underline/overline) already ran above, before glyph drawing. Only
-		// phase 2 (line-through, onlyLineThrough=true) runs here.
+		// (underline/overline) already ran above, before glyph drawing. Phase
+		// 2 (line-through, onlyLineThrough=true) runs here on either side: a
+		// line-through is across the text wherever the underline is
+		// (TextDecorationPainter::PaintOnlyLineThrough, called after the text
+		// by TextFragmentPainter::Paint, core/paint/text_fragment_painter.cc:
+		// 760-770 @ feb46ee808abee961e9321277b70b55697d3f8ad, :749-759 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		//
 		// The above-text path computes the underline rect manually because
 		// drawOneAppliedTextDecoration assumes srcY-down, which would
@@ -6017,12 +6071,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 		if hasDecor {
 			origDC := r.dc
 			r.dc = childDC
-			if underBelow {
-				// Phase 1 (underline/overline) already ran before glyph drawing.
-				// Phase 2: line-through only, painted after glyphs so it renders over them.
-				virtualBox := &layout.Box{X: textX, Y: float64(textOff), Width: decorationInlineSize, Height: float64(lhExt)}
-				r.drawTextDecoration(layer, text, virtualBox, fontID, ascent, true)
-			} else if len(layer.AppliedTextDecorations) > 0 {
+			if !underBelow && len(layer.AppliedTextDecorations) > 0 {
 				// Above-text underline path: paint each rect manually with the
 				// offset moving srcY UP (away from text), so after rotation
 				// the offset moves the decoration FURTHER from the text in
@@ -6056,6 +6105,9 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 					childDC.Fill()
 				}
 			}
+			// Phase 2: line-through only, painted after glyphs so it renders over them.
+			virtualBox := &layout.Box{X: textX, Y: float64(textOff), Width: decorationInlineSize, Height: float64(lhExt)}
+			r.drawTextDecoration(layer, text, virtualBox, fontID, ascent, true)
 			r.dc = origDC
 		}
 

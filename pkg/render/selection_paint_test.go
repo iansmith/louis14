@@ -729,7 +729,7 @@ func TestComputeSelectionSegments_PartialNonCoextensiveOverlap(t *testing.T) {
 		targetTextRanges:     []*html.Range{{StartContainer: tn, StartOffset: 0, EndContainer: tn, EndOffset: 10}},
 	}
 
-	segs, _ := r.computeSelectionSegments(box, tn.Text)
+	segs, _ := r.computeSelectionSegments(box)
 
 	find := func(start, end int) *selectionSegment {
 		for i := range segs {
@@ -932,7 +932,7 @@ func TestComputeSelectionSegments_SelectionOnly(t *testing.T) {
 				r.customHighlights = map[string][]*html.Range{"h": {rng(tn, tc.custom[0], tc.custom[1])}}
 				r.customHighlightOrder = []string{"h"}
 			}
-			if _, got := r.computeSelectionSegments(box, box.Text); got != tc.want {
+			if _, got := r.computeSelectionSegments(box); got != tc.want {
 				t.Errorf("selectionOnly = %v, want %v", got, tc.want)
 			}
 		})
