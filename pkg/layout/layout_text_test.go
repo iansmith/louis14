@@ -1,6 +1,10 @@
 package layout
 
 import (
+	"os"
+	"os/exec"
+	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -553,6 +557,128 @@ func TestCollectInlines_CapitalizeAfterATextOfOneLetter(t *testing.T) {
 			}
 		})
 	}
+}
+
+// runCapitalizeCasesInChildProcesses is runCapitalizeCases with every case
+// in a process of its own: a walk that does not end is a Go stack overflow,
+// which is fatal and cannot be recovered, and would end the tests of the
+// whole package with it. The child is this test binary, told to run the one
+// case; its stack is kept small and its time short so that it fails soon.
+func runCapitalizeCasesInChildProcesses(t *testing.T, cases []capitalizeCase) {
+	t.Helper()
+	const childEnv = "LOUIS14_CAPITALIZE_CASES_CHILD"
+	if os.Getenv(childEnv) != "" {
+		debug.SetMaxStack(8 << 20)
+		runCapitalizeCases(t, cases)
+		return
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pattern := "^" + strings.ReplaceAll(regexp.QuoteMeta(t.Name()), "/", "$/^") + "$"
+			child := exec.Command(os.Args[0], "-test.run="+pattern, "-test.v", "-test.timeout=60s")
+			child.Env = append(os.Environ(), childEnv+"=1")
+			out, err := child.CombinedOutput()
+			// The start of the output says what went wrong; the rest of a
+			// stack overflow is its stack.
+			lines := strings.SplitN(string(out), "\n", 13)
+			head := strings.Join(lines[:min(len(lines), 12)], "\n")
+			if err != nil {
+				t.Fatalf("child: %v\n%s", err, head)
+			}
+			if !strings.Contains(string(out), "--- PASS: "+t.Name()+" ") {
+				t.Fatalf("the child did not run the case:\n%s", head)
+			}
+		})
+	}
+}
+
+// The walk for the character before a text ends, whatever the tree. A text
+// of one letter that capitalize ends in a combining mark (U+01F0 is titled
+// to J and U+030C, U+0390 to U+0399 U+0308 U+0301) is what its last
+// character is asked of only with the character before it known; white
+// space after it asks whether it ends in white space, to know whether the
+// white space has a LayoutText (Text::TextLayoutObjectIsNeeded,
+// core/dom/text.cc:319-362 @ feb46ee808abee961e9321277b70b55697d3f8ad); and
+// an out-of-flow positioned box before the text looks over the run after it
+// for an inline-level child, the white space included, to know whether it
+// starts the run's anonymous block. Whether a text ends in white space does
+// not depend on the character before it, so that question is not one that
+// needs the walk.
+//
+// In each row the white space after the text is the last of its block and
+// collapses away: it is the empty item at the end.
+func TestCollectInlines_CapitalizeOfATextEndingInAMarkEnds(t *testing.T) {
+	const dotlessJCaron, titledJCaron = "\u01f0", "J\u030c"
+	type build = func(s styleMap) ([]*html.Node, *html.Node)
+	// A box made by first, the text, the nodes of between, white space and
+	// a block.
+	afterBox := func(letter string, first func(styleMap, ...*html.Node) *html.Node, between ...func(styleMap, ...*html.Node) *html.Node) build {
+		return func(s styleMap) ([]*html.Node, *html.Node) {
+			text := makeTextNode(letter)
+			children := []*html.Node{first(s), text}
+			for _, box := range between {
+				children = append(children, box(s))
+			}
+			return append(children, makeTextNode(" "), abcBlock(s)), text
+		}
+	}
+	afterAbspos := afterBox(dotlessJCaron, capitalizeAbsposBox)
+	// The children of children, with those of before in front of them.
+	after := func(children build, before ...func(s styleMap) *html.Node) build {
+		return func(s styleMap) ([]*html.Node, *html.Node) {
+			rest, text := children(s)
+			var all []*html.Node
+			for _, node := range before {
+				all = append(all, node(s))
+			}
+			return append(all, rest...), text
+		}
+	}
+	// The same children in a block that is the only child of the container.
+	inBlock := func(children build) build {
+		return func(s styleMap) ([]*html.Node, *html.Node) {
+			nodes, text := children(s)
+			return []*html.Node{styledBox(s, "block", capitalizeStyle(), nodes...)}, text
+		}
+	}
+	absposBox := func(s styleMap) *html.Node { return capitalizeAbsposBox(s) }
+	textOf := func(text string) func(s styleMap) *html.Node {
+		return func(styleMap) *html.Node { return makeTextNode(text) }
+	}
+	runCapitalizeCasesInChildProcesses(t, []capitalizeCase{
+		{"after an out-of-flow positioned box and before white space", "block", afterAbspos, titledJCaron + "|"},
+		{"U+0390 after an out-of-flow positioned box and before white space", "block", afterBox("\u0390", capitalizeAbsposBox), "\u0399\u0308\u0301|"},
+		{"with white space before the out-of-flow positioned box", "block", after(afterAbspos, textOf(" ")), " |" + titledJCaron + "|"},
+		{"after two out-of-flow positioned boxes", "block", after(afterAbspos, absposBox), titledJCaron + "|"},
+		// The walk ends at a float, which is not asked whether it starts
+		// the anonymous block.
+		{"after a float and before white space", "block", afterBox(dotlessJCaron, capitalizeFloatBox), titledJCaron + "|"},
+		// The box between is in the run that the box before it looks over,
+		// and is not what the white space comes after: the text is.
+		{"before a float and white space", "block", afterBox(dotlessJCaron, capitalizeAbsposBox, capitalizeFloatBox), titledJCaron + "|"},
+		{"before an out-of-flow positioned box and white space", "block", afterBox(dotlessJCaron, capitalizeAbsposBox, capitalizeAbsposBox), titledJCaron + "|"},
+		{"in a flex item", "flex", inBlock(afterAbspos), titledJCaron + "|"},
+		{"in a grid item", "grid", inBlock(afterAbspos), titledJCaron + "|"},
+		// The text and the white space are the anonymous item of a run of
+		// texts, which no box before it looks over.
+		{"among the children of a flex container", "flex", afterAbspos, titledJCaron + "|"},
+		{"among the children of a grid container", "grid", afterAbspos, titledJCaron + "|"},
+		// U+030C, which ends the first text, is no letter: the second is
+		// titled too.
+		{"two such texts, each after an out-of-flow positioned box", "block", after(afterAbspos, absposBox, textOf(dotlessJCaron)), titledJCaron + "|" + titledJCaron + "|"},
+		// The text of another inline formatting context asks, and none of
+		// the texts before it is transformed yet. Before the white space
+		// the character before it is U+030C, and after the white space,
+		// which has a LayoutText, a space: it is titled either way.
+		{"asked by the text of an out-of-flow positioned box before the white space", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			return []*html.Node{capitalizeAbsposBox(s), makeTextNode(dotlessJCaron), capitalizeAbsposBox(s, x), makeTextNode(" "), abcBlock(s)}, x
+		}, "X"},
+		{"asked by the text of an out-of-flow positioned box after the white space", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			return []*html.Node{capitalizeAbsposBox(s), makeTextNode(dotlessJCaron), makeTextNode(" "), capitalizeAbsposBox(s, x), abcBlock(s)}, x
+		}, "X"},
+	})
 }
 
 // Layout measures the transformed text: a capitalized line is as wide as
