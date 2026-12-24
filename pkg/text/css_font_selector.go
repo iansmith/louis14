@@ -1,6 +1,8 @@
 package text
 
 import (
+	"math"
+
 	"louis14/pkg/css"
 )
 
@@ -64,14 +66,10 @@ func (fs *CSSFontSelector) CreateFont(s *css.Style) css.Font {
 	}
 	spacePath := primaryFontFor(kSpace)
 
-	// Measure at the specified size so we can read the primary font's actual
-	// aspect ratio for font-size-adjust resolution.
-	baseData := fs.simpleFontData(spacePath, specifiedSize, orientation)
-
 	// The primary font's aspect value, 0 when there is nothing to adjust.
 	var aspect float64
 	if !adjust.None {
-		aspect = firstFontAspectRatio(adjust.Metric, baseData)
+		aspect = firstFontAspectRatio(adjust.Metric, fs.simpleFontData(spacePath, math.Round(specifiedSize), orientation))
 	}
 	// `from-font` is that value (FontBuilder::UpdateAdjustedSize).
 	var fromFont float64
@@ -93,10 +91,7 @@ func (fs *CSSFontSelector) CreateFont(s *css.Style) css.Font {
 	fc = fc.WithFontSizeAdjust(adjust, specifiedSize, usedSize, orientation)
 	zeroPath, icPath := primaryFontFor(kDigitZero), primaryFontFor(kCjkWater)
 
-	usedData := baseData
-	if usedSize != specifiedSize {
-		usedData = fs.simpleFontData(spacePath, usedSize, orientation)
-	}
+	usedData := fs.simpleFontData(spacePath, usedSize, orientation)
 	icWidth, hasIC := fs.simpleFontData(icPath, usedSize, orientation).IdeographicInlineSize()
 
 	return css.Font{
@@ -164,6 +159,11 @@ func sizeAdjustFactor(value, aspect float64) float64 {
 // kChWidth reads ZeroWidth whenever HasZeroWidth (:143-145). Returns 0 only
 // for a zero size or a present metric that measures 0 (a 水 or "0" glyph with
 // a zero advance).
+//
+// d's size is the computed size rounded: the value is a ratio to the size the
+// metric is measured at, and textshape opens fonts, so measures them and
+// shapes with them, at integer sizes (openFontAtSize). At a fraction of a
+// pixel the value would change with the fraction.
 func firstFontAspectRatio(metric css.FontSizeAdjustMetric, d simpleFontData) float64 {
 	fontSize := d.platformData.size
 	if fontSize <= 0 {

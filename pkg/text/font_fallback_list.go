@@ -1,6 +1,7 @@
 package text
 
 import (
+	"math"
 	"strings"
 
 	"louis14/pkg/css"
@@ -224,20 +225,20 @@ func isFamilyFromSettings(entry string) bool {
 // whose metric measures 0 stays at that size too.
 func (l *FontFallbackList) sizedByOwnAspect(fontPath string) string {
 	size := l.fc.sizeAdjust
-	if size.adjustedSize <= 0 || !l.fc.hasSizeAdjust() || !size.adjust.IsActive() {
+	if math.Round(size.adjustedSize) <= 0 || !l.fc.hasSizeAdjust() || !size.adjust.IsActive() {
 		return fontPath
 	}
 	aspect := firstFontAspectRatio(size.adjust.Metric, newSimpleFontData(fontPlatformData{
-		fontPath: fontPath, size: size.computedSize, orientation: size.orientation,
+		fontPath: fontPath, size: math.Round(size.computedSize), orientation: size.orientation,
 	}))
 	if aspect == 0 {
 		return fontPath
 	}
-	ratio := sizeAdjustFactor(size.adjust.Value, aspect) * size.computedSize / size.adjustedSize
-	if ratio == 1 {
+	ownSize := sizeAdjustFactor(size.adjust.Value, aspect) * size.computedSize
+	if ownSize == size.adjustedSize {
 		return fontPath
 	}
-	return sizedFontPath(l.fc.Registry, fontPath, ratio)
+	return sizedFontPath(l.fc.Registry, fontPath, ownSize, size.adjustedSize)
 }
 
 // lastFontFace is the bundled face of the fonts that follow the families

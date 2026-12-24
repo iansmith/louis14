@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -198,29 +199,35 @@ var sizeAdjustByPath sync.Map // string → float64
 // description, so such a style's fonts are resolved to the faces' paths
 // without the descriptor instead (FontConfig.WithFontSizeAdjust).
 //
-// For a sized path (sizedFontPath) it is also times the path's ratio, the
-// font's own font-size-adjust.
+// For a sized path (sizedFontPath) the size asked for is first taken to the
+// font's own, in the proportion of the path's two sizes. The proportion is
+// taken from the size asked for and the adjusted size to the pixel: the
+// renderer asks for its fonts by their sizes rounded (textshape opens them
+// so), and layout and paint are to get one size for one font.
 func EffectiveFontSize(fontPath string, fontSize float64) float64 {
-	fontPath, ratio := splitSizedFontPath(fontPath)
-	if sizeAdjust, ok := sizeAdjustByPath.Load(fontPath); ok {
-		ratio *= sizeAdjust.(float64)
+	if path, size, adjustedSize, ok := splitSizedFontPath(fontPath); ok {
+		fontPath = path
+		fontSize = size * (math.Round(fontSize) / math.Round(adjustedSize))
 	}
-	return fontSize * ratio
+	if sizeAdjust, ok := sizeAdjustByPath.Load(fontPath); ok {
+		fontSize *= sizeAdjust.(float64)
+	}
+	return fontSize
 }
 
-// sizedPathSeparator precedes the ratio of a sized path.
+// sizedPathSeparator precedes each of the two sizes of a sized path.
 const sizedPathSeparator = "\x1d"
 
-// sizedFontPath returns the path that stands for the font at fontPath used at
-// ratio times the size it is asked for at. font-size-adjust sizes some fonts
-// of a list by their own aspect values, and louis14 passes a font to its
-// measuring and painting functions as a path and the one size of the style,
-// where Blink passes a SimpleFontData, whose FontPlatformData has its own
-// size. The font is the same one: what is looked up by path ignores the
-// ratio (unsizedFontPath), EffectiveFontSize applies it. registry holds the
-// @font-face fonts.
-func sizedFontPath(registry *FontRegistry, fontPath string, ratio float64) string {
-	sized := fontPath + sizedPathSeparator + strconv.FormatFloat(ratio, 'g', -1, 64)
+// sizedFontPath returns the path that stands for the font at fontPath
+// instantiated at size where adjustedSize, the style's, is asked for.
+// font-size-adjust sizes some fonts of a list by their own aspect values, and
+// louis14 passes a font to its measuring and painting functions as a path and
+// the one size of the style, where Blink passes a SimpleFontData, whose
+// FontPlatformData has its own size. The font is the same one: what is looked
+// up by path ignores the sizes (unsizedFontPath), EffectiveFontSize applies
+// them. registry holds the @font-face fonts.
+func sizedFontPath(registry *FontRegistry, fontPath string, size, adjustedSize float64) string {
+	sized := fmt.Sprintf("%s%s%g%s%g", fontPath, sizedPathSeparator, size, sizedPathSeparator, adjustedSize)
 	// The caches of the font's tables, which read a file by its path.
 	if _, ok := harfBuzzFontDataByPath.Load(sized); !ok {
 		if data := harfBuzzFontDataForPath(registry, fontPath); data != nil {
@@ -234,18 +241,17 @@ func sizedFontPath(registry *FontRegistry, fontPath string, ratio float64) strin
 	return sized
 }
 
-// splitSizedFontPath returns the path and the ratio of a sized path, and
-// fontPath and 1 for any other.
-func splitSizedFontPath(fontPath string) (string, float64) {
-	path, ratio, ok := strings.Cut(fontPath, sizedPathSeparator)
+// splitSizedFontPath returns the path and the two sizes of a sized path, and
+// false for any other.
+func splitSizedFontPath(fontPath string) (path string, size, adjustedSize float64, ok bool) {
+	path, sizes, ok := strings.Cut(fontPath, sizedPathSeparator)
 	if !ok {
-		return fontPath, 1
+		return path, 0, 0, false
 	}
-	r, err := strconv.ParseFloat(ratio, 64)
-	if err != nil {
-		return path, 1
-	}
-	return path, r
+	first, second, _ := strings.Cut(sizes, sizedPathSeparator)
+	size, sizeErr := strconv.ParseFloat(first, 64)
+	adjustedSize, adjustedErr := strconv.ParseFloat(second, 64)
+	return path, size, adjustedSize, sizeErr == nil && adjustedErr == nil
 }
 
 // unsizedFontPath is the path of the font a sized path stands for.
