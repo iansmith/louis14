@@ -717,12 +717,16 @@ func TestHasLayoutObject_DoesNotAskForTheLastCharacterOfTheTextBefore(t *testing
 // titles after a space and not after a letter, and after an apostrophe and
 // after an i, which then go on with a word or begin one (Dutch titles ij
 // to IJ). Capitalize alone is tried with every character of the first two
-// planes, which hold the letters that have a case; the languages whose
-// title wtf.CaseMap tailors (Greek it tailors in upper case only) and
-// full-width, which makes U+3000 of a preserved space, with those before
-// U+3000. U+0307 is tried at the end of the text and after an i before its
-// last character: the upper and lower case of Lithuanian and of Turkish
-// add it and take it away, which a title must not do to the end of a text.
+// planes, which hold the letters that have a case; full-width, which makes
+// U+3000 of a preserved space, and the languages wtf.CaseMap tailors, with
+// those before U+3000. The title differs from the root's in Turkish and
+// Azerbaijani, which are one locale to CaseMap and title i to U+0130, and
+// in Dutch. A title never reaches what CaseMap tailors for Lithuanian and
+// for Greek: their rows repeat the root's, and the Azerbaijani ones the
+// Turkish, and are here in case that changes. U+0307 is tried at the end
+// of the text and after an i before its last character, the dot the upper
+// and lower case of Lithuanian and Turkish add and take away; what a title
+// does with it is not tried here.
 func TestApplyTextTransform_EndsInWhitespaceWhateverIsBefore(t *testing.T) {
 	const fullWidth = "capitalize full-width full-size-kana"
 	type styleCase struct {
@@ -735,7 +739,7 @@ func TestApplyTextTransform_EndsInWhitespaceWhateverIsBefore(t *testing.T) {
 		{fullWidth, makeStyle("text-transform", fullWidth), 0x3000},
 		{fullWidth + ", white-space:pre", makeStyle("text-transform", fullWidth, "white-space", "pre"), 0x3000},
 	}
-	for _, locale := range []string{"tr", "az", "lt", "nl"} {
+	for _, locale := range []string{"tr", "az", "lt", "el", "nl"} {
 		styles = append(styles, styleCase{"capitalize, lang " + locale, capitalizeStyle("-webkit-locale", `"`+locale+`"`), 0x3000})
 	}
 	endsInWhitespace := func(style *css.Style, text string, previous rune) bool {

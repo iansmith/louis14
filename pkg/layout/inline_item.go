@@ -863,20 +863,6 @@ func collectTextNode(
 		content = strings.ReplaceAll(content, "\f", " ")
 	}
 
-	// CSS Ruby — forced breaks inside `<rt>` (or any descendant) are
-	// rewritten to spaces at item-collection time so the existing
-	// whitespace-handling branches below never emit InlineItemControl
-	// for these newlines. Mirrors Blink
-	// `core/layout/inline/inline_items_builder.cc:74,1068`
-	// (`kDisableForcedBreakInRubyColumn` gate, @ 4883d11fef). Where newlines
-	// collapse they stay newlines here, for the segment break rules.
-	// Combined text does not preserve a newline either (:389-391, :679-685,
-	// :1102-1106 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	suppressForcedBreaks := data.IsTextCombine || rubyForcedBreakSuppressed(rubyState)
-	if suppressForcedBreaks && preserveNewlines {
-		content = forcedBreaksToSpaces.Replace(content)
-	}
-
 	// CSS Writing Modes §5.1 interop: for scripts natively written vertically
 	// (Mongolian, Phags-Pa) the font's vertical metrics equal its horizontal
 	// metrics, so `mixed`, `upright`, and `sideways` produce the same visual.
@@ -904,6 +890,22 @@ func collectTextNode(
 	// core/layout/inline/inline_items_builder.cc:625-640 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	content = data.transformLayoutText(layoutText, parentStyle, content)
+
+	// A ruby column and combined text do not break at a preserved newline:
+	// it is set as a space here, so the white-space branches below never
+	// emit an InlineItemControl for it (rubyForcedBreakSuppressed has the
+	// ruby gate; Blink's should_not_preserve_newline holds both,
+	// core/layout/inline/inline_items_builder.cc:676-682 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad; :678-684 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Where spaces are preserved
+	// too, Blink does this after the transform (InlineItemsBuilder::
+	// AppendPreserveWhitespace, :1086-1110 @ feb46ee8; :1081-1105 @
+	// a9f50e52), so text-transform never sees the space: under full-width
+	// it stays U+0020. Where newlines collapse they stay newlines here, for
+	// the segment break rules.
+	if preserveNewlines && (data.IsTextCombine || rubyForcedBreakSuppressed(rubyState)) {
+		content = forcedBreaksToSpaces.Replace(content)
+	}
 
 	// Whether the text of this node ends in a space standing for a newline.
 	endCollapsibleNewline := false
