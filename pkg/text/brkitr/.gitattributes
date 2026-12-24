@@ -1,2 +1,3 @@
-# The tries are bytes: no end-of-line conversion, no text diff.
+# The tries and the model are bytes: no end-of-line conversion, no text diff.
 *.dict binary
+*.model binary
