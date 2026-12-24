@@ -267,8 +267,9 @@ func hasLikelyScript(c rune) bool {
 //
 // no Blink analog: without a generic family Blink first asks Skia for the
 // font of no family at all (FontCache::CreateTypeface,
-// skia/font_cache_skia.cc:308-309 @ feb46ee8), which is fontconfig's
-// default; louis14 has no font manager, and "Sans" stands for it.
+// skia/font_cache_skia.cc:308-309 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), which is fontconfig's default;
+// louis14 has no font manager, and "Sans" stands for it.
 func (l *FontFallbackList) getLastResortFallbackFont() string {
 	bold, italic := l.lastFontFace()
 	if family := getFallbackFontFamily(l.genericFamily); family != "" {

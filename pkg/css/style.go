@@ -660,6 +660,11 @@ func (s *Style) Set(property, value string) {
 		return
 	}
 	s.Properties[property] = value
+	if property == "font-size" {
+		// A font-size written anew is not the size last computed, also when
+		// it is written the same (computedFontSize).
+		s.fontSize = computedFontSize{}
+	}
 	// Known divergence: a corner written out as zero does not spread a
 	// border-radius held whole, which GetBorderRadiiResolved still reads for
 	// it when no corner is above zero. The fragments of a split box all draw

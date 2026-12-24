@@ -4987,7 +4987,8 @@ func fontSizeConversionData(s, parent *Style) calcContext {
 // It runs again at the font step (applyFontAndLineHeight), where a late
 // font-size or font-family write takes effect, so it keeps the size it
 // converted beside the text it wrote (Style.fontSize) and computes from that
-// while the text is unchanged: the result is the same however often it runs.
+// until font-size is written again: the result is the same however often it
+// runs.
 func convertFontSize(s, parent *Style) {
 	parentSize, parentIsMonospace := initialFontDescriptionSize, false
 	if parent != nil {

@@ -128,8 +128,10 @@ func (l *FontFallbackList) FontDataAt(realizedFontIndex int) *fontData {
 // feb46ee808abee961e9321277b70b55697d3f8ad, :181-189 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). For the Ahem route of
 // FontConfig.FontPath it is the font FontPath names. This entry stands for
-// Blink's last resort font at the end of the list too (:189-192 @ feb46ee8,
-// :191-194 @ a9f50e52), so the list never ends without it.
+// Blink's last resort font at the end of the list too (:189-192 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :191-194 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the list never ends without
+// it.
 //
 // no Blink analog: when a family named by @font-face was passed over, the
 // last entry is not synthesized bold or italic if font-synthesis forbids it

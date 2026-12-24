@@ -11,7 +11,9 @@ const (
 	// defaultFixedFontSize is Settings::GetDefaultFixedFontSize, the medium
 	// size of the generic monospace family, beside initialFontSize, the
 	// medium of every other family
-	// (third_party/blink/public/common/web_preferences/web_preferences.h:59-60).
+	// (third_party/blink/public/common/web_preferences/web_preferences.h:59-60
+	// @ feb46ee808abee961e9321277b70b55697d3f8ad and @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	defaultFixedFontSize = 13.0
 	// fontSizeTableMin is kFontSizeTableMin (font_size_functions.cc:45), the
 	// medium size of strictFontSizeTable's first row.

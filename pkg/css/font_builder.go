@@ -47,8 +47,9 @@ func smallerSize(size fontDescriptionSize) fontDescriptionSize {
 // computedFontSize is the size a computed font-size was written from, with
 // the property text written from it: the cascade keeps font-size as text and
 // computes it more than once (convertFontSize), so the size is kept beside
-// the text and describes it only while the text is still source. No Blink
-// analog: Blink converts a declared value once and keeps the size in the
+// the text and describes it only until the property is written again
+// (Style.Set), with source to tell a text written past Set. No Blink analog:
+// Blink converts a declared value once and keeps the size in the
 // FontDescription.
 type computedFontSize struct {
 	// size is the declared or inherited size as
@@ -109,22 +110,37 @@ func updateSpecifiedSize(size fontDescriptionSize, isMonospace, parentIsMonospac
 	return checkForGenericFamilyChange(size, isMonospace, parentIsMonospace)
 }
 
-// convertFontSizeValue is StyleBuilderConverterBase::ConvertFontSize
-// (core/css/resolver/style_builder_converter.cc:926-972 @
-// feb46ee808abee961e9321277b70b55697d3f8ad, :924-970 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for value, the font-size s
-// declares below parent (nil: the initial style), whose size is parentSize.
-// A keyword carries no size yet (updateSpecifiedSize gives it one); smaller
-// and larger scale the parent's size; a percentage is as absolute as the
-// parent's size; any other value is absolute unless it is a single
-// font-relative length other than rem below a parent whose size is not
-// absolute. A math function is absolute, and clamped to font-size's
-// non-negative range.
+// isPercentage is CSSPrimitiveValue::IsPercentage
+// (core/css/css_primitive_value.cc:195-200 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :194-199 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) of a value: a <percentage>, or a
+// math function whose category is one.
+func isPercentage(value string) bool {
+	stream := NewCSSParserTokenStream(value)
+	return ConsumePercent(stream, ValueRangeAll) != nil && stream.AtEnd()
+}
+
+// convertFontSizeValue is StyleBuilderConverter::ConvertFontSize
+// (core/css/resolver/style_builder_converter.cc:974-992 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :972-990 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and the
+// StyleBuilderConverterBase::ConvertFontSize it ends in (:926-972, :924-970)
+// for value, the font-size s declares below parent (nil: the initial style),
+// whose size is parentSize. A keyword carries no size yet
+// (updateSpecifiedSize gives it one); smaller and larger scale the parent's
+// size; a percentage (isPercentage) is as absolute as the parent's size; any
+// other value is absolute unless it is a font-relative length other than rem
+// below a parent whose size is not absolute. A math function is clamped to
+// font-size's non-negative range.
 //
-// It reports false for a value it cannot compute, among them `math` (louis14
-// has no math-depth), and for a negative size, which FontBuilder::SetSize
-// ignores (font_builder.cc:273-290 @ feb46ee808abee961e9321277b70b55697d3f8ad,
-// :272-289 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The size is capped at
+// `math` is the parent's size, as absolute as it is: MathScriptScaleFactor
+// (:857-862, :855-860) is 1 between equal math-depths, and louis14 has no
+// math-depth.
+//
+// It reports false for a value it cannot compute and for a negative size,
+// which FontBuilder::SetSize ignores (font_builder.cc:273-290 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :272-289 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The size is capped at
 // maximumAllowedFontSize, as SetSize caps it.
 func convertFontSizeValue(s, parent *Style, value string, parentSize fontDescriptionSize) (fontDescriptionSize, bool) {
 	v := trimCSSSpace(value)
@@ -134,6 +150,9 @@ func convertFontSizeValue(s, parent *Style, value string, parentSize fontDescrip
 	}
 	var size fontDescriptionSize
 	switch {
+	case ident == "math":
+		size = parentSize
+		size.keyword = 0
 	case ident == "smaller":
 		size = smallerSize(parentSize)
 	case ident == "larger":
@@ -153,9 +172,11 @@ func convertFontSizeValue(s, parent *Style, value string, parentSize fontDescrip
 		if isMath {
 			px = math.Max(px, 0)
 		}
-		units := dimensionUnits(v)
-		size = fontDescriptionSize{value: px, isAbsolute: parentSize.isAbsolute || isMath || len(units) != 1 ||
-			units[0] == "rem" || units[0] != "%" && !isFontRelativeLength(units[0])}
+		size = fontDescriptionSize{value: px, isAbsolute: parentSize.isAbsolute}
+		if !size.isAbsolute && !isPercentage(v) {
+			units := dimensionUnits(v)
+			size.isAbsolute = isMath || len(units) != 1 || units[0] == "rem" || !isFontRelativeLength(units[0])
+		}
 	}
 	if size.value < 0 {
 		return size, false
