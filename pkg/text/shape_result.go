@@ -796,3 +796,8 @@ func (r *ShapeResult) CachedPreviousSafeToBreakOffset(offset int) int {
 	}
 	return r.startIndex
 }
+
+func isCursiveScript(script language.Script) bool { return false }
+
+// ApplySpacing is not implemented yet.
+func (r *ShapeResult) ApplySpacing(spacing *ShapeResultSpacing, textStartOffset int) {}

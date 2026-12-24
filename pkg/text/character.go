@@ -158,3 +158,6 @@ func isIdeographicVariationSequence(c, vs rune) bool {
 func isVariationSequence(c, vs rune) bool {
 	return isEmojiVariationSequence(c, vs) || isStandardizedVariationSequence(c, vs) || isIdeographicVariationSequence(c, vs)
 }
+
+// TreatAsZeroWidthSpace is not implemented yet.
+func TreatAsZeroWidthSpace(c rune) bool { return false }
