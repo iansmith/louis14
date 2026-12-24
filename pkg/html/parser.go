@@ -2,7 +2,7 @@ package html
 
 import (
 	"fmt"
-	"louis14/pkg/network/mime"
+	urlpkg "louis14/pkg/url"
 	"net/url"
 	"slices"
 	"strings"
@@ -147,15 +147,19 @@ func (p *Parser) Parse() (*Document, error) {
 						// src wins over inline content when both are
 						// present (malformed markup, but match Blink).
 						if src, ok := token.Attributes["src"]; ok && strings.TrimSpace(src) != "" {
-							// src wins over inline content even when the
-							// fetch fails (scriptFetcher nil, or the fetch
-							// itself errors) — matching the comment above:
-							// Blink never falls back to inline text for an
-							// external script that 404s/fails to load.
-							if p.scriptFetcher != nil {
-								if fetched, err := p.scriptFetcher(strings.TrimSpace(src)); err == nil && strings.TrimSpace(fetched) != "" {
-									p.doc.Scripts = append(p.doc.Scripts, fetched)
-								}
+							// src wins over inline content even when
+							// nothing is fetched (scriptFetcher nil, a src
+							// that completes to no URL, or the fetch itself
+							// errors) — matching the comment above: Blink
+							// never falls back to inline text for an
+							// external script, one whose URL is invalid
+							// included (ScriptLoader::PrepareScript,
+							// core/script/script_loader.cc:798-809 @
+							// feb46ee808abee961e9321277b70b55697d3f8ad,
+							// :794-805 @
+							// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+							if fetched, ok := fetchCompletedURL(p.scriptFetcher, p.doc.CompleteURL(strings.TrimSpace(src))); ok && strings.TrimSpace(fetched) != "" {
+								p.doc.Scripts = append(p.doc.Scripts, fetched)
 							}
 							continue
 						}
@@ -279,19 +283,23 @@ func (p *Parser) Parse() (*Document, error) {
 				if rel, ok := token.Attributes["rel"]; ok {
 					if strings.Contains(rel, "stylesheet") {
 						if href, ok := token.Attributes["href"]; ok {
-							if css := p.loadLinkStylesheet(href); css != "" {
-								// External sheet — capture the href so the
-								// CSS layer can derive per-sheet BaseDir
-								// against the (possibly later-set)
-								// doc.BaseDir, so url() refs inside resolve
-								// against the sheet's own location rather
-								// than the document's. The sheet hangs off
-								// the element (HTMLLinkElement's LinkStyle)
-								// and joins doc.Stylesheets in tree order
-								// via UpdateActiveStyleSheets.
+							url := stripLeadingAndTrailingHTMLSpaces(href)
+							if css := p.loadLinkStylesheet(p.doc.CompleteURL(url)); css != "" {
+								// url() refs inside an external sheet resolve
+								// against the sheet's own location, which the
+								// document base URL in force now completed
+								// (LinkStyle::NotifyFinished, core/html/
+								// link_style.cc:90 @
+								// feb46ee808abee961e9321277b70b55697d3f8ad).
+								// The sheet hangs off the element
+								// (HTMLLinkElement's LinkStyle) and joins
+								// doc.Stylesheets in tree order via
+								// UpdateActiveStyleSheets.
+								base := urlpkg.ResolveBaseDir(url, p.doc.BaseDir)
 								node.LinkStyle = &StylesheetSource{
-									Text: css,
-									Href: href,
+									Text:    css,
+									Href:    href,
+									BaseURL: &base,
 								}
 							}
 						}
@@ -1252,6 +1260,22 @@ func (p *Parser) isBlockElement(tagName string) bool {
 	return false
 }
 
+// fetchCompletedURL fetches the resource at uri, a URL that Document.
+// CompleteURL returned. It reports false when nothing was fetched: there is
+// no fetcher, the fetch failed, or uri is "", the invalid URL of a reference
+// that nothing resolves. Blink loads nothing for an invalid URL
+// (LinkStyle::LoadStylesheetIfNeeded, core/html/link_style.cc:259-265, the
+// same lines @ feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a fetcher handed "" would
+// read it as its own base, the page.
+func fetchCompletedURL(fetch func(uri string) (string, error), uri string) (string, bool) {
+	if fetch == nil || uri == "" {
+		return "", false
+	}
+	text, err := fetch(uri)
+	return text, err == nil
+}
+
 // loadLinkStylesheet loads CSS from a data URI href or via the CSS fetcher.
 // @import resolution is deferred to CSS-parse time (pkg/css/at_import.go)
 // so each imported sheet's URL identity survives into its own ParserContext.
@@ -1265,12 +1289,8 @@ func (p *Parser) loadLinkStylesheet(href string) string {
 		}
 		return decoded
 	}
-	if p.cssFetcher != nil {
-		if css, err := p.cssFetcher(href); err == nil {
-			return css
-		}
-	}
-	return ""
+	css, _ := fetchCompletedURL(p.cssFetcher, href)
+	return css
 }
 
 func Parse(html string) (*Document, error) {
@@ -1319,19 +1339,7 @@ func ParseWithScriptFetcher(htmlContent string, cssFetcher CSSFetcher, scriptFet
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which chooses by the
 // DocumentInit::Type of the MIME type (core/dom/document_init.cc:154-219).
 func ParseDocument(htmlContent, mimeType string, cssFetcher CSSFetcher, scriptFetcher ScriptFetcher) (*Document, error) {
-	parser := NewParser(htmlContent)
-	mimeType, _, _ = strings.Cut(mimeType, ";") // a Content-Type's parameters
-	if mimeType = strings.ToLower(strings.TrimSpace(mimeType)); mimeType != "" {
-		parser.setXML(mime.IsXMLMIMEType(mimeType))
-		parser.doc.MIMEType = mimeType
-	}
-	parser.cssFetcher = cssFetcher
-	parser.scriptFetcher = scriptFetcher
-	doc, err := parser.Parse()
-	if doc != nil {
-		doc.CSSResourceFetcher = cssFetcher
-	}
-	return doc, err
+	return ParseDocumentWithBaseURL(htmlContent, mimeType, "", cssFetcher, scriptFetcher)
 }
 
 // ParseFragment parses an HTML fragment string and returns detached child nodes.

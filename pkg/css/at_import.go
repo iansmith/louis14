@@ -1,6 +1,10 @@
 package css
 
-import "strings"
+import (
+	"strings"
+
+	urlpkg "louis14/pkg/url"
+)
 
 // parseImportURL extracts the URL from an `@import` at-rule and discards
 // any conditional suffix. Most callers want both pieces — see parseImport.
@@ -158,13 +162,16 @@ func stripImportConditionPrefixesWithSupports(s string) (string, string) {
 }
 
 // resolveAtImport handles a single `@import` at-rule encountered during
-// ParseStylesheet, mirroring Blink's `StyleRuleImport::NotifyFinished`
-// (core/css/style_rule_import.cc:77-82 @ d4ecdfed8): the imported sheet
-// is fetched via the importing context's Fetcher, then parsed with a
-// FRESH ParserContext whose BaseDir is the imported sheet's URL
-// directory. url() refs inside the imported sheet therefore resolve
-// against the imported sheet's own location, not the importing
-// sheet's.
+// ParseStylesheet. Its URL, a string or a url() that RewriteURLs left as
+// written, is completed against the importing sheet's base URL
+// (StyleRuleImport::RequestStyleSheet, core/css/style_rule_import.cc:164-168
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, :169-173 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the imported sheet is
+// fetched via the importing context's Fetcher, then parsed with a fresh
+// ParserContext whose base URL is the imported sheet's own URL
+// (StyleRuleImport::NotifyFinished, :122-123 @ feb46ee8, :127-128 @
+// a9f50e52): url() refs inside the imported sheet resolve against the
+// imported sheet's own location, not the importing sheet's.
 //
 // The imported Stylesheet's Rules / FontFaces / CounterStyles /
 // Keyframes / LayerOrder are appended to `dst` in source order — the
@@ -211,12 +218,23 @@ func resolveAtImport(ctx *ParserContext, atImportRule string, dst *Stylesheet) {
 	}
 
 	importedURL := ctx.CompleteURL(rawURL)
+	if importedURL == "" {
+		// No URL to request: Blink's request with the invalid URL
+		// (StyleRuleImport::RequestStyleSheet, core/css/
+		// style_rule_import.cc:163-169 and :192 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad, :168-174 and :197 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) is blocked
+		// (PrepareResourceRequestForCacheAccess, platform/loader/fetch/
+		// resource_request_utils.cc:260-262 @ feb46ee8, :258-260 @
+		// a9f50e52).
+		return
+	}
 	importedCSS, err := ctx.Fetcher(importedURL)
 	if err != nil {
 		return
 	}
 	importedCtx := &ParserContext{
-		BaseDir: URLDir(importedURL),
+		BaseDir: urlpkg.ResolveBaseDir(importedURL, ""),
 		Fetcher: ctx.Fetcher,
 	}
 	imported, err := ParseStylesheet(importedCSS, importedCtx)

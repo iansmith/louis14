@@ -794,6 +794,19 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		if key == "content" && e.isHTMLElement("template") {
 			return e.ctx.elementProxy(e.node.TemplateContent())
 		}
+		if key == "href" && e.isHTMLElement("base") {
+			document := e.node.GetDocument()
+			if document == nil {
+				// A custom element's constructor made the tree the <base>
+				// is in, in the script's document
+				// (V8HTMLConstructor::HtmlConstructor, bindings/core/v8/
+				// v8_html_constructor.cc:129 @
+				// feb46ee808abee961e9321277b70b55697d3f8ad, :134 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+				document = e.ctx.doc
+			}
+			return vm.ToValue(e.node.BaseHref(document))
+		}
 		// Reflected attributes of the interfaces that have them
 		// (interfaceMember).
 		if e.hasInterfaceMember(key) {
@@ -1266,6 +1279,7 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		return true
 	case "innerHTML":
 		e.setInnerHTML(val.String())
+		e.node.ChildrenChanged() // the parsed nodes are appended directly
 		return true
 	case "nodeValue", "data":
 		if e.node.Type == html.TextNode {
@@ -1502,8 +1516,8 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 	// have boxes): Element's, HTMLElement's, HTMLMediaElement's,
 	// HTMLHyperlinkElementUtils', the form controls', HTMLDetailsElement's and
 	// HTMLDialogElement's (the .idl files under core/ @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). href of <link> and <base>
-	// and disabled of <link> and <style> are not ported.
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). href of <link> and disabled
+	// of <link> and <style> are not ported.
 	case "tabIndex":
 		return true, e.node.Type == html.ElementNode
 	case "contentEditable", "inert":
@@ -1511,7 +1525,7 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 	case "controls":
 		return true, e.isHTMLElement("audio", "video")
 	case "href":
-		return true, e.isHTMLElement("a", "area")
+		return true, e.isHTMLElement("a", "area", "base")
 	case "disabled":
 		return true, e.isHTMLElement("button", "fieldset", "input", "optgroup", "option", "select", "textarea")
 	case "open":
@@ -1618,7 +1632,10 @@ func (e *elementAccessor) setContentEditable(enabled string) {
 // feb46ee808abee961e9321277b70b55697d3f8ad), as a <picture>'s <source>'s
 // srcset, sizes, media or type does for the picture's images
 // (HTMLSourceElement::ParseAttribute, html_source_element.cc:180 →
-// HTMLPictureElement::SourceChanged, html_picture_element.cc:22).
+// HTMLPictureElement::SourceChanged, html_picture_element.cc:22); a <base>'s
+// href changes the document base URL (HTMLBaseElement::ParseAttribute,
+// core/html/html_base_element.cc:36-46 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (e *elementAccessor) attributeChanged(name string, added bool) {
 	e.ctx.parseEventHandlerAttribute(e.node, name)
 	switch e.node.TagName {
@@ -1638,6 +1655,12 @@ func (e *elementAccessor) attributeChanged(name string, added bool) {
 		}
 	case "canvas":
 		e.canvasAttributeChanged(name)
+	case "base":
+		if name == "href" {
+			e.node.BaseHrefChanged()
+		}
+	case "iframe", "object":
+		layout.FrameOwnerAttributeSet(e.node, name)
 	case "input":
 		switch name {
 		case "checked":
@@ -1755,6 +1778,7 @@ func nullableString(v goja.Value) string {
 func setTextData(n *html.Node, s string) {
 	n.Text = s
 	n.RawText = s
+	n.DidModifyData()
 }
 
 // getTextContent returns the concatenated text content of a node and its descendants.

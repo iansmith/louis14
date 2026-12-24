@@ -1,6 +1,7 @@
 package css
 
 import (
+	"cmp"
 	"regexp"
 	"strings"
 
@@ -69,10 +70,9 @@ func (c *ParserContext) baseDir() string {
 }
 
 // CompleteURL mirrors `CSSParserContext::CompleteURL` at
-// core/css/parser/css_parser_context.cc:202 @ d4ecdfed8. Resolution
-// dispatches on the base form: filesystem-relative bases (WPT fixtures)
-// use path.Join; absolute bases (`https://...`, `/...`) use
-// net/url.ResolveReference per RFC 3986 § 5.2. See `pkg/css/url.go`.
+// core/css/parser/css_parser_context.cc:202 @ d4ecdfed8. Resolution is
+// `pkg/url`'s, one path for a fixture directory (WPT fixtures) and for an
+// absolute base (`https://...`, `/...`).
 func (c *ParserContext) CompleteURL(raw string) string {
 	return CompleteURL(raw, c.baseDir())
 }
@@ -86,14 +86,23 @@ func (c *ParserContext) CollectUrlData(raw string) URLData {
 	return URLData{Relative: raw, Absolute: c.CompleteURL(raw)}
 }
 
-// cssURLDoubleQuote matches url("...") with double quotes.
-var cssURLDoubleQuote = regexp.MustCompile(`(?i)url\(\s*"([^"]+)"\s*\)`)
+// invalidURL is the URL RewriteURLs writes for a url() that nothing resolves:
+// about:invalid, which CSS Values and Units defines as the URL of a document
+// that does not exist. It is absolute, so nothing completes it again, and no
+// fetcher loads it.
+const invalidURL = "about:invalid"
 
-// cssURLSingleQuote matches url('...') with single quotes.
-var cssURLSingleQuote = regexp.MustCompile(`(?i)url\(\s*'([^']+)'\s*\)`)
-
-// cssURLNoQuote matches url(...) without quotes (no parens/quotes inside).
-var cssURLNoQuote = regexp.MustCompile(`(?i)url\(\s*([^)"'\s][^)]*?)\s*\)`)
+// cssURLs match a url(...) in each quoting variant: the URL is the second
+// group, and the first is an @import before it.
+var cssURLs = []struct {
+	re    *regexp.Regexp
+	quote string
+}{
+	{regexp.MustCompile(`(?i)(@import\s*)?url\(\s*"([^"]+)"\s*\)`), `"`},
+	{regexp.MustCompile(`(?i)(@import\s*)?url\(\s*'([^']+)'\s*\)`), `'`},
+	// No quotes, so no parentheses or quotes inside.
+	{regexp.MustCompile(`(?i)(@import\s*)?url\(\s*([^)"'\s][^)]*?)\s*\)`), ``},
+}
 
 // RewriteURLs rewrites every relative `url(...)` token in cssText to its
 // CompleteURL form against this context's BaseDir. Mirrors Blink's parse-time
@@ -104,6 +113,29 @@ var cssURLNoQuote = regexp.MustCompile(`(?i)url\(\s*([^)"'\s][^)]*?)\s*\)`)
 // every consumer of Stylesheet.Rules / Style.Properties sees absolute URLs;
 // the per-property typed-wrapper migration (Phase 7) moves the chokepoint
 // down to per-token CollectUrlData calls.
+//
+// An @import's url() is left as written: resolveAtImport completes it, as it
+// does the string form, so that it is completed once.
+//
+// A url() that nothing resolves (a relative reference under a data: base)
+// becomes url(about:invalid): the value stays a url() whose load fails, as
+// Blink's stays one with an empty absolute URL (CSSUrlData::ResolveUrl and
+// CSSUrlData::MakeComputed, core/css/css_url_data.cc:124-127 and :166-169,
+// the same lines @ feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Left as written, the reference
+// would be loaded from the top fixture directory, since consumers fetch the
+// rewritten text as it is. Divergence: Blink also keeps the reference for
+// serialization (CSSUrlData::CssText, core/css/css_url_data.cc:236-238, the
+// same lines @ feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which this text cannot.
+//
+// A url() of only white space is not url(""): it is completed like any other
+// (CSSParserContext::CompleteNonEmptyURL,
+// core/css/parser/css_parser_context.cc:214-219 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :212-217 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the URL parser trims it to
+// an empty reference, which names the base. louis14 keeps a base as its
+// directory, so it writes that.
 //
 // Empty / "." BaseDir is a no-op — top-level documents leave URLs relative
 // for the renderer's fetcher. Already-absolute refs (scheme-prefixed, data:,
@@ -120,37 +152,30 @@ func (c *ParserContext) RewriteURLs(cssText string) string {
 	}
 	return rewriteCSSURLs(cssText, func(match, uri, quote string) string {
 		resolved := ResolveURL(uri, baseDir)
-		if resolved == uri {
+		switch resolved {
+		case uri:
 			return match
+		case "":
+			// An empty reference, or one nothing resolves: "." names the
+			// directory of a base that is a hierarchy, "" of any other.
+			resolved = cmp.Or(ResolveURL(".", baseDir), invalidURL)
 		}
 		return "url(" + quote + resolved + quote + ")"
 	})
 }
 
 // rewriteCSSURLs walks each url(...) reference in cssText across the three
-// quoting variants (double, single, none) and replaces each with the result
-// of fn(match, uri, quote).
+// quoting variants (double, single, none), an @import's aside, and replaces
+// each with the result of fn(match, uri, quote).
 func rewriteCSSURLs(cssText string, fn func(match, uri, quote string) string) string {
-	cssText = cssURLDoubleQuote.ReplaceAllStringFunc(cssText, func(match string) string {
-		groups := cssURLDoubleQuote.FindStringSubmatch(match)
-		if groups == nil {
-			return match
-		}
-		return fn(match, groups[1], `"`)
-	})
-	cssText = cssURLSingleQuote.ReplaceAllStringFunc(cssText, func(match string) string {
-		groups := cssURLSingleQuote.FindStringSubmatch(match)
-		if groups == nil {
-			return match
-		}
-		return fn(match, groups[1], `'`)
-	})
-	cssText = cssURLNoQuote.ReplaceAllStringFunc(cssText, func(match string) string {
-		groups := cssURLNoQuote.FindStringSubmatch(match)
-		if groups == nil {
-			return match
-		}
-		return fn(match, groups[1], ``)
-	})
+	for _, variant := range cssURLs {
+		cssText = variant.re.ReplaceAllStringFunc(cssText, func(match string) string {
+			groups := variant.re.FindStringSubmatch(match)
+			if groups == nil || groups[1] != "" {
+				return match
+			}
+			return fn(match, groups[2], variant.quote)
+		})
+	}
 	return cssText
 }

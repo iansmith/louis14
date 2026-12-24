@@ -29,32 +29,14 @@ func TestRenderHTMLToFileWithBase_NestedDocumentImgResolvesAgainstOwnBase(t *tes
 	green := color.RGBA{0, 128, 0, 255}
 	nonce := strconv.FormatInt(time.Now().UnixNano(), 36)
 
-	writePNG := func(t *testing.T, p string, c color.RGBA) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		img := image.NewRGBA(image.Rect(0, 0, 40, 40))
-		draw.Draw(img, img.Bounds(), image.NewUniform(c), image.Point{}, draw.Src)
-		saveTestImage(t, img, p)
-	}
-	writeFile := func(t *testing.T, p, content string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
 	const frameStyle = `<!doctype html><style>html,body{margin:0}img,iframe{display:block}iframe{border:0;width:100px;height:100px}</style>`
 
 	t.Run("depth1", func(t *testing.T) {
 		dir := t.TempDir()
 		name := "lou441-p1-" + nonce + ".png"
-		writePNG(t, filepath.Join(dir, name), red)
-		writePNG(t, filepath.Join(dir, "support", name), green)
-		writeFile(t, filepath.Join(dir, "support", "frame.html"), frameStyle+`<img src="`+name+`">`)
+		writeSolidPNG(t, filepath.Join(dir, name), red)
+		writeSolidPNG(t, filepath.Join(dir, "support", name), green)
+		writeTestFile(t, filepath.Join(dir, "support", "frame.html"), frameStyle+`<img src="`+name+`">`)
 
 		img := renderWithBase(t, dir, 200, 200, frameStyle+`<img src="`+name+`"><iframe src="support/frame.html"></iframe>`)
 		// Outer img at y 0..40; iframe at y 40..140, its img at y 40..80.
@@ -65,11 +47,11 @@ func TestRenderHTMLToFileWithBase_NestedDocumentImgResolvesAgainstOwnBase(t *tes
 	t.Run("depth2", func(t *testing.T) {
 		dir := t.TempDir()
 		name := "lou441-p2-" + nonce + ".png"
-		writePNG(t, filepath.Join(dir, name), red)
-		writePNG(t, filepath.Join(dir, "a", name), red)
-		writePNG(t, filepath.Join(dir, "a", "b", name), green)
-		writeFile(t, filepath.Join(dir, "a", "frame.html"), frameStyle+`<iframe src="b/inner.html"></iframe>`)
-		writeFile(t, filepath.Join(dir, "a", "b", "inner.html"), frameStyle+`<img src="`+name+`">`)
+		writeSolidPNG(t, filepath.Join(dir, name), red)
+		writeSolidPNG(t, filepath.Join(dir, "a", name), red)
+		writeSolidPNG(t, filepath.Join(dir, "a", "b", name), green)
+		writeTestFile(t, filepath.Join(dir, "a", "frame.html"), frameStyle+`<iframe src="b/inner.html"></iframe>`)
+		writeTestFile(t, filepath.Join(dir, "a", "b", "inner.html"), frameStyle+`<img src="`+name+`">`)
 
 		img := renderWithBase(t, dir, 200, 200, frameStyle+`<img src="`+name+`"><iframe src="a/frame.html"></iframe>`)
 		// Outer img at y 0..40; a/frame.html at y 40..140; its iframe at
@@ -77,6 +59,28 @@ func TestRenderHTMLToFileWithBase_NestedDocumentImgResolvesAgainstOwnBase(t *tes
 		assertPixel(t, img, 20, 20, red, "outer img (decoy reachable)")
 		assertPixel(t, img, 20, 60, green, "depth-2 nested img")
 	})
+}
+
+// writeTestFile writes content to path, making its directories.
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeSolidPNG writes a 40x40 PNG of c to path, making its directories.
+func writeSolidPNG(t *testing.T, path string, c color.RGBA) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 40, 40))
+	draw.Draw(img, img.Bounds(), image.NewUniform(c), image.Point{}, draw.Src)
+	saveTestImage(t, img, path)
 }
 
 // renderWithBase renders doc as a document in basePath at width x height
