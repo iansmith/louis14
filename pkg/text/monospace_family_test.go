@@ -3,6 +3,7 @@ package text
 import (
 	"testing"
 
+	"louis14/pkg/css"
 	"louis14/pkg/text/fontselection"
 )
 
@@ -45,6 +46,34 @@ func TestMonospaceFontPathIsLiberationMono(t *testing.T) {
 		}
 		if got := fc.FontPathForFamily("menlo", weightRequest(tc.bold), true, false); got != bundled(tc.file) {
 			t.Errorf("menlo, bold %v: font = %q, want %s", tc.bold, got, tc.file)
+		}
+	}
+}
+
+// Which face a family list loads is the matching of its names, apart from
+// whether the list is the lone generic monospace
+// (css.Style.IsMonospaceFamily): a name that only contains "mono" is a
+// missing family, which leaves the standard font, as
+// standard-font-family.html has it (LOU-1176).
+func TestMonospaceFaceIsMatchedByName(t *testing.T) {
+	fc := DefaultFontConfig()
+	for _, tc := range []struct{ family, file string }{
+		{`monospace`, "LiberationMono-Regular.ttf"},
+		{`monospace, serif`, "LiberationMono-Regular.ttf"},
+		{`monospace, monospace`, "LiberationMono-Regular.ttf"},
+		{`"Courier New"`, "LiberationMono-Regular.ttf"},
+		{`"Some Mono Face", monospace`, "LiberationMono-Regular.ttf"},
+		{`serif, monospace`, "LiberationSerif-Regular.ttf"},
+		{`".SF NS Mono"`, "LiberationSerif-Regular.ttf"},
+		{`".SF UI Mono"`, "LiberationSerif-Regular.ttf"},
+		{`Consolas`, "LiberationSerif-Regular.ttf"},
+		{`"My Monospace Face", sans-serif`, "LiberationSans-Regular.ttf"},
+	} {
+		style := css.NewStyle()
+		style.Set("font-family", tc.family)
+		got := fc.FontPathForFamily(tc.family, fontselection.NormalRequest, style.IsMonospaceFamily(), false)
+		if got != bundled(tc.file) {
+			t.Errorf("font-family: %s: font = %q, want %s", tc.family, got, tc.file)
 		}
 	}
 }
