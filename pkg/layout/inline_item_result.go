@@ -21,6 +21,12 @@ type InlineItemResult struct {
 	// has_only_bidi_trailing_spaces, core/layout/inline/inline_item_result.h:177
 	// @ feb46ee8).
 	hasOnlyBidiTrailingSpaces bool
+	// hasOnlyPreWrapTrailingSpaces is set on the preserved spaces
+	// handleTrailingSpaces ends a line with, which hang: their size is none
+	// where the line sizes its block to min-content, whatever their text
+	// measures (InlineItemResult::has_only_pre_wrap_trailing_spaces,
+	// core/layout/inline/inline_item_result.h:171 @ a9f50e52 and @ feb46ee8).
+	hasOnlyPreWrapTrailingSpaces bool
 	// expansions is where justification widened the text, in the order it was
 	// given out (LineInfo.justify); InlineSize includes it.
 	expansions []textExpansion

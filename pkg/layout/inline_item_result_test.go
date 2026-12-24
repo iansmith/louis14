@@ -142,10 +142,9 @@ var canBreakAfterBidiCases = []canBreakAfterCase{
 	{50, "white-space:pre-wrap", `XX <span dir="rtl"><i>אב  </i></span>YY`, `"XX "| <> <> "אב" "  "| </>| </>| / "YY"|`},
 }
 
-// breakIntoLines breaks the markup of c into lines as mode does and calls each
-// with every line, just broken. With bidi, the items have their bidi levels,
-// as layout gives them.
-func (c canBreakAfterCase) breakIntoLines(t *testing.T, mode LineBreakerMode, bidi bool, each func(lb *LineBreaker, line *LineInfo)) {
+// lineBreaker returns a breaker of mode for the markup of c, before its first
+// line. With bidi, the items have their bidi levels, as layout gives them.
+func (c canBreakAfterCase) lineBreaker(t *testing.T, mode LineBreakerMode, bidi bool) *LineBreaker {
 	t.Helper()
 	doc, err := html.Parse(ahemBlockPage(c.style, c.markup))
 	if err != nil {
@@ -162,10 +161,18 @@ func (c canBreakAfterCase) breakIntoLines(t *testing.T, mode LineBreakerMode, bi
 	space := NewConstraintSpaceBuilder(wdm, wdm, false).
 		SetAvailableSize(LogicalSize{InlineSize: c.width, BlockSize: Indefinite}).
 		SetPercentageResolutionInlineSize(c.width).Build()
-	lb := NewLineBreaker(data, ctx, space, ctx.FontConfig, mode)
+	return NewLineBreaker(data, ctx, space, ctx.FontConfig, mode)
+}
+
+// breakIntoLines breaks the markup of c into lines as mode does and calls each
+// with every line, just broken. With bidi, the items have their bidi levels,
+// as layout gives them.
+func (c canBreakAfterCase) breakIntoLines(t *testing.T, mode LineBreakerMode, bidi bool, each func(lb *LineBreaker, line *LineInfo)) {
+	t.Helper()
+	lb := c.lineBreaker(t, mode, bidi)
 	var line LineInfo
 	for lines := 0; lb.NextLine(&line); lines++ {
-		if lines > len(data.TextContent)+len(data.Items) {
+		if lines > len(lb.itemsData.TextContent)+len(lb.itemsData.Items) {
 			t.Fatalf("%q: the breaker does not advance", c.markup)
 		}
 		each(lb, &line)
