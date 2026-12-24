@@ -53,7 +53,7 @@ func TestPhraseLines(t *testing.T) {
 		{"en", "word-break:auto-phrase;width:70px", "楽しいドライブ。", "70: 楽しいドライ/ブ。"},
 		{"ja", "word-break:auto-phrase;width:min-content", "楽しいドライブ。", "50: 楽しい/ドライブ。"},
 		{"ja", "word-break:auto-phrase;width:max-content", "楽しいドライブ。", "80: 楽しいドライブ。"},
-		{"ja", "word-break:auto-phrase;width:100px", "楽しいドライブ、楽しいドライブ。", "100: 楽しい/ドライブ、楽しい/ドライブ。"},
+		{"ja", "word-break:auto-phrase;width:100px", "楽しいドライブ、楽しいドライブ。", "100: 楽しいドライブ、/楽しいドライブ。"},
 		{"ja", "word-break:auto-phrase;width:100px", `楽しい<span style="white-space:nowrap">ドライブ、楽しい</span>ドライブ。`, "100: 楽しい/ドライブ、楽しい/ドライブ。"},
 		{"ja", "word-break:auto-phrase;width:30px", "ドラ<wbr>イブ", "30: ドラ/イブ"},
 		{"ja", "word-break:auto-phrase;width:30px", "ドラ&ZeroWidthSpace;イブ", "30: ドラ\u200B/イブ"},

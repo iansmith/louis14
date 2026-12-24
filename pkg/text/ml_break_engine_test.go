@@ -56,7 +56,7 @@ func TestPhraseLineBreaksInMixedText(t *testing.T) {
 		"(東京)•大阪",
 		"東京•(大阪)",
 		"Hello,•世界",
-		"私の•名前は•中野です abc •def",
+		"私の•名前は•中野です •abc •def",
 		"本を•読む\n•本を•読む",
 		"ドラ\u200B•イブ",
 	} {
@@ -190,5 +190,30 @@ func TestPhraseLineBreaksFromStartOffset(t *testing.T) {
 	it.SetStartOffset(at)
 	if got := it.NextBreakOpportunity(at); got != len(text) {
 		t.Errorf("NextBreakOpportunity after the start offset = %d, want the end of the text, %d", got, len(text))
+	}
+}
+
+// The model is read when a text is first broken between phrases, and by
+// nothing else: not by Japanese under another word-break, by the
+// dictionaries, nor by word-break: auto-phrase in a language without phrases.
+func TestPhraseLineBreaksLoadModelOnFirstUse(t *testing.T) {
+	engine := theMLBreakEngine
+	t.Cleanup(func() { theMLBreakEngine = engine })
+	uses := 0
+	theMLBreakEngine = func() *mlBreakEngine {
+		uses++
+		return engine()
+	}
+	checkLineBreaks(t, "今•日•は•よ•い•天•気•で•す。", "ja", LineBreakNormal)
+	checkLineBreaks(t, "今日はよい天気です。", "ja", LineBreakKeepAll)
+	checkLineBreaks(t, "今•日•は•よ•い•天•気•で•す。", "en", LineBreakPhrase)
+	checkLineBreaks(t, "กิน•กุ้ง", "th", LineBreakPhrase)
+	checkLineBreaks(t, "Test •text", "ja", LineBreakPhrase)
+	if uses != 0 {
+		t.Errorf("the model was asked for %d times by text that has no phrases to find, want 0", uses)
+	}
+	checkLineBreaks(t, "今日は•よい•天気です。", "ja", LineBreakPhrase)
+	if uses == 0 {
+		t.Error("the model was not asked for by Japanese text under LineBreakPhrase")
 	}
 }

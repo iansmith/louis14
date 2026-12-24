@@ -420,7 +420,7 @@ type LineBreaker struct {
 	// breakIterators are the break iterators over itemsData.TextContent,
 	// one for each locale and strictness asked for (see breakIterator). A
 	// ruby sub-line breaker uses its root's.
-	breakIterators map[breakIteratorKey]*text.LazyLineBreakIterator
+	breakIterators map[breakIteratorCacheKey]*text.LazyLineBreakIterator
 	// breakSettings holds newLineBreakSettings' answers.
 	breakSettings map[*css.Style]lineBreakSettings
 	// overrideBreakAnywhere is set for the rest of a line on which text with
@@ -429,6 +429,13 @@ type LineBreaker struct {
 	// LineBreaker::override_break_anywhere_ (core/layout/inline/
 	// line_breaker.h:391 @ a9f50e52, :402 @ feb46ee8).
 	overrideBreakAnywhere bool
+	// disablePhrase is set for the rest of a line that overflowed with
+	// word-break: auto-phrase, which is broken again as text of word-break:
+	// normal (see NextLine): "Disable `LineBreakType::kPhrase` even if
+	// specified by the CSS." Blink's LineBreaker::disable_phrase_
+	// (core/layout/inline/line_breaker.h:393-394 @ a9f50e52, :404-405 @
+	// feb46ee8). Set it with setDisablePhrase.
+	disablePhrase bool
 	// breakableAfterRubyColumn holds the answers of
 	// startsAfterBreakOpportunity at the offsets where a ruby column
 	// closes, each of which takes an iterator of its own.
@@ -440,7 +447,8 @@ type LineBreaker struct {
 }
 
 // rubyColumnBreakKey is where a ruby column closes, and whether the line may
-// break at any character (overrideBreakAnywhere).
+// break at any character (overrideBreakAnywhere). The answers are dropped
+// where the line stops breaking between phrases (setDisablePhrase).
 type rubyColumnBreakKey struct {
 	offset        int
 	breakAnywhere bool
@@ -703,6 +711,16 @@ type breakIteratorKey struct {
 	strictness text.LineBreakStrictness
 }
 
+// breakIteratorCacheKey is what the line breaker keeps a break iterator for:
+// its breakIteratorKey, and whether it breaks between phrases, which are other
+// rules too (LazyLineBreakIterator.SetBreakType drops the table to and from
+// text.LineBreakPhrase). A line that overflows is broken again without the
+// phrases (NextLine), and the next line with them.
+type breakIteratorCacheKey struct {
+	breakIteratorKey
+	isPhrase bool
+}
+
 // lineBreakSettings is how the lines of text in one style break: what
 // LineBreaker::SetCurrentStyleForce sets on break_iterator_ and beside it
 // (core/layout/inline/line_breaker.cc:4547-4633 @ a9f50e52).
@@ -789,7 +807,8 @@ func (lb *LineBreaker) lineBreakSettingsFor(style *css.Style) lineBreakSettings 
 }
 
 // newLineBreakSettings is lineBreakSettingsFor for a line that has not been
-// broken again at any character.
+// broken again at any character. It reads disablePhrase, whose setter drops
+// what lineBreakSettingsFor keeps of its answers.
 func (lb *LineBreaker) newLineBreakSettings(style *css.Style) lineBreakSettings {
 	lineBreak, wordBreak, overflowWrap, hyphens := "auto", "normal", "normal", "manual"
 	settings := lineBreakSettings{breakType: text.LineBreakNormal, breakSpace: text.BreakAfterSpaceRun}
@@ -823,14 +842,26 @@ func (lb *LineBreaker) newLineBreakSettings(style *css.Style) lineBreakSettings 
 		case "keep-all":
 			settings.breakType = text.LineBreakKeepAll
 		case "auto-phrase":
-			settings.breakType = text.LineBreakPhrase
-			hyphens = "none"
+			// SetCurrentStyleForce, line_breaker.cc:4585-4594 @ a9f50e52,
+			// :4654-4663 @ feb46ee8.
+			if !lb.disablePhrase {
+				settings.breakType = text.LineBreakPhrase
+				hyphens = "none"
+			}
 		}
 		if !settings.breakAnywhereIfOverflow {
 			// overflow-wrap: anywhere affects both layout and min-content,
 			// break-word layout only.
 			settings.breakAnywhereIfOverflow = overflowWrap == "anywhere" ||
 				(overflowWrap == "break-word" && lb.mode == LineBreakerContent)
+		}
+		if settings.breakType == text.LineBreakPhrase && lb.mode == LineBreakerContent {
+			// A line that overflows is broken again without the phrases
+			// first, and only then at any character (HandleOverflow,
+			// line_breaker.cc:4241-4255 @ a9f50e52, :4310-4324 @ feb46ee8).
+			// The second is done in place here (breakAnywhereAfterOverflow),
+			// so it waits for the first (NextLine).
+			settings.breakAnywhereIfOverflow = false
 		}
 		if settings.breakAnywhereIfOverflow && lb.mode == LineBreakerMinContent {
 			settings.breakType = text.LineBreakBreakCharacter
@@ -848,18 +879,20 @@ func (lb *LineBreaker) newLineBreakSettings(style *css.Style) lineBreakSettings 
 // Blink holds one break_iterator_ over the node's text (line_breaker.cc:495
 // @ a9f50e52) and restarts it at each line's start (:550). Here an iterator
 // stays at start offset 0, since moving it runs the UAX #14 rules over the
-// rest of the text again, and there is one for each locale and strictness
-// for the same reason: their setters drop the table of breaks. The other
-// settings are cheap, and set on every call.
+// rest of the text again, and there is one for each locale and strictness,
+// and for the breaks between phrases, for the same reason: their setters
+// drop the table of breaks. The other settings are cheap, and set on every
+// call.
 func (lb *LineBreaker) breakIterator(settings lineBreakSettings) *text.LazyLineBreakIterator {
 	root := lb.root()
-	it := root.breakIterators[settings.breakIteratorKey]
+	key := breakIteratorCacheKey{settings.breakIteratorKey, settings.breakType == text.LineBreakPhrase}
+	it := root.breakIterators[key]
 	if it == nil {
 		it = newBreakIterator(root.itemsData.TextContent, settings)
 		if root.breakIterators == nil {
-			root.breakIterators = map[breakIteratorKey]*text.LazyLineBreakIterator{}
+			root.breakIterators = map[breakIteratorCacheKey]*text.LazyLineBreakIterator{}
 		}
-		root.breakIterators[settings.breakIteratorKey] = it
+		root.breakIterators[key] = it
 		return it
 	}
 	it.SetBreakType(settings.breakType)
@@ -1474,11 +1507,70 @@ func (lb *LineBreaker) computeBaseDirection() Direction {
 
 // NextLine produces the next line of content. Returns false when all
 // content has been consumed.
+//
+// A line of word-break: auto-phrase that overflows is broken again from its
+// start as word-break: normal would break it: "If the phrase line break
+// overflowed, retry with the normal line break" (LineBreaker::HandleOverflow,
+// core/layout/inline/line_breaker.cc:4241-4247 @ a9f50e52, :4310-4316 @
+// feb46ee8). Blink does so where HandleOverflow finds no opportunity to rewind
+// to, in the middle of BreakLine, and asks whether the current style breaks
+// between phrases; here the line is broken to its end first, LineInfo.
+// HasOverflow says what HandleOverflow found, and the question is whether any
+// text on the line does.
 func (lb *LineBreaker) NextLine(line *LineInfo) bool {
 	if lb.done {
 		return false
 	}
+	// PrepareNextLine, :864-865 @ a9f50e52, :868-869 @ feb46ee8.
+	lb.setDisablePhrase(false)
+	itemIndex, textOffset := lb.currentItemIndex, lb.currentTextOffset
+	hasLine := lb.breakLine(line)
+	if !hasLine || !line.HasOverflow || !lb.hasAutoWrapText(line, func(settings lineBreakSettings) bool {
+		return settings.breakType == text.LineBreakPhrase
+	}) {
+		return hasLine
+	}
+	lb.setDisablePhrase(true)
+	lb.retryAfterOverflow(line, itemIndex, textOffset)
+	return lb.breakLine(line)
+}
 
+// hasAutoWrapText reports whether the line has text that wraps whose settings
+// are as is says: the text a line that overflowed is broken again for.
+func (lb *LineBreaker) hasAutoWrapText(line *LineInfo, is func(lineBreakSettings) bool) bool {
+	return slices.ContainsFunc(line.Results, func(r InlineItemResult) bool {
+		return r.Item.Type == InlineItemText && lb.autoWrapAfterItem(r.ItemIndex) && is(lb.lineBreakSettingsFor(r.Item.Style))
+	})
+}
+
+// setDisablePhrase sets disablePhrase, and drops what the breaker keeps that
+// was computed with the other value.
+func (lb *LineBreaker) setDisablePhrase(disablePhrase bool) {
+	if lb.disablePhrase == disablePhrase {
+		return
+	}
+	lb.disablePhrase = disablePhrase
+	clear(lb.breakSettings)
+	clear(lb.breakableAfterRubyColumn)
+}
+
+// retryAfterOverflow returns the breaker to the start of the line it has
+// broken, the item at itemIndex and the text offset textOffset, undoing the
+// floats the line positioned, for breakLine to break it again
+// (LineBreaker::RetryAfterOverflow, core/layout/inline/line_breaker.cc:
+// 4297-4320 @ a9f50e52, :4366-4389 @ feb46ee8). The line has results.
+func (lb *LineBreaker) retryAfterOverflow(line *LineInfo, itemIndex, textOffset int) {
+	lb.rewind(line, 0)
+	// The first result may be of a later item than the line started at, and
+	// its text start past the spaces finishLine trimmed.
+	lb.currentItemIndex, lb.currentTextOffset = itemIndex, textOffset
+}
+
+// breakLine is NextLine for the line as its styles break it now, whether
+// between phrases or not (LineBreaker::BreakLine, core/layout/inline/
+// line_breaker.cc:1009 @ a9f50e52, :1024 @ feb46ee8, with the per-line resets
+// of PrepareNextLine).
+func (lb *LineBreaker) breakLine(line *LineInfo) bool {
 	line.Results = line.Results[:0]
 	line.trailingSpacesStart = 0
 	line.spacesBeforeFloat = 0
@@ -2951,8 +3043,8 @@ func (lb *LineBreaker) rewindToFit(line *LineInfo, widthToRewind float64) bool {
 // where looking for an opportunity again does: all that is on it but the end
 // fits.
 func (lb *LineBreaker) breakAnywhereAfterOverflow(line *LineInfo) bool {
-	if lb.overrideBreakAnywhere || !slices.ContainsFunc(line.Results, func(r InlineItemResult) bool {
-		return r.Item.Type == InlineItemText && lb.autoWrapAfterItem(r.ItemIndex) && lb.lineBreakSettingsFor(r.Item.Style).breakAnywhereIfOverflow
+	if lb.overrideBreakAnywhere || !lb.hasAutoWrapText(line, func(settings lineBreakSettings) bool {
+		return settings.breakAnywhereIfOverflow
 	}) {
 		return false
 	}

@@ -26,9 +26,10 @@ const (
 	// LineBreakKeepAll is word-break: keep-all: no break between letters
 	// and digits, those of scripts that need a dictionary excepted.
 	LineBreakKeepAll
-	// LineBreakPhrase is word-break: auto-phrase. Blink runs the normal
-	// rules with ICU's phrase dictionary (the "@lw=phrase" locale keyword);
-	// the UAX #14 engine here has none, so it breaks as LineBreakNormal.
+	// LineBreakPhrase is word-break: auto-phrase: Japanese breaks between
+	// phrases. Blink asks for ICU's line break iterator of the locale with
+	// the keyword "lw=phrase", which is that of LineBreakNormal for a
+	// language other than Japanese and Korean (see lineBreakPhrase).
 	LineBreakPhrase
 )
 
@@ -350,7 +351,7 @@ func (c *lineBreakContext) shouldBreakFast(disableSoftHyphen bool) fastBreakResu
 // here the go-text segmenter applies them. See lineBreakRules,
 // tailoredLineBreakCharacter and applyLineBreakSetRules for how ICU's
 // tailorings are had, and addDictionaryLineBreaks for the scripts it breaks
-// by dictionary.
+// by dictionary and for the phrases of Japanese.
 type LazyLineBreakIterator struct {
 	text              string
 	locale            string
@@ -399,7 +400,15 @@ func (it *LazyLineBreakIterator) SetLocale(locale string) {
 
 func (it *LazyLineBreakIterator) BreakType() LineBreakType { return it.breakType }
 
-func (it *LazyLineBreakIterator) SetBreakType(breakType LineBreakType) { it.breakType = breakType }
+// SetBreakType is LazyLineBreakIterator::SetBreakType
+// (text_break_iterator.h:297-305 @ a9f50e52, :289-297 @ feb46ee8): the
+// rules are others to and from LineBreakPhrase alone.
+func (it *LazyLineBreakIterator) SetBreakType(breakType LineBreakType) {
+	if (breakType == LineBreakPhrase) != (it.breakType == LineBreakPhrase) {
+		it.lineBreaks = nil
+	}
+	it.breakType = breakType
+}
 
 func (it *LazyLineBreakIterator) BreakSpace() BreakSpaceType { return it.breakSpace }
 
@@ -607,12 +616,15 @@ func (it *LazyLineBreakIterator) nextBreakablePositionBreakCharacter(pos int) in
 // the locale with the keyword of the strictness, "ja@lb=strict"
 // (LazyLineBreakIterator::LocaleWithKeyword, text_break_iterator.h:274-288;
 // LayoutLocale::LocaleWithBreakKeyword, platform/text/layout_locale.cc
-// :368-429 @ a9f50e52), and ICU's data names the rule file for it.
+// :368-429 @ a9f50e52), and ICU's data names the rule file for it. For
+// LineBreakPhrase the keyword "lw=phrase" comes with it, "ja@lw=phrase" or
+// "ja@lb=strict;lw=phrase" (text_break_iterator.h:264-280, layout_locale.cc
+// :378-436 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 //
 // The rule files are those of Chromium's ICU, chromium/deps/icu
 // source/data/brkitr/rules @ d578f2e8b7bd5938e21cfb6bf15c079e0aa5b738, the
 // revision DEPS names at Chromium a9f50e52.
-type lineBreakRules uint8
+type lineBreakRules uint16
 
 const (
 	// Class CJ breaks as ID and not as NS (line_normal.txt:52-61,
@@ -642,6 +654,13 @@ const (
 	// A break before the East Asian postfixes and after the East Asian
 	// prefixes (line_loose_cj.txt:78-81).
 	lineBreakAroundEastAsianAffixes
+	// Japanese breaks between phrases and not between any two characters:
+	// the rules have kana, ideographs and the syllables of Hangul among the
+	// letters, and ask a dictionary about the first two
+	// (line_phrase_cj.txt:93-101, :111-113; isPhraseLetter and
+	// addDictionaryLineBreaks). The phrase files differ from the "cj" file
+	// of their strictness in those lines alone.
+	lineBreakPhrase
 
 	lineBreakRulesStrict   lineBreakRules = 0
 	lineBreakRulesStrictCJ                = lineBreakCJQuotes
@@ -656,11 +675,13 @@ const (
 
 // lineBreakRules returns the rules of the locale and strictness, as the
 // break iterator data of Chromium's ICU names them (chromium/deps/icu
-// source/data/brkitr/root.txt:8-11, ja.txt:6-12, ko.txt:6-12, zh.txt:6-9 @
+// source/data/brkitr/root.txt:8-11, ja.txt:6-13, ko.txt:6-13, zh.txt:6-9 @
 // d578f2e8b7bd5938e21cfb6bf15c079e0aa5b738): everywhere the default is
 // line_normal, not the strict rules of plain UAX #14; Chinese has the "cj"
 // rules by default, Japanese and Korean when asked for normal or loose,
-// and strict Korean keeps the quotation marks of the "cj" rules.
+// and strict Korean keeps the quotation marks of the "cj" rules. The phrase
+// rules of Japanese and Korean are "cj" rules at every strictness, the
+// strict ones by default.
 func (it *LazyLineBreakIterator) lineBreakRules() lineBreakRules {
 	// ICU reads "zh_CN" as it reads "zh-CN".
 	language := strings.ToLower(it.locale)
@@ -672,6 +693,18 @@ func (it *LazyLineBreakIterator) lineBreakRules() lineBreakRules {
 		// locale (LocaleWithKeyword; LineBreakIteratorPool::Take,
 		// platform/text/text_break_iterator_icu.cc:59-94 @ a9f50e52).
 		return lineBreakRulesNormal
+	}
+	// "lw=phrase is only supported in Japanese and Korean"
+	// (BreakIterator::makeInstance, common/brkiter.cpp:433-452 @ d578f2e8),
+	// and line_phrase and line_strict_phrase are one file.
+	if it.breakType == LineBreakPhrase && (language == "ja" || language == "ko") {
+		switch it.strictness {
+		case LineBreakStrictnessLoose:
+			return lineBreakRulesLooseCJ | lineBreakPhrase
+		case LineBreakStrictnessNormal:
+			return lineBreakRulesNormalCJ | lineBreakPhrase
+		}
+		return lineBreakRulesStrictCJ | lineBreakPhrase
 	}
 	cj := language == "zh" || language == "ja" || language == "ko"
 	switch it.strictness {
@@ -707,6 +740,8 @@ const (
 	representativeNeutralID = '\U0001F000' // MAHJONG TILE EAST WIND
 	representativeOP        = '{'
 	representativeCL        = '}'
+	// A letter that is East Asian: HALFWIDTH FORMS LIGHT VERTICAL.
+	representativeEastAsianAL = '\uFFE8'
 )
 
 // lineBreakSet is a set of characters that the tailored rule files take out
@@ -891,9 +926,37 @@ func IsLineBreakCombiningMark(r rune) bool {
 // UAX #14 alone treats the letters of the scripts written without spaces
 // between words (class SA) as any others; addDictionaryLineBreaks has the
 // breaks between the words of those ICU has a dictionary for: Thai, Lao,
-// Khmer and Myanmar.
+// Khmer and Myanmar. With lineBreakPhrase it has those between the phrases
+// of Japanese too.
 func uax14LineBreaks(text string, rules lineBreakRules) []bool {
 	runes := []rune(text)
+	isPhraseBreaking := rules&lineBreakPhrase != 0
+	breakBefore := ruleLineBreaks(runes, rules&^lineBreakPhrase)
+	// The phrase rules have a character of isPhraseLetter both in the class
+	// it is of and among the letters, so they keep together what the rules
+	// for either keep together.
+	if isPhraseBreaking && slices.ContainsFunc(runes, isPhraseLetter) {
+		for i, asLetters := range ruleLineBreaks(runes, rules) {
+			breakBefore[i] = breakBefore[i] && asLetters
+		}
+	}
+	addDictionaryLineBreaks(runes, breakBefore, isPhraseBreaking)
+
+	breaks := make([]bool, len(text)+1)
+	i := 0
+	for offset := range text {
+		breaks[offset] = breakBefore[i]
+		i++
+	}
+	breaks[len(text)] = true
+	return breaks
+}
+
+// ruleLineBreaks returns, for each character of runes and for their end,
+// whether the rules allow a line break before it. With lineBreakPhrase each
+// character of isPhraseLetter stands as a letter, and as nothing else.
+func ruleLineBreaks(runes []rune, rules lineBreakRules) []bool {
+	phraseLetters := rules&lineBreakPhrase != 0
 	standIns := make([]rune, len(runes))
 	sets := make([]lineBreakSet, len(runes))
 	// Whether applyLineBreakSetRules can change an answer: its rules for
@@ -901,6 +964,10 @@ func uax14LineBreaks(text string, rules lineBreakRules) []bool {
 	// character in a set.
 	setRules := rules&(lineBreakBetweenInseparables|lineBreakIdeographHyphen) != 0
 	for i, r := range runes {
+		if phraseLetters && isPhraseLetter(r) {
+			standIns[i] = representativeEastAsianAL
+			continue
+		}
 		standIns[i], sets[i] = tailoredLineBreakCharacter(r, rules)
 		setRules = setRules || sets[i] != lineBreakSetNone
 	}
@@ -914,16 +981,23 @@ func uax14LineBreaks(text string, rules lineBreakRules) []bool {
 	if setRules {
 		applyLineBreakSetRules(standIns, sets, rules, breakBefore)
 	}
-	addDictionaryLineBreaks(runes, breakBefore)
+	return breakBefore
+}
 
-	breaks := make([]bool, len(text)+1)
-	i := 0
-	for offset := range text {
-		breaks[offset] = breakBefore[i]
-		i++
+// isPhraseLetter says whether the phrase rules add r to the letters, $ALPlus:
+// the fullwidth digits and letters, $FW_alphanum, and the characters they
+// have a dictionary asked about, $dictionaryCJK, that are no marks: kana,
+// ideographs and the syllables of Hangul (line_phrase_cj.txt:93-101,
+// :111-113 @ d578f2e8; the two other phrase files have the same lines). The
+// characters of class SA are letters in every rule file.
+func isPhraseLetter(r rune) bool {
+	switch {
+	case r >= '\uFF10' && r <= '\uFF19', r >= '\uFF21' && r <= '\uFF3A', r >= '\uFF41' && r <= '\uFF5A':
+		return true
+	case r >= '\uAC00' && r <= '\uD7A3':
+		return true
 	}
-	breaks[len(text)] = true
-	return breaks
+	return isKanaKanji(r) && !unicode.In(r, unicode.Mn, unicode.Mc)
 }
 
 // hyphenationLanguages are the languages Chromium has a hyphenation
