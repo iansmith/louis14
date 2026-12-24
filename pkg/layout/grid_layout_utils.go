@@ -1,6 +1,11 @@
 package layout
 
-import "math"
+import (
+	"math"
+	"strings"
+
+	"louis14/pkg/css"
+)
 
 // gridTrackBaselines holds one axis's shared baselines, per track: the
 // major group's (aligned to the track's start) and the minor group's
@@ -89,12 +94,13 @@ func (item *gridItem) synthesizedBaselineFragment(forColumns bool, size float64,
 	return f
 }
 
-// containerFragment is the item's fragment read in the grid's writing
-// direction: LogicalBoxFragment(container_writing_direction, fragment), as
+// containerFragment is result, a layout of the item (item.result, or its
+// fragment in one fragmentainer), read in the grid's writing direction:
+// LogicalBoxFragment(container_writing_direction, fragment), as
 // PlaceGridItems reads it (grid_layout_algorithm.cc:1846-1849 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (item *gridItem) containerFragment() gridBaselineFragment {
-	return gridBaselineFragment{item: item, wd: item.wdm, own: item.itemWDM.WM == item.wdm.WM, result: item.result, margins: item.margins}
+func (item *gridItem) containerFragment(result *LayoutResult) gridBaselineFragment {
+	return gridBaselineFragment{item: item, wd: item.wdm, own: item.itemWDM.WM == item.wdm.WM, result: result, margins: item.margins}
 }
 
 // blockSize is the fragment's size along the baseline writing direction's
@@ -297,10 +303,11 @@ func newGridBaselineAccumulator(centralBaseline bool) *gridBaselineAccumulator {
 	return &gridBaselineAccumulator{centralBaseline: centralBaseline, firstRow: -1, lastRow: -1}
 }
 
-// accumulate records a placed item whose border box starts blockOffset
-// below the grid's block-start edge (GridBaselineAccumulator::Accumulate).
-func (a *gridBaselineAccumulator) accumulate(item *gridItem, blockOffset float64) {
-	f := item.containerFragment()
+// accumulate records a placed item whose fragment (result's) starts
+// blockOffset below the grid fragment's block-start edge
+// (GridBaselineAccumulator::Accumulate).
+func (a *gridBaselineAccumulator) accumulate(item *gridItem, result *LayoutResult, blockOffset float64) {
+	f := item.containerFragment(result)
 	if a.firstFallbackItem == nil || item.startsBefore(a.firstFallbackItem) {
 		a.firstFallbackItem, a.firstFallback = item, blockOffset+f.baselineOrSynthesize(a.centralBaseline, false)
 	}
@@ -406,4 +413,182 @@ func staticEdgeAlong(edge AxisEdge, size float64, offset *float64) StaticPositio
 		*offset += size
 	}
 	return staticEdge
+}
+
+// gridItemHasDescendantThatDependsOnPercentageBlockSize reports whether a
+// child of node's lays out against node's percentage resolution block size.
+// Stands in for LayoutResult::HasDescendantThatDependsOnPercentageBlockSize,
+// which louis14's layout results do not carry. Every citation below is @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b unless it names another commit.
+//
+// Blink sets the flag as children are added to the item's fragment
+// (FragmentBuilder::PropagateFromLayoutResultAndFragment,
+// fragment_builder.cc:411-434), for an in-flow or floating child whose
+// block size, or its min or max, is a percentage (PhysicalFragment::
+// DependsOnPercentageBlockSize, physical_fragment.cc:742-775), and for a
+// relatively positioned child with a percentage inset in the block axis. An
+// inline box, a ruby or a ruby text one included (IsLayoutInline), passes
+// the question on to its own children (:744-746), and so does an anonymous
+// block (:762-765,
+// useParentPercentageResolutionBlockSizeForChildren). The child's block size
+// is its own writing mode's (ComputedStyle::LogicalHeight, :768-770); the
+// insets are those of node's block axis (fragment_builder.cc:421-433).
+//
+// The insets of an inline box are read as a block's are. A relatively
+// positioned one has a box fragment (LayoutInline::
+// ComputeInitialShouldCreateBoxFragment, layout_inline.cc:220-227 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :211-218), and its line, or the
+// inline box it is in, propagates from that fragment with the same function
+// (LineBoxFragmentBuilder::PropagateChildrenDataFromLineItems,
+// inline/line_box_fragment_builder.cc:63-77; InlineLayoutStateStack::BoxData::
+// CreateBoxFragment, inline/inline_box_state.cc:1096-1109 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1083-1090). A <br> and a <wbr>
+// are elements here and text in Blink (isLineBreakElement), with no fragment
+// to propagate from, so their style is not read.
+//
+// The item's own layout has a say too: a grid resets the flag
+// (GridLayoutAlgorithm::Layout, grid_layout_algorithm.cc:187 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :185), a column flex container
+// sets it for an item's percentage flex-basis (FlexLayoutAlgorithm,
+// flex_layout_algorithm.cc:947-950, :1339-1340), and a fieldset for its own
+// percentage block size, which its anonymous content box takes
+// (FieldsetLayoutAlgorithm::Layout, forms/fieldset_layout_algorithm.cc:
+// 150-157).
+//
+// Not gridItemDependsOnPercentageBlockSize: that one asks of the item
+// itself, its own percentage block size included, to tell whether its
+// first-pass layout can stand for its row contribution; this one asks of
+// the item's children (and, for a fieldset, of the size its content box
+// takes), to tell whether the item may grow as it fragments
+// (MinBlockSizeShouldEncompassIntrinsicSize).
+func gridItemHasDescendantThatDependsOnPercentageBlockSize(node *LayoutInputNode, wdm WritingDirectionMode) bool {
+	nodeStyle := node.Style()
+	isColumnFlex := false
+	if node.IsFieldsetContainer() {
+		// A fieldset is laid out as one whatever its display, which its
+		// content box carries.
+		if gridItemHasPercentageSize(nodeStyle, logicalBlockSizeProperty(NewWritingDirectionMode(nodeStyle))) {
+			return true
+		}
+	} else {
+		switch nodeStyle.GetDisplay() {
+		case css.DisplayGrid, css.DisplayInlineGrid:
+			return false
+		case css.DisplayFlex, css.DisplayInlineFlex:
+			isColumnFlex = resolvedIsColumnFlexDirection(nodeStyle)
+		}
+	}
+	insetStart, insetEnd := "top", "bottom"
+	if wdm.IsVertical() {
+		insetStart, insetEnd = "left", "right"
+	}
+	for _, child := range node.Children() {
+		style := child.Style()
+		if child.IsText() || style == nil || style.HasOutOfFlowPosition() ||
+			(child.DOMNode != nil && isLineBreakElement(child.DOMNode)) {
+			continue
+		}
+		// Checked before the recursion: an inline box's insets are its
+		// own. An anonymous box is not positioned.
+		if style.GetPosition() == css.PositionRelative &&
+			(propertyHasPercent(style, insetStart) || propertyHasPercent(style, insetEnd)) {
+			return true
+		}
+		if IsLayoutInline(style, child.DOMNode) || useParentPercentageResolutionBlockSizeForChildren(child) {
+			if gridItemHasDescendantThatDependsOnPercentageBlockSize(child, wdm) {
+				return true
+			}
+			continue
+		}
+		if gridItemHasPercentageSize(style, logicalBlockSizeProperty(NewWritingDirectionMode(style))) {
+			return true
+		}
+		if isColumnFlex && propertyHasPercent(style, "flex-basis") {
+			return true
+		}
+	}
+	return false
+}
+
+// resolvedIsColumnFlexDirection reports whether a flex container of this
+// style lays its items out in a column. Mirrors ComputedStyle::
+// ResolvedIsColumnFlexDirection (core/style/computed_style.h:1102-1108 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) with the flex algorithm's own
+// reading of the direction, which needs nothing but the style.
+func resolvedIsColumnFlexDirection(style *css.Style) bool {
+	return strings.HasPrefix((&FlexLayoutAlgorithm{style: style}).getFlexDirection(), "column")
+}
+
+// useParentPercentageResolutionBlockSizeForChildren reports whether node's
+// children resolve their percentage block sizes against what node's parent
+// gives it: an anonymous block, inline-block or flow-root that is not a
+// fieldset's content box. An anonymous box of another display, as a table
+// part, is like a box that is not anonymous. Mirrors the standards-mode
+// part of BlockNode::UseParentPercentageResolutionBlockSizeForChildren
+// (block_node.cc:1253-1274 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not
+// ported: the quirks-mode pass-through of an auto-height box that is not
+// anonymous (:1276-1301).
+func useParentPercentageResolutionBlockSizeForChildren(node *LayoutInputNode) bool {
+	if !node.IsAnonymous() || node.IsAnonymousFieldsetContentBox() {
+		return false
+	}
+	switch node.Style().GetDisplay() {
+	case css.DisplayBlock, css.DisplayInlineBlock, css.DisplayFlowRoot:
+		return true
+	}
+	return false
+}
+
+// hasAutoOrContentOrIntrinsicBlockSize reports whether style's block size
+// is auto or an intrinsic keyword: LogicalHeight().HasAutoOrContentOrIntrinsic()
+// (grid_layout_utils.cc:1486, :1515 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; grid_layout_algorithm.cc:2020,
+// :2036 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func hasAutoOrContentOrIntrinsicBlockSize(style *css.Style, wdm WritingDirectionMode) bool {
+	prop := logicalBlockSizeProperty(wdm)
+	v, _ := style.Get(prop)
+	return isAutoSizeValue(style, prop) || IsIntrinsicKeyword(v)
+}
+
+// MinBlockSizeShouldEncompassIntrinsicSize reports whether a fragmented
+// grid item's block size should grow to its fragmented content when that
+// is taller than its grid area, so that its row is expanded for it. Mirrors
+// MinBlockSizeShouldEncompassIntrinsicSize (grid_layout_utils.cc:1457-1516
+// @ feb46ee808abee961e9321277b70b55697d3f8ad; the lambda
+// MinBlockSizeShouldEncompassIntrinsicSize of GridLayoutAlgorithm::
+// PlaceGridItemsForFragmentation, grid_layout_algorithm.cc:1994-2037 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). rows is Blink's
+// opt_row_track_collection, which louis14's one caller always has; a row's
+// track size stands in for its range's TrackSpanProperties (set from the
+// track sizes in grid_track_collection.cc:1121-1143 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), every louis14 range holding one
+// track.
+func MinBlockSizeShouldEncompassIntrinsicSize(item *gridItem, containerStyle *css.Style, hasDescendantThatDependsOnPercentageBlockSize bool, rows *gridTrackGeometry) bool {
+	if hasDescendantThatDependsOnPercentageBlockSize {
+		return false
+	}
+	if item.isMonolithic() {
+		return false
+	}
+	// A definite block size is the item's size, unless every fragment adds
+	// its own cloned decorations to it.
+	if !hasAutoOrContentOrIntrinsicBlockSize(item.style, item.wdm) && !hasCloneBoxDecorationBreak(item.style) {
+		return false
+	}
+	if item.rowEnd-item.rowStart > 1 {
+		return false
+	}
+	row := rows.rowTrackSizes[item.rowStart]
+	// A fixed maximum track with no intrinsic sizing function does not grow.
+	if row.hasFixedMax() && !row.hasIntrinsicMin() && !row.hasIntrinsicMax() {
+		return false
+	}
+	return !row.hasFixedMin() || hasAutoOrContentOrIntrinsicBlockSize(containerStyle, item.wdm)
+}
+
+// isMonolithic reports whether the item cannot fragment, as the grid's
+// child. Mirrors LayoutInputNode::IsMonolithic on a grid item
+// (layout_input_node.h:175-180 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (item *gridItem) isMonolithic() bool {
+	return item.node.IsMonolithic(item.wdm.WM != item.itemWDM.WM)
 }

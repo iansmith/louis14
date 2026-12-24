@@ -7,9 +7,12 @@ import "louis14/pkg/geometry/layoutunit"
 // Carries algorithm-specific resume state for tokens emitted by
 // MulticolLayoutAlgorithm; nil for tokens emitted by other algorithms.
 //
-// Currently a typed nullable pointer rather than a polymorphic
-// BreakTokenAlgorithmData interface — louis14 has only one algorithm
-// carrying break-token data. Generalize when grid/flex/table need it.
+// A typed nullable pointer per algorithm (MulticolData, FieldsetData,
+// GridData on BlockBreakToken) stands in for Blink's polymorphic
+// BreakTokenAlgorithmData (break_token_algorithm_data.h:16 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a token belongs to one node, so
+// at most one of them is set, and each algorithm reads its own without a
+// type switch.
 type MulticolBreakTokenData struct {
 	// ConsumedRowBlockSize is the portion of the current column-row block
 	// size that was painted in earlier outer fragmentainers. Mirrors
@@ -104,6 +107,13 @@ type BlockBreakToken struct {
 	// (forms/fieldset_break_token_data.h @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	FieldsetData *FieldsetBreakTokenData
+
+	// GridData is the grid container's token data (the sized grid and how
+	// far fragmentation has moved its rows); nil for other nodes. Mirrors
+	// Blink's BlockBreakToken::TokenData() holding a GridBreakTokenData
+	// (grid/grid_break_token_data.h:42-138 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	GridData *GridBreakTokenData
 
 	// OofStartOffset is the resume position of an OOF child that spans
 	// multiple fragmentainers (e.g. an abspos taller than a column).

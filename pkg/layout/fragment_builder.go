@@ -274,6 +274,11 @@ type BoxFragmentBuilder struct {
 	hasInflowChildBreakInside bool
 	hasForcedBreak            bool
 	hasSeenAllChildren        bool
+	// hasSubsequentChildren: children remain for a later fragmentainer
+	// though none of them has a break token here. Mirrors
+	// BoxFragmentBuilder::has_subsequent_children_ (box_fragment_builder.h:
+	// 797 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	hasSubsequentChildren bool
 
 	// space is the constraint space the fragment is laid out in, when the
 	// algorithm sets it: BlockSizeForFragmentation is accumulated and
@@ -915,11 +920,19 @@ func (b *BoxFragmentBuilder) HasInsertedChildBreak() bool { return len(b.childBr
 // children, the way things look at the end of layout. Mirrors
 // BoxFragmentBuilder::ShouldBreakInside (box_fragment_builder.h:485-505 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for its HasInsertedChildBreak
-// term: a louis14 line break is a child break token (no
-// last_inline_break_token_), monolithic overflow is decided by
-// FinishFragmentation at the call site, and has_subsequent_children_ (grid,
-// fragmentainer OOF layout) is not ported.
-func (b *BoxFragmentBuilder) ShouldBreakInside() bool { return b.HasInsertedChildBreak() }
+// and has_subsequent_children_ terms: a louis14 line break is a child break
+// token (no last_inline_break_token_), and monolithic overflow is decided
+// by FinishFragmentation at the call site.
+func (b *BoxFragmentBuilder) ShouldBreakInside() bool {
+	return b.HasInsertedChildBreak() || b.hasSubsequentChildren
+}
+
+// SetHasSubsequentChildren records that children remain for a later
+// fragmentainer without any of them having broken in this one: a grid row
+// that starts past the fragmentainer's end. Mirrors
+// BoxFragmentBuilder::SetHasSubsequentChildren (box_fragment_builder.h:550
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (b *BoxFragmentBuilder) SetHasSubsequentChildren() { b.hasSubsequentChildren = true }
 
 // HasInflowChildBreakInside reports whether a child broke before or inside
 // in this box's own flow, so this box breaks inside. Mirrors
