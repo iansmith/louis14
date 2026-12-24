@@ -150,7 +150,7 @@ type fontIDKey struct {
 // providers like mazzy fontsvc receive an unparseable path string as the
 // "family" argument.
 func FontPathToFamilyVariant(fontPath string) (string, int32) {
-	base := filepath.Base(fontPath)
+	base := filepath.Base(unsizedFontPath(fontPath))
 	ext := filepath.Ext(base)
 	name := strings.TrimSuffix(base, ext)
 
@@ -216,6 +216,7 @@ func openFont(fontPath string, fontSize float64) textshape.FontMetrics {
 // openFontAtSize is openFont for a size that is already the effective one
 // (EffectiveFontSize).
 func openFontAtSize(fontPath string, fontSize float64) textshape.FontMetrics {
+	fontPath = unsizedFontPath(fontPath)
 	size := int32(math.Round(fontSize))
 	key := fontIDKey{path: fontPath, size: size}
 	fontIDCacheMu.Lock()
@@ -255,8 +256,8 @@ type FontConfig struct {
 	MonoBold  string
 	Ahem      string        // Special test font where all glyphs are 1em x 1em squares
 	Registry  *FontRegistry // Optional web font registry for @font-face fonts
-	// hasSizeAdjust: see WithFontSizeAdjust.
-	hasSizeAdjust bool
+	// sizeAdjust: see WithFontSizeAdjust.
+	sizeAdjust sizeAdjustment
 	// locale: see WithLocale.
 	locale string
 }
@@ -270,17 +271,42 @@ func (fc FontConfig) WithLocale(locale string) FontConfig {
 	return fc
 }
 
-// WithFontSizeAdjust returns fc for the fonts of a style whose
-// font-size-adjust is other than none (hasSizeAdjust: Blink's
-// FontDescription::HasSizeAdjust, platform/fonts/font_description.h:226 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the @font-face faces of such a
-// style are the ones without their size-adjust descriptor, as
+// sizeAdjustment is what FontDescription holds for font-size-adjust: the
+// value, the computed font-size it sizes a font from, the adjusted font-size
+// the primary font gave, and the orientation a font's aspect value is
+// measured in.
+type sizeAdjustment struct {
+	adjust       css.FontSizeAdjust
+	computedSize float64
+	adjustedSize float64
+	orientation  css.FontOrientation
+}
+
+// WithFontSizeAdjust returns fc for the fonts of a style with this
+// font-size-adjust, computed font-size, adjusted font-size and font
+// orientation (css.Style.GetFontSizeAdjust, GetFontSize, UsedFontSize and
+// ComputeFontOrientation).
+//
+// The fonts are to be used at the adjusted size, the computed one adjusted by
+// the primary font's aspect value. Some fonts of the list are sized by their
+// own instead (FontFallbackList.sizedByOwnAspect), none while the adjusted
+// size is 0, not yet known.
+//
+// For an adjust other than none the @font-face faces are the ones without
+// their size-adjust descriptor, as
 // FontDescription::SizeAdjustedFontDescription leaves the description of
-// such a style alone (font_description.cc:297-298 @ the same SHA). See
-// EffectiveFontSize.
-func (fc FontConfig) WithFontSizeAdjust(hasSizeAdjust bool) FontConfig {
-	fc.hasSizeAdjust = hasSizeAdjust
+// such a style alone (platform/fonts/font_description.cc:297-298 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). See EffectiveFontSize.
+func (fc FontConfig) WithFontSizeAdjust(adjust css.FontSizeAdjust, computedSize, adjustedSize float64, orientation css.FontOrientation) FontConfig {
+	fc.sizeAdjust = sizeAdjustment{adjust: adjust, computedSize: computedSize, adjustedSize: adjustedSize, orientation: orientation}
 	return fc
+}
+
+// hasSizeAdjust is FontDescription::HasSizeAdjust (platform/fonts/
+// font_description.h:226 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The
+// zero FontConfig has none, and so has a font of no size.
+func (fc FontConfig) hasSizeAdjust() bool {
+	return fc.sizeAdjust.computedSize > 0 && !fc.sizeAdjust.adjust.None
 }
 
 // DefaultFontsDir returns the fonts directory relative to this source file.

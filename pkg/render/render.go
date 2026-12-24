@@ -65,8 +65,8 @@ type Renderer struct {
 	// Font ID cache: (path, size) → fontID
 	fontCache   map[fontCacheKey]int32
 	fontCacheMu sync.Mutex
-	// fontKeys is fontCache read the other way: the path and size openFont
-	// opened a font ID for.
+	// fontKeys is fontCache read the other way: a path and size openFont
+	// opened a font ID for, a sized path only where no unsized one got the ID.
 	fontKeys map[int32]fontCacheKey
 	// faceFeatureSettings holds, per font ID openFont returned for a
 	// registered @font-face, that face's font-feature-settings descriptor —
@@ -389,6 +389,12 @@ func (r *Renderer) SetCounterStyles(rules []css.CounterStyleRule) {
 // across renders) come back as permanent-range fontIDs whose
 // CloseTemporaryFont is a no-op — so the open/close discipline is
 // uniform regardless of which pool actually services the request.
+//
+// The provider gives one fontID to every path of a face at one size, among
+// them the sized paths of font-size-adjust (text.IsSizedFontPath), which are
+// drawn at a size other than the one asked for. A sized path does not replace
+// an unsized path's fontKeys entry: fontRuns reads the entry for text set in
+// the font, which may not be opened again.
 func (r *Renderer) openFont(fontPath string, fontSize float64) int32 {
 	// The face is drawn at the size layout measured it at: fontSize with
 	// the face's @font-face size-adjust applied (text.EffectiveFontSize).
@@ -408,7 +414,9 @@ func (r *Renderer) openFont(fontPath string, fontSize float64) int32 {
 	if r.fontKeys == nil {
 		r.fontKeys = make(map[int32]fontCacheKey)
 	}
-	r.fontKeys[metrics.FontID] = key
+	if held, ok := r.fontKeys[metrics.FontID]; !ok || !text.IsSizedFontPath(key.path) || text.IsSizedFontPath(held.path) {
+		r.fontKeys[metrics.FontID] = key
+	}
 	r.tempFontIDs = append(r.tempFontIDs, metrics.FontID)
 	if settings := r.fonts.Registry.FontFeatureSettingsForPath(fontPath); len(settings) > 0 {
 		if r.faceFeatureSettings == nil {
@@ -4726,7 +4734,11 @@ type fontRun struct {
 // properties).
 func (r *Renderer) fontOfLayer(layer *PaintLayer) *text.Font {
 	if layer.font == nil {
-		layer.font = r.fonts.WithFontSizeAdjust(layer.FontHasSizeAdjust).WithLocale(layer.FontLocale).NewFont(
+		fonts := r.fonts.WithLocale(layer.FontLocale)
+		if layer.Box != nil && layer.Box.Style != nil {
+			fonts = fonts.WithFontSizeAdjust(layer.Box.Style.GetFontSizeAdjust(), layer.Box.Style.GetFontSize(), layer.Box.Style.UsedFontSize, layer.Box.Style.ComputeFontOrientation())
+		}
+		layer.font = fonts.NewFont(
 			layer.FontFamily, layer.FontSelection, layer.FontMono, layer.FontAhem, layer.FontSynthesisWeight, layer.FontSynthesisStyle)
 	}
 	return layer.font

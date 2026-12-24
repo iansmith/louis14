@@ -7266,10 +7266,11 @@ const (
 // [ from-font | <number> ]`.
 //
 //   - None=true: property is `none` or unset; no adjustment applied.
-//   - FromFont=true: the value comes from the first font's actual aspect ratio
-//     at runtime (no-op adjustment, but tracked for serialization).
-//   - Otherwise the used font-size becomes
-//     specified_size * (Value / first_font.actual_aspect_ratio(Metric)).
+//   - FromFont=true: the number is the primary font's aspect value, not yet
+//     known. Building the style's font replaces the property with that number
+//     (Style.UpdateFont), so it stays only where no font was measured.
+//   - Otherwise a font is used at
+//     computed_size * (Value / its aspect value for Metric).
 type FontSizeAdjust struct {
 	None     bool
 	FromFont bool
@@ -7277,11 +7278,32 @@ type FontSizeAdjust struct {
 	Value    float64
 }
 
-// IsActive reports whether the adjust value should scale the used font-size.
-// `none` and `from-font` are non-scaling (from-font matches the first font's
-// own aspect, yielding a no-op factor).
+// IsActive reports whether there is a number to size fonts with: not for
+// `none`, nor for a `from-font` that no font has resolved.
 func (a FontSizeAdjust) IsActive() bool {
 	return !a.None && !a.FromFont
+}
+
+// fontSizeAdjustMetricNames are the keywords of the metrics.
+var fontSizeAdjustMetricNames = [...]string{
+	FontSizeAdjustExHeight:  "ex-height",
+	FontSizeAdjustCapHeight: "cap-height",
+	FontSizeAdjustChWidth:   "ch-width",
+	FontSizeAdjustIcWidth:   "ic-width",
+	FontSizeAdjustIcHeight:  "ic-height",
+}
+
+// computedValue serializes an adjust with a number: the number, after the
+// metric's keyword unless that is the default, ex-height
+// (ComputedStyleUtils::ValueForFontSizeAdjust,
+// core/css/properties/computed_style_utils.cc:1067 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1109 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (a FontSizeAdjust) computedValue() string {
+	if a.Metric == FontSizeAdjustExHeight {
+		return formatCSSNumber(a.Value)
+	}
+	return fontSizeAdjustMetricNames[a.Metric] + " " + formatCSSNumber(a.Value)
 }
 
 // GetFontSizeAdjust parses the computed `font-size-adjust` value into the
@@ -7298,20 +7320,11 @@ func (s *Style) GetFontSizeAdjust() FontSizeAdjust {
 	}
 	metric := FontSizeAdjustExHeight
 	rest := v
-	for _, name := range []struct {
-		token  string
-		metric FontSizeAdjustMetric
-	}{
-		{"ex-height", FontSizeAdjustExHeight},
-		{"cap-height", FontSizeAdjustCapHeight},
-		{"ch-width", FontSizeAdjustChWidth},
-		{"ic-width", FontSizeAdjustIcWidth},
-		{"ic-height", FontSizeAdjustIcHeight},
-	} {
-		if strings.HasPrefix(rest, name.token) {
-			after := strings.TrimSpace(rest[len(name.token):])
+	for named, token := range fontSizeAdjustMetricNames {
+		if strings.HasPrefix(rest, token) {
+			after := strings.TrimSpace(rest[len(token):])
 			if after != rest {
-				metric = name.metric
+				metric = FontSizeAdjustMetric(named)
 				rest = after
 				break
 			}
