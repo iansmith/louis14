@@ -191,7 +191,7 @@ type Style struct {
 	// absolutizeComputedLengths rewrote, by property; an inherited value has
 	// none. No Blink analog: Blink runs the cascade again when a transitioned
 	// or ::first-line font changes what a length computes to
-	// (recomputeLengths, usedSpacing). Shared by
+	// (recomputeLengths, lengthForFont). Shared by
 	// reference across Clone() and never mutated: a change replaces the map
 	// (keepDeclaredLength).
 	declaredLengths map[string]declaredLength
@@ -960,7 +960,17 @@ func parseLengthFullWithCh(val string, ctx calcContext) (float64, bool) {
 	// percentage resolution size go through Style.EvalMathWithBase.
 	if IsMathFunction(val) {
 		ctx.percentBase, ctx.percentResolvesToZero = 0, false
-		return EvalMathFunction(val, ctx)
+		length, ok := EvalMathFunction(val, ctx)
+		if math.IsNaN(length) {
+			// Censored once, for the whole function, not per operand, as
+			// CSSMathFunctionValue::ClampToPermittedRange → CensorNaNToZero
+			// does (css_math_function_value.cc:191 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). evalMinMaxCtx (min,
+			// max), evalClampCtx and evalSignCtx can still drop a nested NaN
+			// before this point (math_expression.go).
+			length = 0
+		}
+		return length, ok
 	}
 	// Unit names match ASCII case-insensitively: CSSPrimitiveValue::
 	// StringToUnitType (css_primitive_value.h:451) looks them up in a trie
@@ -1614,6 +1624,9 @@ func (s *Style) borderWidth(style BorderStyle, property string) float64 {
 	v, ok := s.Get(property)
 	if !ok || isInitialValueKeyword(v) {
 		return initialBorderWidth
+	}
+	if own := s.lengthForFont(property, v); own != v {
+		v, _ = computeLengthComponents(s, own, ClampLineWidth) // as the cascade did
 	}
 	w, _ := s.GetLengthForVal(v)
 	return max(0, w) // CSS Values 4 §10.12: a math function is clamped
@@ -3771,20 +3784,24 @@ func (s *Style) GetOutlineWidth() float64 {
 	return initialBorderWidth
 }
 
-// ClampLineWidth rounds a computed line width to its used integer value:
-// widths strictly between 0 and 1 round up to 1 so thin lines stay visible;
-// all other widths round down. Mirrors Blink's
-// StyleBuilderConverter::ClampLineWidth (style_builder_converter.cc:1964-1971 @
+// ClampLineWidth rounds a line width to its computed whole-pixel value:
+// widths strictly between 0 and 1 round up to 1 so thin lines stay visible,
+// all others round down, within LayoutUnit's integer range. The length is
+// narrowed to a float first, so 28.999999999999996 is 29. Mirrors Blink's
+// StyleBuilderConverter::ConvertBorderWidth (ComputeLength<float>) →
+// ClampLineWidth (style_builder_converter.cc:1965-1998 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1964-1997 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which border, outline and
-// column-rule widths reach through ConvertBorderWidth.
+// column-rule widths reach.
 func ClampLineWidth(w float64) float64 {
+	w = float64(float32(w))
 	if w <= 0 {
 		return 0
 	}
 	if w < 1 {
 		return 1
 	}
-	return math.Floor(w)
+	return min(math.Floor(w), layoutunit.IntMax)
 }
 
 // GetOutlineColor returns the outline color as RGBA components.
@@ -7444,13 +7461,20 @@ func (s *Style) usedSpacing(property string) float64 {
 	if !ok || val == "normal" {
 		return 0
 	}
-	// The element's own lengths are of the font the style has now: layout
-	// gives a style the ::first-line font without running the cascade again.
-	if length, ok := s.declaredLengths[property]; ok && length.computed == val {
-		val = length.declared
-	}
+	val = s.lengthForFont(property, val)
 	spacing, _ := computeLengthOrPercentage(val, s.cssToLengthConversionDataWithPercentBase(s.GetFontSize(), true))
 	return spacing
+}
+
+// lengthForFont returns what to resolve for property, whose stored value is
+// val: the element's own declared value if absolutizeComputedLengths rewrote
+// it to val, so that the length is of the font the style has now. Layout gives
+// a style the ::first-line font without running the cascade again.
+func (s *Style) lengthForFont(property, val string) string {
+	if length, ok := s.declaredLengths[property]; ok && length.computed == val {
+		return length.declared
+	}
+	return val
 }
 
 // TextTransform represents the text-transform property value
