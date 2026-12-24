@@ -140,6 +140,9 @@ func TestInitialOnAnInheritedPropertyDoesNotInherit(t *testing.T) {
 				// font-family's initial value is the empty one, so the
 				// value has to be set too.
 				want, stored := nonDefaultInitialValues[prop]
+				if prop == "font-size" {
+					want = "16px" // medium, computed (convertFontSize)
+				}
 				if got, set := value("child"); got != want || !set || !stored {
 					t.Errorf("%s: %s under a parent with %s computes to %q (set: %t), want the initial value %q (stored: %t)", prop, declared, parentValue, got, set, want, stored)
 				}

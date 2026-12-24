@@ -3,6 +3,7 @@ package text
 import (
 	"testing"
 
+	"louis14/pkg/css"
 	"louis14/pkg/text/fontselection"
 )
 
@@ -31,20 +32,52 @@ func TestMonospaceFamilyIsLiberationMono(t *testing.T) {
 	}
 }
 
-// The monospace font of a list none of whose families exist (FontFallbackList
-// ends it with FontConfig.FontPath), and of a caller without a family, is
-// Liberation Mono as well.
+// The monospace font of a caller without a family is Liberation Mono as
+// well. A list none of whose families exist has the standard font, whatever
+// the caller says of the family: FontFallbackList ends every list with it
+// (TestFontFallbackListEndsWithTheStandardFont).
 func TestMonospaceFontPathIsLiberationMono(t *testing.T) {
 	fc := DefaultFontConfig()
 	for _, tc := range []struct {
-		bold bool
-		file string
-	}{{false, "LiberationMono-Regular.ttf"}, {true, "LiberationMono-Bold.ttf"}} {
+		bold           bool
+		file, standard string
+	}{
+		{false, "LiberationMono-Regular.ttf", "LiberationSerif-Regular.ttf"},
+		{true, "LiberationMono-Bold.ttf", "LiberationSerif-Bold.ttf"},
+	} {
 		if got := fc.FontPath(tc.bold, false, true, false); got != bundled(tc.file) {
 			t.Errorf("FontPath(bold %v, mono) = %q, want %s", tc.bold, got, tc.file)
 		}
-		if got := fc.FontPathForFamily("menlo", weightRequest(tc.bold), true, false); got != bundled(tc.file) {
-			t.Errorf("menlo, bold %v: font = %q, want %s", tc.bold, got, tc.file)
+		if got := fc.FontPathForFamily("menlo", weightRequest(tc.bold), true, false); got != bundled(tc.standard) {
+			t.Errorf("menlo, bold %v: font = %q, want %s", tc.bold, got, tc.standard)
+		}
+	}
+}
+
+// Which face a family list loads is the matching of its names, apart from
+// whether the list is the lone generic monospace
+// (css.Style.IsMonospaceFamily): a name that only contains "mono" is a
+// missing family, which leaves the standard font, as
+// standard-font-family.html has it (LOU-1176).
+func TestMonospaceFaceIsMatchedByName(t *testing.T) {
+	fc := DefaultFontConfig()
+	for _, tc := range []struct{ family, file string }{
+		{`monospace`, "LiberationMono-Regular.ttf"},
+		{`monospace, serif`, "LiberationMono-Regular.ttf"},
+		{`monospace, monospace`, "LiberationMono-Regular.ttf"},
+		{`"Courier New"`, "LiberationMono-Regular.ttf"},
+		{`"Some Mono Face", monospace`, "LiberationMono-Regular.ttf"},
+		{`serif, monospace`, "LiberationSerif-Regular.ttf"},
+		{`".SF NS Mono"`, "LiberationSerif-Regular.ttf"},
+		{`".SF UI Mono"`, "LiberationSerif-Regular.ttf"},
+		{`Consolas`, "LiberationSerif-Regular.ttf"},
+		{`"My Monospace Face", sans-serif`, "LiberationSans-Regular.ttf"},
+	} {
+		style := css.NewStyle()
+		style.Set("font-family", tc.family)
+		got := fc.FontPathForFamily(tc.family, fontselection.NormalRequest, style.IsMonospaceFamily(), false)
+		if got != bundled(tc.file) {
+			t.Errorf("font-family: %s: font = %q, want %s", tc.family, got, tc.file)
 		}
 	}
 }

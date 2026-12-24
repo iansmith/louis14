@@ -213,7 +213,7 @@ func TestShadowTreeStyleSheets(t *testing.T) {
 		s := styleShadowPage(t, `<div id=outer></div>`,
 			[2]string{"outer", `<style>p { font-size: 30px }</style><div id=inner></div>`},
 			[2]string{"inner", `<p id=in></p>`})
-		s.want("in", "font-size", "")
+		s.want("in", "font-size", "16px") // the initial size, computed
 	})
 	// ParentElement stops at the host, which is featureless there
 	// (core/css/selector_checker.cc:396-407, :1497-1504).
@@ -339,7 +339,7 @@ func TestHostAsAncestor(t *testing.T) {
 			:not(:host) { font-size: 20px }
 		</style><p id=in></p><i id=nested class=nested></i><b id=implicit></b><u id=scoped></u>`})
 	s.want("host", "color", "")
-	s.want("host", "font-size", "")
+	s.want("host", "font-size", "16px") // the initial size, computed
 	s.want("in", "color", "green")
 	s.want("in", "font-size", "20px")
 	s.want("nested", "color", "green")

@@ -1497,14 +1497,15 @@ func ApplyAnimations(style *Style, keyframesMaps []map[string][]KeyframeRule, im
 		scoped[i].keyframes = m
 	}
 	cascade := newStyleCascade(style, nil, nil)
-	applyCSSAnimations(style, cascade, resolveAnimations(cascade, scoped), importantProps, nil)
+	applyCSSAnimations(style, cascade, resolveAnimations(cascade, scoped), importantProps, nil, nil)
 }
 
 // applyCSSAnimations writes the in-effect keyframe values of anims into style.
 // localTimes[i] is anims[i]'s local time in seconds; nil means 0 for every
 // animation. cascade computes the element's custom properties, which a
-// keyframe value's var() reads.
-func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAnimation, importantProps map[string]bool, localTimes []float64) {
+// keyframe value's var() reads. fontParent is applyInterpolations's: the
+// style an animated font-size computes against, nil for the initial style.
+func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAnimation, importantProps map[string]bool, localTimes []float64, fontParent *Style) {
 	if len(anims) == 0 {
 		return
 	}
@@ -1523,12 +1524,21 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 	// Capture the underlying (un-animated) style so synthesized neutral
 	// keyframes can read base values. style is mutated below, so clone first.
 	base := underlyingAnimationStyle(style, cascade)
-	if _, ok := base.Get("font-size"); !ok && cascade.parent != nil {
-		// The keyframes' font-relative lengths read an inherited one too.
-		if fontSize, ok := cascade.parent.Get("font-size"); ok {
-			base.Set("font-size", fontSize)
-		}
+	// Resolve sibling-index() and sibling-count() in base now: an animated
+	// font-size reads its underlying value from base's font-size, computed
+	// next, before computeStyle resolves the two functions in style. Blink's
+	// base style already holds the element's numbers. ApplyAnimations has no
+	// element.
+	// (CSSMathExpressionSiblingFunction::ComputeDouble,
+	// core/css/css_math_expression_node.cc:5585-5611 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad, :5580-5606 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+	// MaybeConvertStandardPropertyUnderlyingValue,
+	// core/animation/css_font_size_interpolation_type.cc:130-134 @ both.)
+	if node := cascade.revert.node; node != nil {
+		resolveTreeCountingFunctions(node, base)
 	}
+	fontSize := newCSSFontSizeInterpolationType(base, fontParent)
 	env := newCSSInterpolationEnvironment(base, cascade)
 	// CSS Animations selects keyframes by the SIMPLE iteration progress and
 	// applies each keyframe segment's own easing within the segment (the
@@ -1564,6 +1574,17 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 	}
 	for _, sample := range samples {
 		values := env.resolveKeyframeStyle(sample.effect, sample.progress)
+		if _, ok := values["font-size"]; ok {
+			// A font-size's lengths read the parent's font, not base's.
+			if converted := fontSize.convertKeyframes(env, sample.effect); converted == nil {
+				// The effect does not animate font-size: it neither writes
+				// a value nor marks font-size as held at the underlying one.
+				delete(values, "font-size")
+				delete(env.underlying, "font-size")
+			} else if value, _, ok := env.interpolate(converted, "font-size", sample.progress); ok {
+				values["font-size"] = value
+			}
+		}
 		// In this order `overflow`, which is held whole too, comes before its
 		// longhands, which win.
 		for _, prop := range slices.Sorted(maps.Keys(values)) {
@@ -1580,7 +1601,11 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 				if importantProps != nil && importantProps[lp] {
 					continue
 				}
-				style.Set(lp, lv)
+				if lp == "font-size" {
+					fontSize.applyStandardPropertyValue(style, lv)
+				} else {
+					style.Set(lp, lv)
+				}
 				style.setCascadePosition(lp, cascadeRankAnimation)
 				if scope := style.counterStyleNameScope(lp); scope != nil {
 					*scope = sample.effect.treeScope
@@ -1605,6 +1630,154 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 		!slices.ContainsFunc(borderRadiusLonghands, func(corner string) bool { return !style.activeInterpolationsForAnimations[corner] }) {
 		style.setActiveInterpolation("border-radius", importantProps)
 	}
+}
+
+// cssFontSizeInterpolationType is CSSFontSizeInterpolationType
+// (core/animation/css_font_size_interpolation_type.cc @
+// feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, the same file at both) for one
+// element: how applyCSSAnimations converts the font-size of a keyframe and
+// writes the animated one. An InterpolableLength is kept as text: px, or a
+// percentage of the parent's size for a value that holds one. At the end of
+// a segment the text is one keyframe's, so a px keyframe beside a percentage
+// one is absolute there, where Blink's interpolated length still holds the
+// percentage.
+type cssFontSizeInterpolationType struct {
+	// isMonospace is FontDescription::IsMonospace of the underlying style.
+	isMonospace bool
+	// parentSize is the parent's FontDescription::GetSize.
+	parentSize fontDescriptionSize
+	// conversionData is StyleResolverState::FontSizeConversionData: a
+	// font-size's lengths read the parent's font.
+	conversionData calcContext
+}
+
+// newCSSFontSizeInterpolationType returns the type of the element whose
+// underlying style is base, below parent (nil: the initial style), and
+// computes base's font-size: the underlying value is the element's own
+// specified size, which the font-relative lengths of the other properties'
+// keyframes read too (MaybeConvertStandardPropertyUnderlyingValue, :130-134).
+// base has not inherited yet, so it takes its family first.
+func newCSSFontSizeInterpolationType(base, parent *Style) cssFontSizeInterpolationType {
+	inheritFontFamily(base, parent)
+	convertFontSize(base, parent)
+	t := cssFontSizeInterpolationType{
+		isMonospace:    base.IsMonospaceFamily(),
+		parentSize:     initialFontDescriptionSize,
+		conversionData: fontSizeConversionData(base, parent),
+	}
+	if parent != nil {
+		t.parentSize = parent.getSize()
+	}
+	return t
+}
+
+// maybeConvertValue is MaybeConvertValue (:109-128) for value, a keyframe's
+// font-size or the interpolation of two: a keyword is its size for the
+// element's family, smaller and larger scale the parent's size
+// (MaybeConvertKeyword, :58-82), and a length or percentage is an
+// InterpolableLength, computed here against conversionData, where
+// ApplyStandardPropertyValue creates the Length (:141-143). `initial` is the
+// keyword medium and `inherit`, or `unset` for this inherited property, the
+// parent's size (MaybeConvertInitial :92-97, MaybeConvertInherit :99-107,
+// which CSSInterpolationType::MaybeConvertSingleInternal calls,
+// core/animation/css_interpolation_type.cc:313-320 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :306-313 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Any other value is returned as
+// it is: it does not interpolate.
+func (t cssFontSizeInterpolationType) maybeConvertValue(value string) string {
+	v := trimCSSSpace(value)
+	ident := asciiToLower(v)
+	keyword, isKeyword := keywordSize(ident)
+	switch ident {
+	case "initial":
+		keyword, isKeyword = initialKeywordSize, true
+	case "inherit", "unset":
+		return formatPx(t.parentSize.value)
+	case "smaller":
+		return formatPx(smallerSize(t.parentSize).value)
+	case "larger":
+		return formatPx(largerSize(t.parentSize).value)
+	}
+	if isKeyword {
+		return formatPx(fontSizeForKeyword(keyword, t.isMonospace))
+	}
+	px, ok := computeLengthOrPercentage(v, t.conversionData)
+	if !ok {
+		return value
+	}
+	if parentPx := t.parentSize.value; parentPx != 0 && slices.Contains(dimensionUnits(v), "%") {
+		return formatNum(px/parentPx*100) + "%"
+	}
+	return formatPx(px)
+}
+
+// convertKeyframes returns the font-size keyframes of eff with each value
+// converted (maybeConvertValue), its references substituted and a `revert`
+// rolled back first (CSSInterpolationType::MaybeConvertSingleInternal,
+// css_interpolation_type.cc:289-295 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :282-288 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The interpolation of two of
+// them reads no font, and a keyframe that declares no font-size stays
+// neutral. So does one whose value is no font-size, a declaration Blink's
+// parser drops (see convertFontSize). It returns nil when no keyframe holds
+// a font-size: eff does not animate it.
+func (t cssFontSizeInterpolationType) convertKeyframes(env *cssInterpolationEnvironment, eff *KeyframeEffect) *KeyframeEffect {
+	converted := &KeyframeEffect{}
+	animates := false
+	for _, keyframe := range eff.Keyframes {
+		value, declared := keyframe.Declarations["font-size"]
+		keyframe.Declarations = nil
+		if declared {
+			value = env.resolve("font-size", value)
+			keyword, wide := cssWideKeyword(value)
+			if keyword == "revert" {
+				value = t.revertValue(env)
+			}
+			if wide || isValidLonghandValue("font-size", value) {
+				keyframe.Declarations = map[string]string{"font-size": t.maybeConvertValue(value)}
+				animates = true
+			}
+		}
+		converted.Keyframes = append(converted.Keyframes, keyframe)
+	}
+	if !animates {
+		return nil
+	}
+	return converted
+}
+
+// revertValue is what a `revert` of font-size rolls back to: the value of
+// the origin below, or `unset` when none declares one, which
+// maybeConvertValue reads as the parent's size. env.keywordValue would read
+// that size from the cascade's parent, which is not the font's parent for
+// the root element (applyInterpolations).
+func (t cssFontSizeInterpolationType) revertValue(env *cssInterpolationEnvironment) string {
+	if env.cascade != nil {
+		if origin, ok := env.cascade.revert.originValue("font-size"); ok {
+			return origin
+		}
+	}
+	return "unset"
+}
+
+// applyStandardPropertyValue is ApplyStandardPropertyValue (:136-153): it
+// writes value, an animated font-size, to style as a size with no keyword
+// that is absolute, or as absolute as the parent's when it holds a
+// percentage, so that convertFontSize does not scale an animated size for
+// the family. A value that is no size is written as a declaration is.
+func (t cssFontSizeInterpolationType) applyStandardPropertyValue(style *Style, value string) {
+	value = t.maybeConvertValue(value)
+	px, ok := computeLengthOrPercentage(value, calcContext{percentBase: t.parentSize.value})
+	if !ok {
+		style.Set("font-size", value)
+		return
+	}
+	size := fontDescriptionSize{
+		value:      math.Min(math.Max(px, 0), maximumAllowedFontSize),
+		isAbsolute: t.parentSize.isAbsolute || !strings.HasSuffix(value, "%"),
+	}
+	style.setComputedFontSize(size, formatPx(size.value))
 }
 
 // setActiveInterpolation adds property, a storage key that an animation gave

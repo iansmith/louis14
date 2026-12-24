@@ -254,28 +254,50 @@ func hasLikelyScript(c rune) bool {
 }
 
 // getLastResortFallbackFont is the font tried when neither the list nor
-// script fallback has a glyph: sans-serif in the list's last face. Blink's
-// FontCache::GetLastResortFallbackFont (skia/font_cache_skia.cc:146-172)
-// takes the fallback family of the description and then "Sans" and Arial,
-// which fontconfig binds to Liberation Sans on the wpt.fyi runners
-// (resolveBuiltinFamily).
+// system fallback has a glyph, in the list's last face: Blink's
+// FontCache::GetLastResortFallbackFont (skia/font_cache_skia.cc:148-174 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :146-172 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is the font of the fallback
+// family of the description's generic family (getFallbackFontFamily), so a
+// list that ends in serif has the serif font and one that ends in monospace
+// the fixed one. Without a generic family, and for one no bundled font
+// stands for (cursive, fantasy), it is the font of "Sans" and Arial, which
+// Blink asks for next and fontconfig binds to Liberation Sans on the wpt.fyi
+// runners (resolveBuiltinFamily).
+//
+// no Blink analog: without a generic family Blink first asks Skia for the
+// font of no family at all (FontCache::CreateTypeface,
+// skia/font_cache_skia.cc:308-309 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), which is fontconfig's default;
+// louis14 has no font manager, and "Sans" stands for it.
 func (l *FontFallbackList) getLastResortFallbackFont() string {
 	bold, italic := l.lastFontFace()
+	if family := getFallbackFontFamily(l.genericFamily); family != "" {
+		if path := l.fc.resolveBuiltinFamily(family, bold, italic); path != "" {
+			return path
+		}
+	}
 	return l.fc.resolveBuiltinFamily("sans-serif", bold, italic)
 }
 
 // scriptFontFamilies is a row of fallbackFonts: the scripts it is the row
-// of and their fonts, Blink's GenericFontFamilySettings::Standard and
-// ::Fixed for a script. standard is a family name resolveBuiltinFamily
-// knows; fixed is a bundled file by weight and slope, or nil when a
-// monospace font has the standard one too. languages are the content
-// languages fontconfig knows the row's font as a font of, as language
-// subtags in lower case: see fallbackFontsForLocale.
+// of and their font, Blink's GenericFontFamilySettings::Standard for a
+// script. standard is a family name resolveBuiltinFamily knows. languages
+// are the content languages fontconfig knows the row's font as a font of,
+// as language subtags in lower case: see fallbackFontsForLocale.
+//
+// There is no fixed font beside the standard one: system fallback is asked
+// with the character and the description's locale, not with its generic
+// family (FontCache::PlatformFallbackFontForCharacter,
+// linux/font_cache_linux.cc:68-114 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :66-94 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a monospace text has the
+// font any other text has. GenericFontFamilySettings::Fixed is read for the
+// entry monospace of font-family alone (familyNameFromSettings).
 type scriptFontFamilies struct {
 	scripts   []string
 	languages []string
 	standard  string
-	fixed     func(bold, italic bool) string
 }
 
 // fallbackFonts holds the fonts system fallback has, in the order they are
@@ -286,17 +308,8 @@ type scriptFontFamilies struct {
 // Common. A font bundled for another script gets its row here.
 var fallbackFonts = []scriptFontFamilies{
 	// The standard font is Chrome's default, Times New Roman, which the
-	// bundled Liberation Serif stands for. The fixed font is Liberation
-	// Mono, the font of the "monospace" family here (resolveBuiltinFamily):
-	// a monospace text whose own font lacks a Greek, Cyrillic or Hebrew
-	// character has it from there, at the advance of monospace.
-	{
-		scripts:  []string{kScriptCommon},
-		standard: css.StandardFontFamily,
-		fixed: func(bold, italic bool) string {
-			return liberationPath(defaultFontsDir(), "Mono", bold, italic)
-		},
-	},
+	// bundled Liberation Serif stands for.
+	{scripts: []string{kScriptCommon}, standard: css.StandardFontFamily},
 	// The wpt.fyi runners have Noto Sans CJK from fonts-noto (wpt
 	// tools/docker/Dockerfile). The Simplified Chinese faces alone are
 	// bundled (notoSansCJKPath), so the content language has nothing to
@@ -347,6 +360,12 @@ var fallbackFonts = []scriptFontFamilies{
 	{scripts: []string{"Lao"}, languages: []string{"lo"}, standard: "Noto Sans Lao"},
 	{scripts: []string{"Myanmar"}, languages: []string{"my", "mnw", "shn"}, standard: "Noto Sans Myanmar"},
 	{scripts: []string{"Tai_Le"}, standard: "Noto Sans Tai Le"},
+	// Liberation Sans is installed on the wpt.fyi runners (fonts-liberation)
+	// and so is in fontconfig's set as every installed font is. It has a
+	// few characters no other bundled font has (U+263F MERCURY). Its place
+	// in the sorted set was not worked out: it is last, the row of no script
+	// and no language.
+	{standard: "sans-serif"},
 }
 
 // fallbackFontsForLocale returns the row of fallbackFonts whose font is a
@@ -370,8 +389,7 @@ var fallbackFonts = []scriptFontFamilies{
 // Common first.
 //
 // The pattern has the language alone, no family and no spacing: a
-// monospace text has the same font, which for the CJK row is the standard
-// one.
+// monospace text has the same font.
 func fallbackFontsForLocale(locale string) *scriptFontFamilies {
 	language, _, _ := strings.Cut(locale, "-")
 	language = strings.ToLower(language)
@@ -401,15 +419,10 @@ var genericFontFamilySettings = func() map[string]*scriptFontFamilies {
 	return settings
 }()
 
-// font returns the path of the row's font for l: the fixed one for a
-// monospace font, else the standard one, FontSelector::FamilyNameFromSettings'
-// choice by the description's generic family (font_selector.cc:73-87), in
-// the list's last face.
+// font returns the path of the row's font for l: the standard one, in the
+// list's last face.
 func (f *scriptFontFamilies) font(l *FontFallbackList) string {
 	bold, italic := l.lastFontFace()
-	if l.mono && f.fixed != nil {
-		return f.fixed(bold, italic)
-	}
 	return l.fc.resolveBuiltinFamily(f.standard, bold, italic)
 }
 
