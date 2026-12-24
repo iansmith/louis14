@@ -7294,17 +7294,17 @@ func (s *Style) Locale() string {
 	return CSSStringValue(locale)
 }
 
-// IsMonospaceFamily returns true if the computed font-family is a monospace font.
+// IsMonospaceFamily reports whether the computed font-family is the one
+// generic family monospace: Blink's FontDescription::IsMonospace
+// (platform/fonts/font_description.h:257-260 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :256-259 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The value is stored as
+// declared, so a quoted "monospace", which names a family, is not it, nor is
+// a longer list. Which face a family name loads is a separate question,
+// answered by name (text.FontConfig.resolveBuiltinFamily).
 func (s *Style) IsMonospaceFamily() bool {
-	if family, ok := s.Get("font-family"); ok {
-		lower := strings.ToLower(family)
-		for _, mono := range []string{"monospace", "mono", "courier", "consolas", "menlo", "monaco"} {
-			if strings.Contains(lower, mono) {
-				return true
-			}
-		}
-	}
-	return false
+	family, _ := s.Get("font-family")
+	return asciiToLower(trimCSSSpace(family)) == "monospace"
 }
 
 // IsAhemFamily returns true if the computed font-family is the Ahem test font.

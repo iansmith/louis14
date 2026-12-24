@@ -381,7 +381,7 @@ func (fc FontConfig) FontPath(bold, italic, mono, ahem bool) string {
 //   - When the declared family is the Ahem test font (caller signals via
 //     ahem=true, set by [css.Style.IsAhemFamily]), the WPT test suite expects
 //     Ahem itself — route to fc.Ahem via fc.FontPath.
-//   - Same for the "monospace" generic (mono=true via
+//   - Same for the lone "monospace" generic (mono=true via
 //     [css.Style.IsMonospaceFamily]) — route to fc.Monospace.
 //
 // fc.FontPath is also the final safety net for non-CSS callers (bare
