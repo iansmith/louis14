@@ -133,3 +133,45 @@ func TestAnimationInCascade_InheritedAnimation(t *testing.T) {
 		wantLength(t, sheet, styleByID(t, f.recalc(), "c"), "letter-spacing", 2)
 	}
 }
+
+// Filter functions, too, take the font of the frame. Measured in Chrome 159
+// (feb46ee8).
+func TestAnimationInCascade_Filter(t *testing.T) {
+	for _, tc := range []struct{ name, sheet, property, want string }{
+		{"neutral keyframe", `#t { font-size: 10px; filter: blur(1em); }
+			@keyframes k { to { font-size: 30px; filter: blur(2em); } }`, "filter", "blur(25px)"},
+		{"drop-shadow", `@keyframes k { from { font-size: 10px; filter: drop-shadow(1em 1em red); } to { font-size: 30px; filter: drop-shadow(2em 2em red); } }`,
+			"filter", "drop-shadow(30px 30px 0px rgba(255,0,0,1))"},
+		{"none", `@keyframes k { from { font-size: 10px; backdrop-filter: blur(1em); } to { font-size: 30px; backdrop-filter: none; } }`,
+			"backdrop-filter", "blur(10px)"},
+		{"viewport unit", `@keyframes k { from { filter: blur(1vw); } to { filter: blur(3vw); } }`, "filter", "blur(16px)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newChildDocument(t, "#t { "+halfWayCSS+"} "+tc.sheet)
+			wantProperty(t, styleByID(t, f.recalc(), "t"), tc.property, tc.want)
+		})
+	}
+}
+
+// An element that its animation hides through a custom property is not
+// displayed: shown again, it starts no transition, and while it is hidden none
+// starts either. Measured in Chrome 159 (feb46ee8).
+func TestAnimationInCascade_DisplayFromCustomProperty(t *testing.T) {
+	f := newChildDocument(t, `
+#t { display: var(--d); --d: block; width: 10px; transition: width 1s linear; }
+#t:not(.on) { `+halfWayCSS+`}
+#t.on, #t.wide { width: 20px; }
+@keyframes k { from, to { --d: none; } }`)
+	for _, class := range []string{"", "wide", "", "on"} {
+		style := f.restyle(class)
+		if hidden := class != "on"; f.target.HasDisplayedStyle == hidden {
+			t.Errorf("class %q: HasDisplayedStyle = %t", class, hidden)
+		}
+		if running(f.target, "width") != nil {
+			t.Errorf("class %q: a transition of width runs", class)
+		}
+		if class == "on" {
+			wantLength(t, "shown", style, "width", 20)
+		}
+	}
+}

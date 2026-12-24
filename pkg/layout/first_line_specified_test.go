@@ -146,3 +146,31 @@ func TestApplyFirstLineStylesNestedInlineInheritsBlockedValue(t *testing.T) {
 		t.Errorf("nested span text: color = %q, want green (blocked by the declaring ancestor inline)", got)
 	}
 }
+
+// An animated value outranks ::first-line's as the element's own declaration
+// does, `inherit` takes it, and a pseudo-element keeps what it declares beside
+// an animation of something else. Measured in Chrome 159 (feb46ee8).
+func TestFirstLineStyle_Animated(t *testing.T) {
+	const animation = "animation: k 1s linear paused -0.5s; "
+	for _, tc := range []struct{ name, text, sheet, want string }{
+		{"pseudo-element's color beside an animated width", "",
+			`#s::before { content: "x"; color: green; ` + animation + `} @keyframes k { from, to { width: 10px; } }`, "green"},
+		{"animated inherit", "x", `#s { ` + animation + `} @keyframes k { from, to { color: inherit; } }`, "red"},
+		{"animated inherit over a declared color", "x", `#s { color: green; ` + animation + `} @keyframes k { from, to { color: inherit; } }`, "red"},
+		{"animated unset", "x", `#s { ` + animation + `} @keyframes k { from, to { color: unset; } }`, "red"},
+		{"inherit from a fallback for an animated custom property", "x", `#s { --c: green; color: var(--c, inherit); ` + animation + `} @keyframes k { from, to { --c: initial; } }`, "red"},
+		{"animated color", "x", `#s { ` + animation + `} @keyframes k { from, to { color: blue; } }`, "blue"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := layoutRootTestHTML(t, `<!DOCTYPE html><style>p { color: black; } p::first-line { color: red; } `+tc.sheet+`</style><p><span id="s">`+tc.text+`</span></p>`)
+			var colors []string
+			for _, b := range collectTextBoxes(root, nil) {
+				color, _ := b.Style.Get("color")
+				colors = append(colors, color)
+			}
+			if len(colors) != 1 || colors[0] != tc.want {
+				t.Errorf("colors of the text = %q, want %q", colors, tc.want)
+			}
+		})
+	}
+}

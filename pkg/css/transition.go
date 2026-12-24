@@ -174,7 +174,7 @@ func transitionLonghands(style *Style) (props, durations, timingFns, delays []st
 func transitionValuesInterpolable(prop, from, to string, base *Style) bool {
 	switch prop {
 	case "filter", "backdrop-filter":
-		_, ok := interpolateFilterValue(from, to, 0.5)
+		_, ok := interpolateFilterValue(from, to, 0.5, base)
 		return ok
 	case "transform":
 		_, ok := interpolateTransformList(from, to, 0.5, styleConversionData(base))
@@ -1046,20 +1046,35 @@ func (s *Style) applyTransitionValues(values map[string]string, phase interpolat
 }
 
 // keepBaseComputedStyle makes s, the style of an element with the values of
-// its animations and transitions, keep base, its style without them: the next
-// recalc's before-change style starts from base. What the element declares is
-// what base says, as a transition declares nothing, and the properties of
-// animated, those its animations give a value: they are of the cascade.
-func (s *Style) keepBaseComputedStyle(base *Style, animated map[string]bool) {
+// its animations and of transitions, keep base, its style without them: the
+// next recalc's before-change style starts from base. A transition declares
+// nothing, so what the element declares or inherits explicitly is what base
+// says for the properties of transitions. An animation's value is of the
+// cascade, and may be `inherit`.
+func (s *Style) keepBaseComputedStyle(base *Style, transitions map[string]string) {
 	s.baseComputedStyle = base
-	s.CascadedProps, s.explicitInheritance = base.CascadedProps, base.explicitInheritance
-	if len(animated) > 0 {
-		s.CascadedProps = maps.Clone(base.CascadedProps)
-		if s.CascadedProps == nil {
-			s.CascadedProps = make(map[string]bool)
-		}
-		maps.Copy(s.CascadedProps, animated)
+	s.CascadedProps = replaceEntries(s.CascadedProps, base.CascadedProps, transitions)
+	s.explicitInheritance = replaceEntries(s.explicitInheritance, base.explicitInheritance, transitions)
+}
+
+// replaceEntries returns set with its entries for the keys of transitions
+// replaced by those of other. It does not change set.
+func replaceEntries(set, other map[string]bool, transitions map[string]string) map[string]bool {
+	if len(transitions) == 0 {
+		return set
 	}
+	set = maps.Clone(set)
+	for property := range transitions {
+		switch {
+		case !other[property]:
+			delete(set, property)
+		case set == nil:
+			set = map[string]bool{property: true}
+		default:
+			set[property] = true
+		}
+	}
+	return set
 }
 
 // clearUndisplayedStyle ends what an element keeps between recalcs that is not

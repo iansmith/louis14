@@ -2623,7 +2623,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	if !layers.declaresAnimation() {
 		style := apply(layers, transitions)
 		if transitions != nil {
-			style.keepBaseComputedStyle(transitions.base, nil)
+			style.keepBaseComputedStyle(transitions.base, transitions.transitions)
 		}
 		return style
 	}
@@ -2638,7 +2638,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	if !active.isEmpty() {
 		active.setBase(base)
 		style = apply(again, active)
-		style.keepBaseComputedStyle(base, active.properties)
+		style.keepBaseComputedStyle(base, active.transitions)
 	}
 	style.currentAnimations |= active.currentAnimations
 	return style
@@ -4022,53 +4022,34 @@ func (r *styleResolver) applyAnimatedStyle(node *html.Node, declarations, again 
 	}
 	active.setBase(adjustedBase)
 
-	displayNone := baseDisplayNone
-	if active.properties["display"] {
-		displayNone = r.animatesDisplayToNone(node, cascade, active)
+	apply := func(copied *collectedDeclarations) *Style {
+		copied.apply(r.styles[inheritanceParent(node)], active)
+		return r.finishStyle(copied, r.styles)
 	}
-	recordDisplayedStyle(node, baseDisplayNone, displayNone)
+	style := base
+	if active.mayChangeDisplay(again.layers.style.Properties["display"]) {
+		// An element that is not displayed has no transitions, so its display
+		// must be known ahead of the application that has their values.
+		ahead := again
+		if mayTransition {
+			ahead = again.copy()
+		}
+		style = apply(ahead)
+	}
+	recordDisplayedStyle(node, baseDisplayNone, style.GetDisplay() == DisplayNone)
 	if mayTransition && node.HasDisplayedStyle {
 		active.transitions = r.updateTransitions(node, adjustedBase, active.properties)
 	}
 
-	style := base
 	if !active.isEmpty() {
 		r.stats.stylesAnimated++
-		again.apply(r.styles[inheritanceParent(node)], active)
-		style = r.finishStyle(again, r.styles)
-		style.keepBaseComputedStyle(adjustedBase, active.properties)
+		if style == base || active.transitions != nil {
+			style = apply(again)
+		}
+		style.keepBaseComputedStyle(adjustedBase, active.transitions)
 	}
 	style.currentAnimations |= active.currentAnimations
 	return style
-}
-
-// animatesDisplayToNone reports whether node has display: none with the value
-// that the animations of active give its display: display can inherit it, and
-// contents computes to none on some elements (AdjustComputedStyle, which
-// needs only the display for that, and no layout parent). cascade is the first
-// application's. The display is sampled ahead of the second application
-// because an element that is not displayed has no transitions, which are
-// applied there too.
-func (r *styleResolver) animatesDisplayToNone(node *html.Node, cascade *styleCascade, active *activeInterpolations) bool {
-	env := active.addInterpolations(cascade)
-	style := NewStyle()
-	setDisplay(style, active.base.GetDisplay())
-	for _, sample := range active.samples {
-		values := env.resolveKeyframeStyle(sample, func(property string) bool { return property == "display" })
-		if value, ok := values["display"]; ok {
-			style.Set("display", value)
-		}
-	}
-	resolveCSSWideKeywordsOf(style, map[string]bool{"display": true}, cascade.revert)
-	if value, _ := style.Get("display"); isInheritKeyword(value) {
-		parent := r.styles[styleParent(node)]
-		if parent == nil {
-			return false
-		}
-		setDisplay(style, parent.GetDisplay())
-	}
-	AdjustComputedStyle(node, style, nil)
-	return style.GetDisplay() == DisplayNone
 }
 
 // resolveBaseStyle computes the style of the element node without its

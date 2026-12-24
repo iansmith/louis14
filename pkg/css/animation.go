@@ -1011,7 +1011,7 @@ func interpolateValue(prop, from, to string, t float64, base *Style) string {
 	// matching the other side). This routes filter-effects' animated-filter
 	// reftests through the single canonical animation path.
 	if prop == "filter" || prop == "backdrop-filter" {
-		if interp, ok := interpolateFilterValue(from, to, t); ok {
+		if interp, ok := interpolateFilterValue(from, to, t, base); ok {
 			return interp
 		}
 	}
@@ -1634,12 +1634,29 @@ func (a *activeInterpolations) animatesCorner() bool {
 }
 
 // addInterpolations enters the custom properties among a's into cascade, the
-// element's, and returns the environment that the keyframes are sampled in
+// element's, with the environment that the keyframes are sampled in
 // (StyleCascade::AddInterpolations).
-func (a *activeInterpolations) addInterpolations(cascade *styleCascade) *cssInterpolationEnvironment {
+func (a *activeInterpolations) addInterpolations(cascade *styleCascade) {
 	env := newCSSInterpolationEnvironment(a.base, cascade, a.samples, a.importantProps)
 	env.transitions = a.transitions
-	return env
+}
+
+// mayChangeDisplay reports whether the animations may give the element another
+// display than its base style has: they animate it, or a custom property that
+// declared, its cascaded value, may refer to.
+func (a *activeInterpolations) mayChangeDisplay(declared string) bool {
+	if a.properties["display"] {
+		return true
+	}
+	if !resolvesAfterCascade(declared) {
+		return false
+	}
+	for property := range a.properties {
+		if isCustomProperty(property) {
+			return true
+		}
+	}
+	return false
 }
 
 // isEmpty reports whether nothing animates: the base style is the style.
@@ -2405,8 +2422,13 @@ type scopedKeyframes struct {
 // back to the discrete endpoint.
 
 // interpolateFilterValue interpolates between two CSS filter-value-list
-// strings at fraction frac. Returns (value, true) on success.
-func interpolateFilterValue(from, to string, frac float64) (string, bool) {
+// strings at fraction frac, their relative lengths resolved against base when
+// it is not nil. Returns (value, true) on success.
+func interpolateFilterValue(from, to string, frac float64, base *Style) (string, bool) {
+	if base != nil {
+		isRelative := func(unit string) bool { return relativeLengthUnits[unit] }
+		from, to = absolutizeLengths(base, from, isRelative), absolutizeLengths(base, to, isRelative)
+	}
 	// Animation interpolation doesn't carry the owning document's BaseDir
 	// — interp produces filter strings that already contain whatever URL
 	// form was in the keyframe value, so no further base-relative
