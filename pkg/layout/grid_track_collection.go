@@ -15,7 +15,8 @@ type gridLayoutTrackCollection struct {
 	// gap is the resolved row-gap or column-gap.
 	gap float64
 	// gutterSize is the distance between two tracks: the gap and the space
-	// the content alignment distributes between them (GutterSize,
+	// the content alignment distributes between them, measured between the
+	// first two offsets, or 0 with fewer than two tracks (GutterSize,
 	// grid_track_collection.h:262 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad; :269 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -64,7 +65,7 @@ func (c *gridLayoutTrackCollection) finalizeSetsGeometry(available float64, cont
 	freeSpace := available - c.calculateSetSpanSize(0, n)
 
 	offset := 0.0
-	c.gutterSize = c.gap
+	gutter := c.gap
 	switch contentAlign {
 	case "center":
 		offset = freeSpace / 2
@@ -72,19 +73,19 @@ func (c *gridLayoutTrackCollection) finalizeSetsGeometry(available float64, cont
 		offset = freeSpace
 	case "space-between":
 		if n > 1 && freeSpace >= 0 {
-			c.gutterSize += freeSpace / float64(n-1)
+			gutter += freeSpace / float64(n-1)
 		}
 	case "space-around":
 		if n > 0 && freeSpace >= 0 {
 			extra := freeSpace / float64(n)
 			offset = extra / 2
-			c.gutterSize += extra
+			gutter += extra
 		}
 	case "space-evenly":
 		if freeSpace >= 0 {
 			extra := freeSpace / float64(n+1)
 			offset = extra
-			c.gutterSize += extra
+			gutter += extra
 		}
 	}
 
@@ -92,7 +93,13 @@ func (c *gridLayoutTrackCollection) finalizeSetsGeometry(available float64, cont
 	for i, size := range c.sizes {
 		c.offsets[i] = offset
 		offset += size
-		offset += c.gutterSize
+		offset += gutter
+	}
+	// Measured from the offsets rather than set to gutter: they differ by a
+	// rounding residue that decides, in placeMainGaps, whether a gap starting
+	// at the fragmentainer's end is dropped. Blink's LayoutUnits have none.
+	if n > 1 {
+		c.gutterSize = c.offsets[1] - c.offsets[0] - c.sizes[0]
 	}
 }
 
