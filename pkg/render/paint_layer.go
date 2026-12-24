@@ -1990,12 +1990,20 @@ func anonymousBoxParent(box *layout.Box) *html.Node {
 // layout does not make, is as large (InlineLayoutStateStack::OnBlockInInline,
 // core/layout/inline/inline_box_state.cc:472-489 @
 // feb46ee808abee961e9321277b70b55697d3f8ad; :481-498 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An empty box is left out: Blink
+// counts its width in LayoutInline::PhysicalLinesBoundingBox, but paints
+// nothing for it, neither the mask, which it paints per box fragment
+// (InlineBoxFragmentPainter::PaintMask, core/paint/
+// inline_box_fragment_painter.cc:96-151 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :96-150 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), nor a backdrop filter, whose
+// effect shows only as far as the item's content is painted. Here the mask and
+// the backdrop filter cover the whole linesBoundingBox.
 func (g *inlinePaintGroups) addBlockInInline(item *layout.InlineItem, box *layout.Box) {
 	for ; item != nil; item = g.enclosing(item, box.Parent) {
 		if item == g.listItems[item.Node] {
 			layer := g.layers[item]
-			layer.linesBoundingBox = layer.linesBoundingBox.UniteIfNonZero(fragmentRect(box))
+			layer.linesBoundingBox = layer.linesBoundingBox.Unite(fragmentRect(box))
 		}
 	}
 }
