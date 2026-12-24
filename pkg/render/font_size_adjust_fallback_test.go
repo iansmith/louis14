@@ -32,11 +32,22 @@ func sizeForXHeight(font *text.Font, computed, aspect float64) float64 {
 // serif font.
 func sizeAdjustFallbackPage(t *testing.T, fontSize float64, adjust, more string) (*Renderer, map[string]*PaintLayer, *text.Font) {
 	t.Helper()
-	doc := ParsePage(t, fmt.Sprintf(`<!DOCTYPE html><style>
+	r, layers, fonts := fontFacePage(t, fmt.Sprintf(`<!DOCTYPE html><style>
 @font-face { font-family: LOU1389-Paint; src: url(ahem-ex-500.otf); unicode-range: U+20; }
 body { margin: 0 }
 .sized { font: %vpx LOU1389-Paint, serif; font-size-adjust: %s }
 </style><div class=sized>%s</div>%s`, fontSize, adjust, sizeAdjustFallbackContent, more))
+	if layers[sizeAdjustFallbackContent] == nil {
+		t.Fatal("no text box")
+	}
+	return r, layers, serifFont(fonts)
+}
+
+// fontFacePage lays out src, a page with @font-face rules, and returns a
+// renderer of it, the layer of each text by that text, and the page's fonts.
+func fontFacePage(t *testing.T, src string) (*Renderer, map[string]*PaintLayer, text.FontConfig) {
+	t.Helper()
+	doc := ParsePage(t, src)
 	fonts, ok := pageFontConfig(t, doc, 800, 600)
 	if !ok {
 		t.Fatal("the page declares no @font-face")
@@ -54,13 +65,16 @@ body { margin: 0 }
 		}
 	}
 	find(engine.Layout(doc))
-	if layers[sizeAdjustFallbackContent] == nil {
-		t.Fatal("no text box")
-	}
 	r := NewRendererForImage(image.NewRGBA(image.Rect(0, 0, 800, 100)))
 	r.SetFonts(fonts)
 	t.Cleanup(r.closeTempFonts)
-	return r, layers, serifFont(fonts)
+	return r, layers, fonts
+}
+
+// paintedWidth opens the font of layer and returns the width content is
+// painted at in it.
+func paintedWidth(r *Renderer, layer *PaintLayer, content string) float64 {
+	return r.measureTextStr(content, r.fontIDForLayer(layer), layer.featureInputs())
 }
 
 // TestFontSizeAdjustFallbackFont_LayoutAndPaintAgree: a fallback font that
@@ -92,7 +106,7 @@ func TestFontSizeAdjustFallbackFont_PaintedAtTheLayoutSize(t *testing.T) {
 		layer := layers[sizeAdjustFallbackContent]
 		ownSize := sizeForXHeight(serif, size, 0.25)
 
-		painted := r.measureTextStr(sizeAdjustFallbackContent, r.fontIDForLayer(layer), layer.featureInputs())
+		painted := paintedWidth(r, layer, sizeAdjustFallbackContent)
 		want := r.measureInFont(sizeAdjustFallbackContent, r.openFont(serif.PrimaryFontPath(), ownSize), layer.featureInputs())
 		if painted != want {
 			t.Errorf("%vpx: the fallback is painted %v wide, want %v, Liberation Serif at %vpx",
@@ -124,13 +138,9 @@ func plainSerifBesideFallbackPage(t *testing.T) (r *Renderer, plain, sized *Pain
 // size, painted as before.
 func TestFontSizeAdjustFallbackFont_LeavesPlainTextItsSize(t *testing.T) {
 	r, plain, sized := plainSerifBesideFallbackPage(t)
-	width := func(layer *PaintLayer, content string) float64 {
-		return r.measureTextStr(content, r.fontIDForLayer(layer), layer.featureInputs())
-	}
-
-	before := width(plain, plainSerifContent)
-	width(sized, sizeAdjustFallbackContent)
-	if after := width(plain, plainSerifContent); after != before {
+	before := paintedWidth(r, plain, plainSerifContent)
+	paintedWidth(r, sized, sizeAdjustFallbackContent)
+	if after := paintedWidth(r, plain, plainSerifContent); after != before {
 		t.Errorf("the plain text is %v wide after the sized fallback was painted, %v before", after, before)
 	}
 }
@@ -147,5 +157,27 @@ func TestFontSizeAdjustFallbackFont_LeavesAKeptFontItsSize(t *testing.T) {
 	r.measureTextStr(sizeAdjustFallbackContent, r.fontIDForLayer(sized), sized.featureInputs())
 	if after := r.measureTextStr(plainSerifContent, id, plain.featureInputs()); after != before {
 		t.Errorf("the plain text is %v wide after the sized fallback was painted, %v before", after, before)
+	}
+}
+
+// TestFontSizeAdjustFallbackFont_LeavesASizeAdjustFaceItsSize: 12px and 13px
+// text in an @font-face with `size-adjust: 96%` open one font of the provider,
+// and the fallback characters of each are still painted at its own size when
+// its font is opened.
+func TestFontSizeAdjustFallbackFont_LeavesASizeAdjustFaceItsSize(t *testing.T) {
+	// The face has the space and "b": the rest of each text is in serif.
+	const small, big = "b aaaaaaaaaa", "b mmmmmmmmmm"
+	r, layers, _ := fontFacePage(t, fmt.Sprintf(`<!DOCTYPE html><style>
+@font-face { font-family: LOU1389-SizeAdjust; src: url(ahem-ex-500.otf); unicode-range: U+20, U+62; size-adjust: 96%%; }
+</style><div style="font: 12px LOU1389-SizeAdjust, serif">%s</div><div style="font: 13px LOU1389-SizeAdjust, serif">%s</div>`, small, big))
+	for _, content := range []string{small, big} {
+		layer := layers[content]
+		if layer == nil {
+			t.Fatalf("no text box for %q", content)
+		}
+		painted := paintedWidth(r, layer, content)
+		if math.Abs(layer.Box.Width-painted) > 0.02 {
+			t.Errorf("%q is laid out %v wide and painted %v wide", content, layer.Box.Width, painted)
+		}
 	}
 }
