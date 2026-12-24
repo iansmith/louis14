@@ -428,7 +428,10 @@ func TestFontSizeThatCannotBeSetIsInherited(t *testing.T) {
 // own computed font (fontParentStyle). The parent of the root's ::before is
 // the root, in either document.
 func TestAnimatedFontSizeOfTheRootElement(t *testing.T) {
-	const animation = `animation: k 1s linear paused;`
+	const (
+		animation = `animation: k 1s linear paused;`
+		halfway   = `animation: k 1s linear -0.5s paused;`
+	)
 	documents := []struct {
 		name  string
 		parse func(style string) (*html.Document, error)
@@ -441,21 +444,23 @@ func TestAnimatedFontSizeOfTheRootElement(t *testing.T) {
 		}},
 	}
 	for _, tt := range []struct {
-		name, keyframe, root, before string
-		wantRoot, wantBefore         float64
+		name, keyframes, root, before string
+		wantRoot, wantBefore          float64
 	}{
-		{"em", "2em", animation, "", 32, 32},
-		{"percent", "200%", animation, "", 32, 32},
-		{"larger below a declared size", "larger", "font-size: 2em; " + animation, "", 19.2, 19.2},
-		{"inherit", "inherit", "font-size: 2em; " + animation, "", 16, 16},
-		{"revert", "revert", "font-size: 2em; " + animation, "", 16, 16},
-		{"pseudo-element", "2em", "font-size: 2em;", animation, 32, 64},
-		{"root and pseudo-element", "2em", animation, animation, 32, 64},
+		{"em", "from, to { font-size: 2em }", animation, "", 32, 32},
+		{"percent", "from, to { font-size: 200% }", animation, "", 32, 32},
+		{"larger below a declared size", "from, to { font-size: larger }", "font-size: 2em; " + animation, "", 19.2, 19.2},
+		{"inherit", "from, to { font-size: inherit }", "font-size: 2em; " + animation, "", 16, 16},
+		{"revert", "from, to { font-size: revert }", "font-size: 2em; " + animation, "", 16, 16},
+		// Halfway from the initial 16px, which no origin declares, to 40px.
+		{"revert to a size", "from { font-size: revert } to { font-size: 40px }", halfway, "", 28, 28},
+		{"pseudo-element", "from, to { font-size: 2em }", "font-size: 2em;", animation, 32, 64},
+		{"root and pseudo-element", "from, to { font-size: 2em }", animation, animation, 32, 64},
 	} {
 		for _, document := range documents {
 			t.Run(tt.name+"/"+document.name, func(t *testing.T) {
 				doc, err := document.parse(`<style>
-					@keyframes k { from, to { font-size: ` + tt.keyframe + ` } }
+					@keyframes k { ` + tt.keyframes + ` }
 					#root { ` + tt.root + ` }
 					#root::before { content: "b"; ` + tt.before + ` }
 					</style>`)
