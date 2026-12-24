@@ -142,10 +142,10 @@ var canBreakAfterBidiCases = []canBreakAfterCase{
 	{50, "white-space:pre-wrap", `XX <span dir="rtl"><i>אב  </i></span>YY`, `"XX "| <> <> "אב" "  "| </>| </>| / "YY"|`},
 }
 
-// breakIntoLines breaks the markup of c into lines and calls each with every
-// line, just broken. With bidi, the items have their bidi levels, as layout
-// gives them.
-func (c canBreakAfterCase) breakIntoLines(t *testing.T, bidi bool, each func(lb *LineBreaker, line *LineInfo)) {
+// breakIntoLines breaks the markup of c into lines as mode does and calls each
+// with every line, just broken. With bidi, the items have their bidi levels,
+// as layout gives them.
+func (c canBreakAfterCase) breakIntoLines(t *testing.T, mode LineBreakerMode, bidi bool, each func(lb *LineBreaker, line *LineInfo)) {
 	t.Helper()
 	doc, err := html.Parse(ahemBlockPage(c.style, c.markup))
 	if err != nil {
@@ -162,7 +162,7 @@ func (c canBreakAfterCase) breakIntoLines(t *testing.T, bidi bool, each func(lb 
 	space := NewConstraintSpaceBuilder(wdm, wdm, false).
 		SetAvailableSize(LogicalSize{InlineSize: c.width, BlockSize: Indefinite}).
 		SetPercentageResolutionInlineSize(c.width).Build()
-	lb := NewLineBreaker(data, ctx, space, ctx.FontConfig, LineBreakerContent)
+	lb := NewLineBreaker(data, ctx, space, ctx.FontConfig, mode)
 	var line LineInfo
 	for lines := 0; lb.NextLine(&line); lines++ {
 		if lines > len(data.TextContent)+len(data.Items) {
@@ -170,6 +170,17 @@ func (c canBreakAfterCase) breakIntoLines(t *testing.T, bidi bool, each func(lb 
 		}
 		each(lb, &line)
 	}
+}
+
+// describeLines breaks c into lines as mode does and writes them as
+// describeResults does, with " / " between two lines.
+func (c canBreakAfterCase) describeLines(t *testing.T, mode LineBreakerMode, bidi bool, canBreakAfter func(lb *LineBreaker, line *LineInfo, i int) bool) string {
+	t.Helper()
+	var lines []string
+	c.breakIntoLines(t, mode, bidi, func(lb *LineBreaker, line *LineInfo) {
+		lines = append(lines, describeResults(lb, line, canBreakAfter))
+	})
+	return strings.Join(lines, " / ")
 }
 
 // describeResults writes the results of a line in the notation of
@@ -221,17 +232,28 @@ func checkCanBreakAfter(t *testing.T, canBreakAfter func(lb *LineBreaker, line *
 	check := func(cases []canBreakAfterCase, bidi bool) {
 		t.Helper()
 		for _, c := range cases {
-			var lines []string
-			c.breakIntoLines(t, bidi, func(lb *LineBreaker, line *LineInfo) {
-				lines = append(lines, describeResults(lb, line, canBreakAfter))
-			})
-			if got := strings.Join(lines, " / "); got != c.want {
+			if got := c.describeLines(t, LineBreakerContent, bidi, canBreakAfter); got != c.want {
 				t.Errorf("%q, %s, width %v:\n got %s\nwant %s", c.markup, c.style, c.width, got, c.want)
 			}
 		}
 	}
 	check(canBreakAfterCases, false)
 	check(canBreakAfterBidiCases, true)
+}
+
+// flagOfResult is CanBreakAfter of result i as the line holds it: nothing is
+// asked.
+func flagOfResult(_ *LineBreaker, line *LineInfo, i int) bool {
+	return line.Results[i].CanBreakAfter
+}
+
+// flagAfterLast asks for the last result of the line alone, before its first
+// flag is read.
+func flagAfterLast(lb *LineBreaker, line *LineInfo, i int) bool {
+	if i == 0 {
+		lb.resultCanBreakAfter(line, len(line.Results)-1)
+	}
+	return line.Results[i].CanBreakAfter
 }
 
 // The break opportunity after each result of a line, as the line breaker
@@ -247,21 +269,44 @@ func TestResultCanBreakAfter(t *testing.T) {
 // NextLine returns has it.
 func TestInlineItemResultCanBreakAfter(t *testing.T) {
 	// Not asked: the line as NextLine returns it.
-	checkCanBreakAfter(t, func(_ *LineBreaker, line *LineInfo, i int) bool {
-		return line.Results[i].CanBreakAfter
-	})
+	checkCanBreakAfter(t, flagOfResult)
 	// Asked again for each result in turn: that changes nothing.
 	checkCanBreakAfter(t, func(lb *LineBreaker, line *LineInfo, i int) bool {
 		lb.resultCanBreakAfter(line, i)
 		return line.Results[i].CanBreakAfter
 	})
 	// Asked again for the last result alone.
-	checkCanBreakAfter(t, func(lb *LineBreaker, line *LineInfo, i int) bool {
-		if i == 0 {
-			lb.resultCanBreakAfter(line, len(line.Results)-1)
+	checkCanBreakAfter(t, flagAfterLast)
+}
+
+// A line that only sizes its block (LineBreakerMinContent,
+// LineBreakerMaxContent) is returned with the flags the breaker asked for
+// while it broke the line, not with all of them: finishLine sets the rest only
+// for a line that is laid out. Asking for the last result sets those before
+// it, to what asking for each in turn answers. The cases' wants are not used:
+// these lines break elsewhere.
+func TestResultCanBreakAfterOfSizingLine(t *testing.T) {
+	for _, mode := range []LineBreakerMode{LineBreakerMinContent, LineBreakerMaxContent} {
+		unset := 0
+		check := func(cases []canBreakAfterCase, bidi bool) {
+			for _, c := range cases {
+				want := c.describeLines(t, mode, bidi, func(lb *LineBreaker, line *LineInfo, i int) bool {
+					if i == 0 && lb.known.breaksEnd < len(line.Results) {
+						unset++
+					}
+					return lb.resultCanBreakAfter(line, i)
+				})
+				if got := c.describeLines(t, mode, bidi, flagAfterLast); got != want {
+					t.Errorf("mode %d, %q, %s, width %v:\n    asked for the last %s\nasked for each in turn %s", mode, c.markup, c.style, c.width, got, want)
+				}
+			}
 		}
-		return line.Results[i].CanBreakAfter
-	})
+		check(canBreakAfterCases, false)
+		check(canBreakAfterBidiCases, true)
+		if unset == 0 {
+			t.Errorf("mode %d: every line was returned with all its flags set, so this tests nothing", mode)
+		}
+	}
 }
 
 // TestBreakAnywhereIfOverflowOfResult overflows a line with text that has no
