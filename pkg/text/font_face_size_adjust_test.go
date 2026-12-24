@@ -98,7 +98,8 @@ func TestFontSizeAdjustPreemptsSizeAdjustDescriptor(t *testing.T) {
 		{false, 30, 15},
 		{true, 20, 10},
 	} {
-		path := pathFor(fc.WithFontSizeAdjust(tc.hasSizeAdjust))
+		adjust := css.FontSizeAdjust{None: !tc.hasSizeAdjust, Value: 0.5}
+		path := pathFor(fc.WithFontSizeAdjust(adjust, 20))
 		if w, _ := MeasureText("A", 20, path, nil); w.Float64() != tc.wantAdvance {
 			t.Errorf("font-size-adjust %t: advance of \"A\" at 20px = %v, want %v", tc.hasSizeAdjust, w.Float64(), tc.wantAdvance)
 		}

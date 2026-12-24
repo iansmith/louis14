@@ -150,7 +150,7 @@ func (l *FontFallbackList) getFontData() *fontData {
 		fam := l.families[l.familyIndex]
 		l.familyIndex++
 		if l.fc.Registry != nil {
-			if faces := l.fc.Registry.segmentedFaces(fam, l.request, l.synthStyle, l.fc.hasSizeAdjust); len(faces) > 0 {
+			if faces := l.fc.Registry.segmentedFaces(fam, l.request, l.synthStyle, l.fc.hasSizeAdjust()); len(faces) > 0 {
 				l.declaredFamily = true
 				return &fontData{faces: faces, segmented: true}
 			}

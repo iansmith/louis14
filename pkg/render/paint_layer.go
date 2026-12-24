@@ -226,9 +226,6 @@ type PaintLayer struct {
 	FontSynthesisWeight    bool
 	FontSynthesisStyle     css.FontSynthesisStyleValue
 	FontSynthesisSmallCaps bool
-	// FontHasSizeAdjust: the style's font-size-adjust is other than none
-	// (text.FontConfig.WithFontSizeAdjust).
-	FontHasSizeAdjust bool
 	// FontLocale is the content language of the text (css.Style.Locale).
 	FontLocale              string
 	LetterSpacing           float64
@@ -1246,7 +1243,6 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	layer.FontSynthesisWeight = synth.Weight
 	layer.FontSynthesisStyle = synth.Style
 	layer.FontSynthesisSmallCaps = synth.SmallCaps
-	layer.FontHasSizeAdjust = !s.GetFontSizeAdjust().None
 	layer.FontLocale = s.Locale()
 	if family, ok := s.Get("font-family"); ok {
 		layer.FontFamily = family

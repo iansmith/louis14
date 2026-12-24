@@ -4726,7 +4726,11 @@ type fontRun struct {
 // properties).
 func (r *Renderer) fontOfLayer(layer *PaintLayer) *text.Font {
 	if layer.font == nil {
-		layer.font = r.fonts.WithFontSizeAdjust(layer.FontHasSizeAdjust).WithLocale(layer.FontLocale).NewFont(
+		fonts := r.fonts.WithLocale(layer.FontLocale)
+		if layer.Box != nil && layer.Box.Style != nil {
+			fonts = fonts.WithFontSizeAdjust(layer.Box.Style.GetFontSizeAdjust(), layer.Box.Style.GetFontSize())
+		}
+		layer.font = fonts.NewFont(
 			layer.FontFamily, layer.FontSelection, layer.FontMono, layer.FontAhem, layer.FontSynthesisWeight, layer.FontSynthesisStyle)
 	}
 	return layer.font

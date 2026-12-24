@@ -46,8 +46,8 @@ func NewCSSFontSelector(fc FontConfig) *CSSFontSelector {
 // FontDescription.
 func (fs *CSSFontSelector) CreateFont(s *css.Style) css.Font {
 	adjust := s.GetFontSizeAdjust()
-	fc := fs.fc.WithFontSizeAdjust(!adjust.None).WithLocale(s.Locale())
 	specifiedSize := s.GetFontSize()
+	fc := fs.fc.WithFontSizeAdjust(adjust, specifiedSize).WithLocale(s.Locale())
 	family, _ := s.Get("font-family")
 	request := s.GetFontSelectionRequest()
 	ahem := s.IsAhemFamily()

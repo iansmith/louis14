@@ -255,8 +255,8 @@ type FontConfig struct {
 	MonoBold  string
 	Ahem      string        // Special test font where all glyphs are 1em x 1em squares
 	Registry  *FontRegistry // Optional web font registry for @font-face fonts
-	// hasSizeAdjust: see WithFontSizeAdjust.
-	hasSizeAdjust bool
+	// sizeAdjust: see WithFontSizeAdjust.
+	sizeAdjust sizeAdjustment
 	// locale: see WithLocale.
 	locale string
 }
@@ -270,17 +270,32 @@ func (fc FontConfig) WithLocale(locale string) FontConfig {
 	return fc
 }
 
-// WithFontSizeAdjust returns fc for the fonts of a style whose
-// font-size-adjust is other than none (hasSizeAdjust: Blink's
-// FontDescription::HasSizeAdjust, platform/fonts/font_description.h:226 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the @font-face faces of such a
-// style are the ones without their size-adjust descriptor, as
+// sizeAdjustment is what FontDescription holds for font-size-adjust: the
+// value, and the computed font-size it sizes a font from.
+type sizeAdjustment struct {
+	adjust       css.FontSizeAdjust
+	computedSize float64
+}
+
+// WithFontSizeAdjust returns fc for the fonts of a style with this
+// font-size-adjust and computed font-size (css.Style.GetFontSizeAdjust and
+// GetFontSize).
+//
+// For an adjust other than none the @font-face faces are the ones without
+// their size-adjust descriptor, as
 // FontDescription::SizeAdjustedFontDescription leaves the description of
-// such a style alone (font_description.cc:297-298 @ the same SHA). See
-// EffectiveFontSize.
-func (fc FontConfig) WithFontSizeAdjust(hasSizeAdjust bool) FontConfig {
-	fc.hasSizeAdjust = hasSizeAdjust
+// such a style alone (platform/fonts/font_description.cc:297-298 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). See EffectiveFontSize.
+func (fc FontConfig) WithFontSizeAdjust(adjust css.FontSizeAdjust, computedSize float64) FontConfig {
+	fc.sizeAdjust = sizeAdjustment{adjust: adjust, computedSize: computedSize}
 	return fc
+}
+
+// hasSizeAdjust is FontDescription::HasSizeAdjust (platform/fonts/
+// font_description.h:226 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The
+// zero FontConfig has none, and so has a font of no size.
+func (fc FontConfig) hasSizeAdjust() bool {
+	return fc.sizeAdjust.computedSize > 0 && !fc.sizeAdjust.adjust.None
 }
 
 // DefaultFontsDir returns the fonts directory relative to this source file.
