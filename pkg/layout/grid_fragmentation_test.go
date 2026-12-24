@@ -537,6 +537,67 @@ func checkDescendantDependsOnPercentageBlockSize(t *testing.T, tag string, item,
 	}
 }
 
+// What stands for a LayoutInline or a LayoutText in Blink is read as one. A
+// ruby and a ruby text are inline boxes (LayoutObject::CreateObject,
+// layout_object.cc:504-509 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// :431-436 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the line propagates
+// from what is in them, annotations included (LineBoxFragmentBuilder::
+// PropagateChildrenData, inline/line_box_fragment_builder.cc:47-61 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a block size does not apply
+// to them. A <br> and a <wbr> are text (LayoutBR, layout_br.h:32;
+// LayoutWordBreak, layout_word_break.h:36; both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): text has no box fragment, so
+// nothing is propagated from it, whatever its style says.
+func TestGridItemHasDescendantThatDependsOnPercentageBlockSize_InlineBoxesAndText(t *testing.T) {
+	type el = func(tag string, style []string, children ...*html.Node) *html.Node
+	block := []string{"display", "block"}
+	ruby := []string{"display", "ruby"}
+	relativeInline := []string{"display", "inline", "position", "relative", "top", "50%"}
+	for _, tc := range []struct {
+		name string
+		item func(el el) *html.Node
+		want bool
+	}{
+		{"inline box, relative inline box in it", func(el el) *html.Node {
+			return el("div", block, el("span", []string{"display", "inline"}, el("span", relativeInline)))
+		}, true},
+		{"ruby, relative inline box in it", func(el el) *html.Node {
+			return el("div", block, el("ruby", ruby, el("span", relativeInline)))
+		}, true},
+		{"ruby text, relative inline box in it", func(el el) *html.Node {
+			return el("div", block, el("ruby", ruby, el("rt", []string{"display", "ruby-text"}, el("span", relativeInline))))
+		}, true},
+		{"ruby, atomic inline of a percentage height in it", func(el el) *html.Node {
+			return el("div", block, el("ruby", ruby, el("span", []string{"display", "inline-block", "height", "50%"})))
+		}, true},
+		{"ruby of a percentage height", func(el el) *html.Node {
+			return el("div", block, el("ruby", []string{"display", "ruby", "height", "50%"}))
+		}, false},
+		{"block ruby item, relative inline box in it", func(el el) *html.Node {
+			return el("div", []string{"display", "block ruby"}, el("span", relativeInline))
+		}, true},
+		{"relatively positioned br", func(el el) *html.Node {
+			return el("div", block, el("br", relativeInline))
+		}, false},
+		{"relatively positioned wbr", func(el el) *html.Node {
+			return el("div", block, el("wbr", relativeInline))
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			styles := map[*html.Node]*css.Style{}
+			itemNode := tc.item(func(tag string, style []string, children ...*html.Node) *html.Node {
+				node := makeNode(tag, children...)
+				styles[node] = makeStyle(style...)
+				return node
+			})
+			tree := buildTestTree(itemNode, styles)
+			if got := gridItemHasDescendantThatDependsOnPercentageBlockSize(tree, NewWritingDirectionMode(styles[itemNode])); got != tc.want {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // threeAvoidBlocks is three 50px blocks that do not break inside: two fit a
 // 120px column and the third moves to the next one, leaving 20px unused.
 var threeAvoidBlocks = strings.Repeat(`<div style="height:50px; break-inside:avoid"></div>`, 3)
