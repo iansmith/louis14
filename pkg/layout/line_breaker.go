@@ -3843,7 +3843,7 @@ func resolveFont(style *css.Style, fonts text.FontConfig) *text.Font {
 	ahem := style.IsAhemFamily()
 	family, _ := style.Get("font-family")
 	synth := style.GetFontSynthesis()
-	return fonts.WithFontSizeAdjust(!style.GetFontSizeAdjust().None).WithLocale(style.Locale()).NewFont(family, request, mono, ahem, synth.Weight, synth.Style).
+	return fonts.WithFontSizeAdjust(style.GetFontSizeAdjust(), style.GetFontSize(), style.UsedFontSize, style.ComputeFontOrientation()).WithLocale(style.Locale()).NewFont(family, request, mono, ahem, synth.Weight, synth.Style).
 		WithVariantEmoji(style.GetFontVariantEmoji())
 }
 

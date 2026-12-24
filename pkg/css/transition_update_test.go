@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"louis14/pkg/html"
 )
@@ -57,6 +58,12 @@ type transitionFixture struct {
 	t      *testing.T
 	doc    *html.Document
 	target *html.Node
+	fonts  FontSelector // nil = no fonts
+}
+
+// transitionFixtureOf returns the fixture of doc, before its first style recalc.
+func transitionFixtureOf(t *testing.T, doc *html.Document, fonts FontSelector) *transitionFixture {
+	return &transitionFixture{t: t, doc: doc, target: doc.Root.ElementByID("t"), fonts: fonts}
 }
 
 // newTransitionFixture parses transitionUpdateCSS followed by body and runs
@@ -67,36 +74,24 @@ func newTransitionFixture(t *testing.T, body string) *transitionFixture {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	f := &transitionFixture{t: t, doc: doc, target: nodeWithID(doc.Root, "t")}
+	f := transitionFixtureOf(t, doc, nil)
 	f.recalc()
 	return f
-}
-
-// nodeWithID returns the element under n whose id is id, or nil.
-func nodeWithID(n *html.Node, id string) *html.Node {
-	if n.Type == html.ElementNode && n.Attributes["id"] == id {
-		return n
-	}
-	for _, c := range n.Children {
-		if found := nodeWithID(c, id); found != nil {
-			return found
-		}
-	}
-	return nil
 }
 
 // recalc runs a document style recalc with its transitions and returns the
 // styles.
 func (f *transitionFixture) recalc() map[*html.Node]*Style {
-	styles := ApplyStylesToDocument(f.doc, 800, 600)
+	styles := ApplyStylesToDocumentWithFontSelector(f.doc, 800, 600, f.fonts)
 	UpdateTransitions(f.doc, styles)
 	return styles
 }
 
 // recalcBefore runs the style recalc of n's ::before with its transitions, as
-// LayoutTreeBuilder.createPseudoElement does, and returns the style. parent is
-// n's.
-func (f *transitionFixture) recalcBefore(n *html.Node, parent *Style) *Style {
+// LayoutTreeBuilder.createPseudoElement does after n's own, and returns the
+// style.
+func (f *transitionFixture) recalcBefore(n *html.Node) *Style {
+	parent := n.ComputedStyle.(*Style)
 	sheets := ActiveDocumentStylesheets(f.doc, 800, 600)
 	style := ComputePseudoElementStyle(n, "before", sheets, 800, 600, parent)
 	if content, _ := style.GetContentValues(); len(content) == 0 {
@@ -117,16 +112,26 @@ func (f *transitionFixture) recalcBefore(n *html.Node, parent *Style) *Style {
 func (f *transitionFixture) frames(n int) {
 	for range n {
 		f.recalc()
-		f.doc.Timeline().GetPendingAnimations().Update()
-		f.doc.AnimationClock.UpdateTime(f.doc.AnimationClock.CurrentTime() + html.ApproximateFrameTime)
-		f.doc.Timeline().ServiceAnimations(html.TimingUpdateForAnimationFrame)
+		f.nextFrame(html.ApproximateFrameTime)
 	}
+}
+
+// nextFrame ends the current frame and services the animations d later.
+func (f *transitionFixture) nextFrame(d time.Duration) {
+	f.doc.Timeline().GetPendingAnimations().Update()
+	f.doc.AnimationClock.UpdateTime(f.doc.AnimationClock.CurrentTime() + d)
+	f.doc.Timeline().ServiceAnimations(html.TimingUpdateForAnimationFrame)
 }
 
 // restyle sets #t's class and runs a style recalc, returning #t's new style.
 func (f *transitionFixture) restyle(class string) *Style {
+	return f.recalcWithClass(class)[f.target]
+}
+
+// recalcWithClass is restyle, returning every element's new style.
+func (f *transitionFixture) recalcWithClass(class string) map[*html.Node]*Style {
 	f.target.Attributes["class"] = class
-	return f.recalc()[f.target]
+	return f.recalc()
 }
 
 // running returns n's running transition of property, or nil.
@@ -459,8 +464,8 @@ func TestTransitionBlockedByAnimation(t *testing.T) {
 // default, and no others.
 func TestTransitionValueInheritedByDescendants(t *testing.T) {
 	f := newTransitionFixture(t, `<div id="parent"><div id="child"></div><div id="stranger"></div></div>`)
-	parent := nodeWithID(f.doc.Root, "parent")
-	child, stranger := nodeWithID(f.doc.Root, "child"), nodeWithID(f.doc.Root, "stranger")
+	parent := f.doc.Root.ElementByID("parent")
+	child, stranger := f.doc.Root.ElementByID("child"), f.doc.Root.ElementByID("stranger")
 	parent.Attributes["class"] = "on"
 	styles := f.recalc()
 	// steps(2, start): half-way at once.
@@ -605,20 +610,14 @@ func TestTransitionEventElapsedTimeWithNegativeDelay(t *testing.T) {
 // pseudo-element stops generating a box, and their events target the
 // originating element and name the pseudo-element.
 func TestPseudoElementTransitions(t *testing.T) {
-	doc := html.NewDocument()
+	f := newTransitionFixture(t, `<style>
+#t::before { content: "x"; opacity: 0; transition: opacity 1s linear; }
+#t.shown::before { opacity: 1; }
+</style><div id="t"></div>`)
+	doc, originating := f.doc, f.target
 	doc.HasListenerType = func(string) bool { return true }
-	originating := &html.Node{Type: html.ElementNode, TagName: "div", Parent: doc.Root}
-	doc.Root.Children = append(doc.Root.Children, originating)
-	pseudoStyle := func(opacity string) *Style {
-		s := NewStyle()
-		s.Properties["opacity"] = opacity
-		s.Properties["transition"] = "opacity 1s linear"
-		return s
-	}
-	parentStyle := NewStyle()
 
-	first := pseudoStyle("0")
-	UpdatePseudoElementTransitions(doc, originating, "before", first, first, parentStyle)
+	f.recalcBefore(originating)
 	pseudo := originating.GetPseudoElement("before")
 	if pseudo == nil {
 		t.Fatal("no ::before pseudo-element node")
@@ -627,8 +626,8 @@ func TestPseudoElementTransitions(t *testing.T) {
 		t.Fatal("a transition on the pseudo-element's first style")
 	}
 
-	second := pseudoStyle("1")
-	UpdatePseudoElementTransitions(doc, originating, "before", second, second, parentStyle)
+	f.restyle("shown")
+	f.recalcBefore(originating)
 	transition := running(pseudo, "opacity")
 	if transition == nil {
 		t.Fatal("no transition on ::before")
@@ -643,9 +642,7 @@ func TestPseudoElementTransitions(t *testing.T) {
 		t.Errorf("the originating element's getAnimations() lists %d, want 0", len(got))
 	}
 
-	doc.Timeline().GetPendingAnimations().Update()
-	doc.AnimationClock.UpdateTime(30 * html.ApproximateFrameTime)
-	doc.Timeline().ServiceAnimations(html.TimingUpdateForAnimationFrame)
+	f.nextFrame(30 * html.ApproximateFrameTime)
 	events := takeTransitionEvents(doc)
 	if len(events) != 2 || events[0].Type != "transitionrun" {
 		t.Fatalf("events = %v, want transitionrun, transitionstart", events)
@@ -653,9 +650,8 @@ func TestPseudoElementTransitions(t *testing.T) {
 	if events[0].Target != originating || events[0].PseudoElement != "::before" {
 		t.Errorf("event target/pseudoElement = %v / %q, want the originating element / ::before", events[0].Target, events[0].PseudoElement)
 	}
-	style := pseudoStyle("1")
-	UpdatePseudoElementTransitions(doc, originating, "before", style, style, parentStyle)
-	wantOpacity(t, style, 0.5)
+	f.recalc()
+	wantOpacity(t, f.recalcBefore(originating), 0.5)
 
 	originating.ClearPseudoElement("before")
 	if originating.GetPseudoElement("before") != nil {
@@ -706,7 +702,7 @@ func TestResolveTransitions(t *testing.T) {
 // resolves to the same margin-left.
 func TestTransitionValueNotCarriedToDeclaringChild(t *testing.T) {
 	f := newTransitionFixture(t, `<div id="lparent"><div id="lchild"></div></div>`)
-	parent, child := nodeWithID(f.doc.Root, "lparent"), nodeWithID(f.doc.Root, "lchild")
+	parent, child := f.doc.Root.ElementByID("lparent"), f.doc.Root.ElementByID("lchild")
 	parent.Attributes["class"] = "on"
 	styles := f.recalc()
 	// steps(2, start): half-way at once.
@@ -766,8 +762,8 @@ func TestDisplayNoneAnimationDoesNotCancelItself(t *testing.T) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b.)
 func TestTransitionValueInheritedThroughLogicalProperty(t *testing.T) {
 	f := newTransitionFixture(t, `<div id="sized" class="sized"><div id="logical"></div><div id="overridden"></div></div>`)
-	parent := nodeWithID(f.doc.Root, "sized")
-	logical, overridden := nodeWithID(f.doc.Root, "logical"), nodeWithID(f.doc.Root, "overridden")
+	parent := f.doc.Root.ElementByID("sized")
+	logical, overridden := f.doc.Root.ElementByID("logical"), f.doc.Root.ElementByID("overridden")
 	parent.Attributes["class"] = "sized on"
 	styles := f.recalc()
 	for _, property := range []string{"width", "margin-left"} {
@@ -784,7 +780,7 @@ func TestTransitionValueInheritedThroughLogicalProperty(t *testing.T) {
 // Blink in transition.go. The test pins the inheritance.)
 func TestCustomPropertyTransitionValueInherited(t *testing.T) {
 	f := newTransitionFixture(t, `<div id="custom"><div id="inner"></div></div>`)
-	parent, child := nodeWithID(f.doc.Root, "custom"), nodeWithID(f.doc.Root, "inner")
+	parent, child := f.doc.Root.ElementByID("custom"), f.doc.Root.ElementByID("inner")
 	parent.Attributes["class"] = "on"
 	styles := f.recalc()
 	wantProperty(t, styles[parent], "--x", "50px")
@@ -800,7 +796,7 @@ func TestExplicitInheritanceIsCaseInsensitive(t *testing.T) {
 	f := newTransitionFixture(t, `<div class="sized"><div id="upper"></div><div id="logical-upper"></div></div>`)
 	styles := f.recalc()
 	for _, id := range []string{"upper", "logical-upper"} {
-		style := styles[nodeWithID(f.doc.Root, id)]
+		style := styles[f.doc.Root.ElementByID(id)]
 		if !style.explicitInheritance["width"] {
 			t.Errorf("#%s: width is not recorded as explicitly inherited", id)
 		}
@@ -851,7 +847,7 @@ func TestAnimationEventsFollowPhases(t *testing.T) {
 	if got := eventLog(f.doc); got != "animationstart" {
 		t.Fatalf("events %q, want animationstart", got)
 	}
-	nodeWithID(f.doc.Root, "a").Attributes["class"] = "off"
+	f.doc.Root.ElementByID("a").Attributes["class"] = "off"
 	f.frames(1)
 	if got := eventLog(f.doc); got != "animationcancel" {
 		t.Errorf("after style removed the animation: events %q, want animationcancel", got)

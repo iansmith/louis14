@@ -1,6 +1,9 @@
 package text
 
 import (
+	"math"
+	"strings"
+
 	"louis14/pkg/css"
 	"louis14/pkg/text/fontselection"
 )
@@ -73,13 +76,17 @@ const kCAllFamiliesScanned = -1
 // FontFallbackList is the list of fonts of one font-family value, found one
 // family at a time as they are asked for: Blink's FontFallbackList
 // (font_fallback_list.{h,cc}). Finding a font here opens nothing; a font is
-// opened when the shaper is handed it.
+// opened when the shaper is handed it. With font-size-adjust a font sized by
+// its own aspect value is measured, so opened, as it is found — all the faces
+// of a segmented font with it.
 //
-// The fields from families to synthStyle stand in for the FontDescription
+// The fields from entries to synthStyle stand in for the FontDescription
 // and the FontSelector Blink passes in.
 type FontFallbackList struct {
-	fc       FontConfig
-	families []string
+	fc FontConfig
+	// entries are the entries of font-family as written: a generic keyword
+	// is one only unquoted.
+	entries []string
 	// genericFamily is FontDescription::GenericFamily (genericFamilyOf).
 	genericFamily genericFamilyType
 	request       fontselection.FontSelectionRequest
@@ -97,7 +104,7 @@ type FontFallbackList struct {
 func (fc FontConfig) newFontFallbackList(family string, request fontselection.FontSelectionRequest, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue) *FontFallbackList {
 	entries := css.SplitTopLevelCommas(family)
 	return &FontFallbackList{
-		fc: fc, families: fontFamiliesOf(entries), genericFamily: genericFamilyOf(entries), request: request,
+		fc: fc, entries: entries, genericFamily: genericFamilyOf(entries), request: request,
 		ahem: ahem, synthBold: synthBold, synthStyle: synthStyle,
 	}
 }
@@ -133,6 +140,16 @@ func (l *FontFallbackList) FontDataAt(realizedFontIndex int) *fontData {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the list never ends without
 // it.
 //
+// With font-size-adjust, the faces, the generic families and the standard
+// font are sized by their own aspect values; a family listed by name and the
+// last resort font stay at the size of the primary font (sizedByOwnAspect).
+//
+// An empty family name has faces like any other but no system font
+// (:156-171 @ feb46ee808abee961e9321277b70b55697d3f8ad, :158-173 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It must not reach
+// familyNameFromSettings, for which "" is css.InitialFontFamily, the
+// standard font.
+//
 // no Blink analog: when a family named by @font-face was passed over, the
 // last entry is not synthesized bold or italic if font-synthesis forbids it
 // (CSS Fonts 4 §6.6): louis14 has no synthetic bold, and a synthetic italic
@@ -140,19 +157,32 @@ func (l *FontFallbackList) FontDataAt(realizedFontIndex int) *fontData {
 // another family would be the synthesis.
 func (l *FontFallbackList) getFontData() *fontData {
 	bold, italic := bundledFaceFor(l.request)
-	for l.familyIndex < len(l.families) {
-		fam := l.families[l.familyIndex]
+	for l.familyIndex < len(l.entries) {
+		entry := l.entries[l.familyIndex]
 		l.familyIndex++
+		if entry == "" {
+			continue // nothing written, not an empty name
+		}
+		fam := css.CSSStringValue(entry)
 		if l.fc.Registry != nil {
-			if faces := l.fc.Registry.segmentedFaces(fam, l.request, l.synthStyle, l.fc.hasSizeAdjust); len(faces) > 0 {
+			if faces := l.fc.Registry.segmentedFaces(fam, l.request, l.synthStyle, l.fc.hasSizeAdjust()); len(faces) > 0 {
 				l.declaredFamily = true
+				for i := range faces {
+					faces[i].fontPath = l.sizedByOwnAspect(faces[i].fontPath)
+				}
 				return &fontData{faces: faces, segmented: true}
 			}
 			if l.fc.Registry.IsDeclared(fam) {
 				l.declaredFamily = true
 			}
 		}
+		if fam == "" {
+			continue // no system font for an empty name
+		}
 		if path := l.fc.resolveBuiltinFamily(l.fc.familyNameFromSettings(fam), bold, italic); path != "" {
+			if isFamilyFromSettings(entry) {
+				path = l.sizedByOwnAspect(path)
+			}
 			return simpleFontDataOf(path)
 		}
 	}
@@ -161,10 +191,54 @@ func (l *FontFallbackList) getFontData() *fontData {
 	bold, italic = l.lastFontFace()
 	if !l.ahem {
 		if path := l.fc.resolveBuiltinFamily(l.fc.familyNameFromSettings(css.InitialFontFamily), bold, italic); path != "" {
-			return simpleFontDataOf(path)
+			return simpleFontDataOf(l.sizedByOwnAspect(path))
 		}
 	}
 	return simpleFontDataOf(l.fc.FontPath(bold, italic, false, l.ahem))
+}
+
+// isFamilyFromSettings reports whether an entry of font-family names a font
+// of the settings, a generic family, which is sized by its own aspect value
+// (FontSelector::FamilyNameFromSettings returns nothing for any other,
+// platform/fonts/font_selector.cc:20 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func isFamilyFromSettings(entry string) bool {
+	return convertGenericFamily(entry) != kNoFamily || strings.EqualFold(entry, "math")
+}
+
+// sizedByOwnAspect returns the path the font at fontPath is used as when
+// font-size-adjust sizes it by its own aspect value: at value / aspect times
+// the computed size, where the size asked for is the adjusted one, which the
+// primary font gave. So are an @font-face face
+// (CSSFontFace::GetFontData, core/css/css_font_face.cc:174 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :178 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) and a font of the settings
+// (CSSFontSelector::GetFontData, core/css/css_font_selector.cc:247-266 @
+// both). A family listed by name is not found there, and
+// FontFallbackList::GetFontData asks the FontCache for it with the unchanged
+// description, the primary font's size (platform/fonts/
+// font_fallback_list.cc:168-174 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b);
+// so are the last resort font (:191-194) and the system's fallback for a
+// character (platform/fonts/font_fallback_iterator.cc:233 and :279 @ the
+// same, :247 and :308 @ feb46ee808abee961e9321277b70b55697d3f8ad). A font
+// whose metric measures 0 stays at that size too.
+func (l *FontFallbackList) sizedByOwnAspect(fontPath string) string {
+	size := l.fc.sizeAdjust
+	if math.Round(size.adjustedSize) <= 0 || !l.fc.hasSizeAdjust() || !size.adjust.IsActive() {
+		return fontPath
+	}
+	aspect := firstFontAspectRatio(size.adjust.Metric, newSimpleFontData(fontPlatformData{
+		fontPath: fontPath, size: math.Round(size.computedSize), orientation: size.orientation,
+	}))
+	if aspect == 0 {
+		return fontPath
+	}
+	ownSize := sizeAdjustFactor(size.adjust.Value, aspect) * size.computedSize
+	if ownSize == size.adjustedSize {
+		return fontPath
+	}
+	return sizedFontPath(l.fc.Registry, fontPath, ownSize, size.adjustedSize)
 }
 
 // lastFontFace is the bundled face of the fonts that follow the families

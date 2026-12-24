@@ -52,9 +52,9 @@ type SVGResourceFilter struct {
 	// userSpaceOnUse per SVG Filter Effects 1 §6.5.
 	PrimitiveUnits SVGUnitType
 
-	// X, Y, Width, Height define the filter region bounding box. Stored
-	// unresolved because their resolution depends on FilterUnits and the
-	// referencing element's bbox.
+	// X, Y, Width, Height define the filter region bounding box. Their
+	// percentages wait for paint time, because the basis depends on
+	// FilterUnits and the referencing element's bbox.
 	X, Y, Width, Height SVGGradientLength
 
 	// FePrimitives are the filter primitive child elements
@@ -213,66 +213,28 @@ func (f *SVGResourceFilter) ResourceBoundingBox(target geometry.RectF, userSpace
 	return target
 }
 
-// filterElementFontSize returns the font-size (in CSS px) of the given
-// filter element, used to resolve font-relative lengths (em, ex) on the
-// filter region attributes. Mirrors Blink's SVGLengthContext behaviour of
-// reading the element's computed font-size when converting kEms/kExs
-// (core/svg/svg_length_context.cc ConvertValueToUserUnits @
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
-//
-// Resolution order (highest priority first):
-//  1. Computed style (when styleResolver is non-nil): reads the CSS
-//     `font-size` property — this is the cascade-resolved value and
-//     therefore most authoritative.
-//  2. `font-size` presentation attribute on the element: SVG allows
-//     font-size as a presentation attribute, which is exactly what the
-//     WPT test filter-region-units-001 uses
-//     (`<filter … font-size="10px">`).
-//  3. Default 16px (CSS initial value for font-size).
-func filterElementFontSize(elt ElementAdapter, styleResolver StyleResolver) float64 {
-	const defaultFontSize = 16.0
-	if elt == nil {
-		return defaultFontSize
+// filterLengthStyle is the style the region lengths of a `<filter>` read
+// their units from: computed, or for a tree built with no style resolver (a
+// filter of an external document) the initial style with the element's
+// font-size presentation attribute. That style has no viewport, so viewport
+// units are 0, as in Blink, whose external resource document has a view that
+// is never given a size (SVGResourceDocumentContent and
+// IsolatedSVGDocumentHost, core/svg/ @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func filterLengthStyle(elt ElementAdapter, computed *css.Style) *css.Style {
+	if computed != nil {
+		return computed
 	}
-	// 1. Cascade-resolved computed style wins.
-	if styleResolver != nil {
-		if st := styleResolver(elt); st != nil {
-			if fsv, ok := st.Get("font-size"); ok {
-				if px := parseCSSPxLength(fsv); px > 0 {
-					return px
-				}
+	style := css.NewStyle()
+	if raw, ok := elt.Attribute("font-size"); ok {
+		if size, ok := parseSVGLength(raw, style); ok {
+			// A percentage is 0 on this basis, so it is dropped too.
+			if px := size.valueFor(0); px > 0 {
+				style.Set("font-size", strconv.FormatFloat(px, 'f', -1, 64)+"px")
 			}
 		}
 	}
-	// 2. Presentation attribute fallback.
-	if raw, ok := elt.Attribute("font-size"); ok {
-		if px := parseCSSPxLength(raw); px > 0 {
-			return px
-		}
-	}
-	return defaultFontSize
-}
-
-// parseCSSPxLength parses a CSS <length> value that is in px (or
-// unitless, treated as px) and returns the float value. Returns 0 on
-// parse failure or when the unit is not px/unitless — other units (em,
-// %, rem, …) are not resolved here because this helper is only used for
-// already-resolved computed font-size values or explicit `10px` strings.
-func parseCSSPxLength(s string) float64 {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return 0
-	}
-	num, unit := splitNumberAndUnit(s)
-	unit = strings.ToLower(unit)
-	if unit != "" && unit != "px" {
-		return 0
-	}
-	v, err := strconv.ParseFloat(num, 64)
-	if err != nil || v <= 0 {
-		return 0
-	}
-	return v
+	return style
 }
 
 // NewSVGResourceFilter builds an SVGResourceFilter from a `<filter>`
@@ -300,29 +262,12 @@ func NewSVGResourceFilter(elt ElementAdapter, parentCtx SVGLengthContext, styleR
 		f.ResourceID = strings.TrimSpace(id)
 	}
 
-	// Resolve the filter element's own font-size so that font-relative
-	// lengths (em, ex) on x/y/width/height can be converted to user
-	// units at parse time. Mirrors Blink's SVGLengthContext resolution
-	// of kEms / kExs against the element's ComputedStyle font-size
-	// (core/svg/svg_length_context.cc @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f,
-	// SVGLengthContext::ConvertValueToUserUnits).
-	//
-	// Source priority: computed style > presentation attribute. Default
-	// 16px (CSS initial value) when neither is present.
-	fontSize := filterElementFontSize(elt, styleResolver)
-
-	if v, ok := elt.Attribute("x"); ok {
-		f.X = parseGradientLengthWithFontSize(v, fontSize)
-	}
-	if v, ok := elt.Attribute("y"); ok {
-		f.Y = parseGradientLengthWithFontSize(v, fontSize)
-	}
-	if v, ok := elt.Attribute("width"); ok {
-		f.Width = parseGradientLengthWithFontSize(v, fontSize)
-	}
-	if v, ok := elt.Attribute("height"); ok {
-		f.Height = parseGradientLengthWithFontSize(v, fontSize)
-	}
+	f.elementStyle = resourceStyle(elt, styleResolver)
+	lengthStyle := filterLengthStyle(elt, f.elementStyle)
+	f.X = lengthAttribute(elt, "x", lengthStyle)
+	f.Y = lengthAttribute(elt, "y", lengthStyle)
+	f.Width = lengthAttribute(elt, "width", lengthStyle)
+	f.Height = lengthAttribute(elt, "height", lengthStyle)
 	// filterUnits / primitiveUnits arrive in either spelling — HTML
 	// tokenizer lowercases SVG attribute names, but the canonical SVG
 	// form is camelCase and some adapters may preserve it.
@@ -337,9 +282,6 @@ func NewSVGResourceFilter(elt ElementAdapter, parentCtx SVGLengthContext, styleR
 		f.PrimitiveUnits = ParseGradientUnits(v, SVGUnitUserSpaceOnUse)
 	}
 	f.element = elt
-	if styleResolver != nil {
-		f.elementStyle = styleResolver(elt)
-	}
 	for _, child := range elt.SVGChildren() {
 		// Only known filter primitive tags become children. Anything
 		// else inside `<filter>` is dropped per SVG Filter Effects 1

@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log"
+	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -196,11 +198,71 @@ var sizeAdjustByPath sync.Map // string → float64
 // measuring and painting functions as a path and a size, without the
 // description, so such a style's fonts are resolved to the faces' paths
 // without the descriptor instead (FontConfig.WithFontSizeAdjust).
+//
+// For a sized path (sizedFontPath) the size asked for is first taken to the
+// font's own, in the proportion of the path's two sizes. The proportion is
+// taken from the size asked for and the adjusted size to the pixel: the
+// renderer asks for its fonts by their sizes rounded (textshape opens them
+// so), and layout and paint are to get one size for one font.
 func EffectiveFontSize(fontPath string, fontSize float64) float64 {
+	if path, size, adjustedSize, ok := splitSizedFontPath(fontPath); ok {
+		fontPath = path
+		fontSize = size * (math.Round(fontSize) / math.Round(adjustedSize))
+	}
 	if sizeAdjust, ok := sizeAdjustByPath.Load(fontPath); ok {
-		return fontSize * sizeAdjust.(float64)
+		fontSize *= sizeAdjust.(float64)
 	}
 	return fontSize
+}
+
+// sizedPathSeparator precedes each of the two sizes of a sized path.
+const sizedPathSeparator = "\x1d"
+
+// sizedFontPath returns the path that stands for the font at fontPath
+// instantiated at size where adjustedSize, the style's, is asked for.
+// font-size-adjust sizes some fonts of a list by their own aspect values, and
+// louis14 passes a font to its measuring and painting functions as a path and
+// the one size of the style, where Blink passes a SimpleFontData, whose
+// FontPlatformData has its own size. The font is the same one: what is looked
+// up by path ignores the sizes (unsizedFontPath), EffectiveFontSize applies
+// them. registry holds the @font-face fonts.
+func sizedFontPath(registry *FontRegistry, fontPath string, size, adjustedSize float64) string {
+	sized := fmt.Sprintf("%s%s%g%s%g", fontPath, sizedPathSeparator, size, sizedPathSeparator, adjustedSize)
+	// The caches of the font's tables, which read a file by its path.
+	if _, ok := harfBuzzFontDataByPath.Load(sized); !ok {
+		if data := harfBuzzFontDataForPath(registry, fontPath); data != nil {
+			harfBuzzFontDataByPath.Store(sized, data)
+		}
+		t := typefaceForPath(fontPath)
+		typefacesMu.Lock()
+		fileTypefaces[sized] = t
+		typefacesMu.Unlock()
+	}
+	return sized
+}
+
+// splitSizedFontPath returns the path and the two sizes of a sized path, and
+// false for any other.
+func splitSizedFontPath(fontPath string) (path string, size, adjustedSize float64, ok bool) {
+	path, sizes, ok := strings.Cut(fontPath, sizedPathSeparator)
+	if !ok {
+		return path, 0, 0, false
+	}
+	first, second, _ := strings.Cut(sizes, sizedPathSeparator)
+	size, sizeErr := strconv.ParseFloat(first, 64)
+	adjustedSize, adjustedErr := strconv.ParseFloat(second, 64)
+	return path, size, adjustedSize, sizeErr == nil && adjustedErr == nil
+}
+
+// IsSizedFontPath reports whether fontPath is a sized path (sizedFontPath).
+func IsSizedFontPath(fontPath string) bool {
+	return strings.Contains(fontPath, sizedPathSeparator)
+}
+
+// unsizedFontPath is the path of the font a sized path stands for.
+func unsizedFontPath(fontPath string) string {
+	path, _, _ := strings.Cut(fontPath, sizedPathSeparator)
+	return path
 }
 
 // RegisterFontFace fetches face's font from srcURL, decodes WOFF if needed,
@@ -448,7 +510,7 @@ func (fr *FontRegistry) FontFeatureSettingsForPath(path string) []textshape.Font
 	}
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
-	return fr.featureSettingsByPath[path]
+	return fr.featureSettingsByPath[unsizedFontPath(path)]
 }
 
 // LookupForCodepoint returns the path of the face of family that serves
@@ -492,6 +554,7 @@ func (fr *FontRegistry) MetricsOverrideForPath(path string) MetricsOverride {
 	if fr == nil {
 		return MetricsOverride{}
 	}
+	path = unsizedFontPath(path)
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 	if mo, ok := fr.overridesByPath[path]; ok {

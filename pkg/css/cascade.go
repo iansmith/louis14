@@ -1077,12 +1077,6 @@ func namesCustomProperty(properties map[string]bool) bool {
 	return false
 }
 
-// forgetSubstitution leaves property out of resolveAnimatedSubstitutions:
-// a declaration above the author's has set it since.
-func (r *revertLayerResolver) forgetSubstitution(property string) {
-	delete(r.substituted, property)
-}
-
 func newRevertLayerResolver(node *html.Node, style *Style, origin allShorthandRevertSnapshot) *revertLayerResolver {
 	return &revertLayerResolver{
 		node:   node,
@@ -1253,7 +1247,31 @@ func frameViewport(width, height float64) styleViewport {
 // nil for a probe, which then matches none. transitions is
 // revertLayerResolver's.
 func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styleScopeFrame, styles map[*html.Node]*Style, transitions map[string]string) *Style {
-	stylesheets, viewport, timeline := r.stylesheets, r.viewport, r.timeline
+	declarations := r.collectDeclarations(node, frame, styles)
+	return declarations.apply(parent, fontParentStyle(node, styles), transitions)
+}
+
+// collectedDeclarations is an element's cascade with every declaration in
+// place and none computed: what StyleCascade holds between
+// CollectDeclarationsIfNeeded and the rest of Apply
+// (core/css/resolver/style_cascade.cc:297-298 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :294-295 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). apply computes the values in
+// place, in layers.style, so it can run once.
+type collectedDeclarations struct {
+	resolver  *styleResolver
+	layers    *revertLayerResolver
+	collector elementRuleCollector
+	// importantProps are the properties an !important declaration won, which
+	// no animation overrides.
+	importantProps map[string]bool
+}
+
+// collectDeclarations matches the rules of node and cascades their
+// declarations and those of its style attribute over the user agent's style,
+// and the user agent's !important ones over them. The parameters are
+// computeStyle's.
+func (r *styleResolver) collectDeclarations(node *html.Node, frame *styleScopeFrame, styles map[*html.Node]*Style) collectedDeclarations {
 	finalStyle := NewStyle()
 
 	// Phase 17: Apply user agent (default browser) styles first
@@ -1279,9 +1297,9 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 		element:        node,
 		frame:          frame,
 		styles:         styles,
-		viewportWidth:  viewport.width,
-		viewportHeight: viewport.height,
-		documentSheets: stylesheets,
+		viewportWidth:  r.viewport.width,
+		viewportHeight: r.viewport.height,
+		documentSheets: r.stylesheets,
 	}
 	matchAuthorRules(&collector)
 	allRules := collector.result
@@ -1303,7 +1321,6 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 	// privacy. Mirrors Blink's StyleResolverState IsVisitedDependentProperty
 	// gating at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 	layers := newRevertLayerResolver(node, finalStyle, revertSnap)
-	layers.transitions = transitions
 	applyRules := func(rules []Rule, important bool, rank int8) {
 		layers.applyRules(rules, important, importantProps, nil, func(rule *Rule, property string) {
 			finalStyle.setCascadePosition(property, rank)
@@ -1385,8 +1402,32 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 	}
 	applyRules(importantRules[inner:], true, cascadeRankInlineImportant)
 
+	// User-agent !important declarations also outrank the animation origin,
+	// so they join the author !important properties applyCSSAnimations
+	// skips.
+	for _, p := range applyUserAgentImportantStyles(node, finalStyle) {
+		importantProps[p] = true
+	}
+
+	return collectedDeclarations{
+		resolver:       r,
+		layers:         layers,
+		collector:      collector,
+		importantProps: importantProps,
+	}
+}
+
+// apply computes the collected declarations, with the element's animations
+// over them, and returns the style. parent and transitions are computeStyle's,
+// fontParent applyInterpolations's.
+func (d *collectedDeclarations) apply(parent, fontParent *Style, transitions map[string]string) *Style {
+	viewport, timeline := d.resolver.viewport, d.resolver.timeline
+	layers, collector := d.layers, &d.collector
+	node, finalStyle := layers.node, layers.style
+
 	// Every declaration is cascaded: compute the custom properties, and
 	// substitute them before the CSS-wide keywords they may yield.
+	layers.transitions = transitions
 	layers.resolveSubstitutedKeywords(parent)
 
 	// CSS Cascade 4 §6.1.2 / §6.1.3 / Cascade 5 §6.1.3: resolve the CSS-wide
@@ -1406,14 +1447,6 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 	resolveCSSWideKeywords(finalStyle, layers)
 	collector.takeCounterStyleNameScopes(finalStyle)
 	computeLegacyKeywords(finalStyle, parent)
-
-	// User-agent !important declarations also outrank the animation origin,
-	// so they join the author !important properties applyCSSAnimations
-	// skips.
-	for _, p := range applyUserAgentImportantStyles(node, finalStyle) {
-		importantProps[p] = true
-		layers.forgetSubstitution(p)
-	}
 
 	// Store viewport dimensions for viewport unit resolution (vw, vh, vmin,
 	// vmax). Must precede ApplyAnimations: keyframe interpolation resolves
@@ -1437,7 +1470,7 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 	if timeline != nil {
 		anims, localTimes = calculateAnimationUpdate(node, anims, timeline, baseDisplayNone)
 	}
-	if layers.applyInterpolations(anims, importantProps, localTimes, parent, fontParentStyle(node, styles)) {
+	if layers.applyInterpolations(anims, d.importantProps, localTimes, parent, fontParent) {
 		collector.takeCounterStyleNameScopes(finalStyle)
 	}
 	if timeline != nil {
@@ -1452,7 +1485,7 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 	// CSS Fonts 4 §11.4: collect all @font-feature-values rules from every
 	// active stylesheet so font-variant-alternates' named values can resolve
 	// at paint time. Shared by reference; never mutated post-cascade.
-	finalStyle.FontFeatureValues = collectFontFeatureValues(stylesheets)
+	finalStyle.FontFeatureValues = collectFontFeatureValues(d.resolver.stylesheets)
 
 	// Snapshot the element's own cascaded longhands (Style.CascadedProps).
 	// At this point Properties holds ONLY values the element's own cascade
@@ -4004,8 +4037,10 @@ func (r *styleResolver) applyStylesToNode(node *html.Node, styles map[*html.Node
 			}
 			// Also propagate CSS custom properties (--*) which inherit by default
 			inheritCustomProperties(syntheticRootStyle, rootChildStyle)
-			// rem resolves against :root's computed font-size below doc.Root.
+			// rem resolves against :root's computed font-size below doc.Root,
+			// and rex / rch / ric / rcap against its font.
 			syntheticRootStyle.remFontSize = rootChildStyle.remFontSize
+			syntheticRootStyle.rootFont = rootChildStyle.rootFont
 			if len(syntheticRootStyle.Properties) > 0 {
 				// The synthetic root is a style like any other: build its font
 				// so its own metrics (and lh size) are set too.
@@ -5007,9 +5042,8 @@ func fontSizeConversionData(s, parent *Style) calcContext {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14's parser keeps it, so,
 // unlike Blink, a declaration it beat in the cascade is lost: the parent's
 // size stays. A font-size louis14 cannot compute yet (such as one with a
-// unit of unportedLengthUnits, a function of unportedMathFunctions or an
-// if()) is the parent's size too, which is louis14's gap, not Blink's
-// behaviour.
+// function of unportedMathFunctions or an if()) is the parent's size too,
+// which is louis14's gap, not Blink's behaviour.
 //
 // It runs again at the font step (applyFontAndLineHeight), where a late
 // font-size or font-family write takes effect, so it keeps the size it
@@ -5046,7 +5080,9 @@ func convertFontSize(s, parent *Style) {
 	if parent == nil {
 		s.remFontSize = optionalFloat{value: s.GetFontSize(), ok: true}
 	} else {
-		s.remFontSize = parent.remFontSize
+		// The root's font goes down with its size: an animation reads
+		// rex / rch / ric / rcap before the font step.
+		s.remFontSize, s.rootFont = parent.remFontSize, parent.rootFont
 	}
 }
 

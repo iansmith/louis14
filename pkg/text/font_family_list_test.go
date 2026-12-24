@@ -30,7 +30,9 @@ func TestParseFontFamilyListUnescapes(t *testing.T) {
 // inside a quoted family is string text: the list splits only at commas
 // outside string tokens (ConsumeFontFamily / ConsumeFamilyName,
 // core/css/properties/css_parsing_utils.cc:6406-6419 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A quoted empty string is a
+// family name too, an unquoted empty entry none (ConvertFontFamilyName,
+// core/css/resolver/style_builder_converter.cc:465-503 @ the same SHA).
 func TestParseFontFamilyListSplitsOutsideStrings(t *testing.T) {
 	for _, tc := range []struct {
 		raw  string
@@ -40,6 +42,10 @@ func TestParseFontFamilyListSplitsOutsideStrings(t *testing.T) {
 		{`'a,b','c'`, []string{"a,b", "c"}},
 		{`"Foo\", Bar", serif`, []string{`Foo", Bar`, "serif"}},
 		{`"a(b", serif`, []string{"a(b", "serif"}},
+		{`''`, []string{""}},
+		{`"", serif`, []string{"", "serif"}},
+		{`a,,b`, []string{"a", "b"}},
+		{``, nil},
 	} {
 		if got := ParseFontFamilyList(tc.raw); !slices.Equal(got, tc.want) {
 			t.Errorf("ParseFontFamilyList(%q) = %q, want %q", tc.raw, got, tc.want)

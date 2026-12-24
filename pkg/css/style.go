@@ -292,6 +292,17 @@ type Style struct {
 	// 5992657f556bcd9d207a4aca187488462f027cab).
 	remFontSize optionalFloat
 
+	// rootFont is the font of the document's root element, which rex, rch,
+	// ric and rcap read. The font step records it on the root element
+	// (applyFontAndLineHeight), convertFontSize hands it down beside
+	// remFontSize, and what it points at is never changed. nil (a style built
+	// outside the cascade) leaves the style's own font standing for the root's, as
+	// FontSizes reads the element's without a root element style
+	// (core/css/css_to_length_conversion_data.cc:90-99 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :84-93 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	rootFont *fontMetrics
+
 	// fontSize is the size the font-size property was last computed from
 	// (convertFontSize) or inherited with (inheritComputedValue): Blink's
 	// FontDescription KeywordSize and IsAbsoluteSize, read through getSize.
@@ -779,24 +790,127 @@ func (s *Style) cssToLengthConversionDataWithPercentBase(percentBase float64, pe
 
 // cssToLengthConversionData returns the context this style's own lengths
 // resolve against: its font-size and font metrics, line-height, viewport and
-// the root font-size, with no percentage base. Mirrors
+// the root font and font-size, with no percentage base. Mirrors
 // StyleResolverState::CssToLengthConversionData
 // (core/css/resolver/style_resolver_state.h:128 @
 // 5992657f556bcd9d207a4aca187488462f027cab).
 func (s *Style) cssToLengthConversionData() calcContext {
+	m := s.fontMetrics()
+	root := s.rootFont
+	if root == nil {
+		own := m // a copy, so that m stays off the heap
+		root = &own
+	}
 	return calcContext{
-		fontSize:       s.GetFontSize(),
+		fontSize:       m.fontSize,
 		viewportWidth:  s.ViewportWidth,
 		viewportHeight: s.ViewportHeight,
-		chScale:        s.chScale(),
-		xHeight:        s.XHeight,
-		capHeight:      s.CapHeight,
+		chScale:        m.chScale,
+		xHeight:        m.xHeight,
+		capHeight:      m.capHeight,
 		lhSize:         s.LhSize,
-		icWidth:        s.ideographicInlineSize(),
+		icWidth:        m.icWidth,
 		remFontSize:    s.remFontSize,
+		rootFont:       root,
 
 		verticalWritingMode: IsVerticalWritingMode(s),
 	}
+}
+
+// fontMetrics is what the font-metric units read of one font: the element's
+// for ex, ch, ic and cap, the root element's for rex, rch, ric and rcap.
+// Mirrors the font_ / em_ and root_font_ / rem_ pairs of
+// CSSToLengthConversionData::FontSizes, as its constructor fills them
+// (core/css/css_to_length_conversion_data.cc:90-99 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :84-93 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+type fontMetrics struct {
+	fontSize float64
+	// xHeight and capHeight are in px; 0 means none was measured.
+	xHeight, capHeight float64
+	chScale            float64       // the "0" advance over fontSize
+	icWidth            optionalFloat // the 水 advance
+}
+
+func (s *Style) fontMetrics() fontMetrics {
+	return fontMetrics{
+		fontSize:  s.GetFontSize(),
+		xHeight:   s.XHeight,
+		capHeight: s.CapHeight,
+		chScale:   s.chScale(),
+		icWidth:   s.ideographicInlineSize(),
+	}
+}
+
+// exSize is one ex or rex: the x-height, else half the font-size
+// (FontSizes::Ex and Rex, core/css/css_to_length_conversion_data.cc:101-121 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :95-115 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (m fontMetrics) exSize() float64 {
+	if m.xHeight > 0 {
+		return m.xHeight
+	}
+	return m.fontSize * 0.5
+}
+
+// chSize is one ch or rch: the advance of "0" in the inline axis (CSS Values 4
+// §6.1.1; FontSizes::Ch and Rch, :123-143 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :117-137 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). chScale has the fallback.
+func (m fontMetrics) chSize() float64 { return m.fontSize * m.chScale }
+
+// icSize is one ic or ric: the advance of 水, which is used as it is, 0
+// included, else the font-size (FontSizes::Ic and Ric, :145-173 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :139-167 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (m fontMetrics) icSize() float64 {
+	if m.icWidth.ok {
+		return m.icWidth.value
+	}
+	return m.fontSize
+}
+
+// capSize is one cap or rcap: the cap-height, else 0.7em, which Blink's
+// FontSizes::Cap and Rcap (:175-195 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :169-189 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) do not have.
+func (m fontMetrics) capSize() float64 {
+	if m.capHeight > 0 {
+		return m.capHeight
+	}
+	return m.fontSize * 0.7
+}
+
+// fontMetricUnits are the units that read a font's metrics. Each has a root
+// form, r before it, that reads the root element's.
+var fontMetricUnits = []struct {
+	name string
+	size func(fontMetrics) float64
+}{
+	{"ex", fontMetrics.exSize},
+	{"ch", fontMetrics.chSize},
+	{"ic", fontMetrics.icSize},
+	{"cap", fontMetrics.capSize},
+}
+
+// fontMetrics is the metrics of the font of the element ctx is for.
+func (ctx calcContext) fontMetrics() fontMetrics {
+	return fontMetrics{
+		fontSize:  ctx.fontSize,
+		xHeight:   ctx.xHeight,
+		capHeight: ctx.capHeight,
+		chScale:   ctx.chScale,
+		icWidth:   ctx.icWidth,
+	}
+}
+
+// rootFontMetrics is the metrics of the root element's font; for a
+// calcContext built by hand (rootFont nil), the initial style's.
+func (ctx calcContext) rootFontMetrics() fontMetrics {
+	if ctx.rootFont != nil {
+		return *ctx.rootFont
+	}
+	return initialConversionData().fontMetrics()
 }
 
 // optionalFloat is a float64 that may be absent; the zero value is absent.
@@ -943,7 +1057,8 @@ func ParseLength(val string) (float64, bool) {
 func ParseLengthFull(val string, fontSize, viewportWidth, viewportHeight float64) (float64, bool) {
 	// Overriding fontSize is sound only because the selectorless initial
 	// style has no absolute-px metrics (xHeight / capHeight / icWidth unset;
-	// chScale is an em ratio), so every font-relative unit scales with it.
+	// chScale is an em ratio), so every unit of the element's font scales with
+	// it. rex, rch, ric and rcap read the root's, which stays the initial one.
 	ctx := initialConversionData()
 	ctx.fontSize, ctx.viewportWidth, ctx.viewportHeight = fontSize, viewportWidth, viewportHeight
 	return parseLengthFullWithCh(val, ctx)
@@ -1025,30 +1140,19 @@ func parseLengthFullWithCh(val string, ctx calcContext) (float64, bool) {
 		}
 		return num * ctx.fontSize, true
 	}
-	// ch unit: the advance measure of "0" in the inline axis (CSS Values 4
-	// §6.1.1), as the font's ZeroWidth over the font-size in ctx.chScale.
-	if strings.HasSuffix(val, "ch") {
-		numStr := strings.TrimSuffix(val, "ch")
-		num, err := strconv.ParseFloat(strings.TrimSpace(numStr), 64)
-		if err != nil {
-			return 0, false
+	// ex, ch, ic and cap, and their root forms.
+	for _, u := range fontMetricUnits {
+		if numStr, found := strings.CutSuffix(val, u.name); found {
+			metrics := ctx.fontMetrics()
+			if rootNumStr, isRoot := strings.CutSuffix(numStr, "r"); isRoot {
+				numStr, metrics = rootNumStr, ctx.rootFontMetrics()
+			}
+			num, err := strconv.ParseFloat(strings.TrimSpace(numStr), 64)
+			if err != nil {
+				return 0, false
+			}
+			return num * u.size(metrics), true
 		}
-		return num * ctx.fontSize * ctx.chScale, true
-	}
-	// ex unit: x-height of the current font (CSS Values 4 §6.1.1). Measured
-	// per-font and threaded through ctx.xHeight; fall back to a 0.5em heuristic
-	// when no measurement is available (e.g. for callers that don't have a
-	// Style in hand, like ParseLengthFull).
-	if strings.HasSuffix(val, "ex") {
-		numStr := strings.TrimSuffix(val, "ex")
-		num, err := strconv.ParseFloat(strings.TrimSpace(numStr), 64)
-		if err != nil {
-			return 0, false
-		}
-		if ctx.xHeight > 0 {
-			return num * ctx.xHeight, true
-		}
-		return num * ctx.fontSize * 0.5, true
 	}
 	// rlh unit: root line-height (must be checked before lh to avoid suffix conflict).
 	// Approximate as 16px * 1.2 = 19.2px.
@@ -1076,41 +1180,6 @@ func parseLengthFullWithCh(val string, ctx calcContext) (float64, bool) {
 			return num * ctx.lhSize, true
 		}
 		return num * ctx.fontSize * 1.2, true
-	}
-	// ic unit: advance measure of the full-width CJK character (U+6C34 水).
-	// CSS Values 4 §6.1: equal to the advance measure of the 水 glyph, or 1em
-	// when the U+6C34 primary font has no 水 glyph. A present advance is used as-is, including 0.
-	// Mirrors CSSToLengthConversionData::FontSizes::Ic, which returns Em only
-	// when the optional IdeographicInlineSize has no value
-	// (core/css/css_to_length_conversion_data.cc:139-152 @
-	// 5992657f556bcd9d207a4aca187488462f027cab).
-	if strings.HasSuffix(val, "ic") {
-		numStr := strings.TrimSuffix(val, "ic")
-		num, err := strconv.ParseFloat(strings.TrimSpace(numStr), 64)
-		if err != nil {
-			return 0, false
-		}
-		if ctx.icWidth.ok {
-			return num * ctx.icWidth.value, true
-		}
-		return num * ctx.fontSize, true
-	}
-	// cap unit: cap-height (uppercase letter height). CSS Values 4 §6.1: equal
-	// to the cap-height of the first available font. Uses the ctx.capHeight
-	// measurement from the OS/2 sCapHeight field when available; falls back
-	// to 0.7em per spec when not measured. Mirrors Blink's FontMetrics::CapHeight()
-	// consumed by FontSizes::Cap() in css_to_length_conversion_data.cc at SHA
-	// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-	if strings.HasSuffix(val, "cap") {
-		numStr := strings.TrimSuffix(val, "cap")
-		num, err := strconv.ParseFloat(strings.TrimSpace(numStr), 64)
-		if err != nil {
-			return 0, false
-		}
-		if ctx.capHeight > 0 {
-			return num * ctx.capHeight, true
-		}
-		return num * ctx.fontSize * 0.7, true
 	}
 	// Absolute lengths: CSSPrimitiveValue::ConversionToCanonicalUnitsScaleFactor
 	// (css_primitive_value.cc:498-530), at 96px per inch.
@@ -1294,6 +1363,9 @@ type calcContext struct {
 	// (core/css/css_to_length_conversion_data.h:111 @
 	// 5992657f556bcd9d207a4aca187488462f027cab).
 	remFontSize optionalFloat
+	// rootFont is the root element's font, for rex, rch, ric and rcap; nil
+	// (see rootFontMetrics) leaves them the initial style's metrics.
+	rootFont *fontMetrics
 	// percentResolvesToZero, when true, causes percent tokens to resolve to 0
 	// instead of failing the parse. Mirrors Blink's intrinsic-sizing behavior
 	// where text-indent's percentage is treated as 0 (third_party/blink/
@@ -5359,7 +5431,7 @@ type mathOperand struct {
 
 // numericTokenCategory is the category of a number, a percentage or a dimension:
 // CalcOther for a unit that math does not take. It adds to unitCategory the units
-// that one lacks.
+// that one lacks: the angles, times and frequencies.
 func numericTokenCategory(token CSSParserToken) CalculationResultCategory {
 	if token.GetType() == PercentageToken {
 		return CalcPercent
@@ -5372,9 +5444,6 @@ func numericTokenCategory(token CSSParserToken) CalculationResultCategory {
 	case "hz", "khz":
 		return CalcFrequency
 	default:
-		if slices.Contains(unportedLengthUnits, unit) {
-			return CalcLength
-		}
 		return unitCategory(unit)
 	}
 }
@@ -7197,10 +7266,11 @@ const (
 // [ from-font | <number> ]`.
 //
 //   - None=true: property is `none` or unset; no adjustment applied.
-//   - FromFont=true: the value comes from the first font's actual aspect ratio
-//     at runtime (no-op adjustment, but tracked for serialization).
-//   - Otherwise the used font-size becomes
-//     specified_size * (Value / first_font.actual_aspect_ratio(Metric)).
+//   - FromFont=true: the number is the primary font's aspect value, not yet
+//     known. Building the style's font replaces the property with that number
+//     (Style.UpdateFont), so it stays only where no font was measured.
+//   - Otherwise a font is used at
+//     computed_size * (Value / its aspect value for Metric).
 type FontSizeAdjust struct {
 	None     bool
 	FromFont bool
@@ -7208,11 +7278,32 @@ type FontSizeAdjust struct {
 	Value    float64
 }
 
-// IsActive reports whether the adjust value should scale the used font-size.
-// `none` and `from-font` are non-scaling (from-font matches the first font's
-// own aspect, yielding a no-op factor).
+// IsActive reports whether there is a number to size fonts with: not for
+// `none`, nor for a `from-font` that no font has resolved.
 func (a FontSizeAdjust) IsActive() bool {
 	return !a.None && !a.FromFont
+}
+
+// fontSizeAdjustMetricNames are the keywords of the metrics.
+var fontSizeAdjustMetricNames = [...]string{
+	FontSizeAdjustExHeight:  "ex-height",
+	FontSizeAdjustCapHeight: "cap-height",
+	FontSizeAdjustChWidth:   "ch-width",
+	FontSizeAdjustIcWidth:   "ic-width",
+	FontSizeAdjustIcHeight:  "ic-height",
+}
+
+// computedValue serializes an adjust with a number: the number, after the
+// metric's keyword unless that is the default, ex-height
+// (ComputedStyleUtils::ValueForFontSizeAdjust,
+// core/css/properties/computed_style_utils.cc:1067 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1109 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (a FontSizeAdjust) computedValue() string {
+	if a.Metric == FontSizeAdjustExHeight {
+		return formatCSSNumber(a.Value)
+	}
+	return fontSizeAdjustMetricNames[a.Metric] + " " + formatCSSNumber(a.Value)
 }
 
 // GetFontSizeAdjust parses the computed `font-size-adjust` value into the
@@ -7229,20 +7320,11 @@ func (s *Style) GetFontSizeAdjust() FontSizeAdjust {
 	}
 	metric := FontSizeAdjustExHeight
 	rest := v
-	for _, name := range []struct {
-		token  string
-		metric FontSizeAdjustMetric
-	}{
-		{"ex-height", FontSizeAdjustExHeight},
-		{"cap-height", FontSizeAdjustCapHeight},
-		{"ch-width", FontSizeAdjustChWidth},
-		{"ic-width", FontSizeAdjustIcWidth},
-		{"ic-height", FontSizeAdjustIcHeight},
-	} {
-		if strings.HasPrefix(rest, name.token) {
-			after := strings.TrimSpace(rest[len(name.token):])
+	for named, token := range fontSizeAdjustMetricNames {
+		if strings.HasPrefix(rest, token) {
+			after := strings.TrimSpace(rest[len(token):])
 			if after != rest {
-				metric = name.metric
+				metric = FontSizeAdjustMetric(named)
 				rest = after
 				break
 			}
@@ -8322,8 +8404,8 @@ func (s *Style) IsListItemDisplay() bool {
 }
 
 // copyStyleResolutionContext copies the non-property resolution context —
-// viewport size, font metrics, root font-size, base direction, font-feature
-// rules — from src to dst. Shared by Clone and CreateAnonymousStyleWithDisplay
+// viewport size, font metrics, root font and font-size, base direction,
+// font-feature rules — from src to dst. Shared by Clone and CreateAnonymousStyleWithDisplay
 // so the field list cannot drift.
 func copyStyleResolutionContext(dst, src *Style) {
 	dst.ViewportWidth = src.ViewportWidth
@@ -8345,6 +8427,7 @@ func copyStyleResolutionContext(dst, src *Style) {
 	dst.resolver = src.resolver
 	dst.animationTainted = src.animationTainted
 	dst.remFontSize = src.remFontSize
+	dst.rootFont = src.rootFont
 }
 
 // CreateAnonymousStyleWithDisplay builds the style for an anonymous box —

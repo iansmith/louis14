@@ -120,9 +120,8 @@ type gradientCommon struct {
 	// ResourceID is the gradient's `id` attribute. Empty if absent.
 	ResourceID string
 
-	// elementStyle is the gradient element's resolved style. Currently
-	// unused by the painter but kept for parity with the Blink
-	// abstraction (which carries ComputedStyle on every LayoutObject).
+	// elementStyle is the gradient element's computed style, which its
+	// lengths read their units from.
 	elementStyle *css.Style
 
 	// cycleState carries the cycle-detection state machine for the
@@ -144,24 +143,16 @@ func (g *gradientCommon) SetCycleState(s SVGCycleState) { g.cycleState = s }
 // element. Mirrors Blink's LayoutSVGResourceLinearGradient
 // (core/layout/svg/layout_svg_resource_linear_gradient.{h,cc}).
 //
-// The geometry attributes (x1, y1, x2, y2) are stored unresolved as
-// raw strings + parsed lengths because their resolution depends on the
-// reference box at paint time (objectBoundingBox vs userSpaceOnUse).
-// The render-side painter resolves them once the reference rect is known.
+// The geometry attributes (x1, y1, x2, y2) are lengths whose percentages
+// stay unresolved, because their basis depends on the reference box at
+// paint time (objectBoundingBox vs userSpaceOnUse). The render-side painter
+// resolves them once the reference rect is known.
 type SVGLinearGradient struct {
 	gradientCommon
 
 	// X1, Y1 — start point of the gradient line. Defaults per SVG 1.1
 	// §13.2.2: x1=0%, y1=0%.
 	// X2, Y2 — end point. Defaults: x2=100%, y2=0%.
-	//
-	// Values are stored as the raw attribute string AND a pre-parsed
-	// float when objectBoundingBox is in use (the fraction). For
-	// userSpaceOnUse the value is a length resolved at paint time
-	// against the current viewport — kept as raw attribute so the
-	// length context at paint time can resolve it correctly. The
-	// `RawX1` form wins when present; otherwise the parsed default
-	// applies.
 	X1, Y1 SVGGradientLength
 	X2, Y2 SVGGradientLength
 }
@@ -310,299 +301,6 @@ func (p *SVGPattern) CycleState() SVGCycleState { return p.cycleState }
 // SetCycleState implements SVGResource — Phase 6.
 func (p *SVGPattern) SetCycleState(s SVGCycleState) { p.cycleState = s }
 
-// SVGGradientLength stores a single positional attribute on a gradient
-// or pattern resource element. Holds both the raw attribute string and
-// (for the objectBoundingBox path) a pre-parsed numeric value as a
-// fraction [0,1] (or outside that range — Blink doesn't clamp until
-// the paint-time conversion). For the userSpaceOnUse path the raw
-// string is resolved at paint time against the active SVGLengthContext.
-//
-// Why not just a float? Because the same attribute is interpreted
-// differently depending on the unit mode, and the unit mode is on the
-// gradient element itself — not on the length. The painter chooses
-// which form to use once it knows the mode.
-type SVGGradientLength struct {
-	// Raw is the original attribute text (already trimmed). Empty
-	// when the attribute was absent on the element.
-	Raw string
-	// Value is the parsed numeric value (signed, scientific notation
-	// accepted). For percent-suffixed values this is the percent
-	// number / 100. For length-suffixed values without unit it is
-	// the raw number. The exact resolution rule depends on the unit
-	// mode — see resolveGradientLength.
-	Value float64
-	// IsPercent reports whether the original value carried a `%`
-	// suffix. Used by the render-side painter to distinguish
-	// `x1="50%"` (percent of bbox / viewport) from `x1="50"` (50 user
-	// units) in userSpaceOnUse mode.
-	IsPercent bool
-	// HasValue reports whether the attribute was present on the
-	// element. False values use the spec default at paint time.
-	HasValue bool
-	// AbsPx carries the additive absolute (px / user-unit) term of a
-	// `calc(P% + Lpx)` expression. For a plain length or plain percent
-	// this is 0 and the value lives in `Value`. For a calc mixing a
-	// percent and a length, `Value` holds the percent fraction
-	// (IsPercent=true) and `AbsPx` holds the length term in user units.
-	// Mirrors how Blink's CSSMathExpressionNode keeps the percent and
-	// length parts of a calc separate so each resolves against its own
-	// basis (percent → axis basis, length → user units).
-	AbsPx float64
-}
-
-// parseSVGCalc parses a `calc(...)` expression for an SVG geometry
-// length attribute (filter region x/y/width/height, gradient/pattern
-// coords). It supports a sum/difference of one percent term and one
-// length term — the shape WPT's filter-region-calc tests exercise (e.g.
-// `calc(25% + 0.25px)`). Returns (length, true) on a recognized calc, or
-// (_, false) when the input is not a calc expression so the caller falls
-// through to the plain length/percent path.
-//
-// Resolution model mirrors Blink's CSSMathExpressionNode: the percent
-// and length terms are kept separate (Value holds the percent fraction,
-// AbsPx holds the length term in user units) so each resolves against
-// its own basis at ResolveAgainst time. Per the SVG2 coords
-// objectBoundingBox model both terms become fractions of the unit
-// square there; in userSpaceOnUse the percent resolves against the
-// viewport and the length stays in user units.
-//
-// Font-relative terms (em/ex) inside the calc are converted using the
-// supplied fontSize, matching the bare-length path in
-// parseGradientLengthWithFontSize.
-func parseSVGCalc(value string, fontSize float64) (SVGGradientLength, bool) {
-	lower := strings.ToLower(strings.TrimSpace(value))
-	if !strings.HasPrefix(lower, "calc(") || !strings.HasSuffix(lower, ")") {
-		return SVGGradientLength{}, false
-	}
-	inner := strings.TrimSpace(value[len("calc(") : len(value)-1])
-	if inner == "" {
-		return SVGGradientLength{}, false
-	}
-
-	// CSS calc() requires whitespace around the binary +/- operators
-	// (CSS Values 4 §10.1), so we tokenize on whitespace and read the
-	// stream as: term (op term)*. We only support a flat sum/difference
-	// of percent and length terms — the shape the filter-region calc
-	// tests exercise; `*`, `/`, nested parens, and bare unspaced signs
-	// bail so the caller's plain-length path can attempt a best effort.
-	tokens := strings.Fields(inner)
-	if len(tokens) == 0 || len(tokens)%2 == 0 {
-		// Even count means a dangling operator or empty term.
-		return SVGGradientLength{}, false
-	}
-	r := SVGGradientLength{Raw: value, HasValue: true}
-	sign := 1.0
-	for idx, tok := range tokens {
-		if idx%2 == 1 {
-			switch tok {
-			case "+":
-				sign = 1.0
-			case "-":
-				sign = -1.0
-			default:
-				return SVGGradientLength{}, false
-			}
-			continue
-		}
-		percent, abs, isPercent, ok := parseSVGCalcTerm(tok, fontSize)
-		if !ok {
-			return SVGGradientLength{}, false
-		}
-		if isPercent {
-			r.Value += sign * percent
-			r.IsPercent = true
-		} else {
-			r.AbsPx += sign * abs
-		}
-	}
-	return r, true
-}
-
-// parseSVGCalcTerm parses a single calc term into either a percent
-// fraction or an absolute length (in user units). `isPercent` reports
-// which form the term produced: a `%` term sets isPercent and fills
-// `percent`; every other unit fills `abs`.
-func parseSVGCalcTerm(term string, fontSize float64) (percent, abs float64, isPercent, ok bool) {
-	if strings.HasSuffix(term, "%") {
-		num := strings.TrimSpace(strings.TrimSuffix(term, "%"))
-		v, err := strconv.ParseFloat(num, 64)
-		if err != nil {
-			return 0, 0, false, false
-		}
-		return v / 100.0, 0, true, true
-	}
-	if numStr, unit, fontRel := parseFontRelativeUnit(term); fontRel {
-		v, err := strconv.ParseFloat(numStr, 64)
-		if err != nil {
-			return 0, 0, false, false
-		}
-		switch unit {
-		case "em":
-			return 0, v * fontSize, false, true
-		case "ex":
-			return 0, v * fontSize * 0.5, false, true
-		}
-	}
-	num, unit := splitNumberAndUnit(term)
-	v, err := strconv.ParseFloat(num, 64)
-	if err != nil {
-		return 0, 0, false, false
-	}
-	switch strings.ToLower(unit) {
-	case "", "px":
-		return 0, v, false, true
-	default:
-		// Unknown unit inside calc — reject so the caller's plain
-		// length path can attempt a best-effort parse.
-		return 0, 0, false, false
-	}
-}
-
-// parseGradientLength parses a single gradient/pattern coordinate
-// attribute into an SVGGradientLength. Empty strings produce a
-// !HasValue result so the caller can fall back to the spec default.
-func parseGradientLength(value string) SVGGradientLength {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return SVGGradientLength{}
-	}
-	if calc, ok := parseSVGCalc(value, 16); ok {
-		return calc
-	}
-	r := SVGGradientLength{Raw: value, HasValue: true}
-	if strings.HasSuffix(value, "%") {
-		num := strings.TrimSpace(strings.TrimSuffix(value, "%"))
-		if v, err := strconv.ParseFloat(num, 64); err == nil {
-			r.Value = v / 100.0
-			r.IsPercent = true
-		}
-		return r
-	}
-	// Strip non-percent unit suffixes for the numeric extraction;
-	// the existing splitNumberAndUnit understands `px`, `em`, `ex`, etc.
-	// — for gradient lengths we treat any non-percent unit as user
-	// units after the unit's CSS-px conversion which Phase 1's
-	// SVGLengthContext.Resolve already performs.
-	num, _ := splitNumberAndUnit(value)
-	if v, err := strconv.ParseFloat(num, 64); err == nil {
-		r.Value = v
-	}
-	return r
-}
-
-// parseGradientLengthWithFontSize is like parseGradientLength but
-// resolves font-relative units (em, ex) using the supplied fontSize (in
-// CSS px). Mirrors Blink's SVGLengthContext::ConvertValueToUserUnits for
-// the kEms / kExs cases (core/svg/svg_length_context.cc @
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f). Used by
-// NewSVGResourceFilter to resolve filter region lengths (x/y/width/height)
-// that may carry font-relative units against the filter element's own
-// font-size — Blink resolves these in SVGFilterElement::SetFilterRes /
-// SVGLengthContext::ResolveLength before building the filter region rect.
-//
-// ex (x-height) is approximated as 0.5 em per CSS Values 4 §7.4 (the
-// UA default when no glyph metrics are available), matching what Blink
-// does for SVG lengths when no font data is loaded.
-// parseFontRelativeUnit checks whether value ends with a known
-// font-relative unit suffix (em or ex) and, if so, returns the numeric
-// prefix and the unit. It handles the case where splitNumberAndUnit
-// misparses "1em" as number="1e"/unit="m" because it greedily treats
-// `e`/`E` as the start of a scientific-notation exponent. Using
-// strings.HasSuffix avoids that ambiguity.
-func parseFontRelativeUnit(value string) (num, unit string, ok bool) {
-	v := strings.ToLower(value)
-	switch {
-	case strings.HasSuffix(v, "em"):
-		return strings.TrimSpace(value[:len(value)-2]), "em", true
-	case strings.HasSuffix(v, "ex"):
-		return strings.TrimSpace(value[:len(value)-2]), "ex", true
-	}
-	return "", "", false
-}
-
-func parseGradientLengthWithFontSize(value string, fontSize float64) SVGGradientLength {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return SVGGradientLength{}
-	}
-	if calc, ok := parseSVGCalc(value, fontSize); ok {
-		return calc
-	}
-	r := SVGGradientLength{Raw: value, HasValue: true}
-	if strings.HasSuffix(value, "%") {
-		num := strings.TrimSpace(strings.TrimSuffix(value, "%"))
-		if v, err := strconv.ParseFloat(num, 64); err == nil {
-			r.Value = v / 100.0
-			r.IsPercent = true
-		}
-		return r
-	}
-	// Handle em/ex before splitNumberAndUnit to avoid the "1em" → "1e"+"m"
-	// misparsing in splitNumberAndUnit (it treats 'e' as scientific-notation
-	// start). Mirrors Blink's SVGLengthContext::ConvertValueToUserUnits for
-	// kEms / kExs cases.
-	if numStr, unit, fontRel := parseFontRelativeUnit(value); fontRel {
-		if v, err := strconv.ParseFloat(numStr, 64); err == nil {
-			switch unit {
-			case "em":
-				r.Value = v * fontSize
-			case "ex":
-				// ex ≈ 0.5em when no font metrics are available — CSS Values 4 §7.4.
-				r.Value = v * fontSize * 0.5
-			}
-		}
-		return r
-	}
-	num, _ := splitNumberAndUnit(value)
-	if v, err := strconv.ParseFloat(num, 64); err == nil {
-		r.Value = v
-	}
-	return r
-}
-
-// ResolveAgainst resolves the length against a reference rect using
-// the specified unit mode + axis. For objectBoundingBox it returns a
-// FRACTION value (typically [0, 1]) that the caller multiplies into
-// the reference rect; for userSpaceOnUse it returns a value in user
-// units.
-//
-// The `axis` selects which extent a percent value resolves against
-// (width / height / normalized diagonal for percent in objectBBox is
-// rare but well-defined: a percent gradient coord in objectBBox space
-// resolves against the same extent the fraction would, per SVG 2 §11.6).
-func (l SVGGradientLength) ResolveAgainst(mode SVGUnitType, axis SVGLengthMode, ctx SVGLengthContext, defaultValue float64) float64 {
-	if !l.HasValue {
-		return defaultValue
-	}
-	switch mode {
-	case SVGUnitObjectBoundingBox:
-		// In objectBoundingBox mode the fraction is the value (a
-		// percent and a fraction are the same thing — SVG 2 §11.6.1).
-		// A calc()'s absolute term (AbsPx) is, per the SVG2 coords
-		// objectBoundingBox model (the unit square [0,1]² mapped onto
-		// the bbox), also a fraction of the bbox dimension — so it adds
-		// directly to the fraction here.
-		return l.Value + l.AbsPx
-	case SVGUnitUserSpaceOnUse:
-		if l.IsPercent {
-			// Percent resolves against the current viewport's extent
-			// for the chosen axis; the calc absolute term stays in user
-			// units and adds on top.
-			basis := percentageBasisForAxis(ctx, axis)
-			return l.Value*basis + l.AbsPx
-		}
-		return l.Value + l.AbsPx
-	}
-	return defaultValue
-}
-
-// percentageBasisForAxis exposes SVGLengthContext's percentage basis
-// to callers in the same package without making the helper exported on
-// the type itself (the SVGLengthContext methods are intentionally tight).
-func percentageBasisForAxis(ctx SVGLengthContext, mode SVGLengthMode) float64 {
-	return ctx.percentageBasis(mode)
-}
-
 // ParseGradientUnits parses a `gradientUnits` / `patternUnits` /
 // `maskUnits` / `clipPathUnits` attribute value. Unknown / missing
 // values map to the spec default supplied by the caller (typically
@@ -630,6 +328,48 @@ func ParseSpreadMethod(value string) SVGSpreadMethod {
 	return SVGSpreadPad
 }
 
+// resourceStyle is the computed style of a resource element, nil when the
+// tree has no style resolver.
+func resourceStyle(elt ElementAdapter, styleResolver StyleResolver) *css.Style {
+	if styleResolver == nil {
+		return nil
+	}
+	return styleResolver(elt)
+}
+
+// lengthAttribute is the length elt's attribute name holds, its units read
+// from style, the style of elt: no length when the attribute is absent or
+// does not parse, which leaves the initial value
+// (SVGAnimatedPropertyBase::UpdateBaseValueFromAttribute,
+// core/svg/properties/svg_animated_property.h:157-183 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func lengthAttribute(elt ElementAdapter, name string, style *css.Style) SVGGradientLength {
+	value, ok := elt.Attribute(name)
+	if !ok {
+		return SVGGradientLength{}
+	}
+	length, _ := parseSVGLength(value, style)
+	return length
+}
+
+// focalAttribute is lengthAttribute for fx and fy, and reports whether elt
+// has the attribute. One it has is specified even when it does not parse,
+// so it is then its own initial value, 50%, and does not follow cx or cy
+// (SVGRadialGradientElement::CollectGradientAttributes,
+// core/svg/svg_radial_gradient_element.cc:163-171 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func focalAttribute(elt ElementAdapter, name string, style *css.Style) (SVGGradientLength, bool) {
+	value, ok := elt.Attribute(name)
+	if !ok {
+		return SVGGradientLength{}, false
+	}
+	length, ok := parseSVGLength(value, style)
+	if !ok {
+		length = SVGGradientLength{Value: 50, IsPercent: true, HasValue: true}
+	}
+	return length, true
+}
+
 // NewSVGLinearGradient builds an SVGLinearGradient from an
 // ElementAdapter. Parses all geometry/units/spread attributes and the
 // `<stop>` children. The childCtx argument is the SVGLengthContext
@@ -642,18 +382,11 @@ func NewSVGLinearGradient(elt ElementAdapter, styleResolver StyleResolver) *SVGL
 	if id, ok := elt.Attribute("id"); ok {
 		g.ResourceID = strings.TrimSpace(id)
 	}
-	if v, ok := elt.Attribute("x1"); ok {
-		g.X1 = parseGradientLength(v)
-	}
-	if v, ok := elt.Attribute("y1"); ok {
-		g.Y1 = parseGradientLength(v)
-	}
-	if v, ok := elt.Attribute("x2"); ok {
-		g.X2 = parseGradientLength(v)
-	}
-	if v, ok := elt.Attribute("y2"); ok {
-		g.Y2 = parseGradientLength(v)
-	}
+	g.elementStyle = resourceStyle(elt, styleResolver)
+	g.X1 = lengthAttribute(elt, "x1", g.elementStyle)
+	g.Y1 = lengthAttribute(elt, "y1", g.elementStyle)
+	g.X2 = lengthAttribute(elt, "x2", g.elementStyle)
+	g.Y2 = lengthAttribute(elt, "y2", g.elementStyle)
 	if v, ok := elt.Attribute("gradientUnits"); ok {
 		g.GradientUnits = ParseGradientUnits(v, SVGUnitObjectBoundingBox)
 	} else if v, ok := elt.Attribute("gradientunits"); ok {
@@ -670,9 +403,6 @@ func NewSVGLinearGradient(elt ElementAdapter, styleResolver StyleResolver) *SVGL
 		g.SpreadMethod = ParseSpreadMethod(v)
 	} else if v, ok := elt.Attribute("spreadmethod"); ok {
 		g.SpreadMethod = ParseSpreadMethod(v)
-	}
-	if styleResolver != nil {
-		g.elementStyle = styleResolver(elt)
 	}
 	g.Stops = parseGradientStops(elt, styleResolver)
 	return g
@@ -686,26 +416,13 @@ func NewSVGRadialGradient(elt ElementAdapter, styleResolver StyleResolver) *SVGR
 	if id, ok := elt.Attribute("id"); ok {
 		g.ResourceID = strings.TrimSpace(id)
 	}
-	if v, ok := elt.Attribute("cx"); ok {
-		g.Cx = parseGradientLength(v)
-	}
-	if v, ok := elt.Attribute("cy"); ok {
-		g.Cy = parseGradientLength(v)
-	}
-	if v, ok := elt.Attribute("r"); ok {
-		g.R = parseGradientLength(v)
-	}
-	if v, ok := elt.Attribute("fx"); ok {
-		g.Fx = parseGradientLength(v)
-		g.HasFx = true
-	}
-	if v, ok := elt.Attribute("fy"); ok {
-		g.Fy = parseGradientLength(v)
-		g.HasFy = true
-	}
-	if v, ok := elt.Attribute("fr"); ok {
-		g.Fr = parseGradientLength(v)
-	}
+	g.elementStyle = resourceStyle(elt, styleResolver)
+	g.Cx = lengthAttribute(elt, "cx", g.elementStyle)
+	g.Cy = lengthAttribute(elt, "cy", g.elementStyle)
+	g.R = lengthAttribute(elt, "r", g.elementStyle)
+	g.Fx, g.HasFx = focalAttribute(elt, "fx", g.elementStyle)
+	g.Fy, g.HasFy = focalAttribute(elt, "fy", g.elementStyle)
+	g.Fr = lengthAttribute(elt, "fr", g.elementStyle)
 	if v, ok := elt.Attribute("gradientUnits"); ok {
 		g.GradientUnits = ParseGradientUnits(v, SVGUnitObjectBoundingBox)
 	} else if v, ok := elt.Attribute("gradientunits"); ok {
@@ -722,9 +439,6 @@ func NewSVGRadialGradient(elt ElementAdapter, styleResolver StyleResolver) *SVGR
 		g.SpreadMethod = ParseSpreadMethod(v)
 	} else if v, ok := elt.Attribute("spreadmethod"); ok {
 		g.SpreadMethod = ParseSpreadMethod(v)
-	}
-	if styleResolver != nil {
-		g.elementStyle = styleResolver(elt)
 	}
 	g.Stops = parseGradientStops(elt, styleResolver)
 	return g
@@ -744,18 +458,11 @@ func NewSVGPattern(elt ElementAdapter, parentCtx SVGLengthContext, styleResolver
 	if id, ok := elt.Attribute("id"); ok {
 		p.ResourceID = strings.TrimSpace(id)
 	}
-	if v, ok := elt.Attribute("x"); ok {
-		p.TileX = parseGradientLength(v)
-	}
-	if v, ok := elt.Attribute("y"); ok {
-		p.TileY = parseGradientLength(v)
-	}
-	if v, ok := elt.Attribute("width"); ok {
-		p.TileWidth = parseGradientLength(v)
-	}
-	if v, ok := elt.Attribute("height"); ok {
-		p.TileHeight = parseGradientLength(v)
-	}
+	p.elementStyle = resourceStyle(elt, styleResolver)
+	p.TileX = lengthAttribute(elt, "x", p.elementStyle)
+	p.TileY = lengthAttribute(elt, "y", p.elementStyle)
+	p.TileWidth = lengthAttribute(elt, "width", p.elementStyle)
+	p.TileHeight = lengthAttribute(elt, "height", p.elementStyle)
 	if v, ok := elt.Attribute("patternUnits"); ok {
 		p.PatternUnits = ParseGradientUnits(v, SVGUnitObjectBoundingBox)
 	} else if v, ok := elt.Attribute("patternunits"); ok {
@@ -781,9 +488,6 @@ func NewSVGPattern(elt ElementAdapter, parentCtx SVGLengthContext, styleResolver
 		}
 	}
 	p.PreserveAspectRatio = ElementPreserveAspectRatio(elt)
-	if styleResolver != nil {
-		p.elementStyle = styleResolver(elt)
-	}
 	// Build the pattern's child subtree. The length context for the
 	// children is the parent context — the render-side painter will
 	// switch to the tile's length context once the tile size is known

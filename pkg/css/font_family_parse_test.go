@@ -90,3 +90,24 @@ func TestFontFamilyDeclarationDropped(t *testing.T) {
 		t.Errorf("font-family=%q want %q (the invalid second declaration must be dropped, not overwriting the valid first)", got, `"Helvetica"`)
 	}
 }
+
+// TestFontFamilyDeclarationEmptyName pins that a quoted empty string is a
+// family name in the font-family longhand (the font shorthand has rows in
+// TestFontShorthandTokens), while an unquoted empty entry makes the
+// declaration invalid (ConsumeFontFamily,
+// core/css/properties/css_parsing_utils.cc:6362-6381 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFontFamilyDeclarationEmptyName(t *testing.T) {
+	for _, tc := range []struct{ decl, want string }{
+		// The cascade stores a string as SerializeString writes it.
+		{`font-family: ''`, `""`},
+		{`font-family: "", serif`, `"", serif`},
+		// Invalid: the earlier declaration stays.
+		{`font-family: serif; font-family: a,,b`, `serif`},
+	} {
+		got, _ := ParseInlineStyle(tc.decl, nil).Get("font-family")
+		if got != tc.want {
+			t.Errorf("%s: font-family = %q, want %q", tc.decl, got, tc.want)
+		}
+	}
+}

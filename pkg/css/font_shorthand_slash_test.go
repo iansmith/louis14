@@ -140,6 +140,9 @@ func TestFontShorthandTokens(t *testing.T) {
 		{"16px/**/ / /**/1 Ahem", [3]string{"16px", "1", "Ahem"}},
 		{"16px/1 Ähem, serif", [3]string{"16px", "1", "Ähem, serif"}},
 		{`16px/1 \,Ahem`, [3]string{"16px", "1", `\,Ahem`}},
+		// An empty string is a family name.
+		{`48px ''`, [3]string{"48px", "normal", `""`}},
+		{`48px/2 "", serif`, [3]string{"48px", "2", `"", serif`}},
 	} {
 		if got := fontLonghands(ParseInlineStyle("font: "+c.font, &ParserContext{})); got != c.want {
 			t.Errorf("font: %q: got %q, want %q", c.font, got, c.want)
