@@ -78,12 +78,14 @@ const kCAllFamiliesScanned = -1
 // The fields from families to synthStyle stand in for the FontDescription
 // and the FontSelector Blink passes in.
 type FontFallbackList struct {
-	fc         FontConfig
-	families   []string
-	request    fontselection.FontSelectionRequest
-	mono, ahem bool
-	synthBold  bool
-	synthStyle css.FontSynthesisStyleValue
+	fc       FontConfig
+	families []string
+	// genericFamily is FontDescription::GenericFamily (genericFamilyOf).
+	genericFamily genericFamilyType
+	request       fontselection.FontSelectionRequest
+	ahem          bool
+	synthBold     bool
+	synthStyle    css.FontSynthesisStyleValue
 
 	fontList    []*fontData
 	familyIndex int
@@ -92,10 +94,11 @@ type FontFallbackList struct {
 	declaredFamily bool
 }
 
-func (fc FontConfig) newFontFallbackList(family string, request fontselection.FontSelectionRequest, mono, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue) *FontFallbackList {
+func (fc FontConfig) newFontFallbackList(family string, request fontselection.FontSelectionRequest, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue) *FontFallbackList {
+	entries := css.SplitTopLevelCommas(family)
 	return &FontFallbackList{
-		fc: fc, families: ParseFontFamilyList(family), request: request,
-		mono: mono, ahem: ahem, synthBold: synthBold, synthStyle: synthStyle,
+		fc: fc, families: fontFamiliesOf(entries), genericFamily: genericFamilyOf(entries), request: request,
+		ahem: ahem, synthBold: synthBold, synthStyle: synthStyle,
 	}
 }
 
@@ -120,10 +123,13 @@ func (l *FontFallbackList) FontDataAt(realizedFontIndex int) *fontData {
 // family's @font-face faces for the request, as a segmented font
 // (FontSelector::GetFontData, :168-169), else the bundled family of that
 // name (FontCache::GetFontData, :172-173). After the last family comes the
-// standard font — Blink's -webkit-standard (:183) — or, for the
-// Ahem and monospace routes of FontConfig.FontPath, the font FontPath
-// names; this entry stands for both :183 and Blink's last resort font
-// (:192-194), so the list never ends without it.
+// standard font — Blink's -webkit-standard — for every list, whatever its
+// generic family: a monospace list has it as any other has (:179-187 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :181-189 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). For the Ahem route of
+// FontConfig.FontPath it is the font FontPath names. This entry stands for
+// Blink's last resort font at the end of the list too (:189-192 @ feb46ee8,
+// :191-194 @ a9f50e52), so the list never ends without it.
 //
 // no Blink analog: when a family named by @font-face was passed over, the
 // last entry is not synthesized bold or italic if font-synthesis forbids it
@@ -151,12 +157,12 @@ func (l *FontFallbackList) getFontData() *fontData {
 	l.familyIndex = kCAllFamiliesScanned
 
 	bold, italic = l.lastFontFace()
-	if !l.ahem && !l.mono {
+	if !l.ahem {
 		if path := l.fc.resolveBuiltinFamily(l.fc.familyNameFromSettings(css.InitialFontFamily), bold, italic); path != "" {
 			return simpleFontDataOf(path)
 		}
 	}
-	return simpleFontDataOf(l.fc.FontPath(bold, italic, l.mono, l.ahem))
+	return simpleFontDataOf(l.fc.FontPath(bold, italic, false, l.ahem))
 }
 
 // lastFontFace is the bundled face of the fonts that follow the families
