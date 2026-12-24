@@ -283,7 +283,7 @@ func frameOwnerSource(baseDir string, owner *html.Node) (src html.FrameSource, o
 	if uri == "" {
 		return html.FrameSource{}, false
 	}
-	return html.FrameSource{URL: uri}, true
+	return html.FrameSource{Location: raw, URL: uri}, true
 }
 
 // frameOwnerScrollbarsOff reports whether owner, a frame owner element,
@@ -324,10 +324,10 @@ func CurrentContentDocument(owner *html.Node, baseDir string) *html.Document {
 }
 
 // loadedContentDocument returns owner's content document if it was loaded
-// from src, else nil.
+// from src's location or srcdoc, else nil.
 func loadedContentDocument(owner *html.Node, src html.FrameSource) *html.Document {
-	if owner.NestedDocument != nil && owner.NestedDocument.Source == src {
-		return owner.NestedDocument
+	if doc := owner.NestedDocument; doc != nil && doc.Source.Location == src.Location && doc.Source.Srcdoc == src.Srcdoc {
+		return doc
 	}
 	return nil
 }
@@ -345,12 +345,12 @@ func loadedContentDocument(owner *html.Node, src html.FrameSource) *html.Documen
 // on any LayoutEngine — re-styles and re-lays-out that same document, which
 // keeps mutations made through contentDocument.
 //
-// The document's base (the Document::BaseURL analog) is the fetched URL's
-// directory, so each nesting level composes onto its parent's base; a
-// srcdoc document's base is its container document's base, as
-// Document::FallbackBaseURL returns same_origin_parent->BaseURL()
-// (third_party/blink/renderer/core/dom/document.cc:5046, :5063 @
-// d4ecdfed88f962439247c2ad36b8fe47805b1520). Returns nil when owner embeds
+// The document's fallback base URL is the fetched URL's directory, so each
+// nesting level composes onto its parent's base; a srcdoc document's is its
+// container document's base, as Document::FallbackBaseURL returns
+// same_origin_parent->BaseURL() (core/dom/document.cc:5157 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Its <base> overrides either.
+// Its style sheets are fetched as the container's are. Returns nil when owner embeds
 // no HTML document or the fetch fails.
 func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 	src, ok := frameOwnerSource(ctx.BaseDir, owner)
@@ -374,23 +374,27 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 			baseDir = ""
 		}
 	}
-	// The document's external scripts are fetched as the document was,
-	// completed against its base: the document fetcher stands in for a
-	// script fetcher, which layout has none of (it decodes data:text/html
+	// The document's external scripts are fetched as the document was (the
+	// parser completes them against its base): the document fetcher stands
+	// in for a script fetcher, which layout has none of (it decodes data:text/html
 	// and, in the WPT harness, substitutes in `.sub.` files, neither meant
 	// for scripts). Nothing is fetched without a document fetcher.
 	var scriptFetcher html.ScriptFetcher
 	if ctx.DocumentFetcher != nil {
 		scriptFetcher = func(uri string) (string, error) {
-			script, _, err := ctx.DocumentFetcher(urlpkg.CompleteURL(uri, baseDir))
+			script, _, err := ctx.DocumentFetcher(uri)
 			return script, err
 		}
 	}
-	doc, err := html.ParseDocument(htmlContent, mimeType, nil, scriptFetcher)
+	var cssFetcher html.CSSFetcher
+	if container := owner.GetDocument(); container != nil {
+		cssFetcher = container.CSSResourceFetcher
+	}
+	doc, err := html.ParseDocumentWithBaseURL(htmlContent, mimeType, baseDir, cssFetcher, scriptFetcher)
 	if err != nil {
 		return nil
 	}
-	doc.BaseDir, doc.Source = baseDir, src
+	doc.Source = src
 	owner.NestedDocument = doc
 	return doc
 }

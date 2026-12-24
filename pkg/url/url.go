@@ -26,13 +26,18 @@ import (
 // Mirrors Blink's KURL(BaseURL(), url) resolution at kurl.cc::Init.
 //
 //   - Absolute ref (scheme:, //, /, data:): returned unchanged.
+//   - Fragment-only ref ("#id"): returned unchanged, naming the document
+//     itself. Unlike KURL: this is CSS url()'s rule (CSSUrlData's is_local_,
+//     core/css/css_url_data.cc:92 @
+//     feb46ee808abee961e9321277b70b55697d3f8ad), kept here because every
+//     caller looks such a reference up in the document.
 //   - Empty / "." base with relative ref: ref returned unchanged
 //     (top-level filesystem documents leave URLs relative; the renderer's
 //     fetcher resolves them).
 //   - Absolute base + relative ref: net/url.ResolveReference (RFC 3986).
 //   - Relative base + relative ref: path.Join (filesystem-WPT fixtures).
 func CompleteURL(raw, base string) string {
-	if raw == "" {
+	if raw == "" || raw[0] == '#' {
 		return raw
 	}
 	if IsAbsoluteURL(raw) {
@@ -95,7 +100,32 @@ func IsAbsoluteURL(s string) bool {
 		strings.HasPrefix(s, "file://")
 }
 
-// ResolveBaseDir returns the base a <base href> sets.
-func ResolveBaseDir(href, fallback string) string {
-	return fallback
+// ResolveBaseDir returns the base that the resource at href gives the URLs
+// in it, href being relative to base: what CompleteURL takes for those. An
+// absolute or root-relative result is the whole URL, whose directory RFC 3986
+// resolution reads. A relative one is the directory, "" for the top, which
+// path.Join needs: it is taken before the join drops the trailing slash, and
+// href's query and fragment are no part of it.
+func ResolveBaseDir(href, base string) string {
+	if !IsAbsoluteURL(href) {
+		if i := strings.IndexAny(href, "?#"); i >= 0 {
+			href = href[:i]
+		}
+		if href == "" {
+			return base
+		}
+	}
+	if IsAbsoluteURL(href) || IsAbsoluteURL(base) {
+		return CompleteURL(href, base)
+	}
+	dir := path.Join(base, href)
+	// An href ending in a file name names its directory; one ending in "/",
+	// "." or ".." is a directory itself.
+	if last := href[strings.LastIndex(href, "/")+1:]; last != "" && last != "." && last != ".." {
+		dir = path.Dir(dir)
+	}
+	if dir == "." {
+		return ""
+	}
+	return dir
 }

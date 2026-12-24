@@ -11,6 +11,7 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
+	urlpkg "louis14/pkg/url"
 
 	"github.com/dop251/goja"
 )
@@ -794,6 +795,14 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		if key == "content" && e.isHTMLElement("template") {
 			return e.ctx.elementProxy(e.node.TemplateContent())
 		}
+		// base.href completes the attribute against the fallback base URL,
+		// not against the base URL it sets itself (HTMLBaseElement::href,
+		// core/html/html_base_element.cc @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		if key == "href" && e.isHTMLElement("base") {
+			href := strings.TrimSpace(e.node.Attributes[key])
+			return vm.ToValue(urlpkg.CompleteURL(href, e.node.GetDocument().FallbackBaseURL()))
+		}
 		// Reflected attributes of the interfaces that have them
 		// (interfaceMember).
 		if e.hasInterfaceMember(key) {
@@ -1266,6 +1275,7 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		return true
 	case "innerHTML":
 		e.setInnerHTML(val.String())
+		e.node.ChildrenChanged() // the parsed nodes are appended directly
 		return true
 	case "nodeValue", "data":
 		if e.node.Type == html.TextNode {
@@ -1502,8 +1512,8 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 	// have boxes): Element's, HTMLElement's, HTMLMediaElement's,
 	// HTMLHyperlinkElementUtils', the form controls', HTMLDetailsElement's and
 	// HTMLDialogElement's (the .idl files under core/ @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). href of <link> and <base>
-	// and disabled of <link> and <style> are not ported.
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). href of <link> and disabled
+	// of <link> and <style> are not ported.
 	case "tabIndex":
 		return true, e.node.Type == html.ElementNode
 	case "contentEditable", "inert":
@@ -1511,7 +1521,7 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 	case "controls":
 		return true, e.isHTMLElement("audio", "video")
 	case "href":
-		return true, e.isHTMLElement("a", "area")
+		return true, e.isHTMLElement("a", "area", "base")
 	case "disabled":
 		return true, e.isHTMLElement("button", "fieldset", "input", "optgroup", "option", "select", "textarea")
 	case "open":
@@ -1618,7 +1628,9 @@ func (e *elementAccessor) setContentEditable(enabled string) {
 // feb46ee808abee961e9321277b70b55697d3f8ad), as a <picture>'s <source>'s
 // srcset, sizes, media or type does for the picture's images
 // (HTMLSourceElement::ParseAttribute, html_source_element.cc:180 →
-// HTMLPictureElement::SourceChanged, html_picture_element.cc:22).
+// HTMLPictureElement::SourceChanged, html_picture_element.cc:22); a <base>'s
+// href changes the document base URL (HTMLBaseElement::ParseAttribute,
+// core/html/html_base_element.cc).
 func (e *elementAccessor) attributeChanged(name string, added bool) {
 	e.ctx.parseEventHandlerAttribute(e.node, name)
 	switch e.node.TagName {
@@ -1638,6 +1650,11 @@ func (e *elementAccessor) attributeChanged(name string, added bool) {
 		}
 	case "canvas":
 		e.canvasAttributeChanged(name)
+	case "base":
+		if name == "href" {
+			// Only a connected <base> is one of the document's.
+			e.node.GetDocument().ProcessBaseElement()
+		}
 	case "input":
 		switch name {
 		case "checked":

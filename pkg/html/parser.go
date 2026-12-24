@@ -2,7 +2,7 @@ package html
 
 import (
 	"fmt"
-	"louis14/pkg/network/mime"
+	urlpkg "louis14/pkg/url"
 	"net/url"
 	"slices"
 	"strings"
@@ -153,7 +153,7 @@ func (p *Parser) Parse() (*Document, error) {
 							// Blink never falls back to inline text for an
 							// external script that 404s/fails to load.
 							if p.scriptFetcher != nil {
-								if fetched, err := p.scriptFetcher(strings.TrimSpace(src)); err == nil && strings.TrimSpace(fetched) != "" {
+								if fetched, err := p.scriptFetcher(p.doc.CompleteURL(strings.TrimSpace(src))); err == nil && strings.TrimSpace(fetched) != "" {
 									p.doc.Scripts = append(p.doc.Scripts, fetched)
 								}
 							}
@@ -279,19 +279,23 @@ func (p *Parser) Parse() (*Document, error) {
 				if rel, ok := token.Attributes["rel"]; ok {
 					if strings.Contains(rel, "stylesheet") {
 						if href, ok := token.Attributes["href"]; ok {
-							if css := p.loadLinkStylesheet(href); css != "" {
-								// External sheet — capture the href so the
-								// CSS layer can derive per-sheet BaseDir
-								// against the (possibly later-set)
-								// doc.BaseDir, so url() refs inside resolve
-								// against the sheet's own location rather
-								// than the document's. The sheet hangs off
-								// the element (HTMLLinkElement's LinkStyle)
-								// and joins doc.Stylesheets in tree order
-								// via UpdateActiveStyleSheets.
+							url := stripLeadingAndTrailingHTMLSpaces(href)
+							if css := p.loadLinkStylesheet(p.doc.CompleteURL(url)); css != "" {
+								// url() refs inside an external sheet resolve
+								// against the sheet's own location, which the
+								// document base URL in force now completed
+								// (LinkStyle::NotifyFinished, core/html/
+								// link_style.cc:90 @
+								// feb46ee808abee961e9321277b70b55697d3f8ad).
+								// The sheet hangs off the element
+								// (HTMLLinkElement's LinkStyle) and joins
+								// doc.Stylesheets in tree order via
+								// UpdateActiveStyleSheets.
+								base := urlpkg.ResolveBaseDir(url, p.doc.BaseDir)
 								node.LinkStyle = &StylesheetSource{
-									Text: css,
-									Href: href,
+									Text:    css,
+									Href:    href,
+									BaseURL: &base,
 								}
 							}
 						}
@@ -1319,19 +1323,7 @@ func ParseWithScriptFetcher(htmlContent string, cssFetcher CSSFetcher, scriptFet
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which chooses by the
 // DocumentInit::Type of the MIME type (core/dom/document_init.cc:154-219).
 func ParseDocument(htmlContent, mimeType string, cssFetcher CSSFetcher, scriptFetcher ScriptFetcher) (*Document, error) {
-	parser := NewParser(htmlContent)
-	mimeType, _, _ = strings.Cut(mimeType, ";") // a Content-Type's parameters
-	if mimeType = strings.ToLower(strings.TrimSpace(mimeType)); mimeType != "" {
-		parser.setXML(mime.IsXMLMIMEType(mimeType))
-		parser.doc.MIMEType = mimeType
-	}
-	parser.cssFetcher = cssFetcher
-	parser.scriptFetcher = scriptFetcher
-	doc, err := parser.Parse()
-	if doc != nil {
-		doc.CSSResourceFetcher = cssFetcher
-	}
-	return doc, err
+	return ParseDocumentWithBaseURL(htmlContent, mimeType, "", cssFetcher, scriptFetcher)
 }
 
 // ParseFragment parses an HTML fragment string and returns detached child nodes.

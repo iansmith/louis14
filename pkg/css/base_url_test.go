@@ -45,8 +45,8 @@ func wantBackgrounds(t *testing.T, doc *html.Document, want ...string) {
 
 // A sheet's base URL is the document's when the sheet is made, and stays
 // (CSSStyleSheet::BaseURL, core/css/css_style_sheet.cc:602 @
-// feb46ee808abee961e9321277b70b55697d3f8ad; StyleElement::
-// CreateSheetOrModule, core/css/style_element.cc:351 @ feb46ee8).
+// feb46ee808abee961e9321277b70b55697d3f8ad; CSSStyleSheet::
+// InlineParserContext takes Document::BaseURL, :152 @ feb46ee8).
 func TestStyleSheetBaseURL_BeforeAndAfterBaseElement(t *testing.T) {
 	doc, _ := parseWithBase(t, `<style>:root { background-image: url(a.png) }</style>`+
 		`<base href="sub/">`+
@@ -64,6 +64,20 @@ func TestStyleSheetBaseURL_BeforeAndAfterBaseElement(t *testing.T) {
 	doc.SetTextContent(style, `:root { background-image: url(c.png) }`)
 	doc.UpdateActiveStyleSheets()
 	wantBackgrounds(t, doc, "sub/c.png")
+}
+
+// A <style> taken out and put back makes a new sheet, with the base in force
+// then (HTMLStyleElement::RemovedFrom and InsertedInto, core/html/
+// html_style_element.cc).
+func TestStyleSheetBaseURL_ReinsertedStyleElement(t *testing.T) {
+	doc, _ := parseWithBase(t, `<style>:root { background-image: url(x.png) }</style>`, "", nil)
+	style := doc.Stylesheets[0].Owner
+	doc.Root.AddChild(&html.Node{Type: html.ElementNode, TagName: "base", Attributes: map[string]string{"href": "sub/"}})
+	parent := style.Parent
+	parent.RemoveChild(style)
+	parent.AddChild(style)
+	doc.UpdateActiveStyleSheets()
+	wantBackgrounds(t, doc, "sub/x.png")
 }
 
 // The same <style> text in two documents resolves against each one's base.

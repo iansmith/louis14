@@ -201,3 +201,35 @@ func TestEmbeddedSVGDocumentRootSize(t *testing.T) {
 		}
 	}
 }
+
+// TestFrameOwner_BaseChangeKeepsContentDocument pins that a <base> added
+// after a frame loaded does not load it again: the owner keeps the location
+// it was given, and only a new one navigates
+// (HTMLFrameElementBase::SetLocation, core/html/html_frame_element_base.cc:
+// 205-210 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFrameOwner_BaseChangeKeepsContentDocument(t *testing.T) {
+	var fetched []string
+	layoutPass := func(doc *html.Document) {
+		e := NewLayoutEngine(400, 400)
+		e.SetDocumentFetcher(func(uri string) (string, string, error) {
+			fetched = append(fetched, uri)
+			return `<!doctype html><p>child</p>`, "", nil
+		})
+		e.Layout(doc)
+	}
+	doc, err := html.Parse(`<!doctype html><head></head><body><iframe id="victim" src="child.html"></iframe></body>`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	owner := elementByID(doc.Root, "victim")
+	layoutPass(doc)
+	nested := owner.NestedDocument
+
+	base := &html.Node{Type: html.ElementNode, TagName: "base", Attributes: map[string]string{"href": "sub/"}}
+	doc.Root.AddChild(base)
+	layoutPass(doc)
+
+	if owner.NestedDocument != nested || len(fetched) != 1 {
+		t.Errorf("fetched %v and NestedDocument replaced = %v, want one load of child.html", fetched, owner.NestedDocument != nested)
+	}
+}

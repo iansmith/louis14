@@ -2045,11 +2045,9 @@ func DocumentCounterStyles(doc *html.Document, viewportWidth, viewportHeight flo
 // (length or any source text/href differs, or doc.BaseDir changed).
 //
 // Each entry's ParserContext carries:
-//   - BaseDir, derived per-source:
-//   - <style> block (Href empty): BaseDir = doc.BaseDir.
-//   - <link href="X">: BaseDir = url.URLDir(url.CompleteURL(X, doc.BaseDir))
-//     so url() refs inside the external sheet resolve against the sheet's
-//     own location, not the owning document's.
+//   - BaseDir, derived per-source (sheetBaseDir): the document's base URL
+//     when the sheet was made; for a <link> sheet the sheet's own location,
+//     so url() refs inside it resolve against that.
 //   - Fetcher = doc.CSSResourceFetcher, so @import resolution
 //     (LOU-138 phase 6) loads imported sheets through the same fetcher
 //     the HTML parser used for <link rel=stylesheet> fetches.
@@ -2116,12 +2114,14 @@ func styleSheetContents(doc *html.Document, sources []html.StylesheetSource, par
 // (third_party/blink/renderer/core/css/css_style_sheet.cc:519 @
 // chromium-main d4ecdfed88f962439247c2ad36b8fe47805b1520): external
 // sheets resolve url() refs against their own response URL, not the
-// owning document's.
+// owning document's, and a sheet keeps the base it was made with when a
+// <base> changes the document's.
 func sheetBaseDir(source html.StylesheetSource, docBaseDir string) string {
-	if source.Href == "" {
-		return docBaseDir
+	if base, ok := source.CreationBaseURL(); ok {
+		return base
 	}
-	return urlpkg.URLDir(urlpkg.CompleteURL(source.Href, docBaseDir))
+	// A source built without one: an empty Href gives docBaseDir.
+	return urlpkg.ResolveBaseDir(source.Href, docBaseDir)
 }
 
 // styleSheetCacheMatches reports whether each cached StyleSheetContents
