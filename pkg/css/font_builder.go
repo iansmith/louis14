@@ -3,7 +3,10 @@ package css
 import "math"
 
 // The specified font-size of a computed style: Blink's FontBuilder
-// (core/css/resolver/font_builder.cc) and the FontDescription::Size it works
+// (core/css/resolver/font_builder.cc @
+// feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; its lines differ between the two,
+// so each citation below gives both) and the FontDescription::Size it works
 // on.
 
 // fontDescriptionSize is FontDescription::Size

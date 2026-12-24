@@ -4991,8 +4991,17 @@ func fontSizeConversionData(s, parent *Style) calcContext {
 // FontBuilder::CreateFont runs it once the family is known
 // (core/css/resolver/font_builder.cc:657-685 @
 // feb46ee808abee961e9321277b70b55697d3f8ad, :656-684 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A value convertFontSizeValue
-// cannot compute stays as declared.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A declared value that
+// convertFontSizeValue gives no size for sets none, so the parent's stays:
+// FontBuilder::SetSize returns before it writes a negative size (:273-290,
+// :272-289), and a value that is no font-size never reaches the builder,
+// because Blink's parser drops the declaration (ConsumeFontSize,
+// core/css/properties/css_parsing_utils.cc:6179-6194 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :6217-6232 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14's parser keeps it, so,
+// unlike Blink, a declaration it beat in the cascade is lost: the parent's
+// size stays. A font-size louis14 cannot compute yet (unportedLengthUnits)
+// is the parent's size too, which is louis14's gap, not Blink's behaviour.
 //
 // It runs again at the font step (applyFontAndLineHeight), where a late
 // font-size or font-family write takes effect, so it keeps the size it
@@ -5000,33 +5009,32 @@ func fontSizeConversionData(s, parent *Style) calcContext {
 // until font-size is written again: the result is the same however often it
 // runs.
 func convertFontSize(s, parent *Style) {
-	parentSize, parentIsMonospace := initialFontDescriptionSize, false
+	parentSize, parentIsMonospace, parentText := initialFontDescriptionSize, false, ""
 	if parent != nil {
 		parentSize, parentIsMonospace = parent.getSize(), parent.IsMonospaceFamily()
+		parentText, _ = parent.Get("font-size")
 	}
-	size, converted := parentSize, true
+	var size fontDescriptionSize
+	isSet := false
 	text, declared := s.Get("font-size")
+	switch {
 	// An `inherit` that is not resolved yet (the animations' underlying
 	// style) is the parent's size too.
-	declared = declared && !isInheritKeyword(text)
-	switch {
-	case !declared:
-		if parent != nil {
-			text, _ = parent.Get("font-size")
-		}
+	case !declared || isInheritKeyword(text):
 	case text == s.fontSize.source:
-		size = s.fontSize.size
+		size, isSet = s.fontSize.size, true
 	default:
-		size, converted = convertFontSizeValue(s, parent, text, parentSize)
+		size, isSet = convertFontSizeValue(s, parent, text, parentSize)
 	}
-	if converted {
-		specified := updateSpecifiedSize(size, s.IsMonospaceFamily(), parentIsMonospace)
-		// A px literal that is the specified size already stays as written.
-		if px, ok := ParseLength(text); !ok || !isPxLiteral(text) || px != specified {
-			text = fmt.Sprintf("%.6gpx", specified)
-		}
-		s.setComputedFontSize(size, text)
+	if !isSet {
+		size, text = parentSize, parentText
 	}
+	specified := updateSpecifiedSize(size, s.IsMonospaceFamily(), parentIsMonospace)
+	// A px literal that is the specified size already stays as written.
+	if px, ok := ParseLength(text); !ok || !isPxLiteral(text) || px != specified {
+		text = fmt.Sprintf("%.6gpx", specified)
+	}
+	s.setComputedFontSize(size, text)
 	if parent == nil {
 		s.remFontSize = optionalFloat{value: s.GetFontSize(), ok: true}
 	} else {

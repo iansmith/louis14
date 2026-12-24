@@ -1561,7 +1561,9 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 		values := env.resolveKeyframeStyle(sample.effect, sample.progress)
 		if _, ok := values["font-size"]; ok {
 			// A font-size's lengths read the parent's font, not base's.
-			if value, _, ok := env.interpolate(fontSize.convertKeyframes(env, sample.effect), "font-size", sample.progress); ok {
+			if converted := fontSize.convertKeyframes(env, sample.effect); converted == nil {
+				delete(values, "font-size")
+			} else if value, _, ok := env.interpolate(converted, "font-size", sample.progress); ok {
 				values["font-size"] = value
 			}
 		}
@@ -1699,20 +1701,30 @@ func (t cssFontSizeInterpolationType) maybeConvertValue(value string) string {
 // feb46ee808abee961e9321277b70b55697d3f8ad, :282-288 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The interpolation of two of
 // them reads no font, and a keyframe that declares no font-size stays
-// neutral.
+// neutral. So does one whose value is no font-size, a declaration Blink's
+// parser drops (see convertFontSize). It returns nil when no keyframe holds
+// a font-size: eff does not animate it.
 func (t cssFontSizeInterpolationType) convertKeyframes(env *cssInterpolationEnvironment, eff *KeyframeEffect) *KeyframeEffect {
 	converted := &KeyframeEffect{}
+	animates := false
 	for _, keyframe := range eff.Keyframes {
 		value, declared := keyframe.Declarations["font-size"]
 		keyframe.Declarations = nil
 		if declared {
 			value = env.resolve("font-size", value)
-			if keyword, _ := cssWideKeyword(value); keyword == "revert" {
+			keyword, wide := cssWideKeyword(value)
+			if keyword == "revert" {
 				value = env.keywordValue("font-size", value)
 			}
-			keyframe.Declarations = map[string]string{"font-size": t.maybeConvertValue(value)}
+			if wide || isValidLonghandValue("font-size", value) {
+				keyframe.Declarations = map[string]string{"font-size": t.maybeConvertValue(value)}
+				animates = true
+			}
 		}
 		converted.Keyframes = append(converted.Keyframes, keyframe)
+	}
+	if !animates {
+		return nil
 	}
 	return converted
 }
