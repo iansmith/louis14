@@ -6015,7 +6015,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 		// render on top. Mirrors Blink's PaintDecorationsExceptLineThrough called
 		// before text in TextFragmentPainter::Paint @ 4883d11f. Only the
 		// below-text path (underBelow) uses drawTextDecoration here; the
-		// above-text path (else branch below) paints directly and is unaffected.
+		// above-text path paints its underline by hand, after the text (below).
 		if hasDecor && underBelow {
 			origDC := r.dc
 			r.dc = childDC
