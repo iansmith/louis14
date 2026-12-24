@@ -122,3 +122,30 @@ func TestFontFaceFormatString(t *testing.T) {
 		t.Errorf("@font-face rules = %+v, want one source with format woff2", ss.FontFaces)
 	}
 }
+
+// TestParseFontFaceRule_EmptyFamilyName pins that `""` is a family name in the
+// font-family descriptor, and that a rule without the descriptor, or whose
+// descriptor has no value, is still ignored: Blink's FontFace::Create returns
+// null only for a missing property (core/css/font_face.cc:195-211 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and ConsumeFamilyName takes any
+// string token (core/css/properties/css_parsing_utils.cc:6406-6419 @ the same
+// SHA).
+func TestParseFontFaceRule_EmptyFamilyName(t *testing.T) {
+	const ignored = "(rule ignored)"
+	for _, tc := range []struct{ descriptors, want string }{
+		{`font-family: "";`, ""},
+		{`font-family: '';`, ""},
+		{``, ignored},
+		{`font-family: ;`, ignored},
+		// An invalid descriptor does not replace the valid one before it.
+		{`font-family: "a"; font-family: ;`, "a"},
+	} {
+		got := ignored
+		if ff := parseFontFaceRule(`@font-face { ` + tc.descriptors + ` src: url(a.ttf); }`); ff != nil {
+			got = ff.Family
+		}
+		if got != tc.want {
+			t.Errorf("%q: family = %q, want %q", tc.descriptors, got, tc.want)
+		}
+	}
+}

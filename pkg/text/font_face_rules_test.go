@@ -49,3 +49,43 @@ func TestRegisterFontFace_DataURLErrorOmitsPayload(t *testing.T) {
 		t.Errorf("error embeds the data: payload (%d bytes): %.120s...", len(err.Error()), err.Error())
 	}
 }
+
+// TestFontRegistry_EmptyFamilyName pins that an @font-face named "" is the
+// face `font-family: ""` matches (WPT css-fonts/font-palette-empty-font-family),
+// and that without one the empty name is passed over for the next family:
+// Blink asks the FontFaceCache for it like any other name, and no system font
+// (FontFallbackList::GetFontData, platform/fonts/font_fallback_list.cc:149-195
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFontRegistry_EmptyFamilyName(t *testing.T) {
+	ss, err := css.ParseStylesheet(`@font-face { font-family: ""; src: url(Ahem.ttf); }`, css.NewParserContext(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := NewFontRegistry()
+	declared.AddUserFontFaceRules(ss.FontFaces, fetchTestFont)
+	ahem := declared.Lookup("", fontselection.NormalRequest)
+	if ahem == "" {
+		t.Fatal(`the @font-face named "" is not registered`)
+	}
+	primary := func(fr *FontRegistry, family string) string {
+		return configWithRegistry(fr).FontPathForFamily(family, fontselection.NormalRequest, false, false)
+	}
+	serif := primary(NewFontRegistry(), "serif")
+
+	for _, tc := range []struct {
+		registry     *FontRegistry
+		family, want string
+	}{
+		{declared, `''`, ahem},
+		{declared, `"", serif`, ahem},
+		{NewFontRegistry(), `'', serif`, serif},
+	} {
+		if got := primary(tc.registry, tc.family); got != tc.want {
+			t.Errorf("%s: primary font = %q, want %q", tc.family, got, tc.want)
+		}
+	}
+	// Ahem's x-height is 0.8em: the registered face loads.
+	if f := createFontFor(declared, "20px", `''`, ""); f.XHeight != 16 {
+		t.Errorf("XHeight = %v, want 16 from Ahem", f.XHeight)
+	}
+}
