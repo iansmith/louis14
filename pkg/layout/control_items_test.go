@@ -1,0 +1,224 @@
+package layout
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"louis14/pkg/css"
+	"louis14/pkg/html"
+)
+
+// describeInlineItems writes the items CollectInlines makes of a block with
+// style and content: a text item as its quoted text, a control item as its
+// text without quotes (~ for U+200B), and < and > for the tags of an inline
+// box.
+func describeInlineItems(t *testing.T, style, content string) string {
+	t.Helper()
+	doc, err := html.Parse(ahemBlockPage(style, content))
+	if err != nil {
+		t.Fatalf("parse %q: %v", content, err)
+	}
+	data := CollectInlines(buildTestTree(doc.Root.ElementByID("m"), css.ApplyStylesToDocument(doc, 800, 600)))
+	var items []string
+	for _, item := range data.Items {
+		text := data.TextContent[item.StartOffset:item.EndOffset]
+		switch item.Type {
+		case InlineItemText:
+			items = append(items, fmt.Sprintf("%q", text))
+		case InlineItemControl:
+			items = append(items, strings.NewReplacer("\u200B", "~", "\n", `\n`, "\t", `\t`).Replace(text))
+		case InlineItemOpenTag:
+			items = append(items, "<")
+		case InlineItemCloseTag:
+			items = append(items, ">")
+		default:
+			items = append(items, fmt.Sprintf("?%d", item.Type))
+		}
+	}
+	return strings.Join(items, " ")
+}
+
+// TestControlItems checks which characters are control items: a <wbr>, a run
+// of preserved tabs, a forced break, and the break opportunities the builder
+// generates, one where white space that wraps collapses with a space that does
+// not, and one after the preserved spaces that start a line (InlineItemsBuilder
+// ::AppendBreakOpportunity, AppendPreserveWhitespace, AppendCollapseWhitespace
+// and InsertBreakOpportunityAfterLeadingPreservedSpaces, core/layout/inline/
+// inline_items_builder.cc:1228, :1058, :802 and :1033 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1233, :1063, :806 and :1038 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestControlItems(t *testing.T) {
+	const nowrap, normal = `<b style="white-space:nowrap">`, `<b style="white-space:normal">`
+	for _, c := range []struct{ style, content, want string }{
+		{"", "XX<wbr>XX", `"XX" ~ "XX"`},
+		{"", "XX\tXX", `"XX XX"`},
+		{"white-space:pre-wrap", "XX\tXX", `"XX" \t "XX"`},
+		{"white-space:pre", "\t\tXX \t", `\t\t "XX " \t`},
+		{"white-space:pre-wrap", "\t\nXX", `\t \n "XX"`},
+		{"white-space:pre-line", "XX\tXX", `"XX XX"`},
+
+		{"", nowrap + "XX </b> XX", `< "XX " > ~ "XX"`},
+		{"", nowrap + "XX </b> ", `< "XX" > ~`},
+		{"", nowrap + "XX </b> <i> XX</i>", `< "XX " > ~ < ~ "XX" >`},
+		{"", nowrap + "XX</b> XX", `< "XX" > " XX"`},
+		{"", nowrap + "XX </b>XX", `< "XX " > "XX"`},
+		{"", "XX " + nowrap + " XX</b>", `"XX " < "XX" >`},
+		{"", nowrap + "XX </b>" + nowrap + " XX</b>", `< "XX " > < "XX" >`},
+		{"", nowrap + "XX<wbr> </b> XX", `< "XX" ~ " " > ~ "XX"`},
+		{"white-space:nowrap", "XX " + normal + " XX</b>", `"XX " < ~ "XX" >`},
+		{"white-space:pre", "XX " + normal + " XX</b>", `"XX " < " XX" >`},
+
+		{"white-space:pre-wrap", "  XX", `"  " ~ "XX"`},
+		{"white-space:break-spaces", "  XX  XX", `"  " ~ "XX  XX"`},
+		{"white-space:pre-wrap", "  ", `"  " ~`},
+		{"white-space:pre-wrap", "XX\n  XX", `"XX" \n "  " ~ "XX"`},
+		{"white-space:pre-wrap", " \n\n \tXX", `" " ~ \n \n " " ~ \t "XX"`},
+		{"white-space:pre-wrap", "XX<br> XX", `"XX" \n " " ~ "XX"`},
+		{"white-space:pre-wrap", "\t XX", `\t " XX"`},
+		{"white-space:pre-wrap", "XX<b> XX</b>", `"XX" < " XX" >`},
+		{"white-space:pre", "  XX", `"  XX"`},
+	} {
+		if got := describeInlineItems(t, c.style, c.content); got != c.want {
+			t.Errorf("%q, %s:\n got %s\nwant %s", c.content, c.style, got, c.want)
+		}
+	}
+}
+
+// TestGeneratedBreakOpportunityPositions checks that a line can end after a
+// space that does not wrap where white space that does was collapsed into it:
+// "collapsed spaces are zero advance width, invisible, but retain their soft
+// wrap opportunity" (AppendCollapseWhitespace, core/layout/inline/
+// inline_items_builder.cc:861-882 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :865-886 @ feb46ee808abee961e9321277b70b55697d3f8ad). The positions are
+// Chrome 159's.
+func TestGeneratedBreakOpportunityPositions(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"40px", "", `<n>XXX </> XXXX`, "40x20 |0:@0XXX |10:@0XXXX"},
+		{"40px", "line-break:anywhere", `<n>XXX </> XXXX`, "40x20 |0:@0XXX |10:@0XXXX"},
+		{"min-content", "", `<n>XXX </> XXXX`, "40x20 |0:@0XXX |10:@0XXXX"},
+		{"min-content", "line-break:anywhere", `<n>XXX </> XXXX`, "30x30 |0:@0XXX |10:@0XXX |20:@0X"},
+		{"min-content", "line-break:anywhere", `<n>XX&shy;XXX </> <span style="padding:0 6px">XXXX</>`, "50x30 |0:@0XXXXX |10:@6XXX |20:@0X"},
+		{"30px", "", `<n>XX </><b> </b>XX`, "30x20 |0:@0XX |10:@0XX"},
+		{"30px", "", `<n>XX </><b> XX</b>`, "30x20 |0:@0XX |10:@0XX"},
+		{"30px", "", `<n>XX </><n> </> XX`, "30x20 |0:@0XX |10:@0XX"},
+		{"30px", "white-space:nowrap", `XX <span style="white-space:normal"> XX</>`, "30x20 |0:@0XX |10:@0XX"},
+		{"30px", "", `<n>XX XX </> XX`, "30x20 |0:@0XX@30XX |10:@0XX"},
+		{"30px", "", `<n>XX </><span style="position:absolute">X</> XX`, "30x20 |0:@0XXX |10:@0XX"},
+		{"40px", "white-space:pre-line", "<n>XX\n</> XX XX", "40x30 |0:@0XX |10:@0XX |20:@0XX"},
+		// Paragraphs in which the text after the opportunity breaks anywhere.
+		{"30px", "hyphens:none", `<span style="line-break:anywhere">XX</>  <n>あ。い <span style="margin-left:-8px">&shy;XX XX&shy;XXX</> </>  <span style="line-break:anywhere">X&nbsp;<span style="white-space:break-spaces">XX<wbr>XX   </></>XX　XX　XX-XX X`,
+			"30x100 |0:@0XX |10:@0あ。い@32XX@62XXXXX |20:@0X@20X |30:@0XXX |50:@0XX |60:@0XX |70:@0XX |80:@0XX |90:@0X"},
+		{"75px", "word-break:break-word", `(XX) <E>X&nbsp; </>  <n>あい <S> XX-XX　「あ」 <b>XXX&shy; XXX&shy;</b> </> </> あ。い <span style="line-break:anywhere">XXX,　X</>`,
+			"75x40 |0:@0(XX)@50X |10:@0あい@36XX@66XX@96「あ」@136XXX@176XXX |20:@0あ。い@40XXX |30:@0,@20X"},
+		{"min-content", "line-break:anywhere", `あいうXX あ。いあいうXX <span style="padding:0 6px;box-decoration-break:clone">&shy;XX <n>XX&shy;XXX<S> XXX</> </></> <span style="padding:0 6px">あいうXX　X</>`,
+			"102x40 |0:@0あいうXX@60あ。いあ |10:@0いうXX@56XX |20:@6XXXXX@72XXX |30:@6あいうXX@66X"},
+		{"55px", "overflow-wrap:anywhere", `「あ」あいうXX <n>XX&shy;XXX あいうXX </> <b>XXX <PW>XXX　XX </><div>X</div></b>`,
+			"55x70 |0:@0「あ」あい |10:@0うXX |20:@0XXXXX@60あいうXX |30:@0XXX |40:@0XXX |50:@0XX |60:@0X"},
+
+		// The space before is one that wraps, stays or is not there.
+		{"30px", "", `<n>XX </><PW> XX</>`, "30x20 |0:@0XX |10:@0XX"},
+		{"30px", "", `<n>XX </><n> XX</> XX`, "30x20 |0:@0XX@30XX |10:@0XX"},
+		{"30px", "", `<n>XX<br></> XX`, "30x20 |0:@0XX |10:@0XX"},
+	})
+}
+
+// TestTabItemPositions checks that a line with preserved tabs is broken as
+// text is, now that they are items of their own (LineBreaker::
+// HandleControlItem hands them to HandleText, core/layout/inline/
+// line_breaker.cc:2944 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2980 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The positions are Chrome 159's.
+func TestTabItemPositions(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		// A tab that does not hang is no part of the word before it.
+		{"min-content", "white-space:break-spaces", `XX&#9;XX`, "80x20 |0:@0XX |10:@0XX"},
+		{"min-content", "white-space:pre-wrap", `XX&#9;XX`, "20x20 |0:@0XX |10:@0XX"},
+		{"min-content", "white-space:pre-wrap", `XX &#9; &#9;XX`, "20x20 |0:@0XX |10:@0XX"},
+		{"max-content", "white-space:pre-wrap", `XX&#9;XX`, "100x10 |0:@0XX@80XX"},
+		{"max-content", "white-space:pre-wrap", `XX&#9;`, "80x10 |0:@0XX"},
+		{"30px", "white-space:pre-wrap", `XX&#9;XX`, "30x20 |0:@0XX |10:@0XX"},
+		{"60px", "white-space:pre-wrap", `XX&#9;&#9;&#9;XX`, "60x20 |0:@0XX |10:@0XX"},
+		{"100px", "white-space:pre-wrap", `XX &#9; XX`, "100x20 |0:@0XX |10:@0XX"},
+		{"80px", "white-space:break-spaces", `XX&#9;&#9;XX`, "80x30 |0:@0XX |20:@0XX"},
+		{"100px", "white-space:pre-wrap;text-align:right", `XX&#9;`, "100x10 |0:@20XX"},
+		{"200px", "white-space:pre-wrap;text-align:justify;text-align-last:justify", `XX&#9; XX XX&#9;&#9;X`, "200x20 |0:@0XX@130XX@180XX |10:@0X"},
+		{"100px", "white-space:pre-wrap;overflow-wrap:anywhere", `XX&#9;XXXXX`, "100x20 |0:@0XX |10:@0XXXXX"},
+		{"100px", "white-space:pre-wrap;line-break:anywhere", `XX&#9;XXXXX`, "100x20 |0:@0XX@80XX |10:@0XXX"},
+	})
+}
+
+// TestTabAndRubyOverhang checks that an annotation does not overhang a tab
+// beside its base, which is a control item, unless ruby-overhang is `spaces`
+// (GetOverhang, CanApplyStartOverhang and CommitPendingEndOverhang, core/
+// layout/inline/ruby_utils.cc:356, :469, :541 and :574 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and that a tab in a base or in
+// an annotation is wide. The positions are Chrome 159's.
+func TestTabAndRubyOverhang(t *testing.T) {
+	const rt = `<rt style="font-size:10px">`
+	checkLinePositions(t, []linePositionCase{
+		{"300px", "white-space:pre-wrap", `&#9;<ruby>X` + rt + `YYY</rt></ruby>X`, "300x20 |0:@80YYY |10:@90X@105X"},
+		{"300px", "white-space:pre-wrap", `XXX&#9;<ruby>X` + rt + `YYY</rt></ruby>XXX`, "300x20 |0:@80YYY |10:@0XXX@90X@105XXX"},
+		{"300px", "white-space:pre-wrap;ruby-overhang:spaces", `XXX&#9;<ruby>X` + rt + `YYY</rt></ruby>&#9;XXX`, "300x20 |0:@70YYY |10:@0XXX@80X@150XXX"},
+		{"300px", "white-space:pre-wrap;ruby-overhang:spaces", `&#9;<ruby>X` + rt + `YYY</rt></ruby> &#9;XXX`, "300x20 |0:@70YYY |10:@80X@160XXX"},
+		{"300px", "white-space:pre-wrap;ruby-overhang:spaces", `&#9; <ruby>X` + rt + `YYY</rt></ruby>&#9; XXX`, "300x20 |0:@80YYY |10:@90X@160XXX"},
+
+		{"300px", "white-space:pre-wrap", `<ruby>X` + rt + `YYY</rt></ruby>&#9;X`, "300x20 |0:@0YYY |10:@10X@80X"},
+		{"300px", "white-space:pre-wrap", `XXX<ruby>X` + rt + `YYY</rt></ruby>&#9;XXX`, "300x20 |0:@25YYY |10:@0XXX@35X@80XXX"},
+		{"300px", "white-space:pre", `<ruby>X&#9;X` + rt + `Y</rt></ruby>X`, "300x20 |0:@40Y |10:@0X@80XX"},
+		{"300px", "white-space:pre", `<ruby>XX` + rt + `Y&#9;Y</rt></ruby>X`, "300x20 |0:@0Y@80Y |10:@35XX@85X"},
+		{"300px", "white-space:pre", `<ruby>&#9;X` + rt + `Y</rt></ruby>X`, "300x20 |0:@40Y |10:@80XX"},
+		// A box that is moved takes the annotation of a base that starts
+		// with a tab along.
+		{"300px", "white-space:pre", `<span style="position:relative;left:10px;top:3px"><ruby>&#9;X` + rt + `Y</rt></ruby></>X`, "300x20 |3:@50Y |10:@90X |13:@90X"},
+	})
+}
+
+// decoratedTextBoxes returns the text boxes below b that have a decoration,
+// also those of white space.
+func decoratedTextBoxes(b *Box) []*Box {
+	var out []*Box
+	if b.Text != "" && len(b.Style.GetAppliedTextDecorations()) > 0 {
+		out = append(out, b)
+	}
+	for _, c := range b.Children {
+		out = append(out, decoratedTextBoxes(c)...)
+	}
+	return out
+}
+
+// TestDecorationOverTab checks that a decorated run goes on over a tab, which
+// can also be its first or last fragment and so take text-decoration-inset
+// (TextDecorationInfo::ResolveDecorationInsets, core/paint/
+// text_decoration_info.cc:514-578 @ 63d5917cdfd02239b178d242f23a04cdb751de11).
+// In Chrome 159 an inset of 4px leaves the text beside a tab that starts or
+// ends the run whole on that side.
+func TestDecorationOverTab(t *testing.T) {
+	for _, content := range []string{"XX\tXX", "XX\t", "\tXX", "XX<sup>\t</sup>XX"} {
+		page := ahemBlockPage("width:400px;white-space:pre", `X<u style="text-decoration-inset:4px">`+content+`</u>X`)
+		boxes := decoratedTextBoxes(findBoxByID(layoutRootTestHTML(t, page), "m"))
+		var text strings.Builder
+		for _, b := range boxes {
+			text.WriteString(b.Text)
+		}
+		if want := strings.NewReplacer("<sup>", "", "</sup>", "").Replace(content); text.String() != want {
+			t.Errorf("%q: decorated text %q, want %q", content, text.String(), want)
+			continue
+		}
+		start, last := boxes[0].X, boxes[len(boxes)-1]
+		for i, b := range boxes {
+			decorations := effectiveDecorations(b)
+			td := decorations[len(decorations)-1]
+			want := td
+			want.IsFirstFragment, want.IsLastFragment = i == 0, b == last
+			want.JoinedAtLeft, want.JoinedAtRight = i > 0, b != last
+			if len(boxes) > 1 {
+				want.HasDecoratingBox = true
+				want.DecoratingBoxOffsetX = start - b.X
+				want.DecoratingBoxWidth = last.X + last.Width - start
+			}
+			if td != want {
+				t.Errorf("%q, fragment %d %q:\n got %+v\nwant %+v", content, i, b.Text, td, want)
+			}
+		}
+	}
+}

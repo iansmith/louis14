@@ -288,3 +288,40 @@ func TestLineTruncator_EllipsisBidiRuns(t *testing.T) {
 		})
 	}
 }
+
+// TestLineTruncator_Tabs checks where the ellipsis goes in a line with tabs: a
+// tab is a child of its own, which stays whole unless it is one of a run. The
+// tabs that stay keep their stops, whatever the text-align, text-indent and
+// direction. The positions are Chrome 159's.
+func TestLineTruncator_Tabs(t *testing.T) {
+	const block = "white-space:pre;overflow:hidden;text-overflow:ellipsis;"
+	for _, c := range []struct{ style, content, want string }{
+		{"width:60px", "XX\tXXXX", `"XX"@0+20 "…"@20+10 ellipsis`},
+		{"width:100px", "XX\tXXXX", `"XX"@0+20 "\t"@20+60 "X"@80+10 "…"@90+10 ellipsis`},
+		{"width:120px", "X\t\tXXXX", `"X"@0+10 "\t"@10+70 "…"@80+10 ellipsis`},
+		{"width:120px;tab-size:30px", "X\t\t\t\tXXXX", `"X"@0+10 "\t\t\t"@10+80 "…"@90+10 ellipsis`},
+		{"width:120px", "\t\tXXXX", `"\t"@0+80 "…"@80+10 ellipsis`},
+
+		{"width:100px;text-align:center", "XX\tXXXX", `"XX"@0+20 "\t"@20+60 "X"@80+10 "…"@90+10 ellipsis`},
+		{"width:85px;text-align:center", "XX\tXXXX", `"XX"@0+20 "…"@20+10 ellipsis`},
+		{"width:110px;text-indent:15px", "XX\t\tXXXX", `"XX"@15+20 "\t"@35+45 "…"@80+10 ellipsis`},
+		{"width:100px;direction:rtl", "XX\tXXXX", `"…"@0+10 ellipsis "X"@10+10 "\t"@20+60 "XX"@80+20`},
+		{"width:60px;direction:rtl", "XX\tXXXX", `"…"@30+10 ellipsis "XX"@40+20`},
+		// Of tabs the leftmost is the one that goes to the next stop, the
+		// others are as wide as the stops are apart (ShapeResult::
+		// CreateForTabulationCharacters).
+		{"width:120px;direction:rtl", "X\t\tXXXX", `"…"@20+10 ellipsis "\t"@30+80 "X"@110+10`},
+		{"width:120px;direction:rtl;text-indent:15px", "X\t\tXXXX", `"…"@5+10 ellipsis "\t"@15+80 "X"@95+10`},
+		{"width:120px", `X<bdo dir="rtl">` + "\t\t</bdo>XXXX", `"X"@0+10 "\t"@10+70 "…"@80+10 ellipsis`},
+
+		// A tab that starts the line stays, and the ellipsis after it is
+		// clipped.
+		{"width:60px", "\tXXXX", `"\t"@0+80 "…"@80+10 ellipsis`},
+		{"width:60px", "<b>\t</b>XXXX", `"\t"@0+80 "…"@80+10 ellipsis`},
+		{"width:60px", "<b>\tX</b>XXXX", `"\t"@0+80 "…"@80+10 ellipsis`},
+	} {
+		if got := describeLayout(t, ahemBlockPage(block+c.style, c.content), paintedTextRuns); got != c.want {
+			t.Errorf("%q, %s:\n got %s\nwant %s", c.content, c.style, got, c.want)
+		}
+	}
+}
