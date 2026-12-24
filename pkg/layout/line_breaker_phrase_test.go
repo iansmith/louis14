@@ -134,6 +134,38 @@ func TestPhraseLinesRetryWhereOverflowIsFoundAfterOpenTags(t *testing.T) {
 	})
 }
 
+// An atomic inline calls HandleOverflow where it starts past the room, not
+// where it only ends past it (remaining_width < 0 before AddItem in
+// HandleAtomicInline, core/layout/inline/line_breaker.cc:3049-3055 @
+// a9f50e52, :3088-3094 @ feb46ee8). One that starts within the room leaves
+// the call to the end of the content, in the block's style, which wraps as
+// word-break: normal: the line is not broken again. One that starts past it
+// is where the call is, in a style that does not wrap: the iterator keeps
+// the phrases of the text the walk back tried, and the line is broken again.
+func TestPhraseLinesRetryWhereOverflowIsFoundAtAtomicInline(t *testing.T) {
+	const box = `<span style="display:inline-block;width:30px;height:10px"></span>`
+	checkPhraseLines(t, []phraseCase{
+		{"ja", "width:60px", `<span style="word-break:auto-phrase">楽しい</span><span style="white-space:nowrap">。。` + box + `</span>`, "60: 楽しい。。"},
+		{"ja", "width:60px", `<span style="word-break:auto-phrase">楽しい</span><span style="white-space:nowrap">。。。。` + box + `</span>`, "60: 楽し/い。。。。"},
+	})
+}
+
+// Text that wraps and is only spaces to its end does not call HandleOverflow
+// where it starts past the room: HandleText takes the spaces as trailing and
+// goes on (HandleText, core/layout/inline/line_breaker.cc:1363-1368 @
+// a9f50e52, :1399-1404 @ feb46ee8; HandleTrailingSpaces, :2518-2533 @
+// a9f50e52, :2553-2568 @ feb46ee8), so the call is where the text after it
+// starts, in the block's style, not that of the spaces. Spaces that text
+// follows in the same item end the line, and HandleOverflow is called in
+// their style.
+func TestPhraseLinesRetryWhereOverflowIsFoundAfterSpaces(t *testing.T) {
+	checkPhraseLines(t, []phraseCase{
+		{"ja", "width:60px", `<span style="word-break:auto-phrase">楽しい</span><span style="white-space:nowrap">。。。。</span><span style="word-break:auto-phrase"> </span>あ`, "60: 楽しい。。。。/あ"},
+		{"ja", "word-break:auto-phrase;width:60px", `楽しい<span style="white-space:nowrap">。。。。</span><span style="word-break:normal"> </span>あ`, "60: 楽し/い。。。。/あ"},
+		{"ja", "width:60px", `<span style="word-break:auto-phrase">楽しい</span><span style="white-space:nowrap">。。。。</span><span style="word-break:auto-phrase"> あ</span>`, "60: 楽し/い。。。。/あ"},
+	})
+}
+
 // The phrases of a line are those of the text from its start: Blink's
 // iterator starts with the line (break_iterator_.SetStartOffset in the
 // constructor of LineBreaker, core/layout/inline/line_breaker.cc:550 @
