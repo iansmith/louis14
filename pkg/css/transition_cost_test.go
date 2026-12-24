@@ -1,0 +1,89 @@
+package css
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"louis14/pkg/html"
+)
+
+// transitionCostCases are the style sheets of documents whose root element #t
+// gets the class "on". A transition that this starts lasts 100s.
+var transitionCostCases = []struct {
+	name, sheet string
+}{
+	{"nothing declared", `#t { font-size: 10px; } #t.on { font-size: 20px; }`},
+	{"all on every element, idle", `* { transition: all 1s; } #t { font-size: 10px; }`},
+	{"font-size on the root", `#t { font-size: 10px; transition: font-size 100s linear; } #t.on { font-size: 20px; }`},
+	{"color on the root", `#t { color: rgb(0, 0, 0); transition: color 100s linear; } #t.on { color: rgb(200, 0, 0); }`},
+	{"five inherited properties on the root",
+		`#t { color: rgb(0, 0, 0); font-size: 10px; text-indent: 1px; letter-spacing: 1px; word-spacing: 1px; transition: all 100s linear; }
+		#t.on { color: rgb(200, 0, 0); font-size: 20px; text-indent: 9px; letter-spacing: 9px; word-spacing: 9px; }`},
+	{"custom property on the root", `#t { --x: 10px; transition: --x 100s linear; } #t.on { --x: 20px; }`},
+}
+
+// transitionCostGroup is nine elements, four deep.
+const transitionCostGroup = "<div><p><b></b><i></i></p><p><b></b><i></i><u><s></s></u></p></div>"
+
+// transitionCostFixture is the fixture of sheet over n times group in the body,
+// half way through the transitions that #t's class "on" starts.
+func transitionCostFixture(t testing.TB, sheet, group string, n int) *transitionFixture {
+	t.Helper()
+	f := newSheetFixture(t, sheet, `<html id="t"><body>`+strings.Repeat(group, n)+"</body></html>")
+	f.restyle("on")
+	f.nextFrame(50 * time.Second)
+	return f
+}
+
+// A running transition does not have the elements below it resolved again: a
+// style recalc matches the rules of each element once, as Blink's does
+// (StyleResolver::ResolveStyle applies the transitions of an element to the
+// declarations it collected, core/css/resolver/style_resolver.cc:1367-1406 and
+// :2565-2668 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestTransitionCost_ElementsStyledOnce(t *testing.T) {
+	for _, tc := range transitionCostCases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := transitionCostFixture(t, tc.sheet, transitionCostGroup, 3)
+			styles := f.recalc()
+			elements := 0
+			for node := range styles {
+				if node.Type == html.ElementNode && node.TagName != "document" {
+					elements++
+				}
+			}
+			if got := styles[f.target].resolver.stats.elementsStyled; got != elements {
+				t.Errorf("%d elements styled, want %d", got, elements)
+			}
+		})
+	}
+}
+
+// benchmarkTransitionRecalc measures the style recalc of about 1,800 elements,
+// copies of group, while the transitions of sheet run.
+func benchmarkTransitionRecalc(b *testing.B, sheet, group string) {
+	f := transitionCostFixture(b, sheet, group, 1800/strings.Count(group, "</"))
+	for b.Loop() {
+		f.recalc()
+	}
+}
+
+func BenchmarkTransitionRecalc(b *testing.B) {
+	for _, tc := range transitionCostCases {
+		b.Run(tc.name, func(b *testing.B) {
+			benchmarkTransitionRecalc(b, tc.sheet, transitionCostGroup)
+		})
+	}
+}
+
+// The worst case of the after-change style: every element has a transition for
+// the property it inherits from the transitioning root, depth elements up.
+func BenchmarkTransitionRecalc_InheritingTransitions(b *testing.B) {
+	const sheet = `* { transition: all 100s linear; } #t { color: rgb(0, 0, 0); } #t.on { color: rgb(200, 0, 0); }`
+	for _, depth := range []int{4, 20, 100} {
+		b.Run(fmt.Sprintf("depth %d", depth), func(b *testing.B) {
+			benchmarkTransitionRecalc(b, sheet, strings.Repeat("<div>", depth)+strings.Repeat("</div>", depth))
+		})
+	}
+}

@@ -55,14 +55,14 @@ const transitionUpdateCSS = `<style>
 // transitionFixture is a document whose element #t the tests restyle, with
 // the style recalcs and animation frames the script engine runs.
 type transitionFixture struct {
-	t      *testing.T
+	t      testing.TB
 	doc    *html.Document
 	target *html.Node
 	fonts  FontSelector // nil = no fonts
 }
 
 // transitionFixtureOf returns the fixture of doc, before its first style recalc.
-func transitionFixtureOf(t *testing.T, doc *html.Document, fonts FontSelector) *transitionFixture {
+func transitionFixtureOf(t testing.TB, doc *html.Document, fonts FontSelector) *transitionFixture {
 	return &transitionFixture{t: t, doc: doc, target: doc.Root.ElementByID("t"), fonts: fonts}
 }
 

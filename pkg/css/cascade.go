@@ -1204,6 +1204,17 @@ type styleResolver struct {
 	// timeline is the document's; nil for a probe, which is not the
 	// element's style recalc.
 	timeline *html.DocumentTimeline
+	stats    styleResolverStats
+}
+
+// styleResolverStats counts what a styleResolver did. Mirrors
+// StyleResolverStats (core/css/resolver/style_resolver_stats.h:42-63 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), of which it has one counter.
+type styleResolverStats struct {
+	// elementsStyled is the elements resolveStyle resolved, each as often as
+	// it was (IncrementResolvedStyleCounters, style_resolver.cc:1340-1351 @
+	// the same).
+	elementsStyled int
 }
 
 // styleViewport is the two viewport sizes style resolution reads. Blink
@@ -3926,6 +3937,7 @@ func isPxLiteral(val string) bool {
 // revertLayerResolver's. Mirrors StyleResolver::ResolveStyle
 // (core/css/resolver/style_resolver.cc:1367 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *styleResolver) resolveStyle(node *html.Node, styles map[*html.Node]*Style, frame *styleScopeFrame, transitions map[string]string) *Style {
+	r.stats.elementsStyled++
 	parent := styleParent(node)
 	parentStyle := styles[parent]
 	style := r.computeStyle(node, parentStyle, frame, styles, transitions)
