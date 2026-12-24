@@ -19,11 +19,12 @@ import (
 // source text and invoking ParseStylesheet on first access.
 //
 // Phase 5 of LOU-138 gave each entry its own `Context` whose BaseDir
-// matches the sheet's own location: <style> blocks inherit doc.BaseDir;
-// external `<link href="sub/main.css">` sheets get
-// `url.URLDir(url.CompleteURL(href, doc.BaseDir))`. Href is retained
-// for cache invalidation and to mirror Blink's
-// `CSSStyleSheet::ParserOwnerURL`.
+// matches the sheet's own location: a <style> block's is the document base
+// URL when its sheet was made (`StylesheetSource.CreationBaseURL`); an
+// external `<link href="sub/main.css">` sheet's is
+// `url.ResolveBaseDir(href, base)`, base being the document base URL when
+// the sheet was fetched. Href is retained for cache invalidation and to
+// mirror Blink's `CSSStyleSheet::ParserOwnerURL`.
 //
 // Blink's copy-on-write sharing flags (`IsUsedFromTextCache`,
 // `referenced_from_resource_`) are intentionally omitted: no test today

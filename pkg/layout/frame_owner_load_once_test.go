@@ -2,6 +2,8 @@ package layout
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"louis14/pkg/html"
@@ -199,5 +201,109 @@ func TestEmbeddedSVGDocumentRootSize(t *testing.T) {
 		} else if got := [2]float64{found.Width, found.Height}; got != tc.want {
 			t.Errorf("%s as %s: the svg is %v, want %v", tc.owner, tc.mimeType, got, tc.want)
 		}
+	}
+}
+
+// TestFrameOwner_BaseChangeKeepsContentDocument pins that a <base> added
+// after a frame loaded does not load it again: the owner keeps the location
+// it was given, and only a new one navigates
+// (HTMLFrameElementBase::SetLocation, core/html/html_frame_element_base.cc:
+// 205-210 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFrameOwner_BaseChangeKeepsContentDocument(t *testing.T) {
+	var fetched []string
+	layoutPass := func(doc *html.Document) {
+		e := NewLayoutEngine(400, 400)
+		e.SetDocumentFetcher(func(uri string) (string, string, error) {
+			fetched = append(fetched, uri)
+			return `<!doctype html><p>child</p>`, "", nil
+		})
+		e.Layout(doc)
+	}
+	doc, err := html.Parse(`<!doctype html><head></head><body><iframe id="victim" src="child.html"></iframe></body>`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	owner := elementByID(doc.Root, "victim")
+	layoutPass(doc)
+	nested := owner.NestedDocument
+
+	base := &html.Node{Type: html.ElementNode, TagName: "base", Attributes: map[string]string{"href": "sub/"}}
+	doc.Root.AddChild(base)
+	layoutPass(doc)
+
+	if owner.NestedDocument != nested || len(fetched) != 1 {
+		t.Errorf("fetched %v and NestedDocument replaced = %v, want one load of child.html", fetched, owner.NestedDocument != nested)
+	}
+}
+
+// A frame's base URL comes from the path of its completed src: a slash in the
+// query or the fragment is no part of it, and a src that names a directory
+// keeps its slash, so that directory is the base and not the one above it
+// (the URL Standard's path state, https://url.spec.whatwg.org/#path-state).
+// Its location is the src without the HTML spaces around it
+// (HTMLFrameElementBase::ParseAttribute,
+// core/html/html_frame_element_base.cc:131-133 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :114-116 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFrameOwner_BaseURLFromSrc(t *testing.T) {
+	for _, c := range []struct{ fallback, src, wantFetched, wantBase string }{
+		{"", "sub/child.html?u=a/b", "sub/child.html?u=a/b", "sub"},
+		{"", "sub/child.html#a/b", "sub/child.html#a/b", "sub"},
+		{"", "child.html?u=a/b", "child.html?u=a/b", ""},
+		{"sub", "dir/", "sub/dir/", "sub/dir"},
+		{"sub", "dir/.", "sub/dir/", "sub/dir"},
+		{"sub/dir", "..", "sub/", "sub"},
+		{"", " \t\n\f\ra.html ", "a.html", ""},
+	} {
+		doc, err := html.ParseDocumentWithBaseURL(`<!doctype html><body><iframe id="victim" src="`+c.src+`"></iframe></body>`,
+			"text/html", c.fallback, nil, nil)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		var fetched []string
+		e := NewLayoutEngine(400, 400)
+		e.SetDocumentFetcher(func(uri string) (string, string, error) {
+			fetched = append(fetched, uri)
+			return `<!doctype html><p>child</p>`, "", nil
+		})
+		e.Layout(doc)
+		if !slices.Equal(fetched, []string{c.wantFetched}) {
+			t.Errorf("%s in %q: fetched %q, want %q", c.src, c.fallback, fetched, c.wantFetched)
+		}
+		nested := elementByID(doc.Root, "victim").NestedDocument
+		if nested == nil {
+			t.Fatalf("%s in %q: no nested document", c.src, c.fallback)
+		}
+		if nested.BaseDir != c.wantBase {
+			t.Errorf("%s in %q: base = %q, want %q", c.src, c.fallback, nested.BaseDir, c.wantBase)
+		}
+		if want := strings.Trim(c.src, " \t\n\f\r"); nested.Source.Location != want {
+			t.Errorf("%q in %q: location = %q, want %q", c.src, c.fallback, nested.Source.Location, want)
+		}
+	}
+}
+
+// A frame moved into a document with another base URL loads what its src
+// completes to there.
+func TestFrameOwner_MovedToAnotherBaseReloads(t *testing.T) {
+	doc, err := html.Parse(`<!doctype html><body><iframe id="victim" src="child.html"></iframe></body>`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	other, err := html.ParseDocumentWithBaseURL(`<!doctype html><body></body>`, "text/html", "sub", nil, nil)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	owner := elementByID(doc.Root, "victim")
+	e := NewLayoutEngine(400, 400)
+	e.SetDocumentFetcher(func(string) (string, string, error) { return `<!doctype html><p>child</p>`, "", nil })
+	e.Layout(doc)
+	if CurrentContentDocument(owner, doc.BaseDir) == nil {
+		t.Fatal("the frame did not load")
+	}
+	owner.Parent.RemoveChild(owner)
+	other.Root.AddChild(owner)
+	if CurrentContentDocument(owner, other.BaseDir) != nil {
+		t.Error("the moved frame kept the document it loaded against the old base URL")
 	}
 }

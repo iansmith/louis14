@@ -46,6 +46,10 @@ type Node struct {
 	// UpdateActiveStyleSheets collects it in tree order.
 	LinkStyle *StylesheetSource
 
+	// styleSheetBase is the base URL a <style>'s sheet was made with, kept
+	// once the document's has changed. See base_element.go.
+	styleSheetBase *string
+
 	// IsFocused is true when this element is the document's currently focused
 	// element. Mirrors Blink's per-Element focus bit, maintained by the focus
 	// pathway (Document::SetFocusedElement). Consulted by the CSS matcher for
@@ -416,11 +420,8 @@ const (
 // sheet's own base, not the owning document's
 // (core/css/css_style_sheet.h @ chromium-main d4ecdfed8).
 //
-// Per-sheet BaseDir is NOT computed at HTML-parse time because
-// doc.BaseDir is set after parsing for iframe documents (see
-// openFrameOwnerURL). The pkg/css cascade computes it via
-// `url.URLDir(url.CompleteURL(Href, doc.BaseDir))` when each
-// StyleSheetContents is built.
+// The parser records a <link> sheet's base in BaseURL; a <style>'s is the
+// document's when the sheet is made (CreationBaseURL).
 type StylesheetSource struct {
 	Text string
 	Href string // empty for <style> blocks; the link's href for external sheets
@@ -431,19 +432,30 @@ type StylesheetSource struct {
 	// HTMLLinkElement::Media()), the media query list the sheet applies
 	// under; empty when the owner has none.
 	Media string
+	// BaseURL is the base of a <link>'s sheet; nil for a <style>'s. See
+	// CreationBaseURL.
+	BaseURL *string
 }
 
-// FrameSource identifies the document a frame owner loads: its completed
-// src / data URL, or (URL empty) its srcdoc text. Blink keeps the
-// location as HTMLFrameElementBase::url_ (SetLocation,
-// core/html/html_frame_element_base.cc:205-210 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and reloads when a src /
-// srcdoc change resets it (ParseAttribute, :90-118); louis14 has no
-// attribute-change hook, so layout compares the current source against the
-// loaded one instead.
+// FrameSource identifies the document a frame owner loads: its src / data
+// URL, as the element keeps it, without the HTML spaces around it (Location:
+// FrameURL, PlugInURL), and completed (URL), or (both empty) its srcdoc
+// text. Blink keeps the location as HTMLFrameElementBase::url_
+// (SetLocation, core/html/html_frame_element_base.cc:220-224 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :205-209 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and navigates when src or
+// srcdoc is set (ParseAttribute, :107-133 @ feb46ee8, :90-116 @ a9f50e52).
+// louis14's layout compares the current source against the loaded one
+// instead.
 type FrameSource struct {
-	URL    string
-	Srcdoc string
+	Location string
+	URL      string
+	Srcdoc   string
+	// Container is the owner's document while Location completes there to
+	// what was loaded, or did when it was last set: a <base> that changes
+	// what it completes to loads nothing. It is nil once the attribute is
+	// set to what completes to another URL (layout.FrameOwnerAttributeSet).
+	Container *Document
 }
 
 type Document struct {
@@ -474,7 +486,15 @@ type Document struct {
 	// against it where they are used (Document::CompleteURL,
 	// third_party/blink/renderer/core/dom/document.cc:7553 @
 	// d4ecdfed88f962439247c2ad36b8fe47805b1520).
+	//
+	// A <base href> overrides it; see base_element.go.
 	BaseDir string
+
+	// fallbackBaseURL is the base without a <base href>, and baseElementURL
+	// the one the <base> elements give, nil for none
+	// (Document::base_element_url_). See base_element.go.
+	fallbackBaseURL string
+	baseElementURL  *string
 
 	// Source is what a frame owner loaded this nested document from; zero
 	// for a top-level document.
@@ -891,6 +911,7 @@ func (d *Document) RemoveChildren(node *Node) {
 		c.detachedFrom = document
 	}
 	node.Children = nil
+	childrenRemoved(node, removed...)
 	// Once all are out, so that a button rejoining its group cannot uncheck
 	// one that is also leaving.
 	for _, c := range removed {
@@ -1021,6 +1042,7 @@ func (n *Node) AddChild(child *Node) {
 	}
 	child.Parent = n
 	n.Children = append(n.Children, child)
+	childrenAdded(n, child)
 }
 
 // AppendText creates a text node and adds it as a child
@@ -1034,6 +1056,7 @@ func (n *Node) AppendText(text string) {
 		Parent: n,
 	}
 	n.Children = append(n.Children, textNode)
+	childrenAdded(n, textNode)
 }
 
 // AppendTextWithRaw creates a text node with both normalized and raw text preserved.
@@ -1049,6 +1072,7 @@ func (n *Node) AppendTextWithRaw(text, rawText string) {
 		Parent:  n,
 	}
 	n.Children = append(n.Children, textNode)
+	childrenAdded(n, textNode)
 }
 
 // RemoveChild removes the given child from this node's children list,
@@ -1062,6 +1086,7 @@ func (n *Node) RemoveChild(child *Node) *Node {
 			child.Parent = nil
 			child.detachedFrom = n.NodeDocument()
 			child.partParserForms()
+			childrenRemoved(n, child)
 			return child
 		}
 	}
@@ -1099,6 +1124,7 @@ func (n *Node) InsertBefore(newChild, refChild *Node) *Node {
 			copy(n.Children[i+1:], n.Children[i:])
 			n.Children[i] = newChild
 			newChild.Parent = n
+			childrenAdded(n, newChild)
 			return newChild
 		}
 	}
@@ -1416,6 +1442,18 @@ func (n *Node) HasFallbackContent() bool {
 		}
 		return !child.HasHTMLTagName("param")
 	})
+}
+
+// FrameURL returns a frame element's url_ when no srcdoc stands before it:
+// the src attribute stripped of leading and trailing HTML spaces
+// (HTMLFrameElementBase::ParseAttribute kSrcAttr,
+// core/html/html_frame_element_base.cc:131-133 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :114-116 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). PlugInURL is the same for a
+// plug-in element.
+func (n *Node) FrameURL() string {
+	src, _ := n.GetAttribute("src")
+	return stripLeadingAndTrailingHTMLSpaces(src)
 }
 
 // stripLeadingAndTrailingHTMLSpaces trims HTML ASCII whitespace. Mirrors

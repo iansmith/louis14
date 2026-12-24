@@ -247,7 +247,8 @@ type NestedDocumentResult struct {
 //
 //   - <iframe srcdoc>: the srcdoc text (srcdoc takes
 //     priority over src, HTMLFrameElementBase::ParseAttribute,
-//     core/html/html_frame_element_base.cc:90-118 @
+//     core/html/html_frame_element_base.cc:107-133 @
+//     feb46ee808abee961e9321277b70b55697d3f8ad, :90-116 @
 //     a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //   - <iframe src> / <object data> (type "" or text/html): the URL
 //     completed against the embedding document's base, as
@@ -267,7 +268,7 @@ func frameOwnerSource(baseDir string, owner *html.Node) (src html.FrameSource, o
 		if srcdoc, has := owner.GetAttribute("srcdoc"); has && srcdoc != "" {
 			return html.FrameSource{Srcdoc: srcdoc}, true
 		}
-		raw, _ = owner.GetAttribute("src")
+		raw = owner.FrameURL()
 	case "object":
 		// Only an object whose content is a frame embeds a document
 		// (HTMLPlugInElement::GetObjectContentType, html_plugin_element.cc:
@@ -283,7 +284,7 @@ func frameOwnerSource(baseDir string, owner *html.Node) (src html.FrameSource, o
 	if uri == "" {
 		return html.FrameSource{}, false
 	}
-	return html.FrameSource{URL: uri}, true
+	return html.FrameSource{Location: raw, URL: uri}, true
 }
 
 // frameOwnerScrollbarsOff reports whether owner, a frame owner element,
@@ -324,12 +325,45 @@ func CurrentContentDocument(owner *html.Node, baseDir string) *html.Document {
 }
 
 // loadedContentDocument returns owner's content document if it was loaded
-// from src, else nil.
+// from src, else nil. A location that now completes to another URL is still
+// the same source while owner stays in the document it was last set in: a
+// <base> added there loads nothing.
 func loadedContentDocument(owner *html.Node, src html.FrameSource) *html.Document {
-	if owner.NestedDocument != nil && owner.NestedDocument.Source == src {
-		return owner.NestedDocument
+	doc := owner.NestedDocument
+	if doc != nil && doc.Source.Location == src.Location && doc.Source.Srcdoc == src.Srcdoc &&
+		(doc.Source.URL == src.URL || doc.Source.Container == owner.GetDocument()) {
+		return doc
 	}
 	return nil
+}
+
+// FrameOwnerAttributeSet is told that owner's attribute name was set or
+// removed, and acts when that sets its location (frameOwnerSource): an
+// <iframe>'s src or srcdoc, an <object>'s data. Blink navigates the frame to
+// what the location completes to then (HTMLFrameElementBase::SetLocation,
+// core/html/html_frame_element_base.cc:220-224 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :205-209 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), even to the URL it shows; a
+// srcdoc that is removed sets the location to the src again (ParseAttribute,
+// :111-130 @ feb46ee8, :94-113 @ a9f50e52), which a <base> added since
+// completes to another URL. louis14 loads a source once: the loaded document
+// stays owner's while the location names it still, whatever a later <base>
+// makes of it, and else the next layout loads the other URL.
+func FrameOwnerAttributeSet(owner *html.Node, name string) {
+	switch {
+	case owner.TagName == "iframe" && (name == "src" || name == "srcdoc"):
+	case owner.TagName == "object" && name == "data":
+	default:
+		return
+	}
+	doc := owner.NestedDocument
+	if doc == nil {
+		return
+	}
+	doc.Source.Container = nil
+	if container := owner.GetDocument(); container != nil && CurrentContentDocument(owner, container.BaseDir) == doc {
+		doc.Source.Container = container
+	}
 }
 
 // openFrameOwnerURL returns owner's content document, loading it only when
@@ -345,12 +379,12 @@ func loadedContentDocument(owner *html.Node, src html.FrameSource) *html.Documen
 // on any LayoutEngine — re-styles and re-lays-out that same document, which
 // keeps mutations made through contentDocument.
 //
-// The document's base (the Document::BaseURL analog) is the fetched URL's
-// directory, so each nesting level composes onto its parent's base; a
-// srcdoc document's base is its container document's base, as
-// Document::FallbackBaseURL returns same_origin_parent->BaseURL()
-// (third_party/blink/renderer/core/dom/document.cc:5046, :5063 @
-// d4ecdfed88f962439247c2ad36b8fe47805b1520). Returns nil when owner embeds
+// The document's fallback base URL is the fetched URL's directory, so each
+// nesting level composes onto its parent's base; a srcdoc document's is its
+// container document's base, as Document::FallbackBaseURL returns
+// same_origin_parent->BaseURL() (core/dom/document.cc:5157 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Its <base> overrides either.
+// Its style sheets are fetched as the container's are. Returns nil when owner embeds
 // no HTML document or the fetch fails.
 func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 	src, ok := frameOwnerSource(ctx.BaseDir, owner)
@@ -370,27 +404,30 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 		if htmlContent, mimeType, err = ctx.DocumentFetcher(src.URL); err != nil {
 			return nil
 		}
-		if baseDir = urlpkg.URLDir(src.URL); baseDir == "." {
-			baseDir = ""
-		}
+		baseDir = urlpkg.ResolveBaseDir(src.URL, "")
 	}
-	// The document's external scripts are fetched as the document was,
-	// completed against its base: the document fetcher stands in for a
-	// script fetcher, which layout has none of (it decodes data:text/html
+	// The document's external scripts are fetched as the document was (the
+	// parser completes them against its base): the document fetcher stands
+	// in for a script fetcher, which layout has none of (it decodes data:text/html
 	// and, in the WPT harness, substitutes in `.sub.` files, neither meant
 	// for scripts). Nothing is fetched without a document fetcher.
 	var scriptFetcher html.ScriptFetcher
 	if ctx.DocumentFetcher != nil {
 		scriptFetcher = func(uri string) (string, error) {
-			script, _, err := ctx.DocumentFetcher(urlpkg.CompleteURL(uri, baseDir))
+			script, _, err := ctx.DocumentFetcher(uri)
 			return script, err
 		}
 	}
-	doc, err := html.ParseDocument(htmlContent, mimeType, nil, scriptFetcher)
+	var cssFetcher html.CSSFetcher
+	if container := owner.GetDocument(); container != nil {
+		cssFetcher = container.CSSResourceFetcher
+	}
+	doc, err := html.ParseDocumentWithBaseURL(htmlContent, mimeType, baseDir, cssFetcher, scriptFetcher)
 	if err != nil {
 		return nil
 	}
-	doc.BaseDir, doc.Source = baseDir, src
+	src.Container = owner.GetDocument()
+	doc.Source = src
 	owner.NestedDocument = doc
 	return doc
 }
