@@ -1,0 +1,115 @@
+package css
+
+import "testing"
+
+// halfWayCSS shows the keyframes k half way through a second.
+const halfWayCSS = "animation: k 1s linear paused -0.5s; "
+
+// LOU-449: a length that a CSS animation interpolates is of the font the
+// element has in that frame. Blink keeps the units of a keyframe's length and
+// resolves them when the cascade applies the value
+// (CSSLengthInterpolationType::ApplyStandardPropertyValue,
+// core/animation/css_length_interpolation_type.cc:240-262 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), after the interpolations of the
+// font's own properties and UpdateFont (StyleCascade::Apply,
+// core/css/resolver/style_cascade.cc:297-334 @ the same, :294-331 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+//
+// Every value was measured in Chrome 159 (feb46ee8), those in ex and rex with
+// another font, as multiples of its x-height: rootface's is 0.45em.
+func TestAnimationInCascade(t *testing.T) {
+	// The font-size is 30px half way.
+	const font = `@keyframes font { from { font-size: 20px; } to { font-size: 40px; } } `
+	for _, tc := range []struct {
+		name, sheet, property string
+		want                  float64
+	}{
+		{"ex of the element's font", `#t { font-family: rootface; font-size: 20px; }
+			@keyframes k { from { width: 10ex; } to { width: 20ex; } }`, "width", 135},
+		{"em of the font-size the keyframes animate", `#t { font-size: 10px; }
+			@keyframes k { from { width: 1em; font-size: 20px; } to { width: 3em; font-size: 40px; } }`, "width", 60},
+		{"em of the font-size another animation animates", font + `#t { animation-name: font, k; }
+			@keyframes k { from { letter-spacing: 1em; } to { letter-spacing: 3em; } }`, "letter-spacing", 60},
+		{"em in a math function", `@keyframes k { from { width: max(1em, 10px); font-size: 20px; } to { width: calc(3em + 10px); font-size: 40px; } }`, "width", 65},
+		{"em in a border width", `#t { border: 1px solid; }
+			@keyframes k { from { border-left-width: 1em; font-size: 20px; } to { border-left-width: 3em; font-size: 40px; } }`, "border-left-width", 60},
+		{"em line-height", `@keyframes k { from { line-height: 1em; font-size: 20px; } to { line-height: 3em; font-size: 40px; } }`, "line-height", 60},
+		{"em of a font-size from an animated custom property", `#t { font-size: var(--size); }
+			@keyframes k { from { --size: 20px; width: 1em; } to { --size: 40px; width: 3em; } }`, "width", 80},
+		{"ex of the font-family the keyframes animate", `#t { font-size: 20px; }
+			@keyframes k { from { font-family: childface; width: 10ex; } to { font-family: rootface; width: 20ex; } }`, "width", 135},
+		{"lh of the line-height the keyframes animate", `@keyframes k { from { line-height: 20px; width: 1lh; } to { line-height: 40px; width: 3lh; } }`, "width", 60},
+		{"lh of an animated font", font + `#t { line-height: 2; animation-name: font, k; }
+			@keyframes k { from { width: 1lh; } to { width: 3lh; } }`, "width", 120},
+		{"font-size against !important", `#t { font-size: 10px !important; }
+			@keyframes k { from { width: 1em; font-size: 20px; } to { width: 3em; font-size: 40px; } }`, "width", 20},
+		// The keyframe left out is the value under the animation: 20px, of
+		// the font under it.
+		{"neutral keyframe", `#t { font-size: 10px; width: 2em; }
+			@keyframes k { to { width: 3em; font-size: 40px; } }`, "width", 47.5},
+		{"keyframe that inherits", `body { width: 100px; } @keyframes k { from { width: inherit; font-size: 20px; } to { width: 3em; font-size: 40px; } }`, "width", 95},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newChildDocument(t, "#t { "+halfWayCSS+"} "+tc.sheet)
+			wantLength(t, "half way", styleByID(t, f.recalc(), "t"), tc.property, tc.want)
+		})
+	}
+}
+
+// What a keyframe leaves out is the computed value under the animation, also
+// an inherited one, and a border width's whole pixels (LOU-1387).
+func TestAnimationInCascade_UnderlyingValue(t *testing.T) {
+	f := newChildDocument(t, `body { text-indent: 10px; } #t { border: 1.9px solid; `+halfWayCSS+`}
+@keyframes k { from { border-left-width: 20.2px; } to { text-indent: 30px; } }`)
+	style := styleByID(t, f.recalc(), "t")
+	wantLength(t, "half way", style, "text-indent", 20)
+	wantLength(t, "half way", style, "border-left-width", 10)
+}
+
+// A child inherits the computed length.
+func TestAnimationInCascade_Child(t *testing.T) {
+	f := newChildDocument(t, `#t { `+halfWayCSS+`} #c { font-size: 10px; }
+@keyframes k { from { letter-spacing: 1em; font-size: 20px; } to { letter-spacing: 3em; font-size: 40px; } }`)
+	wantLength(t, "half way", styleByID(t, f.recalc(), "c"), "letter-spacing", 60)
+}
+
+// The lengths in a transform list are of the same font.
+func TestAnimationInCascade_Transform(t *testing.T) {
+	f := newChildDocument(t, `#t { `+halfWayCSS+`}
+@keyframes k {
+	from { transform: translateX(1em); font-size: 20px; }
+	to { transform: translateX(3em); font-size: 40px; }
+}`)
+	got, _ := styleByID(t, f.recalc(), "t").Get("transform")
+	assertTransformsEqual(t, got, "translateX(60px)")
+}
+
+// The root element's own animation takes root-font units from the root's font
+// in that frame.
+func TestAnimationInCascade_Root(t *testing.T) {
+	for _, tc := range []struct {
+		name, sheet string
+		want        float64
+	}{
+		{"rex", `:root { font-family: rootface; font-size: 20px; ` + halfWayCSS + `}
+			@keyframes k { from { width: 10rex; } to { width: 20rex; } }`, 135},
+		{"rem of an animated font-size", `:root { ` + halfWayCSS + `}
+			@keyframes k { from { width: 1rem; font-size: 10px; } to { width: 3rem; font-size: 30px; } }`, 40},
+	} {
+		wantLength(t, tc.name, styleByTag(t, rootUnitsStyles(t, tc.sheet), "html"), "width", tc.want)
+	}
+}
+
+// The same holds for the animation of a pseudo-element.
+func TestAnimationInCascade_PseudoElement(t *testing.T) {
+	f := newChildDocument(t, `#t::before { content: "x"; font-size: 10px; `+halfWayCSS+`}
+@keyframes k { from { width: 1em; font-size: 20px; } to { width: 3em; font-size: 40px; } }`)
+	wantLength(t, "half way", f.recalcBefore(f.target), "width", 60)
+}
+
+// A keyframe's em is of the font-size that a transition has reached.
+func TestAnimationInCascade_TransitionedFont(t *testing.T) {
+	f := newChildDocument(t, fontTransitionCSS+`#t { `+halfWayCSS+`}
+@keyframes k { from { letter-spacing: 1em; } to { letter-spacing: 2em; } }`)
+	f.wantLengths(t, lengthAt{"t", "letter-spacing", 15, 22.5})
+}
