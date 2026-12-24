@@ -793,7 +793,7 @@ func (a *gridTrackSizingAlgorithm) computeUsedTrackSizes(items []*gridSizingItem
 // columnSizingItems measures the items the column sizing of sets reads:
 // those spanning an intrinsic track (ResolveIntrinsicTrackSizes) or a
 // flexible one (ExpandFlexibleTracks under indefinite free space,
-// :1236-1251). Measured once, they serve every constraint sizeColumns runs.
+// :1236-1251). Measured once, they serve every constraint.
 func (gla *GridLayoutAlgorithm) columnSizingItems(sets []gridSet, items []*gridItem) []*gridSizingItem {
 	wdm := gla.space.WritingDirection
 	setTrackSpanProperties(items, sets, true)
@@ -823,17 +823,16 @@ func (gla *GridLayoutAlgorithm) columnSizingItems(sets []gridSet, items []*gridI
 	return sizing
 }
 
-// sizeColumns runs the column track sizing algorithm over measured items,
-// sizing sets (from newGridSets for available) in place.
-func (gla *GridLayoutAlgorithm) sizeColumns(sets []gridSet, available, gap float64, sizing []*gridSizingItem, constraint gridSizingConstraint) []float64 {
-	return sizeTracks(sets, available, 0, gap, sizing, constraint, gla.stretchesAutoTracks("justify-content"))
-}
-
 // sizeTracks runs the track sizing algorithm over measured items, sizing
 // sets (from newGridSets for available) in place, and returns their used
 // sizes. minAvailable is the container's definite min size in the axis.
+// Mirrors ComputeUsedTrackSizes (grid_layout_algorithm.cc:1180-1205 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1164-1189 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func sizeTracks(sets []gridSet, available, minAvailable, gap float64, sizing []*gridSizingItem, constraint gridSizingConstraint, stretchAuto bool) []float64 {
-	available = columnAvailable(available)
+	if available < 0 {
+		available = gridIndefinite
+	}
 	a := &gridTrackSizingAlgorithm{
 		sets: sets, gutter: gap,
 		constraint: constraint, available: available,
@@ -845,15 +844,6 @@ func sizeTracks(sets []gridSet, available, minAvailable, gap float64, sizing []*
 		sizes[i] = a.sets[i].baseSize
 	}
 	return sizes
-}
-
-// columnAvailable is an available size for the track sizing: Indefinite
-// as gridIndefinite.
-func columnAvailable(available float64) float64 {
-	if available < 0 {
-		return gridIndefinite
-	}
-	return available
 }
 
 // stretchesAutoTracks reports whether the content distribution property
@@ -881,14 +871,15 @@ func (gla *GridLayoutAlgorithm) stretchesAutoTracks(prop string) bool {
 // sized to the whole grid: the baselines read it, and it is final for a
 // non-stretched item and for a row of size 0. An item spanning no intrinsic
 // or flexible row is not measured, and keeps its first-pass layout.
-func (gla *GridLayoutAlgorithm) layoutRowContribution(colSizes []float64, colGap float64, hasExplicitBlock bool) rowContributionFunc {
+func (gla *GridLayoutAlgorithm) layoutRowContribution(layoutData *gridTrackGeometry) rowContributionFunc {
 	wdm := gla.space.WritingDirection
+	columns := &layoutData.columns
 	return func(item *gridItem) (float64, LogicalEdges) {
-		if hasExplicitBlock && gridItemDependsOnPercentageBlockSize(item.node, wdm) {
+		if layoutData.explicitBlockSize != Indefinite && gridItemDependsOnPercentageBlockSize(item.node, wdm) {
 			if gridItemHasPercentageSize(item.style, logicalBlockSizeProperty(wdm)) {
-				return gla.measureItemAtColumns(item, colSizes, colGap), item.margins
+				return gla.measureItemAtColumns(item, columns), item.margins
 			}
-			item.result, _ = gla.layoutItemAtColumns(item, colSizes, colGap, Indefinite)
+			item.result, _ = gla.layoutItemAtColumns(item, columns, Indefinite)
 			item.availableBlockSize = Indefinite
 		}
 		return NewLogicalFragment(wdm, item.result.Fragment).BlockSize(), item.margins
@@ -957,21 +948,24 @@ func gridItemDependsOnPercentageBlockSize(node *LayoutInputNode, wdm WritingDire
 // measureItemAtColumns is a parallel item's block size laid out at its
 // columns, as the first pass lays it out (layoutItemAtColumns), with its
 // grid area's block size indefinite, storing nothing on the box.
-func (gla *GridLayoutAlgorithm) measureItemAtColumns(item *gridItem, colSizes []float64, colGap float64) float64 {
+func (gla *GridLayoutAlgorithm) measureItemAtColumns(item *gridItem, columns *gridLayoutTrackCollection) float64 {
 	enableSideEffects := gla.ctx.DisableLayoutSideEffects()
-	result, _ := gla.layoutItemAtColumns(item, colSizes, colGap, Indefinite)
+	result, _ := gla.layoutItemAtColumns(item, columns, Indefinite)
 	enableSideEffects()
 	return NewLogicalFragment(gla.space.WritingDirection, result.Fragment).BlockSize()
 }
 
-// computeRowSizes sizes a placed grid's rows for layout from their items'
-// layout at their columns' size: Blink's ComputeUsedTrackSizes for kForRows
-// (grid_layout_algorithm.cc:1164-1189 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). available is the grid's content
-// block size or Indefinite; minAvailable its definite min block size.
-func (gla *GridLayoutAlgorithm) computeRowSizes(tracks []css.GridTrack, available, minAvailable, gap float64, items []*gridItem, contribution rowContributionFunc) []float64 {
-	sets := newGridSets(tracks, columnAvailable(available))
-	return sizeTracks(sets, available, minAvailable, gap, gla.rowSizingItems(sets, items, contribution), gridSizingLayout, gla.stretchesAutoTracks("align-content"))
+// computeRowSizes sizes rows with the given track sizing functions and gap
+// in the grid's available block size, from their items' contributions. The
+// rows size for layout under every constraint: a min-content or max-content
+// block size is the content's after layout (DetermineFreeSpace,
+// grid_track_sizing_algorithm.cc:1307-1309 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (gla *GridLayoutAlgorithm) computeRowSizes(tracks []css.GridTrack, gap float64, items []*gridItem, contribution rowContributionFunc) []float64 {
+	available := gla.gridAvailableSize.BlockSize
+	sets := newGridSets(tracks, available)
+	return sizeTracks(sets, available, gla.gridMinAvailableBlockSize, gap, gla.rowSizingItems(sets, items, contribution),
+		gridSizingLayout, gla.stretchesAutoTracks("align-content"))
 }
 
 // rowSizingItems measures the items the row sizing of sets reads, from their
@@ -1120,50 +1114,30 @@ func boolInt(b bool) int {
 }
 
 // measureBlockSizeDependentColumns is the additional column pass of a
-// grid's intrinsic inline size: when an item's column contribution depends
-// on its rows (an orthogonal item, whose block size is its inline axis'
-// contribution), the rows are sized from the column sizes, and the columns
-// sized again with those items measured against their rows' span. Mirrors
-// ComputeTotalColumnSize (grid_layout_algorithm.cc:287-314): after the
-// column pass, HasBlockSizeDependentGridItem sizes the rows under the same
-// constraint and reruns the columns (MayChangeBlockSizeDependentGridItem-
-// Contributions, :1146-1162) @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
-// Not ported: block-size dependence other than orthogonality (a percentage
-// or stretched block size).
-func (gla *GridLayoutAlgorithm) measureBlockSizeDependentColumns(tree gridSizingTree, colSets []gridSet, colSizing []*gridSizingItem, colSizes []float64, colGap float64, constraint gridSizingConstraint, measured map[gridItemMeasure]float64) []float64 {
-	if !hasBlockSizeDependentSizingItem(gla.space.WritingDirection, colSizing) {
-		return colSizes
-	}
-	// The rows under the same constraint, at the grid's available block
-	// size (its definite block size clamped by min/max, or indefinite) and
-	// its min available block size (grid_available_size_ /
-	// grid_min_available_size_, :287-314).
+// grid's intrinsic inline size, for a grid with an item whose column
+// contribution depends on its rows (hasBlockSizeDependentSizingItem): the
+// rows are sized from the column sizes, and the columns sized again with
+// those items measured against their rows' span. measured holds the items'
+// block sizes at the column spans they were measured at, for the other
+// constraint to reuse. Mirrors the additional pass of ComputeTotalColumnSize
+// (grid_layout_algorithm.cc:304-317 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :299-312 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not ported: block-size
+// dependence other than orthogonality (a percentage or stretched block
+// size).
+func (gla *GridLayoutAlgorithm) measureBlockSizeDependentColumns(node *gridSizingNode, constraint gridSizingConstraint, measured map[gridItemMeasure]float64) {
 	wdm := gla.space.WritingDirection
-	geom := ComputeFragmentGeometry(gla.style, wdm, gla.space.PercentageResolutionInlineSize)
-	rowAvailable := float64(Indefinite)
-	if b, ok := ResolveBlockSize(gla.style, wdm, gla.space, geom); ok {
-		rowAvailable = gla.clampBlockSizeAround(b.Float64(), b.Float64(), wdm, geom)
-	}
-	rowMinAvailable := max(0, ResolveMinBlockSize(gla.style, wdm, gla.space, geom).Float64())
-	rowGap := resolveGap(gla.style, "row-gap", rowAvailable)
-	rowSets := newGridSets(tree.rowTracks, columnAvailable(rowAvailable))
-	rowItems := gla.rowSizingItems(rowSets, tree.items, func(item *gridItem) (float64, LogicalEdges) {
-		// Measured once per item and column span across both constraints.
-		key := gridItemMeasure{item, gla.spannedSize(colSizes, item.colStart, item.colEnd, colGap)}
+	columns := &node.layoutData.columns
+	gla.completeRowSizing(node, func(item *gridItem) (float64, LogicalEdges) {
+		key := gridItemMeasure{item, columns.calculateSetSpanSize(item.colStart, item.colEnd)}
 		b, ok := measured[key]
 		if !ok {
-			b = gla.measureItemAtColumns(item, colSizes, colGap)
+			b = gla.measureItemAtColumns(item, columns)
 			measured[key] = b
 		}
 		return b, ResolveMargins(item.style, wdm, 0)
 	})
-	// Rows size for layout under either constraint: a min-content or
-	// max-content block size is the content's after layout
-	// (DetermineFreeSpace, grid_track_sizing_algorithm.cc:1307-1309 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	rowSizes := sizeTracks(rowSets, rowAvailable, rowMinAvailable, rowGap, rowItems, gridSizingLayout, gla.stretchesAutoTracks("align-content"))
-	sizing := gla.remeasureBlockSizeDependentItems(colSizing, rowSizes, rowGap)
-	return gla.sizeColumns(slices.Clone(colSets), gridIndefinite, colGap, sizing, constraint)
+	gla.completeColumnSizing(node, gla.remeasureBlockSizeDependentItems(node.colSizing, &node.layoutData.rows), constraint)
 }
 
 // gridItemMeasure keys a parallel item's block-size measure by the column
@@ -1190,13 +1164,13 @@ func hasBlockSizeDependentSizingItem(wdm WritingDirectionMode, colSizing []*grid
 // item's contribution measured against its rows' span (the single layout,
 // orthogonalFlowRootContribution, plus margins), or nil when there is none;
 // the additional column pass, for measurement and for layout.
-func (gla *GridLayoutAlgorithm) remeasureBlockSizeDependentItems(colSizing []*gridSizingItem, rowSizes []float64, rowGap float64) []*gridSizingItem {
+func (gla *GridLayoutAlgorithm) remeasureBlockSizeDependentItems(colSizing []*gridSizingItem, rows *gridLayoutTrackCollection) []*gridSizingItem {
 	if !hasBlockSizeDependentSizingItem(gla.space.WritingDirection, colSizing) {
 		return nil
 	}
 	wdm := gla.space.WritingDirection
 	rowsOf := func(item *gridItem) float64 {
-		return gla.spannedSize(rowSizes, item.rowStart, min(item.rowEnd, len(rowSizes)), rowGap)
+		return rows.calculateSetSpanSize(item.rowStart, item.rowEnd)
 	}
 	// The columns' baselines again, from measures against the rows
 	// (InitializeTrackSizes and ComputeBaselineAlignment(kForColumns) in
@@ -1218,8 +1192,8 @@ func (gla *GridLayoutAlgorithm) remeasureBlockSizeDependentItems(colSizing []*gr
 			// Against its grid area: its rows' span is its available and
 			// percentage block size (CreateConstraintSpaceForMeasure,
 			// grid_layout_algorithm.cc:1460-1500).
-			rows := rowsOf(item)
-			c, _ := orthogonalFlowRootMeasure(gla.ctx, item.node, item.itemWDM, gla.space, rows, rows, gla.space.OrthogonalFallbackBlockSize)
+			blockSize := rowsOf(item)
+			c, _ := orthogonalFlowRootMeasure(gla.ctx, item.node, item.itemWDM, gla.space, blockSize, blockSize, gla.space.OrthogonalFallbackBlockSize)
 			c += ResolveMargins(item.style, wdm, 0).InlineSum()
 			cp.minContent, cp.maxContent = c, c
 		}

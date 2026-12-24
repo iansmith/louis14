@@ -5,7 +5,6 @@ import (
 	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/html"
 	"math"
-	"slices"
 	"strings"
 )
 
@@ -1277,41 +1276,13 @@ func gridItemInlineContribution(node *LayoutInputNode, cs *css.Style, containerW
 }
 
 // measureGridMinMax computes a grid container's min/max-content inline
-// sizes: its columns sized by the track sizing algorithm under a
-// max-content and under a min-content constraint, plus gaps, the max
-// encompassing the min. Mirrors Blink's GridLayoutAlgorithm::
-// ComputeMinMaxSizes, which builds the grid sizing tree first, so placement
-// and its implicit tracks take part, ignoring children under inline-size
-// containment, then runs ComputeTotalColumnSize for each constraint
-// (layout/grid/grid_layout_algorithm.cc:257-326 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// sizes (GridLayoutAlgorithm.ComputeMinMaxSizes).
 func measureGridMinMax(node *LayoutInputNode, ctx *LayoutContext, space ConstraintSpace) MinMaxSizes {
 	style := node.Style()
 	if style == nil {
 		return MinMaxSizes{}
 	}
-	gla := NewGridLayoutAlgorithm(ctx, node, space)
-	contained := style.ShouldApplySizeContainment() || style.ShouldApplyInlineSizeContainment()
-	tree := gla.buildGridSizingTree(0, 0, contained)
-	colGap := resolveGap(gla.style, "column-gap", Indefinite)
-	// The sets are built and the items measured once, then sized under
-	// both constraints, so a nested grid is not measured twice per level.
-	sets := newGridSets(tree.colTracks, gridIndefinite)
-	var sizing []*gridSizingItem
-	if !contained {
-		sizing = gla.columnSizingItems(sets, tree.items)
-	}
-	measured := map[gridItemMeasure]float64{}
-	totalColumnSize := func(constraint gridSizingConstraint) float64 {
-		sizes := gla.sizeColumns(slices.Clone(sets), gridIndefinite, colGap, sizing, constraint)
-		if !contained {
-			sizes = gla.measureBlockSizeDependentColumns(tree, sets, sizing, sizes, colGap, constraint, measured)
-		}
-		return gridTracksSpanSize(tree.colTracks, sizes, colGap)
-	}
-	maxContent := totalColumnSize(gridSizingMaxContent)
-	minContent := totalColumnSize(gridSizingMinContent)
-	return MinMaxSizes{MinContent: minContent, MaxContent: max(maxContent, minContent)}
+	return NewGridLayoutAlgorithm(ctx, node, space).ComputeMinMaxSizes()
 }
 
 // resolveFlexBasisForIntrinsic resolves a flex item's flex-basis to a definite

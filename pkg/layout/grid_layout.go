@@ -1,7 +1,6 @@
 package layout
 
 import (
-	"cmp"
 	"math"
 	"slices"
 
@@ -17,6 +16,17 @@ type GridLayoutAlgorithm struct {
 	node  *LayoutInputNode
 	style *css.Style
 	space ConstraintSpace
+
+	// gridAvailableSize is the content-box size the tracks are sized in,
+	// Indefinite in an axis without one, and gridMinAvailableBlockSize the
+	// definite min block size, which auto rows stretch into without one
+	// (grid_available_size_ and grid_min_available_size_,
+	// grid_layout_algorithm.h:259-260 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad; :238-239 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Set by computeGridGeometry
+	// and ComputeMinMaxSizes.
+	gridAvailableSize         LogicalSize
+	gridMinAvailableBlockSize float64
 }
 
 // NewGridLayoutAlgorithm creates a grid layout algorithm for the given node.
@@ -107,7 +117,7 @@ func (gla *GridLayoutAlgorithm) Layout() *LayoutResult {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	if involved {
 		if !resumed {
-			data.RowOffsetAdjustments = make([]float64, len(data.GridLayoutSubtree.rowOffsets)+1)
+			data.RowOffsetAdjustments = make([]float64, len(data.GridLayoutSubtree.rows.offsets)+1)
 			gla.PlaceGridItems(builder, geom, data, true)
 			// Every fragment lays its items out again: their unfragmented
 			// layouts are not read past this point, and the break token
@@ -326,171 +336,229 @@ func (gla *GridLayoutAlgorithm) Layout() *LayoutResult {
 // commits), so that PlaceGridItems only positions them.
 func (gla *GridLayoutAlgorithm) computeGridGeometry(geom FragmentGeometry, contentInlineSize float64, hasExplicitBlock bool, explicitBlockSize float64) *GridBreakTokenData {
 	wdm := gla.space.WritingDirection
-	sizeContained := gla.style != nil && gla.style.ShouldApplySizeContainment()
-
-	rowBlockBase := float64(Indefinite)
+	gla.gridAvailableSize = LogicalSize{InlineSize: contentInlineSize, BlockSize: Indefinite}
 	if hasExplicitBlock {
-		rowBlockBase = explicitBlockSize
+		gla.gridAvailableSize.BlockSize = explicitBlockSize
 	}
-	rowGap := resolveGap(gla.style, "row-gap", rowBlockBase)
-	colGap := resolveGap(gla.style, "column-gap", contentInlineSize)
-	tree := gla.buildGridSizingTree(contentInlineSize, explicitBlockSize, false)
-	items := tree.items
-	colTracks, rowTracks := tree.colTracks, tree.rowTracks
-	numCols, numRows := tree.numCols, tree.numRows
+	gla.gridMinAvailableBlockSize = max(0, ResolveMinBlockSize(gla.style, wdm, gla.space, geom).Float64())
+
+	tree := gla.buildGridSizingTree(false)
+	root := tree.at(0)
 	// Layout keeps one column in a grid with no column at all, as before
 	// buildGridSizingTree stopped synthesizing one for its intrinsic size.
 	// Blink has none there; dropping it from layout is out of this scope.
-	if numCols == 0 {
-		numCols = 1
-		colTracks = gla.extendTracks(colTracks, 1, gla.autoColumnTrack())
+	if len(root.colTracks) == 0 {
+		root.colTracks = gla.extendTracks(root.colTracks, 1, gla.autoColumnTrack())
 	}
+	layoutData := root.layoutData
+	layoutData.explicitBlockSize = gla.gridAvailableSize.BlockSize
+	columns, rows := &layoutData.columns, &layoutData.rows
 
-	// --- Track sizing: columns ---
 	// Size containment sizes only the container as if empty: its columns
-	// still size from its items, as GridLayoutAlgorithm::Layout builds the
-	// sizing tree with its children (grid_layout_algorithm.cc:416-422 @
+	// and rows still size from its items. With an indefinite block size, the
+	// block size its contained one resolves to is the rows' available size
+	// from the start (GridLayoutAlgorithm's constructor,
+	// grid_layout_algorithm.cc:41-55 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	colSets := newGridSets(colTracks, columnAvailable(contentInlineSize))
-	colSizing := gla.columnSizingItems(colSets, items)
-	colSizes := gla.sizeColumns(slices.Clone(colSets), contentInlineSize, colGap, colSizing, gridSizingLayout)
-
-	// --- Layout items to determine row intrinsic sizes ---
-	// First pass: layout items with resolved column sizes to get natural heights.
-	gla.layoutItemsAtColumns(items, colSizes, colGap, rowBlockBase)
-
-	// --- Track sizing: rows ---
-	// Rows run the track sizing algorithm at the grid's available block
-	// size, indefinite without one; a definite min block size is what auto
-	// rows stretch into then (CompleteTrackSizingAlgorithm(kForRows,
-	// kLayout), grid_layout_algorithm.cc:429-430 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Size containment sizes only
-	// the container's intrinsic block size (below), not its rows.
-	rowAvailable := rowBlockBase
-	rowMinAvailable := max(0, ResolveMinBlockSize(gla.style, wdm, gla.space, geom).Float64())
-
-	// Under size containment the intrinsic block size is the grid's as if
-	// empty: its explicit rows sized with no items, plus gaps; with an
-	// indefinite block size, the block size it resolves to is the rows'
-	// available size from the start (GridLayoutAlgorithm's constructor,
-	// grid_layout_algorithm.cc:41-55; ComputeIntrinsicBlockSizeIgnoringChildren,
-	// :508-530 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Ignoring
-	// children, every auto-fit row is empty and collapses.
+	sizeContained := gla.style != nil && gla.style.ShouldApplySizeContainment()
 	containedIntrinsicBlockSize := 0.0
 	if sizeContained {
-		explicitRows := collapseAutoFitEmptyTracks(slices.Clone(rowTracks[:min(len(rowTracks), tree.lines.explicitRows)]), nil, false)
-		emptyRows := gla.computeRowSizes(explicitRows, rowAvailable, rowMinAvailable, rowGap, nil, nil)
-		containedIntrinsicBlockSize = gridTracksSpanSize(explicitRows, emptyRows, rowGap)
+		containedIntrinsicBlockSize = gla.computeIntrinsicBlockSizeIgnoringChildren(root)
 		if !hasExplicitBlock {
-			// A percentage row gap resolves against that contained size
-			// (grid_available_size_).
-			rowAvailable = gla.clampBlockSize(containedIntrinsicBlockSize, wdm, geom)
-			rowGap = resolveGap(gla.style, "row-gap", rowAvailable)
+			gla.gridAvailableSize.BlockSize = gla.clampBlockSize(containedIntrinsicBlockSize, wdm, geom)
 		}
 	}
-	// The first pass (CompleteTrackSizingAlgorithm(kForRows, kLayout),
-	// grid_layout_algorithm.cc:429-430 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	rowSizes := gla.computeRowSizes(rowTracks, rowAvailable, rowMinAvailable, rowGap, items,
-		gla.layoutRowContribution(colSizes, colGap, hasExplicitBlock))
-	// rowsSizedAt is the available size the rows were last sized at, which
-	// their track sizes resolved against.
-	rowsSizedAt := rowAvailable
+
+	// The first pass (:433-439 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+	// :425-431 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Between the two
+	// axes the items are laid out at their columns, for the rows to size
+	// from.
+	rowContribution := gla.layoutRowContribution(layoutData)
+	gla.initializeTrackSizes(root, true)
+	gla.initializeTrackSizes(root, false)
+	gla.completeColumnSizing(root, root.colSizing, gridSizingLayout)
+	gla.layoutItemsAtColumns(root)
+	gla.completeRowSizing(root, rowContribution)
+
 	// The rows' intrinsic block size is their first pass's span
-	// (CalculateIntrinsicBlockSize after the first pass, :432-433), and the
+	// (CalculateIntrinsicBlockSize after the first pass, :433-435), and the
 	// block size it resolves to is what the rows are aligned in and sized
-	// again in (:443-473).
-	rowsIntrinsicBlockSize := gla.totalTrackSize(rowSizes, rowGap)
+	// again in (:443-477 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	rowsIntrinsicBlockSize := rows.calculateSetSpanSize(0, len(rows.sizes))
 	if sizeContained {
 		rowsIntrinsicBlockSize = containedIntrinsicBlockSize
 	}
-	resolvedBlockSize := gla.clampBlockSizeAround(rowsIntrinsicBlockSize, rowsIntrinsicBlockSize, wdm, geom)
+	resolvedBlockSize := rowsIntrinsicBlockSize
 	if hasExplicitBlock {
-		resolvedBlockSize = gla.clampBlockSizeAround(explicitBlockSize, rowsIntrinsicBlockSize, wdm, geom)
+		resolvedBlockSize = explicitBlockSize
 	}
-	// The additional pass (:443-490), with an indefinite block size, when
-	// the rows depend on the available size (NeedsAdditionalLayoutPass,
-	// grid_layout_utils.cc), or, whatever the block size, when an
-	// orthogonal item's column contribution changes against its first-pass
-	// rows (MayChangeBlockSizeDependentGridItemContributions, :1146-1162):
-	// the columns are sized again against those rows, then the rows again,
-	// at the resolved block size (:478-484).
-	needsAdditionalPass := rowAvailable == Indefinite && gla.rowsDependOnAvailableSize(rowTracks)
-	if sizing := gla.remeasureBlockSizeDependentItems(colSizing, rowSizes, rowGap); sizing != nil {
-		if rerun := gla.sizeColumns(slices.Clone(colSets), contentInlineSize, colGap, sizing, gridSizingLayout); !slices.Equal(rerun, colSizes) {
-			colSizes = rerun
-			gla.layoutItemsAtColumns(items, colSizes, colGap, rowBlockBase)
+	resolvedBlockSize = gla.clampBlockSizeAround(resolvedBlockSize, rowsIntrinsicBlockSize, wdm, geom)
+
+	// The additional pass (:443-487 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with an indefinite block
+	// size, when the rows depend on the available size
+	// (NeedsAdditionalLayoutPass, grid_layout_utils.cc), or, whatever the
+	// block size, when an orthogonal item's column contribution changes
+	// against its first-pass rows
+	// (MayChangeBlockSizeDependentGridItemContributions, :1146-1162): the
+	// columns are sized again against those rows, then the rows again, at
+	// the resolved block size (:480-487).
+	needsAdditionalPass := gla.gridAvailableSize.BlockSize == Indefinite && gla.rowsDependOnAvailableSize(root.rowTracks)
+	if sizing := gla.remeasureBlockSizeDependentItems(root.colSizing, rows); sizing != nil {
+		if gla.completeColumnSizing(root, sizing, gridSizingLayout) {
+			gla.layoutItemsAtColumns(root)
 			needsAdditionalPass = true
 		}
 	}
 	if needsAdditionalPass {
-		if rowAvailable == Indefinite {
-			rowGap = resolveGap(gla.style, "row-gap", resolvedBlockSize)
+		// A definite block size resolved the row gap already.
+		wasIndefinite := gla.gridAvailableSize.BlockSize == Indefinite
+		gla.gridAvailableSize.BlockSize = resolvedBlockSize
+		if wasIndefinite {
+			gla.initializeTrackSizes(root, false)
 		}
-		rowSizes = gla.computeRowSizes(rowTracks, resolvedBlockSize, rowMinAvailable, rowGap, items,
-			gla.layoutRowContribution(colSizes, colGap, hasExplicitBlock))
-		rowsSizedAt = resolvedBlockSize
+		gla.completeRowSizing(root, rowContribution)
 	}
-
-	layoutData := &gridTrackGeometry{
-		colSizes: colSizes, rowSizes: rowSizes,
-		lines:  tree.lines,
-		colGap: colGap, rowGap: rowGap,
-		explicitBlockSize: rowBlockBase,
-	}
-	// Only a grid that fragments reads the rows' track sizes
-	// (MinBlockSizeShouldEncompassIntrinsicSize).
+	// The rows were last sized in the block size gridAvailableSize holds.
 	if InvolvedInBlockFragmentation(gla.space) {
-		layoutData.rowTrackSizes = make([]gridTrackSize, len(rowTracks))
-		for i, t := range rowTracks {
-			layoutData.rowTrackSizes[i] = newGridTrackSize(t, columnAvailable(rowsSizedAt))
+		rows.trackSizes = make([]gridTrackSize, len(root.rowTracks))
+		for i, t := range root.rowTracks {
+			rows.trackSizes[i] = newGridTrackSize(t, gla.gridAvailableSize.BlockSize)
 		}
 	}
 
 	// Re-layout items that have percentage heights or need stretching, in
 	// their grid area.
-	for _, item := range items {
+	for _, item := range root.items {
 		if b := gla.itemAreaSpaceBuilder(item, layoutData, 0); b != nil {
 			item.result = layoutElement(gla.ctx, item.node, b.Build())
 		}
 	}
 
-	// --- Track offsets ---
-	// Compute content-distribution offsets (justify-content, align-content).
-	justifyContent := "start"
-	if v, ok := gla.style.Get("justify-content"); ok && v != "" {
-		justifyContent = v
-	}
-	alignContent := "start"
-	if v, ok := gla.style.Get("align-content"); ok && v != "" {
-		alignContent = v
-	}
-
-	layoutData.colOffsets = gla.computeTrackOffsets(colSizes, colGap, contentInlineSize, justifyContent, numCols)
-	// Rows align in the resolved block size (:458-473), as the columns in
-	// the inline size: negative free space is not clamped (an unsafe
-	// alignment by default).
-	layoutData.rowOffsets = gla.computeTrackOffsets(rowSizes, rowGap, resolvedBlockSize, alignContent, numRows)
-	// The gutter between two rows, content distribution included
-	// (GridLayoutTrackCollection::GutterSize, grid_track_collection.h:269 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): computeTrackOffsets puts the
-	// same one between every two rows.
-	if numRows > 1 && len(rowSizes) > 0 {
-		layoutData.rowGutterSize = layoutData.rowOffsets[1] - layoutData.rowOffsets[0] - rowSizes[0]
-	}
-
-	// The shared baselines from the items' final layout
-	// (CompleteFinalBaselineAlignment, grid_layout_algorithm.cc:1334-1340 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	layoutData.colBaselines = gla.computeGridItemBaselines(items, true, numCols)
-	layoutData.rowBaselines = gla.computeGridItemBaselines(items, false, numRows)
+	// The tracks' offsets, once their sizes are final. Rows align in the
+	// resolved block size (:461-477 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), as the columns in the
+	// inline size.
+	justifyContent, _ := gla.style.Get("justify-content")
+	alignContent, _ := gla.style.Get("align-content")
+	columns.finalizeSetsGeometry(contentInlineSize, justifyContent)
+	rows.finalizeSetsGeometry(resolvedBlockSize, alignContent)
+	gla.completeFinalBaselineAlignment(root)
 
 	return &GridBreakTokenData{
-		GridItems:          items,
+		GridItems:          root.items,
 		GridLayoutSubtree:  layoutData,
 		IntrinsicBlockSize: rowsIntrinsicBlockSize,
-		OofChildren:        tree.oofChildren,
+		OofChildren:        root.oofChildren,
 	}
+}
+
+// computeIntrinsicBlockSizeIgnoringChildren is the grid's intrinsic block
+// size as if empty, for size containment: its explicit rows sized with no
+// items, plus gaps. Ignoring children, every auto-fit row is empty and
+// collapses. Mirrors ComputeIntrinsicBlockSizeIgnoringChildren
+// (grid_layout_algorithm.cc:532 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// :508-530 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (gla *GridLayoutAlgorithm) computeIntrinsicBlockSizeIgnoringChildren(node *gridSizingNode) float64 {
+	explicitRows := node.rowTracks[:min(len(node.rowTracks), node.layoutData.lines.explicitRows)]
+	explicitRows = collapseAutoFitEmptyTracks(slices.Clone(explicitRows), nil, false)
+	rowGap := resolveGap(gla.style, "row-gap", gla.gridAvailableSize.BlockSize)
+	return gridTracksSpanSize(explicitRows, gla.computeRowSizes(explicitRows, rowGap, nil, nil), rowGap)
+}
+
+// initializeTrackSizes resolves node's gap in one axis against the grid's
+// available size and, for the columns, builds their sets and measures the
+// items that size them: what every later column pass starts from. The rows'
+// sets are built by each row pass (computeRowSizes), whose items are
+// measured at the columns' sizes. Mirrors InitializeTrackSizes
+// (grid_layout_algorithm.cc:1054-1127 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1038-1111 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (gla *GridLayoutAlgorithm) initializeTrackSizes(node *gridSizingNode, forColumns bool) {
+	if !forColumns {
+		node.layoutData.rows.gap = resolveGap(gla.style, "row-gap", gla.gridAvailableSize.BlockSize)
+		return
+	}
+	node.layoutData.columns.gap = resolveGap(gla.style, "column-gap", gla.gridAvailableSize.InlineSize)
+	node.colSets = newGridSets(node.colTracks, gla.gridAvailableSize.InlineSize)
+	node.colSizing = gla.columnSizingItems(node.colSets, node.items)
+}
+
+// completeColumnSizing sizes node's columns under constraint over sizing,
+// its measured items (node.colSizing, or those remeasured against its rows),
+// and reports whether that changed them. With completeRowSizing, stands in
+// for CompleteTrackSizingAlgorithm (grid_layout_algorithm.cc:1207-1270 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1191-1261 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which also computes the
+// tracks' offsets on every pass: louis14's sizing does not read them, so
+// computeGridGeometry computes them once.
+func (gla *GridLayoutAlgorithm) completeColumnSizing(node *gridSizingNode, sizing []*gridSizingItem, constraint gridSizingConstraint) bool {
+	columns := &node.layoutData.columns
+	previous := columns.sizes
+	columns.sizes = sizeTracks(slices.Clone(node.colSets), gla.gridAvailableSize.InlineSize, 0, columns.gap,
+		sizing, constraint, gla.stretchesAutoTracks("justify-content"))
+	return !slices.Equal(columns.sizes, previous)
+}
+
+// completeRowSizing sizes node's rows from its items' contributions, which
+// contribution gives for the parallel ones.
+func (gla *GridLayoutAlgorithm) completeRowSizing(node *gridSizingNode, contribution rowContributionFunc) {
+	rows := &node.layoutData.rows
+	rows.sizes = gla.computeRowSizes(node.rowTracks, rows.gap, node.items, contribution)
+}
+
+// completeFinalBaselineAlignment computes the tracks' shared baselines from
+// the items' final layout. Mirrors CompleteFinalBaselineAlignment
+// (grid_layout_algorithm.cc:1381 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// :1334-1340 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (gla *GridLayoutAlgorithm) completeFinalBaselineAlignment(node *gridSizingNode) {
+	node.layoutData.colBaselines = gla.computeGridItemBaselines(node.items, true, len(node.colTracks))
+	node.layoutData.rowBaselines = gla.computeGridItemBaselines(node.items, false, len(node.rowTracks))
+}
+
+// ComputeMinMaxSizes computes the grid's min-content and max-content inline
+// sizes, content-box: its columns sized by the track sizing algorithm under
+// each constraint, plus gaps, the max encompassing the min. The grid sizing
+// tree is built first, so placement and its implicit tracks take part,
+// ignoring children under inline-size containment. Mirrors
+// GridLayoutAlgorithm::ComputeMinMaxSizes (grid_layout_algorithm.cc:262-335
+// @ feb46ee808abee961e9321277b70b55697d3f8ad; :257-330 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (gla *GridLayoutAlgorithm) ComputeMinMaxSizes() MinMaxSizes {
+	contained := gla.style.ShouldApplySizeContainment() || gla.style.ShouldApplyInlineSizeContainment()
+	gla.gridAvailableSize = LogicalSize{InlineSize: Indefinite, BlockSize: Indefinite}
+	tree := gla.buildGridSizingTree(contained)
+	root := tree.at(0)
+	// The sets are built and the items measured once, then sized under
+	// both constraints, so a nested grid is not measured twice per level.
+	gla.initializeTrackSizes(root, true)
+
+	// The rows are sized only when a column contribution depends on them, at
+	// the grid's definite block size clamped by its min and max, or
+	// indefinite.
+	wdm := gla.space.WritingDirection
+	dependsOnRows := hasBlockSizeDependentSizingItem(wdm, root.colSizing)
+	if dependsOnRows {
+		geom := ComputeFragmentGeometry(gla.style, wdm, gla.space.PercentageResolutionInlineSize)
+		if b, ok := ResolveBlockSize(gla.style, wdm, gla.space, geom); ok {
+			gla.gridAvailableSize.BlockSize = gla.clampBlockSize(b.Float64(), wdm, geom)
+		}
+		gla.gridMinAvailableBlockSize = max(0, ResolveMinBlockSize(gla.style, wdm, gla.space, geom).Float64())
+		gla.initializeTrackSizes(root, false)
+	}
+
+	measured := map[gridItemMeasure]float64{}
+	computeTotalColumnSize := func(constraint gridSizingConstraint) float64 {
+		gla.completeColumnSizing(root, root.colSizing, constraint)
+		if dependsOnRows {
+			gla.measureBlockSizeDependentColumns(root, constraint, measured)
+		}
+		columns := &root.layoutData.columns
+		return gridTracksSpanSize(root.colTracks, columns.sizes, columns.gap)
+	}
+	maxContent := computeTotalColumnSize(gridSizingMaxContent)
+	minContent := computeTotalColumnSize(gridSizingMinContent)
+	return MinMaxSizes{MinContent: minContent, MaxContent: max(maxContent, minContent)}
 }
 
 // PlaceGridItems positions the laid-out items in their grid areas. Outside
@@ -512,7 +580,7 @@ func (gla *GridLayoutAlgorithm) PlaceGridItems(builder *BoxFragmentBuilder, geom
 	wdm := gla.space.WritingDirection
 	layoutData := data.GridLayoutSubtree
 	items := data.GridItems
-	numRows := len(layoutData.rowOffsets)
+	numRows := len(layoutData.rows.offsets)
 	// Blink allocates the break values only when the space propagates them
 	// (:1563-1566 @ feb46ee808abee961e9321277b70b55697d3f8ad), which every
 	// fragmentation space of a grid does; louis14 also allocates them for
@@ -537,17 +605,17 @@ func (gla *GridLayoutAlgorithm) PlaceGridItems(builder *BoxFragmentBuilder, geom
 	// recorded.
 	if forFragmentation {
 		data.GridItemsPlacementData = make([]GridItemPlacementData, 0, len(items))
-		if layoutData.rowGutterSize > 0 && numRows > 1 {
+		if layoutData.rows.gutterSize > 0 && numRows > 1 {
 			data.MainGaps = make([]MainGap, numRows-1)
 			for i := range data.MainGaps {
-				data.MainGaps[i].GapOffset = borderBoxStart + layoutData.rowOffsets[i+1] - layoutData.rowGutterSize/2
+				data.MainGaps[i].GapOffset = borderBoxStart + layoutData.rows.offsets[i+1] - layoutData.rows.gutterSize/2
 			}
 		}
 	}
 
 	for _, item := range items {
-		itemInline := gla.spannedSize(layoutData.colSizes, item.colStart, item.colEnd, layoutData.colGap)
-		itemBlock := gla.spannedSize(layoutData.rowSizes, item.rowStart, item.rowEnd, layoutData.rowGap)
+		itemInline := layoutData.columns.calculateSetSpanSize(item.colStart, item.colEnd)
+		itemBlock := layoutData.rows.calculateSetSpanSize(item.rowStart, item.rowEnd)
 
 		// Item position = track offset + its alignment offset in the grid
 		// area, margins included (grid_layout_algorithm.cc:1851-1877 @
@@ -556,9 +624,9 @@ func (gla *GridLayoutAlgorithm) PlaceGridItems(builder *BoxFragmentBuilder, geom
 		fragSize := ToLogicalSize(geomSizeToOld(item.result.Fragment.Size), wdm.WM)
 		inlineBaselineOffset := layoutData.colBaselines.baselineOffset(item, true, itemInline, fragSize.InlineSize)
 		blockBaselineOffset := layoutData.rowBaselines.baselineOffset(item, false, itemBlock, fragSize.BlockSize)
-		inlineOffset := layoutData.colOffsets[item.colStart] + AlignmentOffset(itemInline, fragSize.InlineSize,
+		inlineOffset := layoutData.columns.offsets[item.colStart] + AlignmentOffset(itemInline, fragSize.InlineSize,
 			margins.InlineStart, margins.InlineEnd, inlineBaselineOffset, item.columns.alignmentEdge(), item.columns.overflowSafe())
-		blockOffset := layoutData.rowOffsets[item.rowStart] + AlignmentOffset(itemBlock, fragSize.BlockSize,
+		blockOffset := layoutData.rows.offsets[item.rowStart] + AlignmentOffset(itemBlock, fragSize.BlockSize,
 			margins.BlockStart, margins.BlockEnd, blockBaselineOffset, item.rows.alignmentEdge(), item.rows.overflowSafe())
 
 		offset := LogicalOffset{InlineOffset: inlineOffset, BlockOffset: blockOffset}
@@ -611,7 +679,7 @@ func (gla *GridLayoutAlgorithm) PlaceGridItems(builder *BoxFragmentBuilder, geom
 	// feb46ee808abee961e9321277b70b55697d3f8ad; :1939-1946 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), offsets from the grid's
 	// border-box block-start edge.
-	baselines.accumulateRows(contentStart, layoutData.rowOffsets, layoutData.rowSizes, layoutData.rowBaselines)
+	baselines.accumulateRows(contentStart, &layoutData.rows, layoutData.rowBaselines)
 	setGridBaselines(builder, baselines)
 }
 
@@ -675,7 +743,7 @@ func (gla *GridLayoutAlgorithm) PlaceGridItemsForFragmentation(builder *BoxFragm
 	// rowOffset is where a row starts in the stitched grid, once rows were
 	// pushed to later fragmentainers and gaps suppressed.
 	rowOffset := func(row int) float64 {
-		return borderBoxStart + layoutData.rowOffsets[row] + data.RowOffsetAdjustments[row] + data.CumulativeGapOffsetAdjustment
+		return borderBoxStart + layoutData.rows.offsets[row] + data.RowOffsetAdjustments[row] + data.CumulativeGapOffsetAdjustment
 	}
 
 	// notFound is Blink's kNotFound: no row. It is above every row index.
@@ -793,7 +861,7 @@ func (gla *GridLayoutAlgorithm) PlaceGridItemsForFragmentation(builder *BoxFragm
 			itemRowSetIndex := item.rowStart
 			gridAreaBlockOffset := rowOffset(itemRowSetIndex) - data.OffsetInStitchedContainer
 			gridAreaBlockEndOffset := gridAreaBlockOffset +
-				gla.spannedSize(layoutData.rowSizes, item.rowStart, item.rowEnd, layoutData.rowGap)
+				layoutData.rows.calculateSetSpanSize(item.rowStart, item.rowEnd)
 
 			// An item past the fragmentainer waits for the next one; inside
 			// balanced columns it still says how much taller the columns
@@ -935,7 +1003,7 @@ func (gla *GridLayoutAlgorithm) PlaceGridItemsForFragmentation(builder *BoxFragm
 		}
 		data.IntrinsicBlockSize += maxRowExpansion
 		adjustItemOffsets(expansionRowSetIndex+1, maxRowExpansion, false)
-		layoutData.adjustSetOffsets(expansionRowSetIndex+1, maxRowExpansion)
+		layoutData.rows.adjustSetOffsets(expansionRowSetIndex+1, maxRowExpansion)
 		previousExpansionRowSetIndex = expansionRowSetIndex
 		return true
 	}
@@ -978,7 +1046,7 @@ func (gla *GridLayoutAlgorithm) PlaceGridItemsForFragmentation(builder *BoxFragm
 		if len(data.MainGaps) == 0 {
 			return
 		}
-		halfRowGapSize := layoutData.rowGutterSize / 2
+		halfRowGapSize := layoutData.rows.gutterSize / 2
 		var lastGap *MainGap
 		lastGapOffset := 0.0
 		// The set before gap i is i (see GridBreakTokenData.MainGaps).
@@ -1018,7 +1086,7 @@ func (gla *GridLayoutAlgorithm) PlaceGridItemsForFragmentation(builder *BoxFragm
 			// An item spans the gap: only the row after the gap moves up,
 			// growing by what the gap lost.
 			suppressionAffectsSingleRow = true
-			layoutData.adjustSingleSetOffset(targetRow, -spilloverDelta)
+			layoutData.rows.adjustSingleSetOffset(targetRow, -spilloverDelta)
 		} else {
 			data.CumulativeGapOffsetAdjustment -= spilloverDelta
 			data.IntrinsicBlockSize -= spilloverDelta
@@ -1077,166 +1145,6 @@ func (gla *GridLayoutAlgorithm) PlaceGridItemsForFragmentation(builder *BoxFragm
 
 	if fragmentainerSpace != Indefinite {
 		data.OffsetInStitchedContainer += fragmentainerSpace
-	}
-}
-
-// gridSizingTree is a placed grid: its in-flow items with resolved lines,
-// its out-of-flow children, and its track lists extended over the implicit
-// grid. Layout and the intrinsic inline size computation both size it, so
-// implicit tracks take part in each. Mirrors Blink's GridSizingTree, which
-// GridLayoutAlgorithm::ComputeMinMaxSizes builds, running placement, before
-// sizing columns (layout/grid/grid_layout_algorithm.cc:279-284 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), as Layout does.
-type gridSizingTree struct {
-	items                []*gridItem
-	oofChildren          []*LayoutInputNode
-	colTracks, rowTracks []css.GridTrack
-	numCols, numRows     int
-	// lines resolves placement longhands against the explicit grid.
-	lines gridLineResolver
-}
-
-// buildGridSizingTree places the grid's items. contentInlineSize and
-// explicitBlockSize resolve repeat(auto-fill/auto-fit); a size of 0 or
-// Indefinite gives one repetition. ignoreChildren places no items, as
-// Blink's BuildGridSizingTreeIgnoringChildren.
-func (gla *GridLayoutAlgorithm) buildGridSizingTree(contentInlineSize, explicitBlockSize float64, ignoreChildren bool) gridSizingTree {
-	wdm := gla.space.WritingDirection
-	// Parse grid template definitions with named lines.
-	colTracks, colLineNames := gla.style.GetGridTemplateColumnsWithNames()
-	rowTracks, rowLineNames := gla.style.GetGridTemplateRowsWithNames()
-	blockBase := float64(Indefinite)
-	if explicitBlockSize > 0 {
-		blockBase = explicitBlockSize
-	}
-	rowGap := resolveGap(gla.style, "row-gap", blockBase)
-	colGap := resolveGap(gla.style, "column-gap", contentInlineSize)
-	autoFlow := gla.style.GetGridAutoFlow()
-
-	// Parse grid-template-areas for named area placement.
-	namedAreas := gla.style.GetGridTemplateAreas()
-
-	// Build list of grid children (skip OOF and whitespace-only text nodes).
-	// CSS Grid §6.1: contiguous runs of non-whitespace text directly inside
-	// the grid container are wrapped into anonymous block-level grid items so
-	// that they can be placed by the auto-placement algorithm. Mirrors the
-	// flex container's buildFlexChildren behaviour (CSS Flexbox §4).
-	var gridChildren []*LayoutInputNode
-	if !ignoreChildren {
-		gridChildren = buildGridChildren(gla.node, gla.style)
-	}
-
-	var items []*gridItem
-	// oofChildren are the out-of-flow children, placed once the grid's
-	// geometry is known (PlaceOutOfFlowItems).
-	var oofChildren []*LayoutInputNode
-	for _, child := range gridChildren {
-		// Anonymous wrappers created by buildGridChildren have a style,
-		// but original children that lost theirs (e.g. broken DOM) are
-		// skipped defensively.
-		childStyle := child.Style()
-		if childStyle == nil {
-			continue
-		}
-		pos := childStyle.GetPosition()
-		if pos == css.PositionAbsolute || pos == css.PositionFixed {
-			oofChildren = append(oofChildren, child)
-			continue
-		}
-		if childStyle.GetDisplay() == css.DisplayNone {
-			continue
-		}
-		childWDM := NewWritingDirectionMode(childStyle)
-		items = append(items, &gridItem{
-			node:     child,
-			style:    childStyle,
-			wdm:      wdm,
-			colStart: -1,
-			colEnd:   -1,
-			rowStart: -1,
-			rowEnd:   -1,
-			colSpan:  1,
-			rowSpan:  1,
-			itemWDM:  childWDM,
-			columns:  newGridItemAxisData(true, gla.style, wdm, childStyle, childWDM, gla.replacedHasNaturalSize(child, wdm, true)),
-			rows:     newGridItemAxisData(false, gla.style, wdm, childStyle, childWDM, gla.replacedHasNaturalSize(child, wdm, false)),
-		})
-	}
-	// Placement, and every pass after it, take the items in order-modified
-	// document order: a stable sort by `order` when any item has a
-	// non-initial one (GridNode::ConstructGridItems,
-	// GridItems::SortByOrderProperty; grid/grid_node.cc:95-112,
-	// grid/grid_item.cc:470-478 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if slices.ContainsFunc(items, func(item *gridItem) bool { return item.style.GetOrder() != 0 }) {
-		slices.SortStableFunc(items, func(a, b *gridItem) int { return cmp.Compare(a.style.GetOrder(), b.style.GetOrder()) })
-	}
-
-	// Handle auto-fill/auto-fit BEFORE placement: repeat(auto-fill, …) /
-	// repeat(auto-fit, …) is resolved against the container's free space
-	// at layout time (CSS Grid 2 §7.2.2.1). Auto-placement and explicit
-	// line resolution both depend on the final row and column counts, so we expand
-	// the sentinels in both axes. Both axes expand auto-fill; when the available
-	// size is indefinite, the repetition count resolves to 1 per CSS Grid 2 §7.2.2.1.
-	colTracks = gla.expandAutoFillFit(colTracks, contentInlineSize, colGap)
-	rowTracks = gla.expandAutoFillFit(rowTracks, explicitBlockSize, rowGap)
-
-	// Resolve explicit placements from grid-column/grid-row/grid-area.
-	// The explicit grid is as large as its template areas too
-	// (GridLineResolver::ExplicitGridColumnCount / RowCount,
-	// grid_line_resolver.cc:525-555 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	explicitCols, explicitRows := len(colTracks), len(rowTracks)
-	for _, area := range namedAreas {
-		explicitCols, explicitRows = max(explicitCols, area.ColEnd-1), max(explicitRows, area.RowEnd-1)
-	}
-	explicitCols, explicitRows = min(explicitCols, css.GridMaxTracks), min(explicitRows, css.GridMaxTracks)
-	lines := gridLineResolver{
-		explicitCols: explicitCols, explicitRows: explicitRows,
-		colLineNames: colLineNames, rowLineNames: rowLineNames, namedAreas: namedAreas,
-	}
-	for _, item := range items {
-		gla.resolveItemPlacement(item, lines)
-	}
-
-	// Auto-place items that don't have explicit positions.
-	// The explicit grid's tracks always exist, its areas' included.
-	numCols := explicitCols
-	numRows := explicitRows
-	// First, compute grid dimensions from explicit placements.
-	for _, item := range items {
-		if item.colEnd >= 0 && item.colEnd > numCols {
-			numCols = item.colEnd
-		}
-		if item.rowEnd >= 0 && item.rowEnd > numRows {
-			numRows = item.rowEnd
-		}
-	}
-	// Auto-placement needs a column to place into. An itemless grid gets
-	// no implicit track, as Blink places no item there.
-	if numCols == 0 && len(items) > 0 {
-		numCols = 1
-	}
-
-	// Auto-placement: fill unplaced items into the grid.
-	gla.autoPlace(items, &numCols, &numRows, autoFlow)
-
-	// Extend track definitions to cover all rows/columns.
-	autoColTrack := gla.autoColumnTrack()
-	autoRowTrack := css.GridTrack{Auto: true}
-	if t := gla.style.GetGridAutoRows(); t != nil {
-		autoRowTrack = *t
-	}
-	colTracks = gla.extendTracks(colTracks, numCols, autoColTrack)
-	rowTracks = gla.extendTracks(rowTracks, numRows, autoRowTrack)
-
-	// CSS Grid §7.2.2.1: auto-fit collapses empty tracks to 0px.
-	colTracks = collapseAutoFitEmptyTracks(colTracks, items, true)
-	rowTracks = collapseAutoFitEmptyTracks(rowTracks, items, false)
-
-	return gridSizingTree{
-		items: items, oofChildren: oofChildren,
-		colTracks: colTracks, rowTracks: rowTracks,
-		numCols: numCols, numRows: numRows,
-		lines: lines,
 	}
 }
 
@@ -1581,18 +1489,6 @@ func gridTracksSpanSize(tracks []css.GridTrack, sizes []float64, gap float64) fl
 	return total
 }
 
-// spannedSize returns the total size of tracks from start to end (exclusive), including gaps.
-func (gla *GridLayoutAlgorithm) spannedSize(sizes []float64, start, end int, gap float64) float64 {
-	total := 0.0
-	for i := start; i < end && i < len(sizes); i++ {
-		total += sizes[i]
-		if i > start {
-			total += gap
-		}
-	}
-	return total
-}
-
 // buildGridChildren implements CSS Grid §6.1 anonymous grid-item wrapping.
 //
 // Each contiguous run of text nodes (with display:none being transparent and
@@ -1682,66 +1578,6 @@ func isAnonymousWhitespaceOnly(n *LayoutInputNode) bool {
 	return true
 }
 
-// totalTrackSize returns the total size of all tracks including gaps.
-func (gla *GridLayoutAlgorithm) totalTrackSize(sizes []float64, gap float64) float64 {
-	total := 0.0
-	for i, s := range sizes {
-		total += s
-		if i > 0 {
-			total += gap
-		}
-	}
-	return total
-}
-
-// computeTrackOffsets computes the starting offset for each track. A
-// position alignment applies negative free space too (unsafe by default);
-// space-between, -around and -evenly distribute only non-negative free
-// space, and are start-aligned with their gaps otherwise
-// (ComputeFirstSetGeometry, grid_track_sizing_algorithm.cc:221-261 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (gla *GridLayoutAlgorithm) computeTrackOffsets(sizes []float64, gap, containerSize float64, contentAlign string, n int) []float64 {
-	offsets := make([]float64, n)
-	totalSize := gla.totalTrackSize(sizes, gap)
-	freeSpace := containerSize - totalSize
-
-	startOffset := 0.0
-	adjustedGap := gap
-
-	switch contentAlign {
-	case "center":
-		startOffset = freeSpace / 2
-	case "end", "flex-end":
-		startOffset = freeSpace
-	case "space-between":
-		if n > 1 && freeSpace >= 0 {
-			adjustedGap = gap + freeSpace/float64(n-1)
-		}
-	case "space-around":
-		if n > 0 && freeSpace >= 0 {
-			extra := freeSpace / float64(n)
-			startOffset = extra / 2
-			adjustedGap = gap + extra
-		}
-	case "space-evenly":
-		if freeSpace >= 0 {
-			extra := freeSpace / float64(n+1)
-			startOffset = extra
-			adjustedGap = gap + extra
-		}
-	}
-
-	offset := startOffset
-	for i := 0; i < n; i++ {
-		offsets[i] = offset
-		if i < len(sizes) {
-			offset += sizes[i]
-		}
-		offset += adjustedGap
-	}
-	return offsets
-}
-
 // gridItemInlineAutoBehavior is the behaviour of a grid item's auto
 // size along the grid's inline axis: its column_auto_behavior
 // (kStretchExplicit for `stretch`, kStretchImplicit for `normal`) when it
@@ -1820,66 +1656,21 @@ type gridArea struct {
 	size   LogicalSize
 }
 
-// gridTrackGeometry is the laid-out grid: each track's offset (content-box
-// relative) and size, per axis, and the names that resolve grid lines.
-// Stands in for Blink's GridLayoutData (with the GridPlacementData that
-// ComputeOutOfFlowItemContainingRect reads), which a grid's break token
-// keeps in its GridLayoutSubtree: louis14 has one track per set, a size per
-// track where Blink derives it from two set offsets, and no subtree, as it
-// has no subgrid.
+// gridTrackGeometry is the laid-out grid: the tracks of each axis, their
+// shared baselines, and the names that resolve grid lines. Stands in for
+// Blink's GridLayoutData (grid_data.h:70 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :68 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with the GridPlacementData that
+// ComputeOutOfFlowItemContainingRect reads, which a grid's break token keeps
+// in its GridLayoutSubtree: louis14 has no subtree, as it has no subgrid.
 type gridTrackGeometry struct {
-	colOffsets, colSizes []float64
-	rowOffsets, rowSizes []float64
-	lines                gridLineResolver
-	// colGap and rowGap are the resolved gaps, which a spanning item's
-	// grid area includes.
-	colGap, rowGap float64
-	// rowGutterSize is the distance between two rows: the row gap and the
-	// space align-content distributes between them
-	// (GridLayoutTrackCollection::GutterSize, grid_track_collection.h:269 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	rowGutterSize float64
-	// rowTrackSizes are the rows' track sizing functions, as they resolved
-	// at the block size the rows were sized at (TrackSpanProperties in
-	// Blink, grid_track_collection.h:35 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Set for a grid in a
-	// fragmentation context only.
-	rowTrackSizes []gridTrackSize
+	columns, rows gridLayoutTrackCollection
+	lines         gridLineResolver
 	// colBaselines and rowBaselines are the tracks' shared baselines.
 	colBaselines, rowBaselines *gridTrackBaselines
 	// explicitBlockSize is the grid's definite content block size, or
 	// Indefinite.
 	explicitBlockSize float64
-}
-
-// adjustSingleSetOffset moves the start of a row by delta, and with it the
-// end of the row before: that one grows by delta and the moved one shrinks
-// by it. row may be the line after the last row. Mirrors
-// GridLayoutTrackCollection::AdjustSingleSetOffset
-// (grid_track_collection.cc:559-563 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), where a set's size is the
-// distance between two set offsets.
-func (g *gridTrackGeometry) adjustSingleSetOffset(row int, delta float64) {
-	if row > 0 {
-		g.rowSizes[row-1] += delta
-	}
-	if row < len(g.rowOffsets) {
-		g.rowOffsets[row] += delta
-		g.rowSizes[row] -= delta
-	}
-}
-
-// adjustSetOffsets moves the rows at and after row by delta: the row before
-// it grows by delta. Mirrors GridLayoutTrackCollection::AdjustSetOffsets
-// (grid_track_collection.cc:565-571 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (g *gridTrackGeometry) adjustSetOffsets(row int, delta float64) {
-	if row > 0 {
-		g.rowSizes[row-1] += delta
-	}
-	for i := row; i < len(g.rowOffsets); i++ {
-		g.rowOffsets[i] += delta
-	}
 }
 
 // isPlacedWithinGridArea reports whether an out-of-flow box has a
@@ -1899,24 +1690,25 @@ func isPlacedWithinGridArea(style *css.Style) bool {
 // trackStartOffset is the offset of grid line `line` used as a start edge:
 // the start of the track after it. trackEndOffset is the line used as an
 // end edge: the end of the track before it. Mirror Blink's TrackStartOffset
-// / TrackEndOffset (grid_layout_algorithm.cc @
+// and TrackEndOffset (grid_layout_utils.cc:546, :574 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :415, :443 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func trackStartOffset(offsets, sizes []float64, line int) float64 {
-	if line < len(offsets) {
-		return offsets[line]
+func trackStartOffset(tracks *gridLayoutTrackCollection, line int) float64 {
+	if line < len(tracks.offsets) {
+		return tracks.offsets[line]
 	}
-	return trackEndOffset(offsets, sizes, line)
+	return trackEndOffset(tracks, line)
 }
 
-func trackEndOffset(offsets, sizes []float64, line int) float64 {
+func trackEndOffset(tracks *gridLayoutTrackCollection, line int) float64 {
 	if line == 0 {
-		return offsets[0]
+		return tracks.offsets[0]
 	}
 	size := 0.0
-	if line-1 < len(sizes) {
-		size = sizes[line-1]
+	if line-1 < len(tracks.sizes) {
+		size = tracks.sizes[line-1]
 	}
-	return offsets[line-1] + size
+	return tracks.offsets[line-1] + size
 }
 
 // ComputeOutOfFlowItemContainingRect returns the grid area an out-of-flow
@@ -1925,24 +1717,24 @@ func trackEndOffset(offsets, sizes []float64, line int) float64 {
 // ComputeOutOfFlowItemContainingRect (grid_layout_algorithm.cc:2742-2791 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (g gridTrackGeometry) ComputeOutOfFlowItemContainingRect(style *css.Style, paddingBox gridArea) gridArea {
-	colStart, colEnd := g.outOfFlowLines(style, true, len(g.colOffsets))
-	rowStart, rowEnd := g.outOfFlowLines(style, false, len(g.rowOffsets))
+	colStart, colEnd := g.outOfFlowLines(style, true, len(g.columns.offsets))
+	rowStart, rowEnd := g.outOfFlowLines(style, false, len(g.rows.offsets))
 	inlineStart, inlineEnd := paddingBox.offset.InlineOffset, paddingBox.offset.InlineOffset+paddingBox.size.InlineSize
 	blockStart, blockEnd := paddingBox.offset.BlockOffset, paddingBox.offset.BlockOffset+paddingBox.size.BlockSize
-	if len(g.colOffsets) > 0 {
+	if len(g.columns.offsets) > 0 {
 		if colStart >= 0 {
-			inlineStart = trackStartOffset(g.colOffsets, g.colSizes, colStart)
+			inlineStart = trackStartOffset(&g.columns, colStart)
 		}
 		if colEnd >= 0 {
-			inlineEnd = trackEndOffset(g.colOffsets, g.colSizes, colEnd)
+			inlineEnd = trackEndOffset(&g.columns, colEnd)
 		}
 	}
-	if len(g.rowOffsets) > 0 {
+	if len(g.rows.offsets) > 0 {
 		if rowStart >= 0 {
-			blockStart = trackStartOffset(g.rowOffsets, g.rowSizes, rowStart)
+			blockStart = trackStartOffset(&g.rows, rowStart)
 		}
 		if rowEnd >= 0 {
-			blockEnd = trackEndOffset(g.rowOffsets, g.rowSizes, rowEnd)
+			blockEnd = trackEndOffset(&g.rows, rowEnd)
 		}
 	}
 	return gridArea{
@@ -2075,12 +1867,13 @@ func (gla *GridLayoutAlgorithm) rowsDependOnAvailableSize(tracks []css.GridTrack
 	return false
 }
 
-// layoutItemsAtColumns lays each in-flow item out at its columns' size, its
-// first pass (item.result, item.margins), whose block sizes the rows size
-// from. blockSize is the grid's definite content block size, or Indefinite.
-func (gla *GridLayoutAlgorithm) layoutItemsAtColumns(items []*gridItem, colSizes []float64, colGap, blockSize float64) {
-	for _, item := range items {
-		item.result, item.margins = gla.layoutItemAtColumns(item, colSizes, colGap, blockSize)
+// layoutItemsAtColumns lays each of node's in-flow items out at its columns'
+// size, its first pass (item.result, item.margins), whose block sizes the
+// rows size from.
+func (gla *GridLayoutAlgorithm) layoutItemsAtColumns(node *gridSizingNode) {
+	blockSize := node.layoutData.explicitBlockSize
+	for _, item := range node.items {
+		item.result, item.margins = gla.layoutItemAtColumns(item, &node.layoutData.columns, blockSize)
 		item.availableBlockSize = blockSize
 	}
 }
@@ -2089,9 +1882,9 @@ func (gla *GridLayoutAlgorithm) layoutItemsAtColumns(items []*gridItem, colSizes
 // blockSize (the grid's definite content block size, or Indefinite) as its
 // available and percentage block size, and returns the result and its
 // margins. The first pass and the row contributions' measures share it.
-func (gla *GridLayoutAlgorithm) layoutItemAtColumns(item *gridItem, colSizes []float64, colGap, blockSize float64) (*LayoutResult, LogicalEdges) {
+func (gla *GridLayoutAlgorithm) layoutItemAtColumns(item *gridItem, columns *gridLayoutTrackCollection, blockSize float64) (*LayoutResult, LogicalEdges) {
 	// Compute the inline size available to this item (sum of spanned columns + gaps).
-	itemInline := gla.spannedSize(colSizes, item.colStart, item.colEnd, colGap)
+	itemInline := columns.calculateSetSpanSize(item.colStart, item.colEnd)
 	size := LogicalSize{InlineSize: itemInline, BlockSize: blockSize}
 	return layoutElement(gla.ctx, item.node, gla.itemSpaceBuilder(item, size, size).Build()),
 		ResolveMargins(item.style, gla.space.WritingDirection, itemInline)
@@ -2149,7 +1942,7 @@ func (gla *GridLayoutAlgorithm) itemSpaceBuilder(item *gridItem, available, perc
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (gla *GridLayoutAlgorithm) itemAreaSpaceBuilder(item *gridItem, layoutData *gridTrackGeometry, unavailableBlockSize float64) *ConstraintSpaceBuilder {
 	wdm := gla.space.WritingDirection
-	itemBlock := gla.spannedSize(layoutData.rowSizes, item.rowStart, item.rowEnd, layoutData.rowGap)
+	itemBlock := layoutData.rows.calculateSetSpanSize(item.rowStart, item.rowEnd)
 	// The item needs its full block size when that is a percentage or it
 	// stretches: its rows auto behaviour stretches and its size in the
 	// grid's block axis is auto (stretch applies only to auto sizes). The
@@ -2162,7 +1955,7 @@ func (gla *GridLayoutAlgorithm) itemAreaSpaceBuilder(item *gridItem, layoutData 
 	if !(stretchBlock || propertyHasPercent(item.style, blockSizeProp)) || itemBlock <= 0 {
 		return nil
 	}
-	itemInline := gla.spannedSize(layoutData.colSizes, item.colStart, item.colEnd, layoutData.colGap)
+	itemInline := layoutData.columns.calculateSetSpanSize(item.colStart, item.colEnd)
 	availBlock := max(0, itemBlock-unavailableBlockSize-item.margins.BlockStart-item.margins.BlockEnd)
 	// For orthogonal items, availBlock becomes the child's available InlineSize
 	// (after axis swap in NewConstraintSpaceBuilder). Use the grid container's
@@ -2227,7 +2020,7 @@ func (gla *GridLayoutAlgorithm) itemSpaceBuilderForLayout(item *gridItem, layout
 		return b
 	}
 	size := LogicalSize{
-		InlineSize: gla.spannedSize(layoutData.colSizes, item.colStart, item.colEnd, layoutData.colGap),
+		InlineSize: layoutData.columns.calculateSetSpanSize(item.colStart, item.colEnd),
 		BlockSize:  item.availableBlockSize,
 	}
 	return gla.itemSpaceBuilder(item, size, size)
