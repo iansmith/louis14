@@ -1813,37 +1813,38 @@ var highPriorityProperties = map[string]bool{
 // core/animation/interpolation_types_map.cc:132-500 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), of those that louis14 has, and
 // the shorthands of such properties that it holds whole. The value is true
-// when that type converts the property's keywords too. text-decoration-inset
-// is measured in Chrome 159.
+// when that type converts the property's keywords too, with the exceptions in
+// convertsToOwnType. Which do, and that text-decoration-inset is one of the
+// properties, is measured in Chrome 159 (feb46ee8).
 var interpolableProperties = func() map[string]bool {
 	properties := make(map[string]bool)
 	for _, property := range strings.Fields(`
-	accent-color aspect-ratio backdrop-filter background-color background-position
-	background-size border-bottom-color border-bottom-width border-image-outset
-	border-image-slice border-image-width border-left-color border-left-width
-	border-right-color border-right-width border-top-color border-top-width box-shadow
-	caret-color color column-rule-color column-rule-width contain-intrinsic-height
-	contain-intrinsic-width display fill filter flood-color font-palette font-size
-	font-size-adjust font-stretch font-style font-variation-settings font-weight
-	letter-spacing lighting-color object-position outline-color outline-width overlay
-	perspective-origin rotate scale scrollbar-color stop-color stroke text-decoration-color
-	text-decoration-inset text-emphasis-color text-shadow transform transform-origin translate
-	visibility -webkit-text-fill-color word-spacing zoom
+	accent-color backdrop-filter background-color background-position background-size
+	border-bottom-color border-bottom-width border-image-outset border-image-slice
+	border-image-width border-left-color border-left-width border-right-color
+	border-right-width border-top-color border-top-width box-shadow caret-color color
+	column-rule-color column-rule-width display fill filter flex-basis flood-color
+	font-palette font-size font-stretch font-style font-weight grid-template-columns
+	grid-template-rows height letter-spacing lighting-color max-height max-width min-height
+	min-width object-position outline-color outline-width overlay perspective-origin rotate
+	scale scrollbar-color stop-color stroke text-decoration-color text-decoration-inset
+	text-emphasis-color text-shadow transform transform-origin translate visibility
+	-webkit-text-fill-color width word-spacing zoom
 `) {
 		properties[property] = true
 	}
 	for _, property := range strings.Fields(`
-	background-image border-bottom-left-radius border-bottom-right-radius border-image-source
-	border-spacing border-top-left-radius border-top-right-radius bottom clip clip-path
-	column-count column-gap column-height column-width cx cy d fill-opacity flex-basis
-	flex-grow flex-shrink flood-opacity grid-template-columns grid-template-rows height left
-	line-height list-style-image margin-bottom margin-left margin-right margin-top math-depth
-	max-height max-width min-height min-width object-view-box offset-path offset-position
+	aspect-ratio background-image border-bottom-left-radius border-bottom-right-radius
+	border-image-source border-spacing border-top-left-radius border-top-right-radius bottom
+	clip clip-path column-count column-gap column-height column-width contain-intrinsic-height
+	contain-intrinsic-width cx cy d fill-opacity flex-grow flex-shrink flood-opacity
+	font-size-adjust font-variation-settings left line-height list-style-image margin-bottom
+	margin-left margin-right margin-top math-depth object-view-box offset-path offset-position
 	opacity order orphans outline-offset padding-bottom padding-left padding-right padding-top
 	perspective r right row-gap rx ry stop-opacity stroke-dasharray stroke-dashoffset
 	stroke-miterlimit stroke-opacity stroke-width tab-size text-decoration-thickness
 	text-indent text-size-adjust text-underline-offset top vertical-align
-	-webkit-mask-box-image-source widows width x y z-index
+	-webkit-mask-box-image-source widows x y z-index
 `) {
 		properties[property] = false
 	}
@@ -1852,7 +1853,7 @@ var interpolableProperties = func() map[string]bool {
 
 // convertsToOwnType reports whether an interpolation type of prop's own
 // converts value (CSSInterpolationType::MaybeConvertValue); one that none
-// does, as the `auto` of a width, is of CSSDefaultInterpolationType.
+// does, as the `auto` of a margin, is of CSSDefaultInterpolationType.
 func convertsToOwnType(prop, value string) bool {
 	keywords, interpolable := interpolableProperties[prop]
 	if !interpolable {
@@ -1873,6 +1874,13 @@ func convertsToOwnType(prop, value string) bool {
 		return displayInterpolableKeywords[keyword]
 	case strings.HasSuffix(prop, "color") || prop == "fill" || prop == "stroke":
 		return keyword != "auto" && keyword != "none"
+	case strings.HasPrefix(prop, "max-") || strings.HasPrefix(prop, "grid-template-"):
+		// LengthPropertyFunctions::CanAnimateKeyword
+		// (core/animation/length_property_functions.cc:57-91) and
+		// CSSGridTemplatePropertyInterpolationType::MaybeConvertValue
+		// (core/animation/css_grid_template_property_interpolation_type.cc:247-266
+		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		return keyword != "none"
 	}
 	return keywords
 }

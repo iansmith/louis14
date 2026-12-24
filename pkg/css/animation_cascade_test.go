@@ -185,8 +185,13 @@ func TestAnimationInCascade_StackedAnimations(t *testing.T) {
 		{"border-spacing", "", "border-spacing: 20px", "to { border-spacing: 40px }", "26px"},
 		{"text-decoration-inset", "text-decoration-inset: 5px", "text-decoration-inset: 10px", "to { text-decoration-inset: 20px }", "13px"},
 		{"color", "", "color: currentcolor", "to { color: rgb(0,0,200) }", "rgb(179, 0, 60)"},
+		{"width", "width: 10px", "width: auto", "to { width: 20px }", "auto"},
+		{"max-width", "max-width: 10px", "max-width: min-content", "to { max-width: 20px }", "min-content"},
+		{"grid-template-columns", "grid-template-columns: 10px", "grid-template-columns: auto", "to { grid-template-columns: 20px }", "auto"},
 		// A value that is not of the property's own interpolation type.
 		{"max-width", "max-width: 10px", "max-width: none", "to { max-width: 20px }", "10px"},
+		{"aspect-ratio", "aspect-ratio: 1 / 2", "aspect-ratio: auto", "to { aspect-ratio: 3 / 1 }", "1 / 2"},
+		{"font-variation-settings", "font-variation-settings: 'wght' 1", "font-variation-settings: normal", "to { font-variation-settings: 'wght' 9 }", `"wght" 1`},
 		{"fill", "fill: rgb(255,0,0)", "fill: none", "to { fill: rgb(0,0,200) }", "rgb(255,0,0)"},
 		{"display", "display: flex", "display: inline-table", "to { display: grid }", "flex"},
 		{"background-image", "background-image: url(c.png)", "background-image: linear-gradient(red, blue)", "to { background-image: url(b.png) }", "url(c.png)"},
