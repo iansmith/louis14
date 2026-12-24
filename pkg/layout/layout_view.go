@@ -6,6 +6,7 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/html"
+	"louis14/pkg/text"
 )
 
 // ScrollbarMode mirrors mojom::blink::ScrollbarMode, the three answers of
@@ -58,6 +59,11 @@ type LayoutView struct {
 	// scrollBox is the view's box, which carries its scroll offset and
 	// range (updateScrollBox; NodeBoxes keys it by the Document node).
 	scrollBox *Box
+	// fonts is the font configuration the document was laid out with.
+	fonts text.FontConfig
+	// viewportDefiningElement is the document's ViewportDefiningElement,
+	// kept because layout compares every box with it.
+	viewportDefiningElement *LayoutInputNode
 }
 
 // LayoutView returns the view of the document n is the document element
@@ -67,6 +73,17 @@ func (n *LayoutInputNode) LayoutView() *LayoutView {
 		return nil
 	}
 	return n.layoutView
+}
+
+// PrimaryFontHeight is the height of the primary font of style, one of an
+// element in v's document: ComputedStyle::GetFont()->PrimaryFont()->
+// GetFontMetrics().Height(), its ascent and descent without the line gap
+// (platform/fonts/font_metrics.h:126 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (v *LayoutView) PrimaryFontHeight(style *css.Style) float64 {
+	fontSize, _, _, _, _ := fontPropsFromStyle(style)
+	ascent, descent := lineRelativeAscentDescent(fontSize, resolvePrimaryFontPath(style, v.fonts), v.fonts.Registry, false)
+	return ascent + descent
 }
 
 // PropagateStyleToViewport runs StyleResolver::PropagateStyleToViewport
@@ -92,13 +109,16 @@ func newLayoutView(ctx *LayoutContext, root *LayoutInputNode, isOutermostMainFra
 		heightIsAuto:   ctx.ViewportHeightIsAuto,
 		hideScrollbars: ctx.HideScrollbars,
 		style:          PropagateStyleToViewport(root),
+		fonts:          ctx.FontConfig,
+
+		viewportDefiningElement: root.ViewportDefiningElement(),
 	}
 	if !isOutermostMainFrame {
 		if body := root.FirstBodyElement(); body != nil && body.Style() != nil {
 			v.placeVerticalScrollbarOnLeft = placeVerticalScrollbarOnLeft(NewWritingDirectionMode(body.Style()))
 		}
 	}
-	v.calculateScrollbarModes(ctx, root)
+	v.calculateScrollbarModes(ctx)
 	v.hasHorizontalScrollbar = v.horizontalMode == ScrollbarModeAlwaysOn && !v.hideScrollbars
 	v.hasVerticalScrollbar = v.verticalMode == ScrollbarModeAlwaysOn && !v.hideScrollbars
 	return v
@@ -121,13 +141,13 @@ func newLayoutView(ctx *LayoutContext, root *LayoutInputNode, isOutermostMainFra
 // view cannot have scrollbars at all, so the first is never reached, and
 // louis14 parses every nested document as HTML, so a frame's document
 // element is never an <svg>.
-func (v *LayoutView) calculateScrollbarModes(ctx *LayoutContext, root *LayoutInputNode) {
+func (v *LayoutView) calculateScrollbarModes(ctx *LayoutContext) {
 	if ctx.FrameViewCannotHaveScrollbars {
 		v.horizontalMode, v.verticalMode = ScrollbarModeAlwaysOff, ScrollbarModeAlwaysOff
 		return
 	}
 	v.horizontalMode, v.verticalMode = ScrollbarModeAuto, ScrollbarModeAuto
-	viewport := root.ViewportDefiningElement()
+	viewport := v.viewportDefiningElement
 	if viewport == nil || viewport.Style() == nil {
 		return
 	}
@@ -214,14 +234,10 @@ func (v *LayoutView) WritingDirection() WritingDirectionMode {
 // scrollable area and the requested scroll offset clamped to it, and
 // returns the scrolled content offset. document is the Document node, the
 // LayoutView's node.
-//
-// The viewport-defining element still scrolls its own contents in louis14,
-// so they are not the view's to scroll (layoutViewScrollableOverflow's nil
-// viewport).
 func (v *LayoutView) updateScrollBox(document *html.Node, requested html.ScrollOffset, root *PhysicalFragment, rootOffset, rootRelative PhysicalOffset, rootWDM WritingDirectionMode) (dx, dy float64) {
 	v.scrollBox = &Box{Node: document, Width: v.size.Width, Height: v.size.Height}
 	area := newLayoutViewScrollableArea(v.OverflowClipRect(), v.ComputeScrollbars(IncludeScrollbarGutter),
-		layoutViewScrollableOverflow(v, root, rootOffset, rootRelative, rootWDM, nil))
+		layoutViewScrollableOverflow(v, root, rootOffset, rootRelative, rootWDM))
 	return area.applyTo(v.scrollBox, requested)
 }
 

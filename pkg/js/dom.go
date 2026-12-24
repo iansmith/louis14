@@ -632,6 +632,21 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 			return vm.ToValue(e.node.Attributes["type"])
 		}
 		return vm.ToValue("")
+	case "tabIndex":
+		if e.hasInterfaceMember(key) {
+			return vm.ToValue(html.TabIndex(e.node))
+		}
+	case "contentEditable":
+		if e.hasInterfaceMember(key) {
+			return vm.ToValue(html.ContentEditable(e.node))
+		}
+	case "controls", "disabled", "inert", "open":
+		// Reflected boolean attributes of the interfaces that have them
+		// (interfaceMember).
+		if e.hasInterfaceMember(key) {
+			_, has := e.node.GetAttribute(key)
+			return vm.ToValue(has)
+		}
 	case "checked", "defaultChecked", "indeterminate":
 		// HTMLInputElement's (core/html/forms/html_input_element.idl:36-37,
 		// :52 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -774,7 +789,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		if e.isHTMLElement("img") && e.ctx.engine != nil {
 			return vm.ToValue(e.ctx.engine.currentSrc(e.ctx, e.node))
 		}
-	case "name", "content", "srcset", "sizes":
+	case "name", "content", "srcset", "sizes", "href":
 		// HTMLTemplateElement::content (html_template_element.idl).
 		if key == "content" && e.isHTMLElement("template") {
 			return e.ctx.elementProxy(e.node.TemplateContent())
@@ -976,6 +991,23 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 			return goja.Undefined()
 		})
 
+	case "scrollIntoView":
+		// Returns undefined where Blink returns a promise, as scrollTo.
+		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
+			e.scrollIntoView(scrollIntoViewArgument(vm, call.Argument(0)))
+			return goja.Undefined()
+		})
+
+	case "scrollIntoViewIfNeeded":
+		// scrollIntoViewIfNeeded(optional boolean centerIfNeeded = true)
+		// (core/dom/element.idl:173 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
+			center := call.Argument(0)
+			e.scrollIntoViewIfNeeded(goja.IsUndefined(center) || center.ToBoolean())
+			return goja.Undefined()
+		})
+
 	case "offsetParent", "offsetTop", "offsetLeft", "offsetWidth", "offsetHeight":
 		// HTMLElement attributes (html_element.idl): undefined on SVG and
 		// MathML elements.
@@ -996,22 +1028,22 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		// (third_party/blink/renderer/core/dom/element.cc Focus(), then
 		// document.cc SetFocusedElement). Selectors 4 §9.4: focus on a
 		// descendant flips :focus-within true on all ancestors via the bit
-		// chain SetFocusedElement maintains. We accept the call on any element
-		// — the spec actually restricts focusability (tabindex, form controls,
-		// contenteditable, hyperlinks-with-href), but in a static reftest
-		// engine the test author has already asserted the element is
-		// focusable by calling .focus() on it.
+		// chain SetFocusedElement maintains. focusElement refuses an element
+		// that is not focusable, as Blink does.
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
 			if e.ctx.doc != nil {
 				// FocusOptions.focusVisible (core/dom/focus_options.idl @
 				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-				suppressFocusVisible := false
+				suppressFocusVisible, preventScroll := false, false
 				if arg := call.Argument(0); !goja.IsUndefined(arg) && !goja.IsNull(arg) {
-					if v := arg.ToObject(vm).Get("focusVisible"); v != nil && !goja.IsUndefined(v) && !v.ToBoolean() {
+					options := arg.ToObject(vm)
+					if v := options.Get("focusVisible"); v != nil && !goja.IsUndefined(v) && !v.ToBoolean() {
 						suppressFocusVisible = true
 					}
+					v := options.Get("preventScroll")
+					preventScroll = v != nil && v.ToBoolean()
 				}
-				e.ctx.doc.FocusElement(e.node, suppressFocusVisible, true)
+				e.ctx.focusElement(e.node, suppressFocusVisible, preventScroll)
 			}
 			return goja.Undefined()
 		})
@@ -1169,7 +1201,7 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		}
 		e.setAttribute(key, val.String())
 		return true
-	case "name", "content", "srcset", "sizes":
+	case "name", "content", "srcset", "sizes", "href":
 		// Reflected attributes of the interfaces that have them
 		// (interfaceMember); HTMLTemplateElement's content is read only.
 		if e.isHTMLElement("template") {
@@ -1268,6 +1300,19 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 			return true
 		}
 		return false
+	case "tabIndex", "contentEditable", "controls", "disabled", "inert", "open":
+		if !e.hasInterfaceMember(key) {
+			break // script's own, on any other node
+		}
+		switch key {
+		case "tabIndex":
+			e.setAttribute("tabindex", strconv.Itoa(int(toWebIDLLong(val))))
+		case "contentEditable":
+			e.setContentEditable(val.String())
+		default:
+			e.setBooleanAttribute(key, val.ToBoolean())
+		}
+		return true
 	case "checked", "defaultChecked", "indeterminate":
 		if !e.isHTMLElement("input") {
 			break // script's own, on any other node
@@ -1278,11 +1323,7 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		case "indeterminate":
 			e.node.SetIndeterminate(on)
 		case "defaultChecked":
-			if on {
-				e.setAttribute("checked", "")
-			} else {
-				e.removeAttribute("checked")
-			}
+			e.setBooleanAttribute("checked", on)
 		}
 		return true
 	case "value":
@@ -1404,7 +1445,7 @@ func (e *elementAccessor) Has(key string) bool {
 		"getElementsByTagName", "getElementsByClassName",
 		"onload", "onerror",
 		"focus", "blur",
-		"scrollLeft", "scrollTop", "scrollTo", "scrollWidth", "scrollHeight",
+		"scrollLeft", "scrollTop", "scrollTo", "scrollIntoView", "scrollIntoViewIfNeeded", "scrollWidth", "scrollHeight",
 		"getBoundingClientRect", "getClientRects",
 		"animate", "getAnimations", "addEventListener", "removeEventListener":
 		return true
@@ -1456,6 +1497,25 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 		return true, e.reflectsMedia() || e.isHTMLElement("meta")
 	case "srcset", "sizes":
 		return true, e.isHTMLElement("img", "source")
+	// The members that decide whether an element takes focus (what
+	// html.SupportsFocus reads, and open, whether the contents of a <dialog>
+	// have boxes): Element's, HTMLElement's, HTMLMediaElement's,
+	// HTMLHyperlinkElementUtils', the form controls', HTMLDetailsElement's and
+	// HTMLDialogElement's (the .idl files under core/ @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). href of <link> and <base>
+	// and disabled of <link> and <style> are not ported.
+	case "tabIndex":
+		return true, e.node.Type == html.ElementNode
+	case "contentEditable", "inert":
+		return true, e.isHTMLElement()
+	case "controls":
+		return true, e.isHTMLElement("audio", "video")
+	case "href":
+		return true, e.isHTMLElement("a", "area")
+	case "disabled":
+		return true, e.isHTMLElement("button", "fieldset", "input", "optgroup", "option", "select", "textarea")
+	case "open":
+		return true, e.isHTMLElement("details", "dialog")
 	case "currentSrc":
 		return true, e.isHTMLElement("img")
 	case "name":
@@ -1486,13 +1546,14 @@ func (e *elementAccessor) hasInterfaceMember(key string) bool {
 // of this one: a property of that name is script's own.
 func (e *elementAccessor) lacksMember(key string) bool {
 	known, has := e.interfaceMember(key)
-	return known && !has && e.node.Type == html.ElementNode && e.node.NamespaceURI() == html.XHTMLNamespaceURI
+	return known && !has && e.isHTMLElement()
 }
 
-// isHTMLElement reports whether the node is an HTML element with one of
-// the tag names.
+// isHTMLElement reports whether the node is an HTML element, with one of the
+// tag names if there are any.
 func (e *elementAccessor) isHTMLElement(tags ...string) bool {
-	return e.node.Type == html.ElementNode && e.node.NamespaceURI() == html.XHTMLNamespaceURI && slices.Contains(tags, e.node.TagName)
+	return e.node.Type == html.ElementNode && e.node.NamespaceURI() == html.XHTMLNamespaceURI &&
+		(len(tags) == 0 || slices.Contains(tags, e.node.TagName))
 }
 
 // reflectsMedia reports whether the node's interface has a media member that
@@ -1523,6 +1584,30 @@ func (e *elementAccessor) removeAttribute(name string) {
 	}
 	delete(e.node.Attributes, name)
 	e.attributeChanged(name, false)
+}
+
+// setBooleanAttribute is blink::Element::SetBooleanAttribute (core/dom/
+// element.cc:1318 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (e *elementAccessor) setBooleanAttribute(name string, value bool) {
+	if value {
+		e.setAttribute(name, "")
+	} else {
+		e.removeAttribute(name)
+	}
+}
+
+// setContentEditable is blink::HTMLElement::setContentEditable (core/html/
+// html_element.cc:1182-1200 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (e *elementAccessor) setContentEditable(enabled string) {
+	switch value := strings.ToLower(enabled); value {
+	case "true", "false", "plaintext-only":
+		e.setAttribute("contenteditable", value)
+	case "inherit":
+		e.removeAttribute("contenteditable")
+	default:
+		e.ctx.throwNamedError("SyntaxError", "Failed to set the 'contentEditable' property on 'HTMLElement': The value provided ('"+
+			enabled+"') is not one of 'true', 'false', 'plaintext-only', or 'inherit'.")
+	}
 }
 
 // attributeChanged reacts to a content attribute change, added saying that
@@ -1624,7 +1709,8 @@ func (e *elementAccessor) Keys() []string {
 	}
 	keys = append(keys, shadowMembers(e.node)...)
 	// The members Has reports for one interface only.
-	for _, key := range []string{"data", "src", "type", "value", "checked", "defaultChecked", "indeterminate", "length", "splitText", "substringData", "appendData", "insertData", "deleteData", "replaceData", "content", "contentDocument", "contentWindow", "name"} {
+	for _, key := range []string{"data", "src", "type", "value", "checked", "defaultChecked", "indeterminate", "length", "splitText", "substringData", "appendData", "insertData", "deleteData", "replaceData", "content", "contentDocument", "contentWindow", "name",
+		"tabIndex", "contentEditable", "inert", "controls", "href", "disabled", "open"} {
 		if e.hasInterfaceMember(key) {
 			keys = append(keys, key)
 		}
