@@ -2,41 +2,45 @@ package layout
 
 import (
 	"fmt"
+	"math"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 )
 
-// paintedTextRuns formats the text boxes under b that paint, in physical x
-// order, as `"text"@x+width`, marking the ellipsis. A box hidden for paint
-// (a child the line truncator hid) is skipped with its subtree.
-func paintedTextRuns(b *Box) string {
-	type run struct {
-		x float64
-		s string
-	}
-	var runs []run
+// paintedTextBoxes returns the text boxes under b that paint, in physical x
+// order. A box hidden for paint (a child the line truncator hid) is skipped
+// with its subtree.
+func paintedTextBoxes(b *Box) []*Box {
+	var boxes []*Box
 	var walk func(*Box)
 	walk = func(b *Box) {
 		if b.IsHiddenForPaint {
 			return
 		}
 		if b.Text != "" {
-			f := fmt.Sprintf("%q@%g+%g", b.Text, b.X, b.Width)
-			if b.IsEllipsis {
-				f += " ellipsis"
-			}
-			runs = append(runs, run{b.X, f})
+			boxes = append(boxes, b)
 		}
 		for _, c := range b.Children {
 			walk(c)
 		}
 	}
 	walk(b)
-	sort.Slice(runs, func(i, j int) bool { return runs[i].x < runs[j].x })
-	out := make([]string, len(runs))
-	for i, r := range runs {
-		out[i] = r.s
+	sort.SliceStable(boxes, func(i, j int) bool { return boxes[i].X < boxes[j].X })
+	return boxes
+}
+
+// paintedTextRuns formats paintedTextBoxes(b) as `"text"@x+width`, marking
+// the ellipsis.
+func paintedTextRuns(b *Box) string {
+	var out []string
+	for _, box := range paintedTextBoxes(b) {
+		f := fmt.Sprintf("%q@%g+%g", box.Text, box.X, box.Width)
+		if box.IsEllipsis {
+			f += " ellipsis"
+		}
+		out = append(out, f)
 	}
 	return strings.Join(out, " ")
 }
@@ -165,6 +169,112 @@ func TestLineTruncator_TruncateLine(t *testing.T) {
 				if b := findBoxByID(root, id); b == nil || !b.IsHiddenForPaint {
 					t.Errorf("#%s past the ellipsis is not hidden for paint", id)
 				}
+			}
+		})
+	}
+}
+
+// TestLineTruncator_EllipsisBidiRuns checks that the ellipsis text is split
+// into visual bidi runs, each a box of its own with its run's level, ordered
+// by the line's base direction, as LineTruncator::SetupEllipsis and
+// PlaceEllipsisNextTo do (inline/line_truncator.cc:109-189 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestLineTruncator_EllipsisBidiRuns(t *testing.T) {
+	type run struct {
+		text  string // logical order
+		level int
+	}
+	const width = 400.0
+	cases := []struct {
+		name      string
+		direction string
+		value     string // the text-overflow <string>, as CSS
+		want      []run  // the ellipsis boxes, left to right
+	}{
+		{name: "ltr: Hebrew and a number", direction: "ltr", value: "שלום 1234",
+			want: []run{{"1234", 2}, {"שלום ", 1}}},
+		{name: "ltr: Latin and Hebrew", direction: "ltr", value: "A ום",
+			want: []run{{"A ", 0}, {"ום", 1}}},
+		// ICU counts the paragraph level among the directions of the text,
+		// so Hebrew alone in an ltr line is mixed.
+		{name: "ltr: Hebrew alone", direction: "ltr", value: "שלום",
+			want: []run{{"שלום", 1}}},
+		{name: "rtl: the runs are ordered by the line's direction", direction: "rtl", value: "A ום",
+			want: []run{{" ום", 1}, {"A", 2}}},
+		{name: "rtl: Hebrew alone", direction: "rtl", value: "שלום",
+			want: []run{{"שלום", 1}}},
+		// No character that may be right-to-left (MaybeBidiRtl): one run of
+		// level 0, whatever the line's direction.
+		{name: "rtl: Latin-1 text is not split", direction: "rtl", value: "abc",
+			want: []run{{"abc", 0}}},
+		{name: "rtl: fullwidth text is not split", direction: "rtl", value: "ＡＢ",
+			want: []run{{"ＡＢ", 0}}},
+		// MaybeBidiRtl is a range test over UTF-16 units, wider than the
+		// right-to-left scripts.
+		{name: "rtl: Devanagari may be bidi", direction: "rtl", value: "कख",
+			want: []run{{"कख", 2}}},
+		{name: "rtl: a surrogate pair may be bidi", direction: "rtl", value: "𝐀",
+			want: []run{{"𝐀", 2}}},
+		// ICU calls Arabic numbers alone left-to-right, but not beside a
+		// neutral (directionFromFlags).
+		{name: "ltr: Arabic numbers alone are unidirectional", direction: "ltr", value: "١٢",
+			want: []run{{"١٢", 0}}},
+		{name: "ltr: Arabic numbers around a space are mixed", direction: "ltr", value: "١ ٢",
+			want: []run{{"٢", 2}, {" ", 1}, {"١", 2}}},
+		// SuppressLineBreaks: a sequence of forced breaks is one space.
+		{name: "ltr: line breaks become a space", direction: "ltr", value: `a\A\A b`,
+			want: []run{{"a b", 0}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := fmt.Sprintf(`<!doctype html><style>body{margin:0}#t{font:20px/1 monospace;width:%gpx;white-space:pre;overflow:hidden;direction:%s;text-overflow:"%s"}</style><div id=t>%s</div>`,
+				width, tc.direction, tc.value, strings.Repeat("p", 60))
+			div := findBoxByID(layoutRootTestHTML(t, src), "t")
+			if div == nil {
+				t.Fatal("no box for #t")
+			}
+			var got []run
+			var ellipsis, kept []*Box
+			for _, b := range paintedTextBoxes(div) {
+				if !b.IsEllipsis {
+					kept = append(kept, b)
+					continue
+				}
+				logical := b.Text
+				if DirectionFromLevel(b.BidiLevel) == DirectionRTL {
+					logical = ReverseAndMirrorRunes(logical)
+				}
+				ellipsis = append(ellipsis, b)
+				got = append(got, run{logical, b.BidiLevel})
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("ellipsis runs, left to right:\n got %#v\nwant %#v", got, tc.want)
+			}
+			if len(kept) != 1 {
+				t.Fatalf("kept text boxes: got %s", paintedTextRuns(div))
+			}
+			// The boxes touch, the kept text on the line's start side.
+			right := func(b *Box) float64 { return b.X + b.Width }
+			touch := func(a, b float64) bool { return math.Abs(a-b) <= offsetToFitEpsilon }
+			sum := 0.0
+			for i, b := range ellipsis {
+				sum += b.Width
+				if i > 0 && !touch(b.X, right(ellipsis[i-1])) {
+					t.Errorf("ellipsis boxes do not touch: %s", paintedTextRuns(div))
+				}
+			}
+			text := kept[0]
+			free, joined := width-right(text), touch(ellipsis[0].X, right(text))
+			if tc.direction == "rtl" {
+				free, joined = text.X, touch(right(ellipsis[len(ellipsis)-1]), text.X)
+			}
+			if !joined {
+				t.Errorf("the ellipsis does not touch the kept text: %s", paintedTextRuns(div))
+			}
+			// The text is cut to leave the runs' total width free.
+			charWidth := text.Width / float64(len(text.Text))
+			if sum > free+offsetToFitEpsilon || free >= sum+charWidth {
+				t.Errorf("ellipsis width %g does not fill the free space %g: %s", sum, free, paintedTextRuns(div))
 			}
 		})
 	}
