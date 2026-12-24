@@ -82,6 +82,24 @@ func TestPhraseLinesRetryAfterOverflow(t *testing.T) {
 	})
 }
 
+// HandleOverflow breaks the line again only if the iterator breaks between
+// phrases when it finds no opportunity (break_iterator_.BreakType() ==
+// LineBreakType::kPhrase, LineBreaker::HandleOverflow,
+// core/layout/inline/line_breaker.cc:4241 @ a9f50e52, :4310 @ feb46ee8). In
+// the first two cases a tag has set the iterator to word-break: normal before
+// the full stops, which have no opportunity, overflow (HandleCloseTag, :4023 @
+// a9f50e52, :4092 @ feb46ee8; HandleOpenTag, :3988 @ a9f50e52, :4057 @
+// feb46ee8), so 楽し stays whole on a line that overflows. In the third the
+// phrase itself does not fit, so the line is broken again, whatever follows
+// it.
+func TestPhraseLinesRetryWhereOverflowIsFound(t *testing.T) {
+	checkPhraseLines(t, []phraseCase{
+		{"ja", "width:60px", `<span style="word-break:auto-phrase">楽し</span>。。。。。。。`, "60: 楽し。。。。。。。"},
+		{"ja", "word-break:auto-phrase;width:60px", `楽し<span style="word-break:normal">。。。。。。。</span>`, "60: 楽し。。。。。。。"},
+		{"ja", "width:20px", `<span style="word-break:auto-phrase">楽しい</span>。`, "20: 楽し/い。"},
+	})
+}
+
 // The phrases of a line are those of the text from its start: Blink's
 // iterator starts with the line (break_iterator_.SetStartOffset in the
 // constructor of LineBreaker, core/layout/inline/line_breaker.cc:550 @
