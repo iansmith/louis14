@@ -783,6 +783,21 @@ func TestMaskedInlineListItemShowsItsBlocks(t *testing.T) {
 	}
 }
 
+// TestEmptyBlockDoesNotWidenInlineListItem — an empty block in an inline list
+// item paints nothing, so the item's mask and backdrop filter reach no further
+// than its padding.
+func TestEmptyBlockDoesNotWidenInlineListItem(t *testing.T) {
+	item := spanWith(inlineListItem + "padding:80px 1px")
+	for _, tc := range []struct{ name, item, content string }{
+		{"mask", "background:blue;mask-image:linear-gradient(black,black)", box80("position:absolute;background:red", "")},
+		{"backdrop-filter", "backdrop-filter:invert(1)", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkBlueOnTop(t, box80("background:blue", item(tc.item, tc.content+"<div></div>")))
+		})
+	}
+}
+
 // TestReplacedInlineListItemIsTransformed — a replaced element or form control
 // is a box whatever its display, so a transform applies to it.
 func TestReplacedInlineListItemIsTransformed(t *testing.T) {
