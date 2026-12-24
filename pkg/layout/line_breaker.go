@@ -1662,11 +1662,29 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 			}
 			return true
 		}
-		if trails && !settings.breakAnywhereIfOverflow {
-			line.spacesOverflow = !lb.edgesOverflowAfterSpaces(line)
-			// The first call may only skip a collapsible space, with
-			// U+3000 after it.
-			return lb.handleTrailingSpacesBeforeOverflow(item, line) && lb.handleTrailingSpacesBeforeOverflow(item, line)
+		if trails {
+			// Blink takes a breakable space before HandleOverflow (HandleText,
+			// :1363-1371 @ a9f50e52, :1399-1407 @ feb46ee8): the state
+			// handleOverflowIfNeeded stored where it found nowhere to end the
+			// line is not that of these spaces. Text that breaks anywhere
+			// goes on to be broken, and reads it.
+			lb.state = lineBreakContinue
+			if !settings.breakAnywhereIfOverflow {
+				line.spacesOverflow = !lb.edgesOverflowAfterSpaces(line)
+				// The first call may only skip a collapsible space, with
+				// U+3000 after it. Skipping it lets the line break after its
+				// last result ("Make the last item breakable after, even if it
+				// was nowrap", HandleTrailingSpaces, :2467-2470 @ a9f50e52,
+				// :2502-2505 @ feb46ee8), so HandleOverflow, which follows,
+				// leaves the line in its trailing items (:4284-4287 @
+				// a9f50e52, :4353-4356 @ feb46ee8): the U+3000 hangs on it,
+				// and the state it leaves stays.
+				if !lb.handleTrailingSpacesBeforeOverflow(item, line) {
+					return false
+				}
+				lb.handleTrailingSpaces(item, line)
+				return lb.state == lineBreakDone
+			}
 		}
 		if startsWithSpace && (lb.resultCanBreakAfter(line, len(line.Results)-1) || hangs && !trails && !settings.autoHyphenate) {
 			lb.handleTrailingSpaces(item, line)
@@ -1851,7 +1869,7 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 			end := trailingSpacesEnd(lb.itemsData.TextContent[:textEnd], textStart, item.Style)
 			if end == textEnd || lb.breakIterator(settings).IsBreakable(end) {
 				lb.addWholeText(item, line, textStart, end, lb.measureItemText(item, lb.itemsData.TextContent[textStart:end]))
-				return end < textEnd
+				return lb.setStateAfterBreakText(item, line, end < textEnd)
 			}
 		}
 		lineEnds = lb.breakTextAtCharacter(item, textStart, textEnd, fontSize, font, features, line, remaining, settings)
@@ -1981,7 +1999,10 @@ func (lb *LineBreaker) positionBefore(line *LineInfo, i int) float64 {
 // have BreakText's status:
 //   - spaces that hang, on a line that has overflowed, are its trailing spaces
 //     ("Hanging trailing spaces may resolve the overflow", :1445-1457 @
-//     a9f50e52, :1481-1493 @ feb46ee8);
+//     a9f50e52, :1481-1493 @ feb46ee8), where they start with a breakable
+//     space: only a break at one leaves a result of trailing spaces alone
+//     (ShapeLine, platform/fonts/shaping/shaping_line_breaker.cc:433-439 @
+//     a9f50e52, :453-459 @ feb46ee8), and U+3000 is none;
 //   - "If we're seeking for the first break opportunity, update the state"
 //     (:1459-1464 @ a9f50e52, :1495-1500 @ feb46ee8): text on a line that
 //     has overflowed is an opportunity where it can break after;
@@ -2007,7 +2028,8 @@ func (lb *LineBreaker) setStateAfterBreakText(item *InlineItem, line *LineInfo, 
 	settings := lb.lineBreakSettingsFor(item.Style)
 	hangs := settings.breakSpace != text.BreakAfterEverySpace
 	word := strings.TrimRightFunc(content, isBreakableSpaceOrOtherSeparator)
-	if lb.state == lineBreakOverflow && hangs && word == "" && !settings.autoHyphenate {
+	first, _ := utf8.DecodeRuneInString(content)
+	if lb.state == lineBreakOverflow && hangs && word == "" && text.IsBreakableSpace(first) && !settings.autoHyphenate {
 		lb.state = lineBreakTrailing
 	}
 	// Asked only of text that hyphenates or does not fit: nothing else reads it.
@@ -2027,7 +2049,7 @@ func (lb *LineBreaker) setStateAfterBreakText(item *InlineItem, line *LineInfo, 
 	}
 	// Preserved spaces none of which fit leave the state as it is where they
 	// are hyphenated or do not hang.
-	switch first, _ := utf8.DecodeRuneInString(content); {
+	switch {
 	case lb.isBreakSpaces(r):
 	case !hangs || word == content || wordOverflows,
 		settings.autoHyphenate && !lb.breaksAfterSpaces(settings, r.TextStart+len(word)):
