@@ -3,6 +3,7 @@ package layout
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"louis14/pkg/css"
@@ -513,16 +514,134 @@ func TestGridItemHasDescendantThatDependsOnPercentageBlockSize_ChildWritingMode(
 		{"vertical relative child, percentage left", []string{"writing-mode", "vertical-rl", "position", "relative", "left", "50%"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			child := makeNode("div")
-			item := makeNode("div", child)
-			itemStyle := makeStyle("display", "block")
-			tree := buildTestTree(item, map[*html.Node]*css.Style{
-				item:  itemStyle,
-				child: makeStyle(append([]string{"display", "block"}, tc.child...)...),
+			checkDescendantDependsOnPercentageBlockSize(t, "div", []string{"display", "block"}, tc.child, tc.want)
+		})
+	}
+}
+
+// checkDescendantDependsOnPercentageBlockSize asks
+// gridItemHasDescendantThatDependsOnPercentageBlockSize about an item of the
+// given tag and style with one block child of style child.
+func checkDescendantDependsOnPercentageBlockSize(t *testing.T, tag string, item, child []string, want bool) {
+	t.Helper()
+	childNode := makeNode("div")
+	itemNode := makeNode(tag, childNode)
+	itemStyle := makeStyle(item...)
+	tree := buildTestTree(itemNode, map[*html.Node]*css.Style{
+		itemNode:  itemStyle,
+		childNode: makeStyle(append([]string{"display", "block"}, child...)...),
+	})
+	if got := gridItemHasDescendantThatDependsOnPercentageBlockSize(tree, NewWritingDirectionMode(itemStyle)); got != want {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// threeAvoidBlocks is three 50px blocks that do not break inside: two fit a
+// 120px column and the third moves to the next one, leaving 20px unused.
+var threeAvoidBlocks = strings.Repeat(`<div style="height:50px; break-inside:avoid"></div>`, 3)
+
+// expectItemGrowsIntoSecondColumn lays out, in two columns, a grid of item
+// (id a, holding threeAvoidBlocks) and a 20px item b in the row after it.
+// The 150px row ends 30px into the second column; the item's content ends
+// 50px into it (120 consumed + 50 > 150), so the item ends there and its row
+// grows by 20px (:2010-2045).
+func expectItemGrowsIntoSecondColumn(t *testing.T, item string) {
+	t.Helper()
+	expectFragments(t, inColumns(2,
+		`<div id=g style="display:grid">`+item+`<div id=b style="height:20px"></div></div>`),
+		map[string][]fragRect{
+			"g": {{0, 0, 100, 120}, {100, 0, 100, 70}},
+			"a": {{0, 0, 100, 120}, {100, 0, 100, 50}},
+			"b": {{100, 50, 100, 20}},
+		})
+}
+
+// A stretched item, whose block size is its grid area's, grows past the
+// area like one that is not stretched when a break pushes its content down,
+// and expands its row: an item's min block size encompasses its intrinsic
+// size as it fragments (GridLayoutAlgorithm::CreateConstraintSpace sets
+// MinBlockSizeShouldEncompassIntrinsicSize on the item's space, :1446-1449;
+// ComputeBlockSizeForFragmentInternal, length_utils.cc:892-895 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :890-893 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestGridFragmentation_ItemGrowsWithItsFragmentedContent(t *testing.T) {
+	for _, align := range []string{"stretch", "start"} {
+		t.Run(align+", content pushed by a break", func(t *testing.T) {
+			expectItemGrowsIntoSecondColumn(t, `<div id=a style="align-self:`+align+`">`+threeAvoidBlocks+`</div>`)
+		})
+	}
+	// The 230px row ends 110px into the second column, but the item's last
+	// child breaks at that column's end: the item takes the rest of the
+	// column (BlockLayoutAlgorithm::ConsumeRemainingFragmentainerSpace,
+	// block_layout_algorithm.cc:3084-3095 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; 120 consumed + 120 > 230),
+	// the row is expanded into the third one (:2026-2037), and ends where
+	// the item does, 30px into it.
+	t.Run("stretch, content breaks in the column where the grid area ends", func(t *testing.T) {
+		expectFragments(t, inColumns(3,
+			`<div id=g style="display:grid">`+
+				`<div id=a><div style="height:80px; break-inside:avoid"></div>`+
+				`<div style="height:80px; break-inside:avoid"></div><div style="height:70px"></div></div>`+
+				`<div id=b style="height:20px"></div></div>`),
+			map[string][]fragRect{
+				"g": {{0, 0, 100, 120}, {100, 0, 100, 120}, {200, 0, 100, 50}},
+				"a": {{0, 0, 100, 120}, {100, 0, 100, 120}, {200, 0, 100, 30}},
+				"b": {{200, 30, 100, 20}},
 			})
-			if got := gridItemHasDescendantThatDependsOnPercentageBlockSize(tree, NewWritingDirectionMode(itemStyle)); got != tc.want {
-				t.Errorf("got %v, want %v", got, tc.want)
-			}
+	})
+}
+
+// An item grows with its fragmented content only when no descendant depends
+// on the percentage block size, and its fragment says one does only for
+// what Blink's fragment builders propagate. A grid resets the flag on its
+// own fragment (GridLayoutAlgorithm::Layout, :187 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :185 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and an anonymous box that is
+// not a block, as the table an orphan table cell is wrapped in, does not
+// pass the question on (BlockNode::UseParentPercentageResolutionBlockSize-
+// ForChildren, block_node.cc:1253-1274 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestGridFragmentation_PercentageBlockSizeTheItemDoesNotDependOn(t *testing.T) {
+	t.Run("in an item of a nested grid", func(t *testing.T) {
+		expectItemGrowsIntoSecondColumn(t, `<div id=a style="display:grid; align-self:start">`+
+			`<div style="align-self:start; min-height:10%">`+threeAvoidBlocks+`</div></div>`)
+	})
+	t.Run("on an orphan table cell", func(t *testing.T) {
+		expectItemGrowsIntoSecondColumn(t, `<div id=a style="align-self:start">`+threeAvoidBlocks+
+			`<div style="display:table-cell; height:10%"></div></div>`)
+	})
+}
+
+// What the item's own layout does to the flag: a column flex container sets
+// it for a percentage flex-basis of an item (FlexLayoutAlgorithm,
+// flex_layout_algorithm.cc:947-950, :1339-1340 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), a fieldset for its own
+// percentage block size, which its anonymous content box takes
+// (FieldsetLayoutAlgorithm::Layout, forms/fieldset_layout_algorithm.cc:
+// 150-157 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a grid resets it
+// (see TestGridFragmentation_PercentageBlockSizeTheItemDoesNotDependOn).
+// The other rows are controls. Asked of the function, not of a layout: this
+// file does not rely on how louis14 fragments a flex container or a
+// fieldset.
+func TestGridItemHasDescendantThatDependsOnPercentageBlockSize_ByItemLayout(t *testing.T) {
+	column := []string{"display", "flex", "flex-direction", "column"}
+	for _, tc := range []struct {
+		name        string
+		tag         string
+		item, child []string
+		want        bool
+	}{
+		{"column flex, percentage flex-basis", "div", column, []string{"flex-basis", "50%"}, true},
+		{"column flex, length flex-basis", "div", column, []string{"flex-basis", "50px"}, false},
+		{"row flex, percentage flex-basis", "div", []string{"display", "flex"}, []string{"flex-basis", "50%"}, false},
+		{"block, percentage flex-basis", "div", []string{"display", "block"}, []string{"flex-basis", "50%"}, false},
+		{"grid, percentage height", "div", []string{"display", "grid"}, []string{"height", "50%"}, false},
+		{"fieldset, percentage min-height", "fieldset", []string{"display", "block", "min-height", "50%"}, nil, true},
+		{"fieldset, auto height", "fieldset", []string{"display", "block"}, nil, false},
+		{"block, percentage min-height", "div", []string{"display", "block", "min-height", "50%"}, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkDescendantDependsOnPercentageBlockSize(t, tc.tag, tc.item, tc.child, tc.want)
 		})
 	}
 }
