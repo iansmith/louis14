@@ -34,7 +34,10 @@ type InlineItemResult struct {
 	LayoutResult *LayoutResult
 	// Margins holds the margins for open/close tags.
 	Margins LogicalEdges
-	// CanBreakAfter indicates a valid break opportunity after this item.
+	// CanBreakAfter is whether the line can break after this result
+	// (can_break_after, core/layout/inline/inline_item_result.h:165 @ feb46ee8
+	// and @ a9f50e52). It is set for the results the line breaker has answered
+	// for: read it with LineBreaker.resultCanBreakAfter.
 	CanBreakAfter bool
 	// HasHyphen indicates the text was broken at a soft hyphen (U+00AD) or
 	// auto-hyphenation point and a visible "-" should be appended at the end.
@@ -44,10 +47,6 @@ type InlineItemResult struct {
 	// core/layout/inline/inline_item_result.h:135 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and feb46ee8).
 	hyphenInlineSize float64
-	// carriesBreak is whether the line may break after this close tag,
-	// out-of-flow box or ruby column with an empty base, which carries the
-	// opportunity of the result before it, once resultCanBreakAfter has looked.
-	carriesBreak carriedBreak
 	// RubyColumn is non-nil when this result is a ruby column produced
 	// by LineBreaker.handleRuby. Mirrors Blink's
 	// InlineItemResult::RubyColumn

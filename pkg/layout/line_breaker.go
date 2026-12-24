@@ -1008,7 +1008,8 @@ func (lb *LineBreaker) rubyColumnClosingAt(offset int) (column RubyItemIndexes, 
 // line, so that a line that keeps its items when they overflow does not look at
 // all of them again for each one that follows. Blink keeps the state in state_
 // and can_break_after on the results (core/layout/inline/line_breaker.h @
-// a9f50e52); here both are read off the results when they are first asked for.
+// a9f50e52); here the state is read off the results when it is first asked
+// for, and can_break_after is set on them then (breaksEnd).
 type knownResults struct {
 	// states are the states of the line before its first result and after each
 	// of the first ones (lineBreakState).
@@ -1028,6 +1029,9 @@ type knownResults struct {
 	gluedResults int
 	// indentOnly is what indentOverflows found.
 	indentOnly indentOnlyResults
+	// breaksEnd is the number of first results whose CanBreakAfter is set
+	// (resultCanBreakAfter).
+	breaksEnd int
 }
 
 // indentOnlyResults says that the first end results on the line are nothing but
@@ -1062,6 +1066,7 @@ func (k *knownResults) cut(n int) {
 	k.states = k.states[:min(len(k.states), n+1)]
 	k.emptyEnd = min(k.emptyEnd, n)
 	k.unbreakableEnd = min(k.unbreakableEnd, n)
+	k.cutBreaks(n)
 	k.noBreak.end = min(k.noBreak.end, n)
 	if n < k.gluedResults {
 		k.gluedEnd, k.gluedResults = 0, 0
@@ -1073,25 +1078,19 @@ func (k *knownResults) cut(n int) {
 	}
 }
 
-// carriedBreak is an InlineItemResult's carriesBreak.
-type carriedBreak uint8
-
-const (
-	carriedBreakUnknown carriedBreak = iota
-	carriedBreakNo
-	carriedBreakYes
-)
+// cutBreaks forgets CanBreakAfter of the results from n on. Alone, it is for
+// finishLine, which changes their text: the rest of what is known is of the
+// line as it was broken, and stays.
+func (k *knownResults) cutBreaks(n int) {
+	k.breaksEnd = min(k.breaksEnd, n)
+}
 
 // setTrailingSpacesStart starts the line's trailing spaces at its end. The line
 // can break there if canBreak.
 func (lb *LineBreaker) setTrailingSpacesStart(line *LineInfo, canBreak bool) {
 	// The opportunity at the old start, which the results after it carry on,
 	// is gone.
-	from := max(line.trailingSpacesStart-1, 0)
-	lb.known.cut(from)
-	for i := from; i < len(line.Results); i++ {
-		line.Results[i].carriesBreak = carriedBreakUnknown
-	}
+	lb.known.cut(max(line.trailingSpacesStart-1, 0))
 	line.trailingSpacesStart, line.canBreakInTrailingSpaces = len(line.Results), canBreak
 }
 
@@ -2704,9 +2703,6 @@ func (lb *LineBreaker) breakAnywhereAfterOverflow(line *LineInfo) bool {
 	}
 	lb.overrideBreakAnywhere = true
 	lb.known.reset()
-	for i := range line.Results {
-		line.Results[i].carriesBreak = carriedBreakUnknown
-	}
 	return true
 }
 
@@ -2962,21 +2958,49 @@ func (lb *LineBreaker) truncateTextResult(r *InlineItemResult, end int) {
 	lb.currentTextOffset = end
 }
 
-// resultCanBreakAfter reports whether the line may break after result i:
-// after its trailing spaces, after text whose next character starts a fresh
-// word, after an atomic inline, after a ruby column with ruby-text where its
-// base text allows it (CanBreakAfterRubyColumn,
-// core/layout/inline/line_breaker.cc:3640-3665 @ a9f50e52, :3697-3722 @
-// feb46ee8), and after a close tag or an out-of-flow box when the line could
-// break before it (both carry the opportunity of the result they follow:
-// HandleOutOfFlowPositioned, :3909-3922 @ a9f50e52, :3978-3991 @ feb46ee8);
-// never after an open tag, whose opportunity belongs to the result before it.
-// Mirrors
-// can_break_after as ComputeCanBreakAfter, HandleCloseTag and
-// HandleOpenTag set it (inline/line_breaker.cc:270-274, :3947-4060 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// resultCanBreakAfter reports whether the line may break after result i, and
+// sets CanBreakAfter of the results up to it, in order. Blink sets
+// can_break_after (core/layout/inline/inline_item_result.h:165 @ feb46ee8 and
+// @ a9f50e52) in the handler that appends each result. Here the results are
+// still changed in place after they are appended (their ends, the start of the
+// trailing spaces), so the flag of a result is set when it is first asked for,
+// and lb.known forgets it when that result or one before it changes (cut).
 func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
 	countLineWork(1)
+	for ; lb.known.breaksEnd <= i; lb.known.breaksEnd++ {
+		countLineWork(1)
+		line.Results[lb.known.breaksEnd].CanBreakAfter = lb.canBreakAfterOf(line, lb.known.breaksEnd)
+	}
+	return line.Results[i].CanBreakAfter
+}
+
+// canBreakAfterOf is the CanBreakAfter of result i of the line, once those of
+// the results before it are set (resultCanBreakAfter). It answers as the
+// handler that appends the result in Blink sets can_break_after
+// (core/layout/inline/line_breaker.cc, lines @ a9f50e52 / @ feb46ee8):
+//   - text: the break iterator's answer at its end, where the line wraps
+//     (ComputeCanBreakAfter, :270-275 / :271-276), and the opportunity of
+//     the line's trailing spaces at their end (HandleTrailingSpaces);
+//   - an atomic inline: CanBreakAfterAtomicInline (:3158 / :3197);
+//   - a float: where the line wraps and nothing before the float makes a
+//     line box (HandleFloat, :3745-3749 / :3802-3806);
+//   - the opportunity of a <wbr>: always (HandleControlItem, :2984 / :3018);
+//   - a ruby column with ruby-text: where its base text allows it
+//     (CanBreakAfterRubyColumn, :3640-3665 / :3697-3722, set at :3609-3610 /
+//     :3666-3667);
+//   - an out-of-flow box: the opportunity of the result before it
+//     (HandleOutOfFlowPositioned, :3910-3921 / :3979-3990);
+//   - a close tag: the opportunity of the result before it, or its own
+//     before a space or where it turns wrapping on (HandleCloseTag,
+//     :4036-4043, :4051-4056 and :4061-4062 / :4105-4112, :4120-4125 and
+//     :4130-4131);
+//   - an open tag: never, its opportunity belongs to the result before it
+//     (HandleOpenTag, :3947-3998 / :4016-4067).
+//
+// louis14 stand-in: a close tag leaves the flag of the result before it set,
+// where HandleCloseTag clears it (last->can_break_after = false, :4043 /
+// :4112); closeTagTakesBreak answers that.
+func (lb *LineBreaker) canBreakAfterOf(line *LineInfo, i int) bool {
 	if i+1 == line.trailingSpacesStart {
 		return line.canBreakInTrailingSpaces
 	}
@@ -3018,7 +3042,11 @@ func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
 			item := lb.itemsData.Items[r.ItemIndex-1]
 			return lb.autoWrapAfterItem(r.ItemIndex-1) && lb.breakIterator(lb.lineBreakSettingsFor(item.Style)).IsBreakable(r.TextEnd)
 		}
-		return lb.carriesBreakBefore(line, i)
+		// Both carry the opportunity of the result before them, which is set
+		// by now. A ruby column keeps its own (closeTagTakesBreak), and a
+		// close tag can have one itself.
+		return line.Results[i-1].RubyColumn == nil && line.Results[i-1].CanBreakAfter ||
+			r.Item.Type == InlineItemCloseTag && (lb.closeTagBreaksBeforeSpace(r.ItemIndex) || lb.closeTagTurnsWrappingOn(line, i))
 	case InlineItemFloat:
 		// "Allow to break after leading floats" (HandleFloat,
 		// inline/line_breaker.cc:3802-3806 @ feb46ee8).
@@ -3043,23 +3071,6 @@ func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
 		return lb.startsAfterBreakOpportunity(lb.itemsData.Items[column.ColumnEnd].EndOffset)
 	}
 	return false
-}
-
-// carriesBreakBefore reports whether the line can break after result i, which
-// has no character of its own to break after, because it can break after the
-// result before it. A ruby column keeps its opportunity (closeTagTakesBreak),
-// and a close tag can have one itself (closeTagBreaksBeforeSpace,
-// closeTagTurnsWrappingOn).
-func (lb *LineBreaker) carriesBreakBefore(line *LineInfo, i int) bool {
-	r := &line.Results[i]
-	if r.carriesBreak == carriedBreakUnknown {
-		r.carriesBreak = carriedBreakNo
-		if line.Results[i-1].RubyColumn == nil && lb.resultCanBreakAfter(line, i-1) ||
-			r.Item.Type == InlineItemCloseTag && (lb.closeTagBreaksBeforeSpace(r.ItemIndex) || lb.closeTagTurnsWrappingOn(line, i)) {
-			r.carriesBreak = carriedBreakYes
-		}
-	}
-	return r.carriesBreak == carriedBreakYes
 }
 
 // closeTagTakesBreak reports whether the opportunity after result i of the line
@@ -4461,7 +4472,7 @@ func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo) bool {
 			content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
 			trimmed := strings.TrimRightFunc(content, text.IsCollapsibleSpace)
 			if len(trimmed) < len(content) && r.Item.Style != nil {
-				lb.trimResultText(line, r, r.TextStart, r.TextStart+len(trimmed))
+				lb.trimResultText(line, i, r.TextStart, r.TextStart+len(trimmed))
 				if len(trimmed) == 0 {
 					continue // trimmed to empty — keep scanning for more trailing space
 				}
@@ -4475,12 +4486,14 @@ func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo) bool {
 	return false
 }
 
-// trimResultText narrows text result r of line to the text from start to end,
+// trimResultText narrows text result i of line to the text from start to end,
 // measured in the font handleText measured the result in.
-func (lb *LineBreaker) trimResultText(line *LineInfo, r *InlineItemResult, start, end int) {
+func (lb *LineBreaker) trimResultText(line *LineInfo, i, start, end int) {
+	r := &line.Results[i]
 	size := lb.measureResultText(r, lb.itemsData.TextContent[start:end]) + r.hyphenInlineSize
 	line.Width -= r.InlineSize - size
 	r.TextStart, r.TextEnd, r.InlineSize = start, end, size
+	lb.known.cutBreaks(i)
 }
 
 // finishLine applies trailing whitespace trimming and sets final line properties.
@@ -4499,7 +4512,7 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 			content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
 			trimmed := strings.TrimLeftFunc(content, text.IsCollapsibleSpace)
 			if len(trimmed) < len(content) && r.Item.Style != nil {
-				lb.trimResultText(line, r, r.TextEnd-len(trimmed), r.TextEnd)
+				lb.trimResultText(line, i, r.TextEnd-len(trimmed), r.TextEnd)
 			}
 			break
 		}
@@ -4808,7 +4821,8 @@ func (lb *LineBreaker) splitTrailingBidiPreservedSpace(line *LineInfo) {
 		spaces.TextStart = end
 		spaces.InlineSize -= r.InlineSize
 		spaces.hasOnlyBidiTrailingSpaces = true
-		r.CanBreakAfter = false
+		// The text ends elsewhere and a result is inserted after it.
+		lb.known.cutBreaks(i)
 		line.Results = slices.Insert(line.Results, i+1, spaces)
 		return
 	}
