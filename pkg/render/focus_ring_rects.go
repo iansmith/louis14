@@ -53,11 +53,7 @@ func (r *Renderer) focusRingOutlineRects(l *PaintLayer) []geometry.RectF {
 		return c.rects
 	}
 	frags := l.outlineFragments()
-	for _, f := range frags {
-		if f.Width != 0 || f.Height != 0 {
-			c.rects = append(c.rects, boxRectF(f))
-		}
-	}
+	c.rects = l.outlineRects()
 	c.own = len(c.rects)
 	walked := map[*layout.Box]bool{}
 	for _, f := range frags {

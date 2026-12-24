@@ -4316,12 +4316,20 @@ func (r *Renderer) drawOutline(layer *PaintLayer) {
 		r.drawFocusRing(layer)
 		return
 	}
+	rects := pixelSnappedOutlineRects(layer.outlineRects())
+	if len(rects) == 0 {
+		// No outline without an outline rect (FragmentPainter::PaintOutline,
+		// core/paint/fragment_painter.cc:28-29 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad and @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		return
+	}
 	// Several rects whose union is not the first go through
 	// ComplexOutlinePainter (OutlinePainter::PaintOutlineRects,
 	// outline_painter.cc:1018-1031 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the rest paint around one
 	// rect below.
-	if rects := pixelSnappedOutlineRects(layer.outlineRects()); unionEvenIfEmpty(rects) != rects[0] {
+	if unionEvenIfEmpty(rects) != rects[0] {
 		r.complexOutline(layer, rects)
 		return
 	}
