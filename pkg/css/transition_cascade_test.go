@@ -357,10 +357,10 @@ func TestTransitionInCascade_PseudoElement(t *testing.T) {
 	}
 }
 
-// An animation of the element's own is in both styles that a transition is
+// An animation of the element's own is in neither style that a transition is
 // decided from, also when an ancestor's transition has the after-change style
 // resolved separately: a length in units of the font it animates starts
-// nothing. In Blink it is in neither (CSSAnimations::CalculateBeforeChangeStyle
+// nothing (CSSAnimations::CalculateBeforeChangeStyle
 // and EnsureAfterChangeStyle, core/animation/css/css_animations.cc:3057-3145 and
 // :3187-3233 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestTransitionInCascade_OwnAnimationBelowTransition(t *testing.T) {

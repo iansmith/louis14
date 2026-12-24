@@ -570,9 +570,8 @@ func ResolveKeyframeStyle(eff *KeyframeEffect, simpleProgress float64, base *Sty
 	if base != nil {
 		cascade = newStyleCascade(base, nil, nil)
 	}
-	env := newCSSInterpolationEnvironment(base, cascade)
-	env.addInterpolations(eff, simpleProgress, nil)
-	return env.resolveKeyframeStyle(eff, simpleProgress)
+	sample := keyframeSample{effect: eff, progress: simpleProgress}
+	return newCSSInterpolationEnvironment(base, cascade, []keyframeSample{sample}, nil).resolveKeyframeStyle(sample, nil)
 }
 
 // cssInterpolationEnvironment is what a keyframe value is resolved against
@@ -583,15 +582,28 @@ type cssInterpolationEnvironment struct {
 	// base is the underlying (un-animated) style a neutral keyframe and
 	// `revert-layer` read; nil for an effect sampled with no element.
 	base *Style
-	// cascade computes the custom properties, the animated ones through
-	// interpolateCustomProperty, and substitutes them in a keyframe's
-	// value; nil when base is nil.
+	// conversion is the style the lengths of two keyframes are computed
+	// against when they are interpolated
+	// (StyleResolverState::CssToLengthConversionData): base, until the font
+	// or the line-height that the animations give is known
+	// (updateConversionFont).
+	conversion *Style
+	// cascade computes the custom properties, the animated ones from
+	// interpolations, and substitutes them in a keyframe's value; nil when
+	// base is nil.
 	cascade *styleCascade
 	// interpolations maps an animated custom property to the sample that
 	// animates it: the last one added, as a later effect in the effect
 	// stack replaces an earlier one for the same property
 	// (EffectStack::ActiveInterpolations).
 	interpolations map[string]keyframeSample
+	// transitions is activeInterpolations.transitions. No property is in it
+	// and in interpolations: one that is being animated does not transition.
+	transitions map[string]string
+	// interpolateCustomProperty is interpolate for the cascade, which
+	// calls it through this field: the initializer of longhandValueParsers
+	// reaches the cascade, and a direct call would reach back to that variable.
+	interpolateCustomProperty func(sample keyframeSample, name string) (value string, underlying, ok bool)
 	// underlying holds the properties to which the last resolveKeyframeStyle
 	// gave the underlying value, of a neutral keyframe or `revert-layer`: its
 	// names have the scope they have in base, not the one of the effect's
@@ -607,44 +619,44 @@ type keyframeSample struct {
 
 // newCSSInterpolationEnvironment returns the environment of an element whose
 // underlying style is base and whose custom properties are cascade's; both
-// are nil for an effect sampled with no element.
-func newCSSInterpolationEnvironment(base *Style, cascade *styleCascade) *cssInterpolationEnvironment {
-	return &cssInterpolationEnvironment{base: base, cascade: cascade}
-}
-
-// addInterpolations enters the custom properties eff animates into the
-// cascade, at simpleProgress. A property in importantProps is left out: an
-// !important declaration outranks the animation origin, so var() reads it.
-// Mirrors the custom-property entries StyleCascade::ApplyInterpolationMap
-// gives the animation priority (core/css/resolver/style_cascade.cc:859-892 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (env *cssInterpolationEnvironment) addInterpolations(eff *KeyframeEffect, simpleProgress float64, importantProps map[string]bool) {
-	if eff == nil || env.cascade == nil {
-		return
+// are nil for an effect sampled with no element. The custom properties of
+// samples enter the cascade, all of them before any value is sampled: a var()
+// reads the animated value whichever animation animates it. A property in
+// importantProps is left out: an !important declaration outranks the
+// animation origin, so var() reads it. Mirrors StyleCascade::AddInterpolations
+// (core/css/resolver/style_cascade.cc:290 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and the custom-property entries
+// StyleCascade::ApplyInterpolationMap gives the animation priority
+// (style_cascade.cc:859-892 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :892-925 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func newCSSInterpolationEnvironment(base *Style, cascade *styleCascade, samples []keyframeSample, importantProps map[string]bool) *cssInterpolationEnvironment {
+	env := &cssInterpolationEnvironment{base: base, conversion: base, cascade: cascade}
+	if cascade == nil {
+		return env
 	}
-	for prop := range eff.Properties {
-		if !isCustomProperty(prop) || nonAnimatableProps[prop] || importantProps[prop] {
+	for _, sample := range samples {
+		if sample.effect == nil {
 			continue
 		}
-		if env.interpolations == nil {
-			env.interpolations = make(map[string]keyframeSample)
+		for prop := range sample.effect.Properties {
+			if !isCustomProperty(prop) || importantProps[prop] {
+				continue
+			}
+			if env.interpolations == nil {
+				env.interpolations = make(map[string]keyframeSample)
+			}
+			env.interpolations[prop] = sample
 		}
-		env.interpolations[prop] = keyframeSample{effect: eff, progress: simpleProgress}
 	}
-	if env.interpolations != nil {
-		env.cascade.setInterpolations(env.interpolateCustomProperty)
-	}
+	env.interpolateCustomProperty = env.interpolate
+	cascade.setEnvironment(env)
+	return env
 }
 
-// interpolateCustomProperty is styleCascade.interpolate for the custom
-// properties in interpolations.
-func (env *cssInterpolationEnvironment) interpolateCustomProperty(name string) (value string, ok bool) {
-	sample, ok := env.interpolations[name]
-	if !ok {
-		return "", false
-	}
-	value, _, ok = env.interpolate(sample.effect, name, sample.progress)
-	return value, ok
+// animatesCustomProperties reports whether an animation or a transition gives
+// a custom property its value. A nil env has none.
+func (env *cssInterpolationEnvironment) animatesCustomProperties() bool {
+	return env != nil && (env.transitions != nil || env.interpolations != nil)
 }
 
 // resolve substitutes the references of prop's keyframe value v, `unset` when
@@ -663,30 +675,32 @@ func (env *cssInterpolationEnvironment) resolve(prop, v string) string {
 	return env.cascade.resolve(prop, v)
 }
 
-// resolveKeyframeStyle is ResolveKeyframeStyle in this environment. The value
-// of a custom property eff animates is returned only when eff's
-// interpolation is the one in the cascade.
-func (env *cssInterpolationEnvironment) resolveKeyframeStyle(eff *KeyframeEffect, simpleProgress float64) map[string]string {
+// resolveKeyframeStyle is ResolveKeyframeStyle in this environment, for the
+// properties that include accepts, nil for all. The value of a custom property
+// the effect animates is returned only when the effect's interpolation is the
+// one in the cascade.
+func (env *cssInterpolationEnvironment) resolveKeyframeStyle(sample keyframeSample, include func(property string) bool) map[string]string {
 	out := make(map[string]string)
 	env.underlying = nil
+	eff := sample.effect
 	if eff == nil || len(eff.Keyframes) == 0 {
 		return out
 	}
 	for prop := range eff.Properties {
 		// CSS Animations §3 / Web Animations: a @keyframes declaration for a
 		// non-animatable property (e.g. `contain`) is ignored.
-		if nonAnimatableProps[prop] {
+		if nonAnimatableProps[prop] || include != nil && !include(prop) {
 			continue
 		}
-		if sample, animated := env.interpolations[prop]; animated {
-			if sample.effect == eff {
+		if animating, animated := env.interpolations[prop]; animated {
+			if animating.effect == eff {
 				// guaranteedInvalid when it has no value: the animation then
 				// takes away the element's own.
 				out[prop] = env.cascade.lookupAndApply(prop).value
 			}
 			continue
 		}
-		value, underlying, ok := env.interpolate(eff, prop, simpleProgress)
+		value, underlying, ok := env.interpolate(sample, prop)
 		if ok {
 			out[prop] = value
 		}
@@ -714,13 +728,13 @@ type propertySpecificKeyframe struct {
 	underlying, known bool
 }
 
-// interpolate returns the value of prop in eff at simpleProgress, and whether
+// interpolate returns the value of prop in sample, and whether
 // it is the underlying value (of a neutral keyframe or `revert-layer`); ok is
 // false when no keyframe yields a value, or that underlying value is not known.
-func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop string, simpleProgress float64) (value string, underlying, ok bool) {
-	base := env.base
+func (env *cssInterpolationEnvironment) interpolate(sample keyframeSample, prop string) (value string, underlying, ok bool) {
+	eff, base := sample.effect, env.base
 	// Clamp progress into [0,1].
-	simpleProgress = math.Max(0, math.Min(simpleProgress, 1))
+	simpleProgress := math.Max(0, math.Min(sample.progress, 1))
 
 	// Build the per-property keyframe list: offset -> value.
 	pick := func(kf propertySpecificKeyframe) (string, bool, bool) { return kf.value, kf.underlying, kf.known }
@@ -803,7 +817,7 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 			v = flipAtMidpoint(from, to, eased)
 		} else {
-			v = interpolateValue(prop, from, to, eased, base)
+			v = interpolateValue(prop, from, to, eased, env.conversion)
 		}
 		// The value of a property that does not interpolate is one of the
 		// two, the first up to the midpoint (interpolateValue).
@@ -873,9 +887,13 @@ func (env *cssInterpolationEnvironment) dependsOnAttrOr(name, value string, seen
 // CSSInterpolationType::MaybeConvertUnderlyingValue reads from the base
 // ComputedStyle, which holds every property
 // (core/animation/css_interpolation_type.cc:251-252, :414-419 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Its lengths are computed there, so
+// they are of base's font, whatever font the animations give.
 func (env *cssInterpolationEnvironment) underlyingValue(prop string) (value string, known bool) {
 	if v, ok := env.baseValue(prop); ok {
+		if !isCustomProperty(prop) {
+			v = absolutizeLengths(env.base, v, isFontRelativeLength)
+		}
 		return v, true
 	}
 	if initial, ok := absentPropertyInitialValues[prop]; ok && !inheritableProperties[prop] {
@@ -1479,11 +1497,11 @@ func getOr(style *Style, prop, def string) string {
 
 // ApplyAnimations applies in-effect CSS animation keyframe values to a computed
 // style, mirroring Blink CSSAnimations::CalculateAnimationUpdate +
-// CalculateAnimationActiveInterpolations. It is called from ComputeStyle /
-// ComputePseudoElementStyle *after* author-normal declarations and *before* the
-// author-!important pass — the animation cascade origin sits between them
-// (CSS Cascade §6.3). Properties already set with !important (in importantProps)
-// are skipped.
+// CalculateAnimationActiveInterpolations. The animation cascade origin sits
+// between the author-normal and the author-!important declarations (CSS Cascade
+// §6.3), so properties set with !important (in importantProps) are skipped. The
+// document cascade does not call it: it applies the animations in the second
+// application of an element's cascade (activeInterpolations).
 //
 // keyframesMaps is the ordered list of @keyframes maps to search for each
 // animation-name (Phase 2: document scope only).
@@ -1497,18 +1515,74 @@ func ApplyAnimations(style *Style, keyframesMaps []map[string][]KeyframeRule, im
 		scoped[i].keyframes = m
 	}
 	cascade := newStyleCascade(style, nil, nil)
-	applyCSSAnimations(style, cascade, resolveAnimations(cascade, scoped), importantProps, nil, nil)
-}
-
-// applyCSSAnimations writes the in-effect keyframe values of anims into style.
-// localTimes[i] is anims[i]'s local time in seconds; nil means 0 for every
-// animation. cascade computes the element's custom properties, which a
-// keyframe value's var() reads. fontParent is applyInterpolations's: the
-// style an animated font-size computes against, nil for the initial style.
-func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAnimation, importantProps map[string]bool, localTimes []float64, fontParent *Style) {
-	if len(anims) == 0 {
+	active := newActiveInterpolations(cascade, resolveAnimations(cascade, scoped), nil, importantProps)
+	style.currentAnimations |= active.currentAnimations
+	if len(active.samples) == 0 {
 		return
 	}
+	active.base = underlyingAnimationStyle(style, cascade)
+	active.addInterpolations(cascade)
+	cascade.applyCustomProperties(style)
+	active.apply(style, cascade, nil)
+}
+
+// activeInterpolations is what the animations and the transitions of an
+// element give its style, for the second application of its cascade. Mirrors
+// the ActiveInterpolationsMaps of CSSAnimationUpdate
+// (ActiveInterpolationsForAnimations and ActiveInterpolationsForTransitions)
+// that StyleResolver::ApplyAnimatedStyle applies over the base style
+// (core/css/resolver/style_resolver.cc:2565-2671 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type activeInterpolations struct {
+	// base is the finished style without them, the base computed style: what
+	// the keyframes' underlying values are read from. The caller sets it
+	// (setBase).
+	base *Style
+	// samples are the CSS animations in effect, a later one over an earlier.
+	samples []keyframeSample
+	// properties are the storage keys that samples animate, less those of an
+	// !important declaration: Style.activeInterpolationsForAnimations.
+	properties map[string]bool
+	// importantProps are the storage keys that an !important declaration
+	// holds, of which the animations give none.
+	importantProps map[string]bool
+	// currentAnimations is Style.currentAnimations for them.
+	currentAnimations currentAnimationFlags
+	// transitions is the values the running transitions have now, by
+	// property, nil for none. They go over every other declaration,
+	// !important ones included (CSS Cascade 5 §6.1). The caller sets it.
+	transitions map[string]string
+}
+
+// newActiveInterpolations returns the interpolations of anims for the element
+// of cascade, whose declarations are applied. localTimes[i] is anims[i]'s
+// local time in seconds; nil means 0 for every animation. Mirrors
+// CSSAnimations::CalculateAnimationActiveInterpolations and, for the flags,
+// UpdateAnimationFlagsForAnimation (core/animation/css/css_animations.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func newActiveInterpolations(cascade *styleCascade, anims []ResolvedAnimation, localTimes []float64, importantProps map[string]bool) *activeInterpolations {
+	active := &activeInterpolations{importantProps: importantProps}
+	// CSS Animations selects keyframes by the SIMPLE iteration progress and
+	// applies each keyframe segment's own easing within the segment (the
+	// animation-timing-function is the default per-keyframe easing), so a
+	// sample is the effect at rt.SimpleProgress.
+	for i, a := range anims {
+		var localTime float64
+		if localTimes != nil {
+			localTime = localTimes[i]
+		}
+		rt := a.Timing.Resolve(localTime)
+		if rt.IsCurrent() || rt.InEffect {
+			active.currentAnimations |= a.Effect.currentAnimations
+		}
+		if rt.InEffect {
+			active.samples = append(active.samples, keyframeSample{effect: a.Effect, progress: rt.SimpleProgress})
+		}
+	}
+	if len(active.samples) == 0 {
+		return active
+	}
+
 	// The keyframes' properties are physical ones
 	// (setLogicalPropertyResolutionContext).
 	for key, logical := range logicalLonghandStorageKeys {
@@ -1521,114 +1595,326 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 			importantProps[corner] = true
 		}
 	}
-	// Capture the underlying (un-animated) style so synthesized neutral
-	// keyframes can read base values. style is mutated below, so clone first.
-	base := underlyingAnimationStyle(style, cascade)
-	// Resolve sibling-index() and sibling-count() in base now: an animated
-	// font-size reads its underlying value from base's font-size, computed
-	// next, before takeStyle resolves the two functions in style. Blink's
-	// base style already holds the element's numbers. ApplyAnimations has no
-	// element.
-	// (CSSMathExpressionSiblingFunction::ComputeDouble,
-	// core/css/css_math_expression_node.cc:5585-5611 @
-	// feb46ee808abee961e9321277b70b55697d3f8ad, :5580-5606 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
-	// MaybeConvertStandardPropertyUnderlyingValue,
-	// core/animation/css_font_size_interpolation_type.cc:130-134 @ both.)
-	if node := cascade.revert.node; node != nil {
-		resolveTreeCountingFunctions(node, base)
+
+	active.properties = make(map[string]bool)
+	for _, sample := range active.samples {
+		for property := range sample.effect.Properties {
+			if nonAnimatableProps[property] || importantProps[property] ||
+				property == "font-size" && !declaresFontSize(sample.effect) {
+				continue
+			}
+			active.properties[property] = true
+			// A shorthand held whole gives its longhands their value too.
+			for _, key := range declarationKeys(property) {
+				if !importantProps[key] {
+					active.properties[key] = true
+				}
+			}
+		}
 	}
-	fontSize := newCSSFontSizeInterpolationType(base, fontParent)
-	env := newCSSInterpolationEnvironment(base, cascade)
-	// CSS Animations selects keyframes by the SIMPLE iteration progress and
-	// applies each keyframe segment's own easing within the segment (the
-	// animation-timing-function is the default per-keyframe easing), so a
-	// sample is the effect at rt.SimpleProgress.
-	var samples []keyframeSample
-	animatesCorner := false
-	for i, a := range anims {
-		var localTime float64
-		if localTimes != nil {
-			localTime = localTimes[i]
-		}
-		rt := a.Timing.Resolve(localTime)
-		// A current or in-effect animation flags the style
-		// (UpdateAnimationFlagsForAnimation, css_animations.cc @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		if rt.IsCurrent() || rt.InEffect {
-			style.currentAnimations |= a.Effect.currentAnimations
-		}
-		if !rt.InEffect {
-			continue
-		}
-		// Every in-effect animation's custom properties enter the cascade
-		// before any value is sampled: a var() reads the animated value
-		// whichever animation animates it.
-		env.addInterpolations(a.Effect, rt.SimpleProgress, importantProps)
-		samples = append(samples, keyframeSample{effect: a.Effect, progress: rt.SimpleProgress})
-		animatesCorner = animatesCorner ||
-			slices.ContainsFunc(borderRadiusLonghands, func(corner string) bool { return a.Effect.Properties[corner] })
+	if !slices.ContainsFunc(borderRadiusLonghands, func(corner string) bool { return !active.properties[corner] }) {
+		active.properties["border-radius"] = true
 	}
+	return active
+}
+
+// setBase sets base, with the border-radius on its corners when one of them
+// is animated.
+func (a *activeInterpolations) setBase(base *Style) {
+	if a.animatesCorner() {
+		base = base.Clone()
+		base.spreadBorderRadius()
+	}
+	a.base = base
+}
+
+// animatesCorner reports whether the animations give a corner its radius.
+func (a *activeInterpolations) animatesCorner() bool {
+	return slices.ContainsFunc(borderRadiusLonghands, func(corner string) bool { return a.properties[corner] })
+}
+
+// addInterpolations enters the custom properties among a's into cascade, the
+// element's, and returns the environment that the keyframes are sampled in
+// (StyleCascade::AddInterpolations).
+func (a *activeInterpolations) addInterpolations(cascade *styleCascade) *cssInterpolationEnvironment {
+	env := newCSSInterpolationEnvironment(a.base, cascade, a.samples, a.importantProps)
+	env.transitions = a.transitions
+	return env
+}
+
+// isEmpty reports whether nothing animates: the base style is the style.
+func (a *activeInterpolations) isEmpty() bool {
+	return len(a.samples) == 0 && a.transitions == nil
+}
+
+// interpolationPhase is one of the steps in which StyleCascade::Apply gives
+// the properties their values
+// (core/css/resolver/style_cascade.cc:297-334 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :294-331 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+type interpolationPhase int
+
+const (
+	// highPriorityPhase is ApplyHighPriority, before UpdateFont.
+	highPriorityPhase interpolationPhase = iota
+	// lineHeightPhase is line-height, between UpdateFont and
+	// UpdateLineHeight.
+	lineHeightPhase
+	// lowPriorityPhase is every other property.
+	lowPriorityPhase
+)
+
+// highPriorityProperties are the properties applied before the element's font
+// is built, those with a `priority` in css_properties.json5 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, that louis14 has. True are those
+// that the font or its orientation comes from.
+var highPriorityProperties = map[string]bool{
+	"color":                     false,
+	"color-scheme":              false,
+	"direction":                 false,
+	"font-family":               true,
+	"font-feature-settings":     true,
+	"font-kerning":              true,
+	"font-language-override":    true,
+	"font-optical-sizing":       true,
+	"font-palette":              true,
+	"font-size":                 true,
+	"font-size-adjust":          true,
+	"font-stretch":              true,
+	"font-style":                true,
+	"font-synthesis-small-caps": true,
+	"font-synthesis-style":      true,
+	"font-synthesis-weight":     true,
+	"font-variant-alternates":   true,
+	"font-variant-caps":         true,
+	"font-variant-east-asian":   true,
+	"font-variant-emoji":        true,
+	"font-variant-ligatures":    true,
+	"font-variant-numeric":      true,
+	"font-variant-position":     true,
+	"font-variation-settings":   true,
+	"font-weight":               true,
+	"math-depth":                false,
+	"position":                  false,
+	"text-orientation":          true,
+	"text-rendering":            true,
+	"text-size-adjust":          false,
+	"text-spacing-trim":         true,
+	"writing-mode":              true,
+	"zoom":                      false,
+}
+
+// interpolationPhaseOf is the phase of property; of a shorthand held whole,
+// that of its first longhand.
+func interpolationPhaseOf(property string) interpolationPhase {
+	if longhands := shorthandLonghands[property]; len(longhands) > 0 {
+		property = longhands[0]
+	}
+	if _, high := highPriorityProperties[property]; high {
+		return highPriorityPhase
+	}
+	if property == "line-height" {
+		return lineHeightPhase
+	}
+	return lowPriorityPhase
+}
+
+// changesConversionData reports whether they can give the element another
+// font or line-height than base's, which the lengths of the keyframes read. A
+// custom property can, through a declaration that substitutes it.
+func (a *activeInterpolations) changesConversionData() bool {
+	changes := func(property string) bool {
+		return property == "line-height" || highPriorityProperties[property] || isCustomProperty(property)
+	}
+	for property := range a.properties {
+		if changes(property) {
+			return true
+		}
+	}
+	for property := range a.transitions {
+		if changes(property) {
+			return true
+		}
+	}
+	return false
+}
+
+// phases reports which phases have a property to give a value.
+func (a *activeInterpolations) phases() (has [lowPriorityPhase + 1]bool) {
+	for _, sample := range a.samples {
+		for property := range sample.effect.Properties {
+			if a.appliesStandardProperty(property) {
+				has[interpolationPhaseOf(property)] = true
+			}
+		}
+	}
+	for property := range a.transitions {
+		if !isCustomProperty(property) {
+			has[interpolationPhaseOf(property)] = true
+		}
+	}
+	return has
+}
+
+// appliesStandardProperty reports whether apply writes the value of property,
+// one of a sample's: the custom properties are in the cascade already.
+func (a *activeInterpolations) appliesStandardProperty(property string) bool {
+	return !isCustomProperty(property) && !a.importantProps[property]
+}
+
+// apply writes the values of the animations and the transitions into style,
+// whose other declarations are applied, without the custom properties:
+// styleCascade.applyCustomProperties has written those. cascade is the
+// element's, and has the environment of samples. The properties go in the
+// order of StyleCascade::Apply, so that the lengths of a keyframe are of the
+// font and line-height the element has with its animations
+// (CSSLengthInterpolationType::ApplyStandardPropertyValue,
+// core/animation/css_length_interpolation_type.cc:240-262 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, reads
+// StyleResolverState::CssToLengthConversionData). fontParent is the style that
+// the element's font computes against, StyleResolverState's ParentStyle: nil,
+// the initial style, for the root element (inheritanceParent), whatever
+// cascade's parent is (StyleResolver::ApplyBaseStyleNoCache,
+// core/css/resolver/style_resolver.cc:2017-2023 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1785-1791 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (a *activeInterpolations) apply(style *Style, cascade *styleCascade, fontParent *Style) {
+	animatesCorner := a.animatesCorner()
 	if animatesCorner {
 		style.spreadBorderRadius() // Style.Set does not, for a corner that is zero.
 	}
-	for _, sample := range samples {
-		values := env.resolveKeyframeStyle(sample.effect, sample.progress)
-		if _, ok := values["font-size"]; ok {
-			// A font-size's lengths read the parent's font, not base's.
-			if converted := fontSize.convertKeyframes(env, sample.effect); converted == nil {
-				// The effect does not animate font-size: it neither writes
-				// a value nor marks font-size as held at the underlying one.
-				delete(values, "font-size")
-				delete(env.underlying, "font-size")
-			} else if value, _, ok := env.interpolate(converted, "font-size", sample.progress); ok {
-				values["font-size"] = value
+	env, phases := cascade.environment, a.phases()
+	var fontSize cssFontSizeInterpolationType
+	if a.properties["font-size"] {
+		fontSize = newCSSFontSizeInterpolationType(a.base, fontParent)
+	}
+	updatesConversion := len(a.samples) > 0 && a.changesConversionData()
+	for phase := highPriorityPhase; phase <= lowPriorityPhase; phase++ {
+		if phases[phase] {
+			for _, sample := range a.samples {
+				a.applySample(style, env, sample, phase, fontSize)
 			}
+			style.applyTransitionValues(a.transitions, phase)
+			// A keyframe's value may be `initial`, `unset` or `revert`.
+			// `inherit` is resolved later, as the cascade's.
+			resolveCSSWideKeywordsOf(style, a.properties, cascade.revert)
 		}
-		// In this order `overflow`, which is held whole too, comes before its
-		// longhands, which win.
-		for _, prop := range slices.Sorted(maps.Keys(values)) {
-			val := values[prop]
-			if importantProps[prop] {
-				continue
-			}
-			// expandShorthand may expand `prop` into longhands; an animated
-			// shorthand must not overwrite a longhand protected by !important.
-			// Expand into a scratch style, then copy only the unprotected keys.
-			tmp := NewStyle()
-			expandShorthand(tmp, prop, val)
-			for lp, lv := range tmp.Properties {
-				if importantProps != nil && importantProps[lp] {
-					continue
-				}
-				if lp == "font-size" {
-					fontSize.applyStandardPropertyValue(style, lv)
-				} else {
-					style.Set(lp, lv)
-				}
-				style.setCascadePosition(lp, cascadeRankAnimation)
-				if scope := style.counterStyleNameScope(lp); scope != nil {
-					*scope = sample.effect.treeScope
-					if env.underlying[prop] {
-						*scope = *base.counterStyleNameScope(lp)
-					}
-				}
-				style.setActiveInterpolation(lp, importantProps)
-			}
+		if !updatesConversion || !slices.Contains(phases[phase+1:], true) {
+			continue // no later value reads the font or the line-height
 		}
-		for prop := range env.underlying {
-			if _, held := values[prop]; held || importantProps[prop] {
-				continue
-			}
-			// It stays without a value, also when an animated custom
-			// property would give its declaration one
-			// (resolveAnimatedSubstitutions).
-			style.setActiveInterpolation(prop, importantProps)
+		switch phase {
+		case highPriorityPhase:
+			env.updateConversionFont(style, fontParent)
+		case lineHeightPhase:
+			env.updateConversionLineHeight(style, fontParent)
 		}
 	}
-	if animatesCorner && style.holdBorderRadiusWhole() &&
-		!slices.ContainsFunc(borderRadiusLonghands, func(corner string) bool { return !style.activeInterpolationsForAnimations[corner] }) {
-		style.setActiveInterpolation("border-radius", importantProps)
+	if animatesCorner {
+		style.holdBorderRadiusWhole()
+	}
+	style.activeInterpolationsForAnimations = a.properties
+}
+
+// applySample writes the values that sample gives the properties of phase
+// into style.
+func (a *activeInterpolations) applySample(style *Style, env *cssInterpolationEnvironment, sample keyframeSample, phase interpolationPhase, fontSize cssFontSizeInterpolationType) {
+	values := env.resolveKeyframeStyle(sample, func(property string) bool {
+		return a.appliesStandardProperty(property) && interpolationPhaseOf(property) == phase
+	})
+	if _, ok := values["font-size"]; ok {
+		// A font-size's lengths read the parent's font, not base's.
+		if converted := fontSize.convertKeyframes(env, sample.effect); converted == nil {
+			// The effect does not animate font-size.
+			delete(values, "font-size")
+			delete(env.underlying, "font-size")
+		} else if value, _, ok := env.interpolate(keyframeSample{effect: converted, progress: sample.progress}, "font-size"); ok {
+			values["font-size"] = value
+		}
+	}
+	for property := range env.underlying {
+		if _, held := values[property]; !held {
+			// base has no value for it, also when an animated custom property
+			// gives the element's declaration one.
+			delete(style.Properties, property)
+		}
+	}
+	// In this order `overflow`, which is held whole too, comes before its
+	// longhands, which win.
+	for _, property := range sortedKeys(values) {
+		// expandShorthand may expand property into longhands; an animated
+		// shorthand must not overwrite a longhand protected by !important.
+		// Expand into a scratch style, then copy only the unprotected keys.
+		expanded := NewStyle()
+		expandShorthand(expanded, property, values[property])
+		for key, value := range expanded.Properties {
+			if a.importantProps[key] {
+				continue
+			}
+			if key == "font-size" {
+				fontSize.applyStandardPropertyValue(style, value)
+			} else {
+				style.Set(key, value)
+			}
+			style.setCascadePosition(key, cascadeRankAnimation)
+			if scope := style.counterStyleNameScope(key); scope != nil {
+				*scope = sample.effect.treeScope
+				if env.underlying[property] {
+					*scope = *a.base.counterStyleNameScope(key)
+				}
+			}
+		}
+	}
+}
+
+// updateConversionFont builds the font of style, whose high-priority
+// properties are applied, for the lengths of the properties that come after
+// them. Mirrors the StyleResolverState::UpdateFont of StyleCascade::Apply
+// (core/css/resolver/style_cascade.cc:310 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). style itself inherits and
+// computes its font later (finishStyle), so it is done in a copy of base. The
+// line-height that `lh` reads is the parent's until updateConversionLineHeight.
+func (env *cssInterpolationEnvironment) updateConversionFont(style, fontParent *Style) {
+	conversion := env.base.Clone()
+	for property, font := range highPriorityProperties {
+		if font {
+			copyInheritedOrDeclared(conversion, style, fontParent, property)
+		}
+	}
+	if node := env.cascade.revert.node; node != nil {
+		resolveTreeCountingFunctions(node, conversion)
+	}
+	applyFontAndLineHeight(conversion, fontParent)
+	conversion.LhSize = 0
+	if fontParent != nil {
+		conversion.LhSize = fontParent.GetLineHeight()
+	}
+	env.conversion = conversion
+}
+
+// updateConversionLineHeight computes the line-height of style, for the `lh`
+// of the properties that come after it (StyleResolverState::UpdateLineHeight).
+func (env *cssInterpolationEnvironment) updateConversionLineHeight(style, fontParent *Style) {
+	copyInheritedOrDeclared(env.conversion, style, fontParent, "line-height")
+	if node := env.cascade.revert.node; node != nil {
+		resolveTreeCountingFunctions(node, env.conversion)
+	}
+	absolutizeLineHeight(env.conversion, fontParent)
+	env.conversion.UpdateLineHeight()
+}
+
+// copyInheritedOrDeclared gives dst the value that the inherited property has
+// in style, which has not inherited yet: the one there, or parent's.
+func copyInheritedOrDeclared(dst, style, parent *Style, property string) {
+	if value, declared := style.Properties[property]; declared && !isInheritKeyword(value) {
+		dst.Set(property, value)
+		if property == "font-size" {
+			dst.fontSize = style.fontSize
+		}
+		return
+	}
+	delete(dst.Properties, property)
+	if parent != nil {
+		inheritProperty(dst, parent, property)
 	}
 }
 
@@ -1636,8 +1922,8 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 // (core/animation/css_font_size_interpolation_type.cc @
 // feb46ee808abee961e9321277b70b55697d3f8ad and @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, the same file at both) for one
-// element: how applyCSSAnimations converts the font-size of a keyframe and
-// writes the animated one. An InterpolableLength is kept as text: px, or a
+// element: how activeInterpolations.apply converts the font-size of a keyframe
+// and writes the animated one. An InterpolableLength is kept as text: px, or a
 // percentage of the parent's size for a value that holds one. At the end of
 // a segment the text is one keyframe's, so a px keyframe beside a percentage
 // one is absolute there, where Blink's interpolated length still holds the
@@ -1653,14 +1939,10 @@ type cssFontSizeInterpolationType struct {
 }
 
 // newCSSFontSizeInterpolationType returns the type of the element whose
-// underlying style is base, below parent (nil: the initial style), and
-// computes base's font-size: the underlying value is the element's own
-// specified size, which the font-relative lengths of the other properties'
-// keyframes read too (MaybeConvertStandardPropertyUnderlyingValue, :130-134).
-// base has not inherited yet, so it takes its family first.
+// underlying style is base, below parent (nil: the initial style). base's own
+// font-size is computed: it is the element's specified size, the underlying
+// value (MaybeConvertStandardPropertyUnderlyingValue, :130-134).
 func newCSSFontSizeInterpolationType(base, parent *Style) cssFontSizeInterpolationType {
-	inheritFontFamily(base, parent)
-	convertFontSize(base, parent)
 	t := cssFontSizeInterpolationType{
 		isMonospace:    base.IsMonospaceFamily(),
 		parentSize:     initialFontDescriptionSize,
@@ -1670,6 +1952,18 @@ func newCSSFontSizeInterpolationType(base, parent *Style) cssFontSizeInterpolati
 		t.parentSize = parent.getSize()
 	}
 	return t
+}
+
+// declaresFontSize reports whether a keyframe of eff may hold a font-size:
+// one that is invalid is a declaration Blink's parser drops, so that eff does
+// not animate the property. What a var() gives is known only when the effect
+// is sampled (convertKeyframes).
+func declaresFontSize(eff *KeyframeEffect) bool {
+	return slices.ContainsFunc(eff.Keyframes, func(keyframe Keyframe) bool {
+		value, declared := keyframe.Declarations["font-size"]
+		_, wide := cssWideKeyword(value)
+		return declared && (wide || containsSubstitutionFunction(value) || isValidLonghandValue("font-size", value))
+	})
 }
 
 // maybeConvertValue is MaybeConvertValue (:109-128) for value, a keyframe's
@@ -1751,7 +2045,7 @@ func (t cssFontSizeInterpolationType) convertKeyframes(env *cssInterpolationEnvi
 // the origin below, or `unset` when none declares one, which
 // maybeConvertValue reads as the parent's size. env.keywordValue would read
 // that size from the cascade's parent, which is not the font's parent for
-// the root element (applyInterpolations).
+// the root element (activeInterpolations.apply).
 func (t cssFontSizeInterpolationType) revertValue(env *cssInterpolationEnvironment) string {
 	if env.cascade != nil {
 		if origin, ok := env.cascade.revert.originValue("font-size"); ok {
@@ -1780,28 +2074,19 @@ func (t cssFontSizeInterpolationType) applyStandardPropertyValue(style *Style, v
 	style.setComputedFontSize(size, formatPx(size.value))
 }
 
-// setActiveInterpolation adds property, a storage key that an animation gave
-// its value, to activeInterpolationsForAnimations.
-func (s *Style) setActiveInterpolation(property string, importantProps map[string]bool) {
-	if s.activeInterpolationsForAnimations == nil {
-		s.activeInterpolationsForAnimations = make(map[string]bool)
-	}
-	// A shorthand held whole gives its longhands their value too.
-	for _, key := range declarationKeys(property) {
-		if !importantProps[key] {
-			s.activeInterpolationsForAnimations[key] = true
-		}
-	}
-	s.activeInterpolationsForAnimations[property] = true
-	if isCustomProperty(property) {
-		s.setAnimationTainted(property, true)
-	}
-}
-
-// underlyingAnimationStyle is the underlying style a neutral keyframe reads
-// (ResolveKeyframeStyle's base): a clone of style with its logical
+// underlyingAnimationStyle is the underlying style of a style that is computed
+// on its own, with no parent and not finished: a clone with its logical
 // longhands mapped onto their physical ones, as the keyframes' are
-// (setLogicalPropertyResolutionContext), and border-radius onto its corners.
+// (setLogicalPropertyResolutionContext), border-radius onto its corners, and
+// the font-size, which the font-relative lengths of the keyframes read,
+// computed. sibling-index() and sibling-count() are resolved first: the base
+// style in Blink holds the element's numbers
+// (CSSMathExpressionSiblingFunction::ComputeDouble,
+// core/css/css_math_expression_node.cc:5585-5611 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :5580-5606 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// MaybeConvertStandardPropertyUnderlyingValue,
+// core/animation/css_font_size_interpolation_type.cc:130-134 @ both).
 func underlyingAnimationStyle(style *Style, cascade *styleCascade) *Style {
 	base := style.Clone()
 	base.cascadePositions = style.cascadePositions
@@ -1812,6 +2097,10 @@ func underlyingAnimationStyle(style *Style, cascade *styleCascade) *Style {
 	}
 	resolveDirectionAwareProperties(base)
 	base.spreadBorderRadius()
+	if node := cascade.revert.node; node != nil {
+		resolveTreeCountingFunctions(node, base)
+	}
+	convertFontSize(base, nil)
 	return base
 }
 

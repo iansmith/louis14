@@ -35,7 +35,7 @@ func TestAnimationInCascade(t *testing.T) {
 			@keyframes k { from { border-left-width: 1em; font-size: 20px; } to { border-left-width: 3em; font-size: 40px; } }`, "border-left-width", 60},
 		{"em line-height", `@keyframes k { from { line-height: 1em; font-size: 20px; } to { line-height: 3em; font-size: 40px; } }`, "line-height", 60},
 		{"em of a font-size from an animated custom property", `#t { font-size: var(--size); }
-			@keyframes k { from { --size: 20px; width: 1em; } to { --size: 40px; width: 3em; } }`, "width", 80},
+			@keyframes k { from { --size: 40px; width: 1em; } to { --size: 40px; width: 3em; } }`, "width", 80},
 		{"ex of the font-family the keyframes animate", `#t { font-size: 20px; }
 			@keyframes k { from { font-family: childface; width: 10ex; } to { font-family: rootface; width: 20ex; } }`, "width", 135},
 		{"lh of the line-height the keyframes animate", `@keyframes k { from { line-height: 20px; width: 1lh; } to { line-height: 40px; width: 3lh; } }`, "width", 60},
@@ -73,15 +73,22 @@ func TestAnimationInCascade_Child(t *testing.T) {
 	wantLength(t, "half way", styleByID(t, f.recalc(), "c"), "letter-spacing", 60)
 }
 
-// The lengths in a transform list are of the same font.
+// The lengths in a transform list are of the same font, and those of the
+// keyframe left out are of the font under the animation.
 func TestAnimationInCascade_Transform(t *testing.T) {
-	f := newChildDocument(t, `#t { `+halfWayCSS+`}
-@keyframes k {
-	from { transform: translateX(1em); font-size: 20px; }
-	to { transform: translateX(3em); font-size: 40px; }
-}`)
-	got, _ := styleByID(t, f.recalc(), "t").Get("transform")
-	assertTransformsEqual(t, got, "translateX(60px)")
+	for _, tc := range []struct{ name, sheet, want string }{
+		{"two keyframes", `@keyframes k {
+			from { transform: translateX(1em); font-size: 20px; }
+			to { transform: translateX(3em); font-size: 40px; } }`, "translateX(60px)"},
+		{"neutral keyframe", `#t { font-size: 10px; transform: translateX(2em); }
+			@keyframes k { to { transform: translateX(3em); font-size: 40px; } }`, "translateX(47.5px)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newChildDocument(t, "#t { "+halfWayCSS+"} "+tc.sheet)
+			got, _ := styleByID(t, f.recalc(), "t").Get("transform")
+			assertTransformsEqual(t, got, tc.want)
+		})
+	}
 }
 
 // The root element's own animation takes root-font units from the root's font
@@ -112,4 +119,17 @@ func TestAnimationInCascade_TransitionedFont(t *testing.T) {
 	f := newChildDocument(t, fontTransitionCSS+`#t { `+halfWayCSS+`}
 @keyframes k { from { letter-spacing: 1em; } to { letter-spacing: 2em; } }`)
 	f.wantLengths(t, lengthAt{"t", "letter-spacing", 15, 22.5})
+}
+
+// The animations are those of the finished base style: `inherit` in an
+// animation property is the parent's value.
+func TestAnimationInCascade_InheritedAnimation(t *testing.T) {
+	const keyframes = `#t { ` + halfWayCSS + `} @keyframes k { from { letter-spacing: 1px; } to { letter-spacing: 3px; } } `
+	for _, sheet := range []string{
+		`#c { letter-spacing: 9px; animation: inherit; }`,
+		`#c { animation: k 1s linear paused; animation-delay: inherit; }`,
+	} {
+		f := newChildDocument(t, keyframes+sheet)
+		wantLength(t, sheet, styleByID(t, f.recalc(), "c"), "letter-spacing", 2)
+	}
 }
