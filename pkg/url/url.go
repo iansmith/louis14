@@ -38,7 +38,6 @@ package url
 
 import (
 	"bytes"
-	"path"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -570,26 +569,34 @@ func appendEscapedChar(out []byte, c byte) []byte {
 	return append(out, '%', hex[c>>4], hex[c&0xf])
 }
 
-// URLDir returns the directory portion of a URL. Mirrors taking `path.Dir`
-// on a filesystem path but preserves scheme + authority on absolute URLs
-// (path.Dir collapses `https://` to `https:/`). Trailing-slash convention
-// differs by regime: relative paths follow path.Dir (no trailing slash);
-// absolute URLs retain the trailing slash so the result can be fed back
-// into CompleteURL for per-segment composition.
+// URLDir returns the directory portion of a URL, a base that CompleteURL
+// reads back as the URL's own. Trailing-slash convention differs by regime:
+// a fixture path gives its directory as ResolveBaseDir does (no trailing
+// slash, "." for the top directory); an absolute URL retains the trailing
+// slash. Nothing is relative to a URL with an opaque path, so nothing is to
+// its directory, and it is returned whole.
 //
 //	URLDir("support/main.css")                = "support"
+//	URLDir("main.css")                        = "."
 //	URLDir("https://cdn.example.com/x/y.css") = "https://cdn.example.com/x/"
 //	URLDir("/styles/main.css")                = "/styles/"
 //	URLDir("https://example.com/main.css")    = "https://example.com/"
+//	URLDir("data:text/css,x")                 = "data:text/css,x"
 //	URLDir("")                                = ""
 func URLDir(uri string) string {
 	if uri == "" {
 		return ""
 	}
 	if !IsAbsoluteURL(uri) {
-		return path.Dir(uri)
+		if dir := ResolveBaseDir(uri, ""); dir != "" {
+			return dir
+		}
+		return "."
 	}
-	return CompleteURL(".", uri)
+	if dir := CompleteURL(".", uri); dir != "" {
+		return dir
+	}
+	return uri
 }
 
 // IsAbsoluteURL reports whether s is an absolute URL form that must not

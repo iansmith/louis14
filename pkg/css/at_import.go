@@ -218,6 +218,17 @@ func resolveAtImport(ctx *ParserContext, atImportRule string, dst *Stylesheet) {
 	}
 
 	importedURL := ctx.CompleteURL(rawURL)
+	if importedURL == "" {
+		// No URL to request: Blink's request with the invalid URL
+		// (StyleRuleImport::RequestStyleSheet, core/css/
+		// style_rule_import.cc:163-169 and :192 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad, :168-174 and :197 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) is blocked
+		// (PrepareResourceRequestForCacheAccess, platform/loader/fetch/
+		// resource_request_utils.cc:260-262 @ feb46ee8, :258-260 @
+		// a9f50e52).
+		return
+	}
 	importedCSS, err := ctx.Fetcher(importedURL)
 	if err != nil {
 		return

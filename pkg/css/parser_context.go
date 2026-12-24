@@ -85,6 +85,12 @@ func (c *ParserContext) CollectUrlData(raw string) URLData {
 	return URLData{Relative: raw, Absolute: c.CompleteURL(raw)}
 }
 
+// invalidURL is the URL RewriteURLs writes for a url() that nothing resolves:
+// about:invalid, which CSS Values and Units defines as the URL of a document
+// that does not exist. It is absolute, so nothing completes it again, and no
+// fetcher loads it.
+const invalidURL = "about:invalid"
+
 // cssURLs match a url(...) in each quoting variant: the URL is the second
 // group, and the first is an @import before it.
 var cssURLs = []struct {
@@ -110,6 +116,16 @@ var cssURLs = []struct {
 // An @import's url() is left as written: resolveAtImport completes it, as it
 // does the string form, so that it is completed once.
 //
+// A url() that nothing resolves (a relative reference under a data: base)
+// becomes url(about:invalid): the value stays a url() whose load fails, as
+// Blink's stays one with an empty absolute URL (CSSUrlData::ResolveUrl and
+// CSSUrlData::MakeComputed, core/css/css_url_data.cc:124-127 and :166-169,
+// the same lines @ feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Left as written, the reference
+// would be loaded from the top fixture directory, since consumers fetch the
+// rewritten text as it is. Divergence: Blink also keeps the reference for
+// serialization (CSSUrlData::CssText, :236-238), which this text cannot.
+//
 // Empty / "." BaseDir is a no-op — top-level documents leave URLs relative
 // for the renderer's fetcher. Already-absolute refs (scheme-prefixed, data:,
 // root-relative) pass through unchanged via ResolveURL's short-circuit.
@@ -125,8 +141,11 @@ func (c *ParserContext) RewriteURLs(cssText string) string {
 	}
 	return rewriteCSSURLs(cssText, func(match, uri, quote string) string {
 		resolved := ResolveURL(uri, baseDir)
-		if resolved == uri {
+		switch resolved {
+		case uri:
 			return match
+		case "":
+			resolved = invalidURL
 		}
 		return "url(" + quote + resolved + quote + ")"
 	})
