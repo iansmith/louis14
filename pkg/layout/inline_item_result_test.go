@@ -260,8 +260,9 @@ func TestInlineItemResultCanBreakAfter(t *testing.T) {
 // layout/inline/inline_item_result.h:182 @ a9f50e52 and @ feb46ee8), which
 // HandleOverflow collects from the results it walks back over (core/layout/
 // inline/line_breaker.cc:4093 and :4249-4255 @ a9f50e52, :4162 and :4318-4324
-// @ feb46ee8). TestRetryWithOverflowWrap has the same retry where the block
-// itself breaks anywhere.
+// @ feb46ee8). Here the text results of the line answer for it
+// (breakAnywhereAfterTextOverflow). TestRetryWithOverflowWrap has the same
+// retry where the block itself breaks anywhere.
 //
 // The first case is WPT css-text/overflow-wrap/
 // overflow-wrap-anywhere-inline-004.tentative, which Chrome passes. The wants
@@ -286,7 +287,9 @@ func TestBreakAnywhereIfOverflowOfResult(t *testing.T) {
 		{"20px", "", `X` + anywhere + `X</><span style="word-break:break-all">XX</>`, "20x20 |0:@0XX |10:@0XX"},
 		{"30px", "", anywhere + `XX</>Y&shy;YYY`, "30x30 |0:@0XX |10:@0Y- |20:@0YYY"},
 		// These lines end where they did: the text that overflows is the one
-		// that breaks anywhere; no text of the line breaks anywhere; the text
+		// that breaks anywhere; the span that breaks anywhere has no text
+		// (Blink breaks that line again for the close tag, to the same line:
+		// no text breaks at any character); the text
 		// that does, does not wrap; nothing overflows; the line had overflowed
 		// before the text that breaks anywhere, which a negative margin makes
 		// fit (HandleText adds text up to its first opportunity in that state,

@@ -1066,7 +1066,7 @@ func (k *knownResults) cut(n int) {
 	k.states = k.states[:min(len(k.states), n+1)]
 	k.emptyEnd = min(k.emptyEnd, n)
 	k.unbreakableEnd = min(k.unbreakableEnd, n)
-	k.cutBreaks(n)
+	k.breaksEnd = min(k.breaksEnd, n)
 	k.noBreak.end = min(k.noBreak.end, n)
 	if n < k.gluedResults {
 		k.gluedEnd, k.gluedResults = 0, 0
@@ -1076,13 +1076,6 @@ func (k *knownResults) cut(n int) {
 	} else if n == k.indentOnly.end {
 		k.indentOnly.ended = false
 	}
-}
-
-// cutBreaks forgets CanBreakAfter of the results from n on. Alone, it is for
-// finishLine, which changes their text: the rest of what is known is of the
-// line as it was broken, and stays.
-func (k *knownResults) cutBreaks(n int) {
-	k.breaksEnd = min(k.breaksEnd, n)
 }
 
 // setTrailingSpacesStart starts the line's trailing spaces at its end. The line
@@ -2964,9 +2957,17 @@ func (lb *LineBreaker) truncateTextResult(r *InlineItemResult, end int) {
 // @ a9f50e52) in the handler that appends each result. Here the results are
 // still changed in place after they are appended (their ends, the start of the
 // trailing spaces), so the flag of a result is set when it is first asked for,
-// and lb.known forgets it when that result or one before it changes (cut).
+// and while the line is being broken lb.known forgets it when that result or
+// one before it changes (cut). finishLine asks for the last result of a line
+// that is laid out, so each of its results has its flag.
 func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
 	countLineWork(1)
+	if i < 0 {
+		// No result is before the first (handleText asks on a line that its
+		// indent has filled): the answer is that of trailing spaces that start
+		// there, canBreakAfterOf's first.
+		return line.trailingSpacesStart == 0 && line.canBreakInTrailingSpaces
+	}
 	for ; lb.known.breaksEnd <= i; lb.known.breaksEnd++ {
 		countLineWork(1)
 		line.Results[lb.known.breaksEnd].CanBreakAfter = lb.canBreakAfterOf(line, lb.known.breaksEnd)
@@ -3766,11 +3767,21 @@ func (lb *LineBreaker) endLineBeforeText(line *LineInfo, textStart int, settings
 
 // breakAnywhereAfterTextOverflow is breakAnywhereAfterOverflow for text that
 // does not fit and continues a glued run that starts the line: the run has no
-// opportunity that leaves what fits, but a result of the line may break
-// anywhere then, which HandleOverflow collects from the results it walks back
-// over, to break the line again (core/layout/inline/line_breaker.cc:4093 and
-// :4249-4255 @ a9f50e52, :4162 and :4318-4324 @ feb46ee8). Where it reports
-// true the caller breaks the text again: the run may no longer be glued.
+// opportunity that leaves what fits, but text of the line may break anywhere
+// then, for which HandleOverflow breaks the line again (core/layout/inline/
+// line_breaker.cc:4249-4255 @ a9f50e52, :4318-4324 @ feb46ee8). Where it
+// reports true the caller breaks the text again: the run may no longer be
+// glued.
+//
+// louis14 stand-in: Blink keeps break_anywhere_if_overflow on every result, of
+// the style current where the result was added (AddItem, :591 @ a9f50e52, :595
+// @ feb46ee8), and HandleOverflow takes it from the current style and from
+// each result it walks back over (:4088 and :4093 @ a9f50e52, :4157 and :4162
+// @ feb46ee8). breakAnywhereAfterOverflow asks the styles of the text results
+// of the line that wrap instead. A line where only a tag or a box has the flag
+// is broken again by Blink alone, which should give the same line: only text
+// of such a style breaks at any character then (SetCurrentStyle, :4607-4614 @
+// a9f50e52, :4676-4683 @ feb46ee8).
 //
 // Only while the line looks for items that fit: for text that does not break
 // anywhere itself, Blink calls HandleOverflow in that state alone, and adds
@@ -4526,11 +4537,29 @@ func (lb *LineBreaker) trimResultText(line *LineInfo, i, start, end int) {
 	size := lb.measureResultText(r, lb.itemsData.TextContent[start:end]) + r.hyphenInlineSize
 	line.Width -= r.InlineSize - size
 	r.TextStart, r.TextEnd, r.InlineSize = start, end, size
-	lb.known.cutBreaks(i)
+	// The text ends elsewhere, and its flag is of the text that is left. A
+	// close tag or an out-of-flow box after it keeps the opportunity it carried
+	// when the line was broken: Blink moves can_break_after to it there
+	// (HandleCloseTag, core/layout/inline/line_breaker.cc:4036-4043 @ a9f50e52,
+	// :4105-4112 @ feb46ee8), and sets no can_break_after where it removes the
+	// trailing space (RemoveTrailingCollapsibleSpace, :2564-2613 @ a9f50e52,
+	// :2600-2649 @ feb46ee8). A ruby base line's results are its own
+	// breaker's, whose items they index: lb sets no flag of theirs.
+	if !line.IsRubyBase && i < lb.known.breaksEnd {
+		r.CanBreakAfter = lb.canBreakAfterOf(line, i)
+	}
 }
 
 // finishLine applies trailing whitespace trimming and sets final line properties.
 func (lb *LineBreaker) finishLine(line *LineInfo) {
+	// Every result of a line that is laid out has its CanBreakAfter from here
+	// on, of the line as it was broken: removing the spaces at its ends
+	// changes that of their text only (trimResultText). Nothing reads it on a
+	// line that only sizes its block, or a ruby column.
+	if lb.mode == LineBreakerContent {
+		lb.resultCanBreakAfter(line, len(line.Results)-1)
+	}
+
 	// CSS 2.1 §16.6.1: strip leading collapsible whitespace at the start of the line.
 	// Skip past floats, CloseTags, OpenTags, and OOF items to find the first actual
 	// text — a line that begins with a float still strips leading whitespace from
@@ -4854,8 +4883,14 @@ func (lb *LineBreaker) splitTrailingBidiPreservedSpace(line *LineInfo) {
 		spaces.TextStart = end
 		spaces.InlineSize -= r.InlineSize
 		spaces.hasOnlyBidiTrailingSpaces = true
-		// The text ends elsewhere and a result is inserted after it.
-		lb.known.cutBreaks(i)
+		// The spaces end where the text did, and keep its opportunity: a
+		// text answers for its own end here. Blink's spaces have no
+		// can_break_after (core/layout/inline/line_breaker.cc:2837-2842 @
+		// a9f50e52, :2873-2878 @ feb46ee8).
+		if i < lb.known.breaksEnd {
+			r.CanBreakAfter = lb.canBreakAfterOf(line, i)
+			lb.known.breaksEnd++
+		}
 		line.Results = slices.Insert(line.Results, i+1, spaces)
 		return
 	}
@@ -5004,7 +5039,10 @@ func (lb *LineBreaker) rewindTrailingOpenTags(line *LineInfo) {
 	if end == 0 || end == len(line.Results) {
 		return
 	}
+	// The results that stay did not change.
+	breaksEnd := min(lb.known.breaksEnd, end)
 	line.Width -= lb.rewind(line, end)
+	lb.known.breaksEnd = breaksEnd
 }
 
 // rewindableOpenTagsStart returns the number of results before the open tags

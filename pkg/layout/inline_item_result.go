@@ -36,8 +36,10 @@ type InlineItemResult struct {
 	Margins LogicalEdges
 	// CanBreakAfter is whether the line can break after this result
 	// (can_break_after, core/layout/inline/inline_item_result.h:165 @ feb46ee8
-	// and @ a9f50e52). It is set for the results the line breaker has answered
-	// for: read it with LineBreaker.resultCanBreakAfter.
+	// and @ a9f50e52). Every result of a line NextLine has returned to be
+	// laid out (LineBreakerContent) has it. On a line that is being broken, or
+	// that only sizes its block, only the results the line breaker has
+	// answered for: read it with LineBreaker.resultCanBreakAfter there.
 	CanBreakAfter bool
 	// HasHyphen indicates the text was broken at a soft hyphen (U+00AD) or
 	// auto-hyphenation point and a visible "-" should be appended at the end.
