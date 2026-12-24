@@ -433,6 +433,16 @@ func staticEdgeAlong(edge AxisEdge, size float64, offset *float64) StaticPositio
 // is its own writing mode's (ComputedStyle::LogicalHeight, :768-770); the
 // insets are those of node's block axis (fragment_builder.cc:421-433).
 //
+// The insets of an inline box are read as a block's are. A relatively
+// positioned one has a box fragment (LayoutInline::
+// ComputeInitialShouldCreateBoxFragment, layout_inline.cc:220-227 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :211-218), and its line, or the
+// inline box it is in, propagates from that fragment with the same function
+// (LineBoxFragmentBuilder::PropagateChildrenDataFromLineItems,
+// inline/line_box_fragment_builder.cc:63-77; InlineLayoutStateStack::BoxData::
+// CreateBoxFragment, inline/inline_box_state.cc:1096-1109 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1083-1090).
+//
 // The item's own layout has a say too: a grid resets the flag
 // (GridLayoutAlgorithm::Layout, grid_layout_algorithm.cc:187 @
 // feb46ee808abee961e9321277b70b55697d3f8ad; :185), a column flex container
@@ -441,6 +451,12 @@ func staticEdgeAlong(edge AxisEdge, size float64, offset *float64) StaticPositio
 // percentage block size, which its anonymous content box takes
 // (FieldsetLayoutAlgorithm::Layout, forms/fieldset_layout_algorithm.cc:
 // 150-157).
+//
+// Not gridItemDependsOnPercentageBlockSize: that one asks of the item
+// itself, its own percentage block size included, to tell whether its
+// first-pass layout can stand for its row contribution; this one asks of
+// the item's children only, to tell whether the item may grow as it
+// fragments (MinBlockSizeShouldEncompassIntrinsicSize).
 func gridItemHasDescendantThatDependsOnPercentageBlockSize(node *LayoutInputNode, wdm WritingDirectionMode) bool {
 	nodeStyle := node.Style()
 	isColumnFlex := false
@@ -467,6 +483,12 @@ func gridItemHasDescendantThatDependsOnPercentageBlockSize(node *LayoutInputNode
 		if child.IsText() || style == nil || style.HasOutOfFlowPosition() {
 			continue
 		}
+		// Checked before the recursion: an inline box's insets are its
+		// own. An anonymous block is not positioned.
+		if style.GetPosition() == css.PositionRelative &&
+			(propertyHasPercent(style, insetStart) || propertyHasPercent(style, insetEnd)) {
+			return true
+		}
 		if isInlineBox(child) || useParentPercentageResolutionBlockSizeForChildren(child) {
 			if gridItemHasDescendantThatDependsOnPercentageBlockSize(child, wdm) {
 				return true
@@ -474,10 +496,6 @@ func gridItemHasDescendantThatDependsOnPercentageBlockSize(node *LayoutInputNode
 			continue
 		}
 		if gridItemHasPercentageSize(style, logicalBlockSizeProperty(NewWritingDirectionMode(style))) {
-			return true
-		}
-		if style.GetPosition() == css.PositionRelative &&
-			(propertyHasPercent(style, insetStart) || propertyHasPercent(style, insetEnd)) {
 			return true
 		}
 		if isColumnFlex && propertyHasPercent(style, "flex-basis") {

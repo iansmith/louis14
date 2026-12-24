@@ -923,6 +923,10 @@ func gridItemHasPercentageSize(style *css.Style, prop string) bool {
 // indefinite percentage size. louis14's inline layout (newLineSpace) instead
 // gives an auto-height block's percentage size on to the inline-level boxes
 // of its lines, so those are read too.
+//
+// Not gridItemHasDescendantThatDependsOnPercentageBlockSize, which asks of
+// the item's children only and for another purpose: see there for what each
+// of the two answers.
 func gridItemDependsOnPercentageBlockSize(node *LayoutInputNode, wdm WritingDirectionMode) bool {
 	prop := logicalBlockSizeProperty(wdm)
 	style := node.Style()

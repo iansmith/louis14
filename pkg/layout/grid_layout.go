@@ -2211,8 +2211,11 @@ func (gla *GridLayoutAlgorithm) itemIntrinsicBlockSizeExceedsAvailable(item *gri
 	if token := result.BreakToken; token.IsBreakInside() && !token.IsAtBlockEnd {
 		return true
 	}
-	blockSize := NewLogicalFragment(gla.space.WritingDirection, result.Fragment).BlockSize()
-	return previouslyConsumedBlockSize(autoSpace.BreakToken)+blockSize > autoSpace.AvailableSize.BlockSize.Float64()
+	// Compared in layout units, which the sizes Blink compares are: a
+	// difference that rounds away is none.
+	consumed := layoutunit.FromFloat64Round(previouslyConsumedBlockSize(autoSpace.BreakToken))
+	blockSize := layoutunit.FromFloat64Round(NewLogicalFragment(gla.space.WritingDirection, result.Fragment).BlockSize())
+	return autoSpace.AvailableSize.BlockSize.Less(consumed.Add(blockSize))
 }
 
 // itemSpaceBuilderForLayout starts the constraint space an item's final
