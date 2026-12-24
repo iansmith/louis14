@@ -205,9 +205,11 @@ type LineBreaker struct {
 	floatContext *inlineFloatContext
 }
 
-// rubyColumnBreakKey is where a ruby column closes, and whether the line may
-// break at any character (overrideBreakAnywhere). The answers are dropped
-// where the line stops breaking between phrases (setDisablePhrase).
+// rubyColumnBreakKey is the offset startsAfterBreakOpportunity was asked at,
+// where a ruby column closes or past the bidi controls after it, and whether
+// the line may break at any character (overrideBreakAnywhere). The answers
+// are dropped where the line stops breaking between phrases
+// (setDisablePhrase).
 type rubyColumnBreakKey struct {
 	offset        int
 	breakAnywhere bool
@@ -866,7 +868,8 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 		return it.IsBreakable(textStart) ||
 			(afterControls > textStart && !lb.isRubyColumnControl(afterControls) && it.IsBreakable(afterControls))
 	}
-	key := rubyColumnBreakKey{textStart, lb.overrideBreakAnywhere}
+	// afterControls, not textStart: the text after the break starts there.
+	key := rubyColumnBreakKey{afterControls, lb.overrideBreakAnywhere}
 	if breakable, ok := lb.breakableAfterRubyColumn[key]; ok {
 		return breakable
 	}
@@ -1010,6 +1013,23 @@ func (lb *LineBreaker) beforeBidiControls(offset int) int {
 			break
 		}
 		offset -= size
+	}
+	return offset
+}
+
+// afterRubyColumnControls returns offset moved past the bidi controls that
+// follow it and that the start or end of a ruby column wrote: the text Blink
+// asks about after a column starts past them, at the next item with text that
+// is not a column's (CanBreakAfterRubyColumn and IgnorableBidiControlLength,
+// core/layout/inline/line_breaker.cc:3661-3663, :1303-1320 @ a9f50e52,
+// :3718-3720, :1339-1356 @ feb46ee8).
+func (lb *LineBreaker) afterRubyColumnControls(offset int) int {
+	for content := lb.itemsData.TextContent; offset < len(content); {
+		r, size := utf8.DecodeRuneInString(content[offset:])
+		if !isBidiControlChar(r) || !lb.isRubyColumnControl(offset+size) {
+			break
+		}
+		offset += size
 	}
 	return offset
 }
@@ -3369,7 +3389,13 @@ func (lb *LineBreaker) canBreakAfterOf(line *LineInfo, i int) bool {
 			after := lb.itemsData.TextContent[lb.itemsData.Items[column.ColumnEnd].EndOffset:]
 			return strings.TrimLeftFunc(after, isBidiControlChar) == ""
 		}
-		return lb.startsAfterBreakOpportunity(lb.itemsData.Items[column.ColumnEnd].EndOffset)
+		end := lb.itemsData.Items[column.ColumnEnd].EndOffset
+		if lb.mode == LineBreakerMinContent {
+			// The text after the column starts past the control that ends
+			// it; startsAfterBreakOpportunity moves back before it.
+			end = lb.afterRubyColumnControls(end)
+		}
+		return lb.startsAfterBreakOpportunity(end)
 	}
 	return false
 }
