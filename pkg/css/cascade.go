@@ -2042,7 +2042,7 @@ func DocumentCounterStyles(doc *html.Document, viewportWidth, viewportHeight flo
 // DocumentStyleSheetContents returns doc's author sheets in tree order (the
 // sheets document.styleSheets lists): the cached []*StyleSheetContents for
 // doc, rebuilding it if Stylesheets has been mutated since the last call
-// (length or any source text/href differs, or doc.BaseDir changed).
+// (length or any source text/href differs, or a sheet's base URL does).
 //
 // Each entry's ParserContext carries:
 //   - BaseDir, derived per-source (sheetBaseDir): the document's base URL
@@ -2126,7 +2126,7 @@ func sheetBaseDir(source html.StylesheetSource, docBaseDir string) string {
 
 // styleSheetCacheMatches reports whether each cached StyleSheetContents
 // still wraps the same source (Text + Href) at the same index under the
-// same media attribute, and the document's BaseDir hasn't shifted. Per-field equality (not pointer
+// same media attribute and with the same base URL. Per-field equality (not pointer
 // identity) so that an HTML re-parse that produces the same sources
 // doesn't force a re-parse of the CSS.
 func styleSheetCacheMatches(cached []*StyleSheetContents, sources []html.StylesheetSource, docBaseDir string) bool {

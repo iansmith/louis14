@@ -324,9 +324,13 @@ func CurrentContentDocument(owner *html.Node, baseDir string) *html.Document {
 }
 
 // loadedContentDocument returns owner's content document if it was loaded
-// from src's location or srcdoc, else nil.
+// from src, else nil. A location that now completes to another URL is still
+// the same source while owner stays in the document it was last set in: a
+// <base> added there loads nothing.
 func loadedContentDocument(owner *html.Node, src html.FrameSource) *html.Document {
-	if doc := owner.NestedDocument; doc != nil && doc.Source.Location == src.Location && doc.Source.Srcdoc == src.Srcdoc {
+	doc := owner.NestedDocument
+	if doc != nil && doc.Source.Location == src.Location && doc.Source.Srcdoc == src.Srcdoc &&
+		(doc.Source.URL == src.URL || doc.Source.Container == owner.GetDocument()) {
 		return doc
 	}
 	return nil
@@ -392,6 +396,7 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 	if err != nil {
 		return nil
 	}
+	src.Container = owner.GetDocument()
 	doc.Source = src
 	owner.NestedDocument = doc
 	return doc

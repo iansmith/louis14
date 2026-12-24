@@ -1650,6 +1650,13 @@ func (e *elementAccessor) attributeChanged(name string, added bool) {
 			// Only a connected <base> is one of the document's.
 			e.node.GetDocument().ProcessBaseElement()
 		}
+	case "iframe", "object":
+		// Setting the source again navigates to what it completes to now
+		// (HTMLFrameElementBase::SetLocation), so the next layout compares
+		// the URL with the loaded one.
+		if doc := e.node.NestedDocument; doc != nil && (name == "src" || name == "data") {
+			doc.Source.Container = nil
+		}
 	case "input":
 		switch name {
 		case "checked":

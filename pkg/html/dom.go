@@ -439,18 +439,19 @@ type StylesheetSource struct {
 
 // FrameSource identifies the document a frame owner loads: its src / data
 // URL, as written (Location) and completed (URL), or (both empty) its
-// srcdoc text. Blink keeps the
-// location as HTMLFrameElementBase::url_ (SetLocation,
-// core/html/html_frame_element_base.cc:205-210 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and reloads when a src /
-// srcdoc change resets it (ParseAttribute, :90-118); louis14 has no
-// attribute-change hook, so layout compares the current Location and
-// Srcdoc against the loaded ones instead. URL is not compared: a <base>
-// that changes what Location completes to loads nothing.
+// srcdoc text. Blink keeps the location as HTMLFrameElementBase::url_
+// (SetLocation, core/html/html_frame_element_base.cc:205-210 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and reloads when a src / srcdoc
+// change resets it (ParseAttribute, :90-118). louis14's layout compares the
+// current source against the loaded one instead.
 type FrameSource struct {
 	Location string
 	URL      string
 	Srcdoc   string
+	// Container is the owner's document when Location was last completed: a
+	// <base> that changes what it completes to there loads nothing. It is nil
+	// once the attribute is set again, so that the URL is compared too.
+	Container *Document
 }
 
 type Document struct {

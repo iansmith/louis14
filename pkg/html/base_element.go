@@ -145,11 +145,20 @@ func (n *Node) DidModifyData() {
 // louis14 has only the fallback base URL.
 func (n *Node) BaseHref() string {
 	fallback := n.GetDocument().FallbackBaseURL()
+	// A relative fallback base URL is a directory, kept without its slash.
+	if fallback != "" && !urlpkg.IsAbsoluteURL(fallback) {
+		fallback += "/"
+	}
 	href := stripLeadingAndTrailingHTMLSpaces(n.Attributes["href"])
 	if href == "" || href[0] == '#' {
 		return fallback + href
 	}
-	return urlpkg.CompleteURL(href, fallback)
+	completed := urlpkg.CompleteURL(href, fallback)
+	// path.Join drops a directory's slash.
+	if strings.HasSuffix(href, "/") && !strings.HasSuffix(completed, "/") {
+		completed += "/"
+	}
+	return completed
 }
 
 func holdsBaseHref(n *Node) bool {
