@@ -458,7 +458,11 @@ func (fc FontConfig) determinePrimarySimpleFontData(family string, request fonts
 // ParseFontFamilyList splits a CSS `font-family` value into individual
 // family names at commas outside string tokens (css.SplitTopLevelCommas), a
 // quoted family as its string's unescaped value (css.CSSStringValue). Empty
-// entries are dropped.
+// entries are dropped, but a quoted empty string is a family name, which an
+// @font-face can declare (ConvertFontFamilyName,
+// core/css/resolver/style_builder_converter.cc:468-506 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :465-503 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func ParseFontFamilyList(raw string) []string {
 	return fontFamiliesOf(css.SplitTopLevelCommas(raw))
 }
@@ -468,9 +472,8 @@ func ParseFontFamilyList(raw string) []string {
 func fontFamiliesOf(entries []string) []string {
 	var families []string
 	for _, entry := range entries {
-		fam := css.CSSStringValue(entry)
-		if fam != "" {
-			families = append(families, fam)
+		if entry != "" {
+			families = append(families, css.CSSStringValue(entry))
 		}
 	}
 	return families
