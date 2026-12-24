@@ -820,8 +820,10 @@ func (s *Style) cssToLengthConversionData() calcContext {
 // fontMetrics is what the font-metric units read of one font: the element's
 // for ex, ch, ic and cap, the root element's for rex, rch, ric and rcap.
 // Mirrors the font_ / em_ and root_font_ / rem_ pairs of
-// CSSToLengthConversionData::FontSizes (core/css/
-// css_to_length_conversion_data.h).
+// CSSToLengthConversionData::FontSizes, as its constructor fills them
+// (core/css/css_to_length_conversion_data.cc:90-99 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :84-93 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 type fontMetrics struct {
 	fontSize float64
 	// xHeight and capHeight are in px; 0 means none was measured.
