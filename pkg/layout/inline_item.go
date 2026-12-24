@@ -284,11 +284,13 @@ type InlineItemsData struct {
 	bidiContext []bidiContext
 
 	// lastTransformedCharacters holds the last character of the transformed
-	// text of each text seen so far, for LayoutText::PreviousCharacter
-	// (previousCharacter, layout_text.go). For a text of another inline
-	// formatting context it may be another character that answers alike to
-	// what is asked of it (lastTransformedCharacter). Valid only during
-	// collection.
+	// text of each text seen so far. It has two readers in layout_text.go:
+	// LayoutText::PreviousCharacter (previousCharacter), which asks whether
+	// a text after it goes on with a word (wtf.ShouldUseLetterSentinel), and
+	// endsWithWhitespace, which asks whether it is ASCII white space. For a
+	// text of another inline formatting context it may be another character
+	// (lastTransformedCharacter), which must answer both as the last
+	// character does. Valid only during collection.
 	lastTransformedCharacters map[*LayoutInputNode]rune
 }
 

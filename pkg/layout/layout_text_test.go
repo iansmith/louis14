@@ -717,9 +717,12 @@ func TestHasLayoutObject_DoesNotAskForTheLastCharacterOfTheTextBefore(t *testing
 // titles after a space and not after a letter, and after an apostrophe and
 // after an i, which then go on with a word or begin one (Dutch titles ij
 // to IJ). Capitalize alone is tried with every character of the first two
-// planes, which hold the letters that have a case; the languages that
-// tailor a title and full-width, which makes U+3000 of a preserved space,
-// with those before U+3000.
+// planes, which hold the letters that have a case; the languages whose
+// title wtf.CaseMap tailors (Greek it tailors in upper case only) and
+// full-width, which makes U+3000 of a preserved space, with those before
+// U+3000. U+0307 is tried at the end of the text and after an i before its
+// last character: the upper and lower case of Lithuanian and of Turkish
+// add it and take it away, which a title must not do to the end of a text.
 func TestApplyTextTransform_EndsInWhitespaceWhateverIsBefore(t *testing.T) {
 	const fullWidth = "capitalize full-width full-size-kana"
 	type styleCase struct {
@@ -732,7 +735,7 @@ func TestApplyTextTransform_EndsInWhitespaceWhateverIsBefore(t *testing.T) {
 		{fullWidth, makeStyle("text-transform", fullWidth), 0x3000},
 		{fullWidth + ", white-space:pre", makeStyle("text-transform", fullWidth, "white-space", "pre"), 0x3000},
 	}
-	for _, locale := range []string{"tr", "nl"} {
+	for _, locale := range []string{"tr", "az", "lt", "nl"} {
 		styles = append(styles, styleCase{"capitalize, lang " + locale, capitalizeStyle("-webkit-locale", `"`+locale+`"`), 0x3000})
 	}
 	endsInWhitespace := func(style *css.Style, text string, previous rune) bool {
@@ -743,7 +746,7 @@ func TestApplyTextTransform_EndsInWhitespaceWhateverIsBefore(t *testing.T) {
 			if !utf8.ValidRune(c) {
 				continue
 			}
-			for _, text := range []string{string(c), "'" + string(c), "i" + string(c)} {
+			for _, text := range []string{string(c), "'" + string(c), "i" + string(c), string(c) + "\u0307", "i\u0307" + string(c)} {
 				afterSpace, afterLetter := endsInWhitespace(tc.style, text, ' '), endsInWhitespace(tc.style, text, 'a')
 				if afterSpace != afterLetter {
 					t.Fatalf("%s: %+q ends in white space after a space: %v, after a letter: %v", tc.name, text, afterSpace, afterLetter)

@@ -660,7 +660,8 @@ func lastCharacter(s string) rune {
 }
 
 // recordTransformedText keeps the last character of transformed, the
-// transformed text of text, for previousCharacter, and returns it.
+// transformed text of text, for previousCharacter and endsWithWhitespace,
+// and returns it.
 func (data *InlineItemsData) recordTransformedText(text *LayoutInputNode, transformed string) rune {
 	last := lastCharacter(transformed)
 	if data.lastTransformedCharacters == nil {
