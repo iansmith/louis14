@@ -1,0 +1,206 @@
+package layout
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"louis14/pkg/css"
+	"louis14/pkg/html"
+	"louis14/pkg/text"
+)
+
+// canBreakAfterCase is a block of 10px Ahem, width px wide and with the
+// declarations of style, holding markup, and the results of each of its lines: a text as its characters in quotes,
+// <> and </> an open and a close tag, [] an atomic inline, F a float, A an
+// out-of-flow box, \n a forced break and ~ the opportunity of a <wbr>, and R
+// a ruby column. A "|" follows each result the line may break after; " / "
+// is between two lines.
+type canBreakAfterCase struct {
+	width         float64
+	style, markup string
+	want          string
+}
+
+// floatBox and inlineBlockBox are a float and an atomic inline of 10px.
+const (
+	floatBox       = `<s style="float:left;width:10px;height:10px"></s>`
+	inlineBlockBox = `<s style="display:inline-block;width:10px;height:10px"></s>`
+)
+
+// canBreakAfterCases holds what resultCanBreakAfter answers for each result
+// of a line that NextLine has returned: the line's trailing collapsible space
+// is gone by then, and the text that ends the paragraph ends at an
+// opportunity.
+var canBreakAfterCases = []canBreakAfterCase{
+	// Text: the iterator's answer at the end of the result
+	// (ComputeCanBreakAfter). A line's last text ends before the space it
+	// lost, where there is none.
+	{200, "", `XX YY`, `"XX YY"|`},
+	{50, "", `XX YY ZZ`, `"XX YY" / "ZZ"|`},
+	{40, "", `XX&#x200B;YY ZZ`, "\"XX\u200bYY\" / \"ZZ\"|"},
+	{200, "", `XX <b>YY</b> ZZ`, `"XX "| <> "YY" </>| " ZZ"|`},
+	{200, "", `XX<b>YY</b>ZZ`, `"XX" <> "YY" </> "ZZ"|`},
+	{200, "", `XX<b> YY</b>ZZ`, `"XX" <> " YY" </> "ZZ"|`},
+	// A close tag carries the opportunity of the result before it, and has
+	// one of its own before a space (HandleCloseTag).
+	{200, "", `XX <b>YY </b>ZZ`, `"XX "| <> "YY "| </>| "ZZ"|`},
+	{200, "", `XX<b>YY</b> ZZ`, `"XX" <> "YY" </>| " ZZ"|`},
+	{200, "", `<b><i>XX </i></b>ZZ`, `<> <> "XX "| </>| </>| "ZZ"|`},
+	// Text that does not wrap has none at a space, and keeps the one after
+	// an ideographic comma; the close tag that ends it carries that one and
+	// has none of its own (HandleCloseTag).
+	{200, "", `<b style="white-space:nowrap">XX YY</b>ZZ WW`, `<> "XX YY" </> "ZZ WW"|`},
+	{200, "", `<b style="white-space:nowrap">XX </b>ZZ`, `<> "XX " </> "ZZ"|`},
+	{200, "", `<b style="white-space:nowrap">XX、</b>ZZ`, "<> \"XX\u3001\"| </>| \"ZZ\"|"},
+	// Text that wraps in a block that does not: the close tag has the one
+	// before the space after it.
+	{200, "white-space:nowrap", `XX <b style="white-space:normal">YY ZZ</b> WW`, `"XX " <> "YY ZZ" </>| " WW"`},
+	{100, "white-space:nowrap", `XX <b style="white-space:normal">YY ZZ</b> WW`, `"XX " <> "YY ZZ" </>| / "WW"`},
+	// A float where the line wraps and nothing but floats and tags is before
+	// it (HandleFloat).
+	{200, "", floatBox + `XX`, `F| "XX"|`},
+	{200, "", floatBox + floatBox + `XX`, `F| F| "XX"|`},
+	{200, "", `XX` + floatBox + `YY`, `"XX" F "YY"|`},
+	{200, "white-space:nowrap", floatBox + `XX`, `F "XX"`},
+	// An out-of-flow box carries the opportunity of the result before it
+	// (HandleOutOfFlowPositioned).
+	{200, "", `XX <s style="position:absolute"></s>YY`, `"XX "| A| "YY"|`},
+	{200, "", `XX<s style="position:absolute"></s> YY`, `"XX" A " YY"|`},
+	{200, "", `<s style="position:absolute"></s>XX`, `A "XX"|`},
+	// An atomic inline: the iterator's answer at the end of its object
+	// replacement character (CanBreakAfterAtomicInline).
+	{200, "", `XX` + inlineBlockBox + `YY`, `"XX"| []| "YY"|`},
+	{200, "", `XX` + inlineBlockBox + `&nbsp;YY`, "\"XX\"| []| \"\u00a0YY\"|"},
+	{200, "white-space:nowrap", `XX` + inlineBlockBox + `YY`, `"XX" [] "YY"`},
+	// A forced break has none, the opportunity of a <wbr> is one
+	// (HandleControlItem).
+	{200, "", `XX<br>YY`, `"XX" \n / "YY"|`},
+	{200, "", `XX<wbr>YY`, `"XX" ~| "YY"|`},
+	// Trailing spaces that hang, and those that do not
+	// (HandleTrailingSpaces).
+	{20, "white-space:pre-wrap", `XX  YY`, `"XX  "| / "YY"|`},
+	{20, "white-space:break-spaces", `XX  YY`, `"XX "| / " "| / "YY"|`},
+	{20, "", `XX <b> </b>YY`, `"XX" <> </> / "YY"|`},
+	// Text that overflows, and the same with a break at any character once
+	// it does (HandleOverflow).
+	{20, "", `XXXX YY`, `"XXXX" / "YY"|`},
+	{20, "overflow-wrap:anywhere", `XXXX`, `"XX" / "XX"|`},
+	// A break inside a word that word-break allows, and one at a soft hyphen
+	// (BreakText).
+	{20, "word-break:break-all", `XXXX`, `"XX"| / "XX"|`},
+	{30, "", `XX&shy;YY`, "\"XX\u00ad\" / \"YY\"|"},
+	// A ruby column with ruby-text (CanBreakAfterRubyColumn); the close tag
+	// of its <ruby> does not carry the column's.
+	{200, "", `<ruby>XX<rt>y</rt></ruby>ZZ`, `<> R </> "ZZ"|`},
+	{200, "", `<ruby>XX<rt>y</rt></ruby> ZZ`, `<> R </>| " ZZ"|`},
+	// A bidi control between the text and the close tag (HandleBidiControlItem).
+	{200, "", `XX <bdo dir="rtl">YY</bdo> ZZ`, `"XX "| <> "YY" </> " ZZ"|`},
+}
+
+// breakIntoLines breaks the markup of c into lines and calls each with every
+// line, just broken.
+func (c canBreakAfterCase) breakIntoLines(t *testing.T, each func(lb *LineBreaker, line *LineInfo)) {
+	t.Helper()
+	doc, err := html.Parse(ahemBlockPage(c.style, c.markup))
+	if err != nil {
+		t.Fatalf("parse %q: %v", c.markup, err)
+	}
+	data := collectForNodes(t, doc.Root.ElementByID("m"), css.ApplyStylesToDocument(doc, 800, 600))
+	ctx := testContext()
+	ctx.FontConfig = text.DefaultFontConfig()
+	wdm := WritingDirectionMode{WritingModeHorizontalTB, DirectionLTR}
+	space := NewConstraintSpaceBuilder(wdm, wdm, false).
+		SetAvailableSize(LogicalSize{InlineSize: c.width, BlockSize: Indefinite}).
+		SetPercentageResolutionInlineSize(c.width).Build()
+	lb := NewLineBreaker(data, ctx, space, ctx.FontConfig, LineBreakerContent)
+	var line LineInfo
+	for lines := 0; lb.NextLine(&line); lines++ {
+		if lines > len(data.TextContent)+len(data.Items) {
+			t.Fatalf("%q: the breaker does not advance", c.markup)
+		}
+		each(lb, &line)
+	}
+}
+
+// describeResults writes the results of a line in the notation of
+// canBreakAfterCase, with "|" after each one canBreakAfter is true of.
+func describeResults(lb *LineBreaker, line *LineInfo, canBreakAfter func(lb *LineBreaker, line *LineInfo, i int) bool) string {
+	var b strings.Builder
+	for i := range line.Results {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		switch r := &line.Results[i]; r.Item.Type {
+		case InlineItemText:
+			fmt.Fprintf(&b, `"%s"`, lb.itemsData.TextContent[r.TextStart:r.TextEnd])
+		case InlineItemOpenTag:
+			b.WriteString("<>")
+		case InlineItemCloseTag:
+			b.WriteString("</>")
+		case InlineItemAtomicInline:
+			b.WriteString("[]")
+		case InlineItemFloat:
+			b.WriteString("F")
+		case InlineItemOutOfFlow:
+			b.WriteString("A")
+		case InlineItemControl:
+			switch r.Item.TextType {
+			case TextItemFlowControl:
+				b.WriteString("~")
+			case TextItemForcedLineBreak:
+				b.WriteString(`\n`)
+			default:
+				fmt.Fprintf(&b, "?control%d", r.Item.TextType)
+			}
+		case InlineItemOpenRubyColumn:
+			b.WriteString("R")
+		default:
+			fmt.Fprintf(&b, "?%d", r.Item.Type)
+		}
+		if canBreakAfter(lb, line, i) {
+			b.WriteString("|")
+		}
+	}
+	return b.String()
+}
+
+// checkCanBreakAfter compares the lines of each of canBreakAfterCases, marked
+// by canBreakAfter, with the case's.
+func checkCanBreakAfter(t *testing.T, canBreakAfter func(lb *LineBreaker, line *LineInfo, i int) bool) {
+	t.Helper()
+	for _, c := range canBreakAfterCases {
+		var lines []string
+		c.breakIntoLines(t, func(lb *LineBreaker, line *LineInfo) {
+			lines = append(lines, describeResults(lb, line, canBreakAfter))
+		})
+		if got := strings.Join(lines, " / "); got != c.want {
+			t.Errorf("%q, %s, width %v:\n got %s\nwant %s", c.markup, c.style, c.width, got, c.want)
+		}
+	}
+}
+
+// The break opportunity after each result of a line, as the line breaker
+// answers it for the line it has just broken.
+func TestResultCanBreakAfter(t *testing.T) {
+	checkCanBreakAfter(t, (*LineBreaker).resultCanBreakAfter)
+}
+
+// The answer is a flag of the result, Blink's can_break_after
+// (core/layout/inline/inline_item_result.h:165 @ feb46ee8 and @ a9f50e52):
+// once the breaker has answered for result n of a line, CanBreakAfter of each
+// of the results up to n holds its answer.
+func TestInlineItemResultCanBreakAfter(t *testing.T) {
+	// Asked for each result in turn.
+	checkCanBreakAfter(t, func(lb *LineBreaker, line *LineInfo, i int) bool {
+		lb.resultCanBreakAfter(line, i)
+		return line.Results[i].CanBreakAfter
+	})
+	// Asked for the last result alone.
+	checkCanBreakAfter(t, func(lb *LineBreaker, line *LineInfo, i int) bool {
+		if i == 0 {
+			lb.resultCanBreakAfter(line, len(line.Results)-1)
+		}
+		return line.Results[i].CanBreakAfter
+	})
+}
