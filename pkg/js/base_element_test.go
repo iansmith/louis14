@@ -114,6 +114,7 @@ func TestBaseElement_StyleTextDataChangeDropsItsBaseURL(t *testing.T) {
 func TestBaseElement_FrameSrcSetAgainAndBaseChange(t *testing.T) {
 	const addBase = `var b = document.createElement("base"); b.setAttribute("href", "sub/"); document.head.appendChild(b);`
 	const setSrc = `var f = document.querySelector("iframe"); f.src = "child.html";`
+	const setAndRemoveSrcdoc = `var f = document.querySelector("iframe"); f.setAttribute("srcdoc", "<p>x</p>"); f.removeAttribute("srcdoc");`
 	for _, c := range []struct {
 		name    string
 		scripts []string // with a layout pass between them
@@ -126,6 +127,14 @@ func TestBaseElement_FrameSrcSetAgainAndBaseChange(t *testing.T) {
 		{"src set again, base added", []string{setSrc + addBase}, true},
 		{"src set again, layout, base added", []string{setSrc, addBase}, true},
 		{"src set again twice, layout, base added", []string{setSrc + setSrc, addBase}, true},
+		// A srcdoc that is removed sets the location to the src again
+		// (HTMLFrameElementBase::ParseAttribute,
+		// core/html/html_frame_element_base.cc:111-130 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad, :94-113 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		{"srcdoc set and removed", []string{setAndRemoveSrcdoc}, true},
+		{"base added, srcdoc set and removed", []string{addBase + setAndRemoveSrcdoc}, false},
+		{"base added, layout, srcdoc set and removed", []string{addBase, setAndRemoveSrcdoc}, false},
 		// An <iframe>'s data attribute is no location of its.
 		{"base added, layout, data set", []string{addBase, `document.querySelector("iframe").setAttribute("data", "x");`}, true},
 	} {

@@ -3,6 +3,7 @@ package layout
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"louis14/pkg/html"
@@ -239,6 +240,11 @@ func TestFrameOwner_BaseChangeKeepsContentDocument(t *testing.T) {
 // query or the fragment is no part of it, and a src that names a directory
 // keeps its slash, so that directory is the base and not the one above it
 // (the URL Standard's path state, https://url.spec.whatwg.org/#path-state).
+// Its location is the src without the HTML spaces around it
+// (HTMLFrameElementBase::ParseAttribute,
+// core/html/html_frame_element_base.cc:131-133 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :114-116 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestFrameOwner_BaseURLFromSrc(t *testing.T) {
 	for _, c := range []struct{ fallback, src, wantFetched, wantBase string }{
 		{"", "sub/child.html?u=a/b", "sub/child.html?u=a/b", "sub"},
@@ -247,6 +253,7 @@ func TestFrameOwner_BaseURLFromSrc(t *testing.T) {
 		{"sub", "dir/", "sub/dir/", "sub/dir"},
 		{"sub", "dir/.", "sub/dir/", "sub/dir"},
 		{"sub/dir", "..", "sub/", "sub"},
+		{"", " \t\n\f\ra.html ", "a.html", ""},
 	} {
 		doc, err := html.ParseDocumentWithBaseURL(`<!doctype html><body><iframe id="victim" src="`+c.src+`"></iframe></body>`,
 			"text/html", c.fallback, nil, nil)
@@ -269,6 +276,9 @@ func TestFrameOwner_BaseURLFromSrc(t *testing.T) {
 		}
 		if nested.BaseDir != c.wantBase {
 			t.Errorf("%s in %q: base = %q, want %q", c.src, c.fallback, nested.BaseDir, c.wantBase)
+		}
+		if want := strings.Trim(c.src, " \t\n\f\r"); nested.Source.Location != want {
+			t.Errorf("%q in %q: location = %q, want %q", c.src, c.fallback, nested.Source.Location, want)
 		}
 	}
 }

@@ -2,11 +2,11 @@ package url
 
 import "testing"
 
-// TestCompleteURL covers the four resolution regimes:
-//   - empty / "." base: passthrough
-//   - relative base + relative ref: path.Join (filesystem-WPT fixtures)
-//   - absolute base + relative ref: net/url.ResolveReference (RFC 3986)
-//   - absolute ref + any base: passthrough
+// TestCompleteURL covers the kinds of base and of reference:
+//   - empty / "." base: the top fixture directory
+//   - relative base: a fixture directory (filesystem-WPT fixtures)
+//   - a root-relative base and a base with a scheme: a whole URL
+//   - an absolute reference, a fragment-only one and an empty one
 func TestCompleteURL(t *testing.T) {
 	cases := []struct {
 		name string
@@ -112,12 +112,13 @@ func TestCompleteURL(t *testing.T) {
 			"/abs/foo.svg",
 		},
 
-		// Scheme-relative ref + absolute base inherits scheme.
+		// Scheme-relative ref + absolute base inherits scheme
+		// (DoResolveRelativeHost, url/url_canon_relative.cc:478-521).
 		{
 			"scheme-relative-ref",
 			"//cdn.example.com/x.svg",
 			"https://example.com/styles/",
-			"//cdn.example.com/x.svg",
+			"https://cdn.example.com/x.svg",
 		},
 
 		// A base with a scheme: the path is cut at its last slash, and the
@@ -202,6 +203,98 @@ func TestCompleteURL(t *testing.T) {
 		{"fixture-base-non-ascii-in-fragment", "x.svg#é", "support", "support/x.svg#é"},
 		{"fixture-base-escape-kept", "a%20b.png", "support", "support/a%20b.png"},
 		{"fixture-base-space-in-base", "x.png", "a b", "a b/x.png"},
+
+		// The rows below give Chrome's result, worked out from Chromium's
+		// url/ at feb46ee808abee961e9321277b70b55697d3f8ad; the lines are the
+		// same at a9f50e522efa9005e6ec765a9a785c74f5c2c86b unless a row says
+		// otherwise.
+
+		// A base whose path holds a "%" that escapes nothing is cut at its
+		// last slash like any other (CopyToLastSlash,
+		// url/url_canon_relative.cc:230-248; the "%" is passed through,
+		// DoPartialPathInternal, url/url_canon_path.cc:281-288).
+		{"stray-percent-in-base", "x.png", "/a/50%/i.css", "/a/50%/x.png"},
+		{"stray-percent-in-base-parent", "../x.png", "/a/50%/i.css", "/a/x.png"},
+		{"stray-percent-in-base-query-only", "?q", "/a/50%/i.css", "/a/50%/i.css?q"},
+		{"stray-percent-in-base-file-name", "x.png", "/a/100%.css", "/a/x.png"},
+		{"stray-percent-in-scheme-base", "x.png", "http://h/a/50%/i.css", "http://h/a/50%/x.png"},
+
+		// A base with a scheme gives its scheme, and its host, to a
+		// reference that begins with a slash (DoResolveRelativePath,
+		// url/url_canon_relative.cc:387-393; DoResolveRelativeHost,
+		// :478-521; for a file: base DoResolveAbsoluteFile, :526-535, with
+		// DoParseFileUrl, url/url_parse_file.cc:171-183).
+		{"scheme-base-root-ref", "/r.png", "http://h/a/50%/i.css", "http://h/r.png"},
+		{"scheme-base-host-ref", "//h2/x.png", "http://h/a/50%/i.css", "http://h2/x.png"},
+		{"scheme-base-host-ref-no-path", "//h2", "http://h/a/i.css", "http://h2/"},
+		{"file-base-root-ref", "/r.png", "file:///x/a.css", "file:///r.png"},
+		{"file-base-host-ref", "//h/x.png", "file:///x/a.css", "file://h/x.png"},
+		{"file-base-three-slashes-ref", "///r.png", "file:///x/a.css", "file:///r.png"},
+
+		// A first segment with a colon that is no scheme is a path
+		// (DoIsRelativeUrl, url/url_canon_relative.cc:163-176), and a file:
+		// base keeps its empty host.
+		{"colon-in-first-segment-file-base", "1:2.png", "file:///x/a.css", "file:///x/1:2.png"},
+		{"file-base-one-slash", "x.png", "file:/x/a.css", "file:///x/x.png"},
+
+		// The base's own scheme, then no slashes or one, is a relative
+		// reference (DoIsRelativeUrl, url/url_canon_relative.cc:209-218);
+		// another scheme is an absolute URL (:186-190).
+		{"same-scheme-ref", "http:x.png", "http://h/a/i.css", "http://h/a/x.png"},
+		{"same-scheme-ref-uppercase", "HTTP:/x.png", "http://h/a/i.css", "http://h/x.png"},
+		{"other-scheme-ref", "https:x.png", "http://h/a/i.css", "https:x.png"},
+
+		// Tabs and new lines are removed from a reference
+		// (DoRemoveUrlWhitespace, url/url_canon_etc.cc:83-92 @ feb46ee8,
+		// :88-97 @ a9f50e52), other than in a data: URL (:68-81 @ feb46ee8,
+		// :67-86 @ a9f50e52), and spaces and control characters around it
+		// are trimmed (TrimUrl, url/url_parse_internal.h:40-57).
+		{"newline-in-ref", "x\n.png", "/a/i.css", "/a/x.png"},
+		{"tab-in-ref", "x\t.png", "/a/i.css", "/a/x.png"},
+		{"carriage-return-in-ref", "x\r.png", "https://h/a/i.css", "https://h/a/x.png"},
+		{"spaces-around-ref", "  x.png ", "/a/i.css", "/a/x.png"},
+		{"newline-in-ref-fixture-base", "x\n.png", "support", "support/x.png"},
+		{"spaces-around-ref-fixture-base", " x.png\n", "support", "support/x.png"},
+		{"spaces-around-absolute-ref", " http://h/x.png ", "support", "http://h/x.png"},
+		{"spaces-around-root-ref", " /r.png ", "support", "/r.png"},
+		{"spaces-around-fragment-ref", " #f ", "support", "#f"},
+		{"only-spaces", " \n ", "support", ""},
+		{"newline-in-data-ref", "data:text/plain,a\nb", "support", "data:text/plain,a\nb"},
+		{"newline-in-data-ref-uppercase", " DATA:text/plain,a\tb ", "/a/i.css", "DATA:text/plain,a\tb"},
+
+		// "%2e" is a dot in a dot segment (IsDot,
+		// url/url_canon_internal.h:219-229) and is kept where it is none
+		// (DoPartialPathInternal, url/url_canon_path.cc:228-235, :249-256).
+		{"percent-encoded-dot-dot-root-base", "%2e%2e/x.png", "/a/b/i.css", "/a/x.png"},
+		{"percent-encoded-dot-dot-scheme-base", "%2E%2e/x.png", "https://h/a/b/i.css", "https://h/a/x.png"},
+		{"percent-encoded-dot-root-base", "%2e/x.png", "/a/b/i.css", "/a/b/x.png"},
+		{"percent-encoded-dot-leading-a-name", "%2Ex.png", "/a/i.css", "/a/%2Ex.png"},
+		{"percent-encoded-dots-in-base", "x.png", "/a/b/%2e%2E/i.css", "/a/x.png"},
+
+		// A backslash is a slash (DoPartialPathInternal,
+		// url/url_canon_path.cc:260-272; IsSlashOrBackslash,
+		// url/url_parse_internal.h:20-25).
+		{"root-base-backslash", "a\\b.png", "/a/i.css", "/a/a/b.png"},
+		{"fixture-base-backslash", "a\\b.png", "support", "support/a/b.png"},
+		{"scheme-base-backslashes-host-ref", "\\\\h2\\x.png", "http://h/a/i.css", "http://h2/x.png"},
+
+		// A query is percent-encoded by its own set, which has the space,
+		// the quotes and the angle brackets (IsQueryChar,
+		// url/url_canon_internal.h:178, in AppendStringOfType,
+		// url/url_canon_internal.cc:88-100), and a fragment by its own,
+		// which has no single quote and no braces
+		// (kShouldEscapeCharInFragment, url/url_canon_etc.cc:268-298 @
+		// feb46ee8, :273-303 @ a9f50e52).
+		{"root-base-space-in-query", "x.png?a b", "/a/i.css", "/a/x.png?a%20b"},
+		{"scheme-base-non-ascii-in-query", "x.png?é", "https://h/a/i.css", "https://h/a/x.png?%C3%A9"},
+		{"root-base-quotes-in-query", "x.png?a'b\"c<d>", "/a/i.css", "/a/x.png?a%27b%22c%3Cd%3E"},
+		{"root-base-quotes-in-fragment", "x.svg#a'b\"c<d>`{}", "/a/i.css", "/a/x.svg#a'b%22c%3Cd%3E%60{}"},
+
+		// Nothing is relative to a base that is no hierarchy
+		// (DoIsRelativeUrl, url/url_canon_relative.cc:153-156): Chromium
+		// fails, and louis14 returns the reference as written.
+		{"about-blank-base", "x.png", "about:blank", "x.png"},
+		{"data-base", "x.png", "data:text/html,<p>", "x.png"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -323,6 +416,11 @@ func TestResolveBaseDir(t *testing.T) {
 		{"dot dot above the top", "../..", "a", ".."},
 		{"percent-encoded dot dot", "%2E%2e", "a/b", "a"},
 		{"name ending in dots", "y/z..", "a", "a/y"},
+		// As CompleteURL: a "%" in the base that escapes nothing, the
+		// spaces around a reference, a backslash for a slash.
+		{"stray percent in the base", "x/i.css", "/a/50%/b.css", "/a/50%/x/i.css"},
+		{"spaces around", " sub/p.html ", "a", "a/sub"},
+		{"backslash", "a\\b.css", "sub", "sub/a"},
 	} {
 		if got := ResolveBaseDir(c.href, c.fallback); got != c.want {
 			t.Errorf("%s: ResolveBaseDir(%q, %q) = %q, want %q", c.name, c.href, c.fallback, got, c.want)

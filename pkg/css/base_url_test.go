@@ -200,6 +200,21 @@ func TestStyleSheetBaseURL_ImportedSheetURLFunctionNetURLRejects(t *testing.T) {
 	wantFetched(t, fetched, "/a/i.css")
 }
 
+// An imported sheet whose own URL has a "%" that escapes nothing gives its
+// url()s its directory like any other (CopyToLastSlash,
+// url/url_canon_relative.cc:230-248, the "%" passed through by
+// DoPartialPathInternal, url/url_canon_path.cc:281-288, the same lines @
+// feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestStyleSheetBaseURL_ImportedSheetURLWithStrayPercent(t *testing.T) {
+	doc, fetched := parseWithBase(t, `<style>@import "/a/i.css";</style>`, "", map[string]string{
+		"/a/i.css":    `@import "100%.css";`,
+		"/a/100%.css": `:root { background-image: url(x.png) }`,
+	})
+	wantBackgrounds(t, doc, "/a/x.png")
+	wantFetched(t, fetched, "/a/i.css", "/a/100%.css")
+}
+
 // A <style> inserted in one subtree with a <base> before it makes its sheet
 // after the base URL changed, and the sheets made before keep theirs
 // (ContainerNode::NotifyNodeInsertedInternal tells the nodes in tree order,
