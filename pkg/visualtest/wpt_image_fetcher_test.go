@@ -31,6 +31,12 @@ func TestWPTPipeHeaders(t *testing.T) {
 		{"not closed", "/x.png?pipe=header(A,b", http.Header{"A": {"b"}}},
 		{"last pipe counts", "/x.png?pipe=header(A,b)&pipe=header(C,d)", http.Header{"C": {"d"}}},
 		{"fragment", "/x.png#?pipe=header(A,b)", http.Header{}},
+		// wptserve's parse_qs splits at "&" only, reads "+" as a space and
+		// drops a parameter without a value (handlers.py:124-141 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		{"semicolon", "/x.png?pipe=header(A,b;c=d)|header(C,d)", http.Header{"A": {"b;c=d"}, "C": {"d"}}},
+		{"plus", "/x.png?pipe=header(A,b+c%2Bd)", http.Header{"A": {"b c+d"}}},
+		{"empty pipe does not count", "/x.png?pipe=header(A,b)&pipe=", http.Header{"A": {"b"}}},
 	} {
 		if got := wptPipeHeaders(tc.url); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: headers %v, want %v", tc.name, got, tc.want)

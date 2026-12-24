@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"louis14/pkg/html"
 	"louis14/pkg/images"
+	"louis14/pkg/layout"
 	"louis14/pkg/network/cors"
+	"louis14/pkg/weborigin"
+	"maps"
 	"testing"
 )
 
@@ -312,6 +316,43 @@ func TestImageCrossOriginChangeRestartsRequest(t *testing.T) {
 		if tc.requests != 0 && len(fetcher.requests) != tc.requests {
 			t.Errorf("%s: %d requests, want %d", tc.name, len(fetcher.requests), tc.requests)
 		}
+	}
+}
+
+// An image whose src the page's script sets is requested by the document it
+// is in: its URL is completed against that document's base URL and the
+// request comes from that document's origin, for an image in a frame as for
+// the page's (ImageLoader::ImageSourceToKURL and ConfigureRequest take the
+// element's document, core/loader/image_loader.cc:705,:338 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :725,:337 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestImageIsRequestedByItsOwnDocument(t *testing.T) {
+	const pageURL, frameURL = "http://page.test/", "http://frame.test/sub/"
+	page := parseHTML(t, `<iframe id="f" src="`+frameURL+`child.html"></iframe><script>
+		document.getElementById("f").contentDocument.getElementById("i").src = "frame.png";
+		new Image().src = "page.png";
+	</script>`)
+	page.Source, page.BaseDir = html.FrameSource{URL: pageURL}, pageURL
+	page.CommitSecurityOrigin(weborigin.SecurityOrigin{})
+	fetcher := corsRefusingFetcher{requests: map[images.ImageRequest]bool{}}
+	newEngine := func() *layout.LayoutEngine {
+		le := layout.NewLayoutEngine(800, 600)
+		le.SetDocumentFetcher(func(string) (string, string, error) { return `<img id="i">`, "", nil })
+		return le
+	}
+	first := newEngine()
+	first.Layout(page)
+	engine := New()
+	engine.SetImageFetcher(fetcher)
+	if _, err := engine.ExecuteWithLayout(page, first, newEngine); err != nil {
+		t.Fatal(err)
+	}
+	want := map[images.ImageRequest]bool{
+		{URL: frameURL + "frame.png", RequestorOrigin: weborigin.Create(frameURL)}: true,
+		{URL: pageURL + "page.png", RequestorOrigin: weborigin.Create(pageURL)}:    true,
+	}
+	if !maps.Equal(fetcher.requests, want) {
+		t.Errorf("requests %+v, want %+v", fetcher.requests, want)
 	}
 }
 
