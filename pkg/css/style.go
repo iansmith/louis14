@@ -191,7 +191,7 @@ type Style struct {
 	// absolutizeComputedLengths rewrote, by property; an inherited value has
 	// none. No Blink analog: Blink runs the cascade again when a transitioned
 	// or ::first-line font changes what a length computes to
-	// (recomputeLengths, usedSpacing). Shared by
+	// (recomputeLengths, lengthForFont). Shared by
 	// reference across Clone() and never mutated: a change replaces the map
 	// (keepDeclaredLength).
 	declaredLengths map[string]declaredLength
@@ -1624,6 +1624,9 @@ func (s *Style) borderWidth(style BorderStyle, property string) float64 {
 	v, ok := s.Get(property)
 	if !ok || isInitialValueKeyword(v) {
 		return initialBorderWidth
+	}
+	if own := s.lengthForFont(property, v); own != v {
+		v, _ = computeLengthComponents(s, own, ClampLineWidth) // as the cascade did
 	}
 	w, _ := s.GetLengthForVal(v)
 	return max(0, w) // CSS Values 4 §10.12: a math function is clamped
@@ -7458,13 +7461,20 @@ func (s *Style) usedSpacing(property string) float64 {
 	if !ok || val == "normal" {
 		return 0
 	}
-	// The element's own lengths are of the font the style has now: layout
-	// gives a style the ::first-line font without running the cascade again.
-	if length, ok := s.declaredLengths[property]; ok && length.computed == val {
-		val = length.declared
-	}
+	val = s.lengthForFont(property, val)
 	spacing, _ := computeLengthOrPercentage(val, s.cssToLengthConversionDataWithPercentBase(s.GetFontSize(), true))
 	return spacing
+}
+
+// lengthForFont returns what to resolve for property, whose stored value is
+// val: the element's own declared value if absolutizeComputedLengths rewrote
+// it to val, so that the length is of the font the style has now. Layout gives
+// a style the ::first-line font without running the cascade again.
+func (s *Style) lengthForFont(property, val string) string {
+	if length, ok := s.declaredLengths[property]; ok && length.computed == val {
+		return length.declared
+	}
+	return val
 }
 
 // TextTransform represents the text-transform property value
