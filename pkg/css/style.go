@@ -7477,16 +7477,6 @@ func (s *Style) lengthForFont(property, val string) string {
 	return val
 }
 
-// TextTransform represents the text-transform property value
-type TextTransform string
-
-const (
-	TextTransformNone       TextTransform = "none"
-	TextTransformUppercase  TextTransform = "uppercase"
-	TextTransformLowercase  TextTransform = "lowercase"
-	TextTransformCapitalize TextTransform = "capitalize"
-)
-
 // GetTextTransform returns the text-transform value (default: none)
 func (s *Style) GetTextTransform() TextTransform {
 	if transform, ok := s.Get("text-transform"); ok {
