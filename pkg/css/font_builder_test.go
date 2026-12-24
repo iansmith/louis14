@@ -377,3 +377,41 @@ func TestKeyframeLengthReadsElementFontSize(t *testing.T) {
 	wantLength(t, "#margin", styleByID(t, styles, "margin"), "margin-left", 26)
 	wantLength(t, "#margin-inherit", styleByID(t, styles, "margin-inherit"), "margin-left", 40)
 }
+
+// A declaration whose value is no font-size, or a negative one, sets no size:
+// Blink's parser drops it (ConsumeFontSize reads a non-negative length or
+// percentage, core/css/properties/css_parsing_utils.cc:6179-6194 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :6217-6232 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and FontBuilder::SetSize returns
+// before it writes a negative size (core/css/resolver/font_builder.cc:273-290
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, :272-289 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). With no other declaration the
+// size is the inherited one. A math function is in range whatever it computes
+// to: it is clamped. A keyframe with such a declaration declares no
+// font-size: it is neutral, and an animation whose keyframes are all so
+// leaves the size alone.
+func TestFontSizeThatCannotBeSetIsInherited(t *testing.T) {
+	wantFontSizes(t, `<!DOCTYPE html><style>
+		@keyframes negative { from, to { font-size: -5px } }
+		@keyframes negative-from { from { font-size: -5px } to { font-size: 40px } }
+		</style><body><div style="font-size: 20px">
+		<p id="negative" style="font-size: -5px">a</p>
+		<p id="negative-em" style="font-size: -1em">a</p>
+		<p id="negative-percent" style="font-size: -50%">a</p>
+		<p id="negative-calc" style="font-size: calc(-5px)">a</p>
+		<p id="no-size" style="font-size: bogus">a</p>
+		<pre id="negative-monospace" style="font-size: -5px">a<span id="negative-serif" style="font-family: serif">b</span></pre>
+		<p id="negative-keyframe" style="animation: negative 1s linear paused">a</p>
+		<p id="negative-from" style="animation: negative-from 1s linear -0.5s paused">a</p>
+		</div><p id="negative-relative" style="`+mono+`font-size: -5px">a</p></body>`,
+		map[string]float64{
+			"negative": 20, "negative-em": 20, "negative-percent": 20, "no-size": 20,
+			"negative-calc":      0,
+			"negative-monospace": 20, "negative-serif": 20,
+			"negative-keyframe": 20,
+			// Halfway from the underlying 20px to 40px.
+			"negative-from": 30,
+			// The inherited keyword medium, at the monospace family's size.
+			"negative-relative": 13,
+		})
+}
