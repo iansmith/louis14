@@ -613,6 +613,7 @@ func fragmentToBox(frag *PhysicalFragment, parent *Box, absX, absY float64) *Box
 		GapGeometry:                   frag.GapGeometry,
 		IsColumnBox:                   frag.IsColumnBox(),
 		IsLineBox:                     frag.Type == FragmentLineBox,
+		IsEmptyLineBox:                frag.IsEmptyLineBox,
 		IsMulticolContainer:           frag.IsMulticolContainer,
 		OverflowClipAxes:              frag.GetOverflowClipAxes(),
 		IsFieldsetContainer:           frag.IsFieldsetContainer,
