@@ -282,3 +282,98 @@ func TestFontSizeMath(t *testing.T) {
 		</body>`,
 		map[string]float64{"absolute": 40, "relative": 26, "standard": 32})
 }
+
+// An animated font-size is a size in px, absolute unless it holds a
+// percentage, which is as absolute as the parent's size: a keyword is its
+// size for the element's family, a font-relative length is the parent's,
+// `initial` is the keyword medium, `inherit` the parent's size, and no size
+// carries a keyword (CSSFontSizeInterpolationType::ApplyStandardPropertyValue,
+// MaybeConvertKeyword, MaybeConvertInitial and MaybeConvertInherit,
+// core/animation/css_font_size_interpolation_type.cc:136-153, :58-82, :92-97
+// and :99-107 @ feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). So an animated em size of a
+// monospace element is not scaled, and a child of another family keeps an
+// animated keyword's size.
+func TestAnimatedFontSizeIsAbsolute(t *testing.T) {
+	wantFontSizes(t, `<!DOCTYPE html><style>
+		@keyframes em { from { font-size: 1em } to { font-size: 3em } }
+		@keyframes same { from, to { font-size: 2em } }
+		@keyframes keyword { from, to { font-size: large } }
+		@keyframes percent { from, to { font-size: 200% } }
+		@keyframes computed { from, to { font-size: 13px } }
+		@keyframes shorthand { from, to { font: 2em monospace } }
+		@keyframes initial-size { from, to { font-size: initial } }
+		@keyframes inherit-size { from, to { font-size: inherit } }
+		@keyframes revert-size { from, to { font-size: revert } }
+		pre { animation: 1s linear paused }
+		</style><body>
+		<pre id="em" style="animation-name: em">a</pre>
+		<pre id="em-half" style="animation-name: em; animation-delay: -0.5s">a</pre>
+		<pre id="same" style="animation-name: same">a</pre>
+		<pre id="keyword" style="animation-name: keyword">a<span id="keyword-serif" style="font-family: serif">b</span></pre>
+		<pre id="percent" style="animation-name: percent">a</pre>
+		<pre id="computed" style="animation-name: computed">a<span id="computed-serif" style="font-family: serif">b</span></pre>
+		<div style="font-size: 20px"><pre id="percent-below-absolute" style="animation-name: percent">a</pre></div>
+		<pre id="shorthand" style="animation-name: shorthand">a</pre>
+		<pre id="initial" style="animation-name: initial-size">a<span id="initial-serif" style="font-family: serif">b</span></pre>
+		<pre id="inherit" style="animation-name: inherit-size">a</pre>
+		<pre id="revert" style="font-size: 2em; animation-name: revert-size">a</pre>
+		<pre><span id="keyword-inherited-family" style="font-family: inherit; animation: keyword 1s linear paused">a</span></pre>
+		</body>`,
+		map[string]float64{
+			"em": 16, "em-half": 32, "same": 32,
+			"keyword": 16, "keyword-serif": 16,
+			"percent":  26,
+			"computed": 13, "computed-serif": 13,
+			"percent-below-absolute": 40,
+			"shorthand":              32,
+			"initial":                13, "initial-serif": 13,
+			"inherit": 16,
+			// No origin below the author's declares one: unset, the parent's.
+			"revert":                   16,
+			"keyword-inherited-family": 16,
+		})
+}
+
+// The underlying value a neutral font-size keyframe reads is the element's
+// own specified size, in px
+// (CSSFontSizeInterpolationType::MaybeConvertStandardPropertyUnderlyingValue,
+// core/animation/css_font_size_interpolation_type.cc:130-134 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), not the parent's size and not
+// the declared text. The animation writes it as it writes every size,
+// absolute (ApplyStandardPropertyValue, :136-153 at both), so a child of
+// another family keeps it.
+func TestAnimatedFontSizeUnderlyingValue(t *testing.T) {
+	wantFontSizes(t, `<!DOCTYPE html><style>
+		@keyframes to { to { font-size: 3em } }
+		pre { animation: to 1s linear paused }
+		</style><body>
+		<pre id="start">a<span id="start-serif" style="font-family: serif">b</span></pre>
+		<pre id="half" style="animation-delay: -0.5s">a</pre>
+		<pre id="declared" style="font-size: 1.5em">a</pre>
+		<pre id="declared-half" style="font-size: 1.5em; animation-delay: -0.5s">a</pre>
+		</body>`,
+		map[string]float64{
+			"start": 13, "start-serif": 13,
+			"half":     30.5,                         // (13px + 3 x 16px) / 2
+			"declared": 19.5, "declared-half": 33.75, // (19.5px + 48px) / 2
+		})
+}
+
+// A font-relative length of another property in a keyframe reads the
+// element's own font-size, as every length but font-size's does
+// (StyleResolverState::CssToLengthConversionData,
+// core/css/resolver/style_resolver_state.h:128-133 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :125-130 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), not its parent's.
+func TestKeyframeLengthReadsElementFontSize(t *testing.T) {
+	styles := cascadeHTML(t, `<!DOCTYPE html><style>
+		@keyframes margin { from { margin-left: 1em } to { margin-left: 3em } }
+		</style><body>
+		<pre id="margin" style="animation: margin 1s linear -0.5s paused">a</pre>
+		<div style="font-size: 20px"><pre id="margin-inherit" style="font-size: inherit; animation: margin 1s linear -0.5s paused">a</pre></div>
+		</body>`, nil)
+	wantLength(t, "#margin", styleByID(t, styles, "margin"), "margin-left", 26)
+	wantLength(t, "#margin-inherit", styleByID(t, styles, "margin-inherit"), "margin-left", 40)
+}
