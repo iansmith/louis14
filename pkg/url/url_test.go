@@ -216,7 +216,10 @@ func TestCompleteURL(t *testing.T) {
 		// The rows below give Chrome's result, worked out from Chromium's
 		// url/ at feb46ee808abee961e9321277b70b55697d3f8ad; the lines are the
 		// same at a9f50e522efa9005e6ec765a9a785c74f5c2c86b unless a row says
-		// otherwise.
+		// otherwise. A row whose base is a fixture directory ("", ".", "a",
+		// "support") gives louis14's form of that result: Chrome has no such
+		// base, and the row's result is the path Chrome gives under the
+		// directory's URL, kept relative to the fixture root.
 
 		// A base whose path holds a "%" that escapes nothing is cut at its
 		// last slash like any other (CopyToLastSlash,
@@ -390,6 +393,16 @@ func TestURLDir(t *testing.T) {
 		{"/styles/main.css", "/styles/"},
 		{"/main.css", "/"},
 		{"//cdn.example.com/x/main.css", "//cdn.example.com/x/"},
+		// The directory is the one CompleteURL reads back: it keeps the
+		// "./" that keeps a segment with a colon a path, and the slash of
+		// an empty last segment (ResolveBaseDir).
+		{"./a:b/x.css", "./a:b"},
+		{"a//x.css", "a//"},
+		{"x.css?a/b", "."},
+		// Nothing is relative to a URL with an opaque path, so nothing is
+		// to its directory: it is no fixture directory ("").
+		{"data:text/css,x", "data:text/css,x"},
+		{"about:blank", "about:blank"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.uri, func(t *testing.T) {
@@ -422,6 +435,9 @@ func TestURLDirRoundTrip(t *testing.T) {
 			"hueRotate.svg",
 			"/styles/hueRotate.svg",
 		},
+		{"./a:b/x.css", "img.png", "./a:b/img.png"},
+		{"a//x.css", "img.png", "a//img.png"},
+		{"data:text/css,x", "img.png", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.parentURI, func(t *testing.T) {

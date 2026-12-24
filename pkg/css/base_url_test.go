@@ -215,6 +215,50 @@ func TestStyleSheetBaseURL_ImportedSheetURLWithStrayPercent(t *testing.T) {
 	wantFetched(t, fetched, "/a/i.css", "/a/100%.css")
 }
 
+// An @import whose URL nothing resolves is not fetched: the sheet's base is
+// one nothing is relative to, so the request has no valid URL and is blocked
+// (PrepareResourceRequestForCacheAccess, platform/loader/fetch/
+// resource_request_utils.cc:260-262 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :258-260 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, for the request that
+// StyleRuleImport::RequestStyleSheet makes, core/css/style_rule_import.cc:
+// 163-169 and :192 @ feb46ee8, :168-174 and :197 @ a9f50e52). Handed to the
+// fetcher, "" would name the fetcher's own base, the page.
+func TestStyleSheetBaseURL_ImportWithNoURLIsNotFetched(t *testing.T) {
+	for _, c := range []struct{ name, markup, fallback string }{
+		{"string in a data: document", `<style>@import "i.css";</style>`, "data:text/html,x"},
+		{"url() in a data: document", `<style>@import url(i.css);</style>`, "data:text/html,x"},
+		{"in an about:blank document", `<style>@import "i.css";</style>`, "about:blank"},
+		{"in a data: sheet", `<link rel="stylesheet" href="data:text/css,@import 'i.css';">`, ""},
+	} {
+		doc, fetched := parseWithBase(t, c.markup, c.fallback, nil)
+		ParseDocumentStylesheets(doc)
+		if len(*fetched) != 0 {
+			t.Errorf("%s: fetched %q, want no fetch", c.name, *fetched)
+		}
+	}
+}
+
+// A url() that nothing resolves stays a url(), of the URL that names no
+// resource: it is no path in the top fixture directory, which the reference
+// as written would be read as, and the value around it stays what it was.
+// Blink keeps the reference and an empty absolute URL (CSSUrlData::
+// MakeComputed, core/css/css_url_data.cc:166-169, the same lines @
+// feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14's text holds one of the
+// two.
+func TestParserContext_RewriteURLsWithNoURL(t *testing.T) {
+	ctx := NewParserContext("data:text/css,x")
+	const in = `div { background: url(x.png) green; mask: url("m.svg#a"), url('n.svg'), url(#local), url(http://h/y.png) }`
+	const want = `div { background: url(about:invalid) green; mask: url("about:invalid"), url('about:invalid'), url(#local), url(http://h/y.png) }`
+	if got := ctx.RewriteURLs(in); got != want {
+		t.Errorf("RewriteURLs under a data: base:\n got  %s\n want %s", got, want)
+	}
+	if got := ctx.RewriteURLs(want); got != want {
+		t.Errorf("RewriteURLs a second time:\n got  %s\n want %s", got, want)
+	}
+}
+
 // A <style> inserted in one subtree with a <base> before it makes its sheet
 // after the base URL changed, and the sheets made before keep theirs
 // (ContainerNode::NotifyNodeInsertedInternal tells the nodes in tree order,

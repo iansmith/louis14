@@ -71,6 +71,11 @@ func TestBaseElement_HrefResolvesAgainstFallbackBase(t *testing.T) {
 		{"dot segments at the top", "", ``, `var b = document.createElement("base"), got = [];
 			[".", ".."]` + each,
 			"./ ../"},
+		// A directory whose last segment is empty already ends in the slash
+		// of that segment (urlpkg.ResolveBaseDir of "a//x.html").
+		{"empty last segment", "a//", ``, `var b = document.createElement("base"), got = [b.href];
+			["#x", "y/", "p.html"]` + each,
+			"a// a//#x a//y/ a//p.html"},
 	} {
 		doc, err := html.ParseDocumentWithBaseURL(c.markup+`<div id="log"></div>`, "text/html", c.fallback, nil, nil)
 		if err != nil {

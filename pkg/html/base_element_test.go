@@ -74,6 +74,56 @@ func TestBaseElement_ParserLoadsAgainstBaseInForce(t *testing.T) {
 	}
 }
 
+// A <link>'s sheet is not loaded when its href completes to no URL: under a
+// base nothing is relative to, or empty (LinkStyle::LoadStylesheetIfNeeded,
+// core/html/link_style.cc:259-265, the same lines @
+// feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Handed to the fetcher, "" would
+// name the fetcher's own base, the page.
+func TestBaseElement_LinkWithNoURLIsNotFetched(t *testing.T) {
+	for _, c := range []struct{ name, markup, fallback string }{
+		{"relative under a data: base", `<link rel="stylesheet" href="a.css">`, "data:text/html,x"},
+		{"relative under about:blank", `<link rel="stylesheet" href="a.css">`, "about:blank"},
+		{"empty href", `<link rel="stylesheet" href="">`, "sub"},
+		{"href of spaces", `<link rel="stylesheet" href=" ">`, ""},
+	} {
+		var fetched []string
+		doc, err := ParseDocumentWithBaseURL(c.markup, "text/html", c.fallback,
+			func(uri string) (string, error) { fetched = append(fetched, uri); return "p{}", nil }, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if len(fetched) != 0 {
+			t.Errorf("%s: fetched %q, want no fetch", c.name, fetched)
+		}
+		if len(doc.Stylesheets) != 0 {
+			t.Errorf("%s: %d sheets, want none", c.name, len(doc.Stylesheets))
+		}
+	}
+}
+
+// A <script> whose src completes to no URL is not fetched, and its inline
+// text does not run in its place: the element is an external script from its
+// src on (ScriptLoader::PrepareScript, core/script/script_loader.cc:798-809 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :794-805 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestBaseElement_ScriptWithNoURLIsNotFetched(t *testing.T) {
+	for _, fallback := range []string{"data:text/html,x", "about:blank"} {
+		var fetched []string
+		doc, err := ParseDocumentWithBaseURL(`<script src="a.js">inline()</script>`, "text/html", fallback, nil,
+			func(uri string) (string, error) { fetched = append(fetched, uri); return "fetched()", nil })
+		if err != nil {
+			t.Fatalf("%s: %v", fallback, err)
+		}
+		if len(fetched) != 0 {
+			t.Errorf("%s: fetched %q, want no fetch", fallback, fetched)
+		}
+		if len(doc.Scripts) != 0 {
+			t.Errorf("%s: scripts = %q, want none", fallback, doc.Scripts)
+		}
+	}
+}
+
 // Adding, moving and removing a <base> through the node API updates the
 // document base URL (HTMLBaseElement::InsertedInto and RemovedFrom,
 // core/html/html_base_element.cc @ feb46ee808abee961e9321277b70b55697d3f8ad).
