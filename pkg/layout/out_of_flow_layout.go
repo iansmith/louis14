@@ -244,7 +244,7 @@ func (p *OutOfFlowLayoutPart) IsContainingBlockForCandidate(candidate OutOfFlowC
 // containing block is an inline is laid out at the first block holding the
 // inline's line boxes, against their union rect (the inline branch of
 // IsContainingBlockForCandidate, :2780-2788, with ComputeInlineContainingBlocks,
-// :916-941); with no line boxes here it is treated as a regular candidate.
+// :916-941); with no box fragment here it is treated as a regular candidate.
 func (p *OutOfFlowLayoutPart) LayoutCandidates(candidates []OutOfFlowCandidate) []OutOfFlowCandidate {
 	var propagated []OutOfFlowCandidate
 	for _, candidate := range candidates {
@@ -254,10 +254,9 @@ func (p *OutOfFlowLayoutPart) LayoutCandidates(candidates []OutOfFlowCandidate) 
 				propagated = append(propagated, p.LayoutCandidates(inlinePart.layoutCandidate(candidate))...)
 				continue
 			}
-			// CSS 2.1 §9.4.2 suppresses a line box whose only content is
-			// OOF items (e.g. <span pos:relative><div pos:abs/></span>
-			// with no text), so the inline has no geometry to derive a CB
-			// from: an enclosing containing block resolves it.
+			// Not expected: an inline box has a box fragment on each of its
+			// lines, empty lines too. Without one there is no geometry to
+			// derive a CB from: an enclosing containing block resolves it.
 			candidate.InlineContainer = nil
 		}
 		if !p.IsContainingBlockForCandidate(candidate) {

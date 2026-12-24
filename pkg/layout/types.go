@@ -165,6 +165,14 @@ type Box struct {
 	// inline boxes on that line.
 	IsLineBox bool
 
+	// IsEmptyLineBox forwards PhysicalFragment.IsEmptyLineBox
+	// (PhysicalLineBoxFragment::IsEmptyLineBox, core/layout/inline/
+	// physical_line_box_fragment.h:49 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad and @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the line box of an empty
+	// line, one without in-flow content.
+	IsEmptyLineBox bool
+
 	// IsMulticolContainer forwards PhysicalFragment.IsMulticolContainer
 	// (Blink's LayoutObject::IsMulticolContainer): the paint layer paints
 	// column rules for it.

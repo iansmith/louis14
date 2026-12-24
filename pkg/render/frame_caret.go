@@ -250,11 +250,11 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 // caretInEmptyBlock returns the caret in an empty editable element.
 // Mirrors LayoutBlock::LocalCaretRect → LocalCaretRectForEmptyElement
 // (core/layout/layout_block.cc:508-526, layout_box_model_object.cc:842-971
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), for a block without children.
-// text-indent and ::first-line are not applied.
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), for a block without in-flow
+// content (hasInFlowContent). text-indent and ::first-line are not applied.
 func (r *Renderer) caretInEmptyBlock(element *html.Node) *frameCaret {
 	eb := r.nodeBoxIndex[element]
-	if eb == nil || eb.Style == nil || len(eb.Children) > 0 {
+	if eb == nil || eb.Style == nil || hasInFlowContent(eb) {
 		return nil
 	}
 	layer := newPaintLayer(eb)

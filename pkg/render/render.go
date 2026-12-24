@@ -2374,7 +2374,12 @@ func (r *Renderer) layoutParentBox(box *layout.Box) *layout.Box {
 // may not be the layout parent: layoutParentBox looks it up.
 func (r *Renderer) parentPerspectiveContext(box *layout.Box) (d, opx, opy float64, ok bool) {
 	p := r.layoutParentBox(box)
-	if p == nil || p.Style == nil {
+	// A non-atomic inline has no perspective (NeedsPerspective needs
+	// object.IsBox(), core/paint/paint_property_tree_builder.cc:3471-3473 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad; :3149-3151 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). p is its box fragment or,
+	// if it has none, its first text fragment, which has its style and node.
+	if p == nil || p.Style == nil || layout.IsLayoutInline(p.Style, p.Node) {
 		return 0, 0, 0, false
 	}
 	pd, has := p.Style.GetPerspective()
@@ -4316,12 +4321,20 @@ func (r *Renderer) drawOutline(layer *PaintLayer) {
 		r.drawFocusRing(layer)
 		return
 	}
+	rects := pixelSnappedOutlineRects(layer.outlineRects())
+	if len(rects) == 0 {
+		// No outline without an outline rect (FragmentPainter::PaintOutline,
+		// core/paint/fragment_painter.cc:28-29 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad and @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		return
+	}
 	// Several rects whose union is not the first go through
 	// ComplexOutlinePainter (OutlinePainter::PaintOutlineRects,
 	// outline_painter.cc:1018-1031 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the rest paint around one
 	// rect below.
-	if rects := pixelSnappedOutlineRects(layer.outlineRects()); unionEvenIfEmpty(rects) != rects[0] {
+	if unionEvenIfEmpty(rects) != rects[0] {
 		r.complexOutline(layer, rects)
 		return
 	}
