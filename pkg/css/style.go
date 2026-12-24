@@ -155,12 +155,12 @@ type Style struct {
 	// Shared by reference across Clone(); never mutated post-cascade.
 	CascadedProps map[string]bool
 
-	// baseComputedStyle is the style as it was before a style recalc wrote
-	// its running transitions' values over it, nil when it wrote none.
+	// baseComputedStyle is the style without the values of the element's CSS
+	// animations and transitions, nil when the style has none.
 	// Mirrors ComputedStyle::GetBaseComputedStyle()
 	// (core/style/computed_style.h @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 keeps it for
-	// transitions only, whose before-change style is built from it.
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The before-change style of
+	// the transitions is built from it.
 	baseComputedStyle *Style
 
 	// explicitInheritance is the set of properties whose cascaded value on
@@ -338,7 +338,8 @@ type Style struct {
 	independent [3]*computedIndependentTransform
 
 	// currentAnimations holds ComputedStyle's HasCurrent*Animation bits
-	// that are compositing reasons, set by applyCSSAnimations.
+	// that are compositing reasons, for its CSS animations in effect or
+	// still to start.
 	currentAnimations currentAnimationFlags
 
 	// listStyleTypeTreeScope and contentTreeScope are the tree scopes the

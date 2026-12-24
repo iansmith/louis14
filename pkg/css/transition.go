@@ -27,7 +27,9 @@ import (
 // its font is built (StyleResolver::ResolveStyle and ApplyAnimatedStyle,
 // core/css/resolver/style_resolver.cc:1367-1494 and :2565-2671). A var()
 // reads a transitioned custom property, and a font-relative length, a child
-// and a pseudo-element see the transitioned value, like any other. An
+// and a pseudo-element see the transitioned value, like any other. The CSS
+// animations are applied there too, below the transitions
+// (activeInterpolations), so the base style has none of them. An
 // after-change style must not inherit the value an ancestor's transition or
 // animation has reached; it is resolved separately when it would
 // (transitionUpdateState.calculateAfterChangeStyle).
@@ -58,12 +60,6 @@ import (
 //     before this port), so the transition list is read from the longhands
 //     when transition-property is set and from the shorthand otherwise; a
 //     longhand does not override part of a shorthand.
-//   - The base computed style, which is the style before transitions, and a
-//     separately resolved after-change style have the element's own CSS
-//     animations applied; in Blink neither has. The properties the animations
-//     set never transition, so only the values read for them differ, and what
-//     computes from those: an em length can start a transition as an animated
-//     font-size changes.
 //   - A transition that finished leaves the element's transitions and no
 //     longer applies, as in Blink, but script that seeks it back does not
 //     bring its value back: only the element's transitions are sampled, not
@@ -178,7 +174,7 @@ func transitionLonghands(style *Style) (props, durations, timingFns, delays []st
 func transitionValuesInterpolable(prop, from, to string, base *Style) bool {
 	switch prop {
 	case "filter", "backdrop-filter":
-		_, ok := interpolateFilterValue(from, to, 0.5)
+		_, ok := interpolateFilterValue(from, to, 0.5, base)
 		return ok
 	case "transform":
 		_, ok := interpolateTransformList(from, to, 0.5, styleConversionData(base))
@@ -505,16 +501,12 @@ type transitionUpdateState struct {
 	resolver *styleResolver
 	// oldStyle is the element's computed style before this recalc.
 	oldStyle *Style
-	// baseStyle is the element's new style with none of its own transitions
-	// applied.
+	// baseStyle is the element's new style with none of its own animations
+	// and transitions applied.
 	baseStyle *Style
-	// animations is the element's CSS animations at localTimes. baseStyle has
-	// their values, and so has oldStyle's base style, so the after-change
-	// style gets them too (a difference from Blink, see the top of this
-	// file). Nil for a pseudo-element: pseudoElementStyle always applies its
-	// animations.
-	animations []ResolvedAnimation
-	localTimes []float64
+	// activeAnimations are the properties that the element's CSS animations
+	// give a value now (CSSAnimationUpdate::ActiveInterpolationsForAnimations).
+	activeAnimations map[string]bool
 	// hasAnimatingAncestor is whether an element that animatingElement
 	// inherits from has animations or transitions
 	// (StyleRecalcContext::has_animating_ancestor).
@@ -540,7 +532,7 @@ type transitionUpdateState struct {
 // animation-only style recalc, so animation_style_recalc is always false; an
 // element styled for the first time, or not displayed by its previous recalc,
 // has no old style and starts nothing.
-func (r *styleResolver) calculateTransitionUpdate(animatingElement *html.Node, style *Style, anims []ResolvedAnimation, localTimes []float64) *transitionUpdate {
+func (r *styleResolver) calculateTransitionUpdate(animatingElement *html.Node, style *Style, activeAnimations map[string]bool) *transitionUpdate {
 	update := &transitionUpdate{}
 	oldStyle, _ := animatingElement.ComputedStyle.(*Style)
 	var activeTransitions map[string]*html.RunningTransition
@@ -562,8 +554,7 @@ func (r *styleResolver) calculateTransitionUpdate(animatingElement *html.Node, s
 			resolver:          r,
 			oldStyle:          oldStyle,
 			baseStyle:         style,
-			animations:        anims,
-			localTimes:        localTimes,
+			activeAnimations:  activeAnimations,
 			activeTransitions: activeTransitions,
 			listedProperties:  listedProperties,
 			transitionData:    transitionData,
@@ -643,7 +634,7 @@ func isAnimationAffectingProperty(property string) bool {
 // animation animates now, or animated at the previous recalc, does not
 // transition.
 func canCalculateTransitionUpdateForProperty(state *transitionUpdateState, property string) bool {
-	return !state.baseStyle.activeInterpolationsForAnimations[property] &&
+	return !state.activeAnimations[property] &&
 		!state.oldStyle.activeInterpolationsForAnimations[property]
 }
 
@@ -800,18 +791,18 @@ func (state *transitionUpdateState) ensureAfterChangeStyleIfNecessary(property s
 	return state.ensureAfterChangeStyle(root)
 }
 
-// ensureAfterChangeStyle resolves the element's style with no transition on it
-// and no animation or transition on its ancestors up to root, the outermost one
-// that has any. Mirrors CSSAnimations::EnsureAfterChangeStyle and
+// ensureAfterChangeStyle resolves the element's style with no animation or
+// transition on it and on its ancestors up to root, the outermost one that has
+// any. Mirrors CSSAnimations::EnsureAfterChangeStyle and
 // CollectAncestorsToEnsure
 // (core/animation/css/css_animations.cc:3174-3233).
 func (state *transitionUpdateState) ensureAfterChangeStyle(root *html.Node) *Style {
 	r := state.resolver
 	styles := r.ensureAncestorStyles(inheritanceParent(state.animatingElement), root)
 	if state.animatingElement.IsPseudoElement() {
-		return r.pseudoElementStyle(state.animatingElement, state.baseStyle, nil, styles[state.animatingElement.Parent])
+		return r.pseudoElementStyle(state.animatingElement, state.baseStyle, nil, styles[state.animatingElement.Parent]).baseComputedStyleOrThis()
 	}
-	return r.resolveBaseStyle(state.animatingElement, state.baseStyle.scopeFrame, state.animations, state.localTimes, styles)
+	return r.resolveBaseStyle(state.animatingElement, state.baseStyle.scopeFrame, styles)
 }
 
 // ensureAncestorStyles returns the styles that the after-change style of an
@@ -846,7 +837,7 @@ func (r *styleResolver) ensureAncestorStyles(parent, root *html.Node) map[*html.
 		element := styledElement(n)
 		finished := r.styles[element]
 		r.stats.ancestorsEnsured++
-		afterChangeStyle := r.resolveBaseStyle(element, finished.scopeFrame, nil, nil, styles)
+		afterChangeStyle := r.resolveBaseStyle(element, finished.scopeFrame, styles)
 		// Root font units read the root element's finished style, not its
 		// after-change one (ElementResolveContext's root_element_style_,
 		// core/css/resolver/element_resolve_context.cc:111-115).
@@ -862,11 +853,15 @@ func (r *styleResolver) ensureAncestorStyles(parent, root *html.Node) map[*html.
 }
 
 // pseudoElementStyle computes the style of the pseudo-element node pseudo as
-// base, its style without transitions, was, but with the values of transitions
-// and against parentStyle, a style of its originating element.
+// base, its base style, was, but with the values of transitions and against
+// parentStyle, a style of its originating element.
 func (r *styleResolver) pseudoElementStyle(pseudo *html.Node, base *Style, transitions map[string]string, parentStyle *Style) *Style {
+	var active *activeInterpolations
+	if transitions != nil {
+		active = &activeInterpolations{base: base, transitions: transitions}
+	}
 	return computePseudoElementStyle(pseudo.Parent, strings.TrimPrefix(pseudo.TagName, "::"), r.stylesheets,
-		base.ViewportWidth, base.ViewportHeight, transitions, nil, parentStyle)
+		base.ViewportWidth, base.ViewportHeight, active, nil, parentStyle)
 }
 
 // styledElement returns the element whose style resolution gave n its style: n
@@ -1001,22 +996,27 @@ func maybeApplyPendingTransitionUpdate(animatingElement *html.Node, update *tran
 
 // updateTransitions runs the transition update of animatingElement's style
 // recalc and returns the values its running transitions have then, by
-// property, nil for none. style is its new style with none of its transitions
-// applied, but with anims, its CSS animations, at localTimes. Blink applies
-// the update in Element::RecalcOwnStyle (MaybeApplyPendingUpdate), after the
-// style resolution that calculated it and took the values from it
+// property, nil for none. style is its new style with none of its animations
+// and transitions applied, and activeAnimations are the properties that its CSS
+// animations give a value now. Blink applies the update in
+// Element::RecalcOwnStyle (MaybeApplyPendingUpdate), after the style
+// resolution that calculated it and took the values from it
 // (CSSAnimations::CalculateTransitionActiveInterpolations,
 // core/animation/css/css_animations.cc:3436-3473); here it is applied first,
 // and the values are read from the running transitions.
-func (r *styleResolver) updateTransitions(animatingElement *html.Node, style *Style, anims []ResolvedAnimation, localTimes []float64) map[string]string {
-	update := r.calculateTransitionUpdate(animatingElement, style, anims, localTimes)
+func (r *styleResolver) updateTransitions(animatingElement *html.Node, style *Style, activeAnimations map[string]bool) map[string]string {
+	update := r.calculateTransitionUpdate(animatingElement, style, activeAnimations)
 	maybeApplyPendingTransitionUpdate(animatingElement, update, r.timeline.GetDocument())
 	if animatingElement.ElementAnimations == nil {
 		return nil
 	}
 	var values map[string]string
 	for property, running := range animatingElement.ElementAnimations.Transitions {
-		if value, ok := activeTransitionValue(running, property, style); ok {
+		// An animation of the property wins.
+		if activeAnimations[property] {
+			continue
+		}
+		if value, ok := activeTransitionValue(running, style); ok {
 			if values == nil {
 				values = make(map[string]string)
 			}
@@ -1027,12 +1027,12 @@ func (r *styleResolver) updateTransitions(animatingElement *html.Node, style *St
 }
 
 // applyTransitionValues gives s the values its element's running transitions
-// have now, over every other declaration, !important ones included (CSS
-// Cascade 5 §6.1). The custom properties among them are in the cascade
-// already (styleCascade.resolveCustomProperty).
-func (s *Style) applyTransitionValues(values map[string]string) {
+// have now for the properties of phase, over every other declaration,
+// !important ones included (CSS Cascade 5 §6.1). The custom properties among
+// them are in the cascade already (styleCascade.resolveCustomProperty).
+func (s *Style) applyTransitionValues(values map[string]string, phase interpolationPhase) {
 	for _, property := range sortedKeys(values) {
-		if isCustomProperty(property) {
+		if isCustomProperty(property) || interpolationPhaseOf(property) != phase {
 			continue
 		}
 		value := values[property]
@@ -1046,12 +1046,35 @@ func (s *Style) applyTransitionValues(values map[string]string) {
 }
 
 // keepBaseComputedStyle makes s, the style of an element with the values of
-// its transitions, keep base, its style without them: the next recalc's
-// before-change style starts from base, and what the element declares is what
-// base says, as a transition declares nothing.
-func (s *Style) keepBaseComputedStyle(base *Style) {
+// its animations and of transitions, keep base, its style without them: the
+// next recalc's before-change style starts from base. A transition declares
+// nothing, so what the element declares or inherits explicitly is what base
+// says for the properties of transitions. An animation's value is of the
+// cascade, and may be `inherit`.
+func (s *Style) keepBaseComputedStyle(base *Style, transitions map[string]string) {
 	s.baseComputedStyle = base
-	s.CascadedProps, s.explicitInheritance = base.CascadedProps, base.explicitInheritance
+	s.CascadedProps = replaceEntries(s.CascadedProps, base.CascadedProps, transitions)
+	s.explicitInheritance = replaceEntries(s.explicitInheritance, base.explicitInheritance, transitions)
+}
+
+// replaceEntries returns set with its entries for the keys of transitions
+// replaced by those of other. It does not change set.
+func replaceEntries(set, other map[string]bool, transitions map[string]string) map[string]bool {
+	if len(transitions) == 0 {
+		return set
+	}
+	set = maps.Clone(set)
+	for property := range transitions {
+		switch {
+		case !other[property]:
+			delete(set, property)
+		case set == nil:
+			set = map[string]bool{property: true}
+		default:
+			set[property] = true
+		}
+	}
+	return set
 }
 
 // clearUndisplayedStyle ends what an element keeps between recalcs that is not
@@ -1070,13 +1093,10 @@ func clearUndisplayedStyle(node *html.Node) {
 	node.ComputedStyle = nil
 }
 
-// activeTransitionValue returns the value running, a transition of property,
-// gives it now, style being the element's. ok is false when it gives none:
-// it is not in effect, or an animation gives the property its value.
-func activeTransitionValue(running *html.RunningTransition, property string, style *Style) (value string, ok bool) {
-	if style.activeInterpolationsForAnimations[property] {
-		return "", false
-	}
+// activeTransitionValue returns the value that the transition running gives its
+// property now, style being the element's base style. ok is false when it is
+// not in effect.
+func activeTransitionValue(running *html.RunningTransition, style *Style) (value string, ok bool) {
 	effect, ok := runningTransitionEffect(running)
 	if !ok {
 		return "", false
@@ -1107,10 +1127,9 @@ func ApplyPseudoElementTransitions(originating *html.Node, pseudoID string, styl
 	if r == nil || !r.runsTransitions {
 		return style
 	}
-	pseudo, base := originating.EnsurePseudoElement(pseudoID), style
-	if transitions := r.updateTransitions(pseudo, base, nil, nil); transitions != nil {
+	pseudo, base := originating.EnsurePseudoElement(pseudoID), style.baseComputedStyleOrThis()
+	if transitions := r.updateTransitions(pseudo, base, style.activeInterpolationsForAnimations); transitions != nil {
 		style = r.pseudoElementStyle(pseudo, base, transitions, parentStyle)
-		style.keepBaseComputedStyle(base)
 	}
 	pseudo.ComputedStyle = style
 	return style

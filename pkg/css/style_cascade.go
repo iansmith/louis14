@@ -186,9 +186,9 @@ type styleCascade struct {
 	// revert holds what the `revert` and `revert-layer` that a substitution
 	// gives go back to, and the node attr() reads.
 	revert *revertLayerResolver
-	// interpolate returns the value an animation gives a custom property, ok
-	// false when none does; nil while no animation is applied.
-	interpolate func(name string) (value string, ok bool)
+	// environment has the animations and transitions that give custom
+	// properties a value; nil while none is applied.
+	environment *cssInterpolationEnvironment
 
 	resolver cascadeResolver
 	// property is the one a value is being resolved of
@@ -242,33 +242,30 @@ func newStyleCascade(style, parent *Style, revert *revertLayerResolver) *styleCa
 	return c
 }
 
-// setInterpolations has the custom properties computed again, with the values
-// interpolate gives those that are animated
-// (StyleCascade::AddInterpolations, core/css/resolver/style_cascade.cc:290 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (c *styleCascade) setInterpolations(interpolate func(name string) (string, bool)) {
-	c.interpolate, c.applied, c.shorthands = interpolate, nil, nil
+// setEnvironment has the custom properties computed again, with the values
+// that the animations and transitions of env give.
+func (c *styleCascade) setEnvironment(env *cssInterpolationEnvironment) {
+	c.environment, c.applied, c.shorthands = env, nil, nil
 }
 
 // applyCustomProperties leaves in style the computed value of each custom
-// property the element declares or transitions: what its descendants inherit.
-// Which of the attr() and var() in a cycle through an attribute are invalid
-// depends on the order, in Blink that of a hash map.
+// property the element declares, transitions or animates: what its descendants
+// inherit. Which of the attr() and var() in a cycle through an attribute are
+// invalid depends on the order, in Blink that of a hash map.
 func (c *styleCascade) applyCustomProperties(style *Style) {
+	animated := c.environment.animatesCustomProperties()
 	names := make([]string, 0, len(c.declared))
-	for name := range c.revert.transitions {
-		if _, declared := c.declared[name]; !declared && isCustomProperty(name) {
-			names = append(names, name)
-		}
-	}
 	for name, value := range c.declared {
-		if c.interpolate == nil && c.revert.transitions == nil && isLiteralValue(value) {
+		if !animated && isLiteralValue(value) {
 			// A value on its own computes to itself.
 			style.setExplicitInheritance(name, false)
 			style.Properties[name] = value
 			continue
 		}
 		names = append(names, name)
+	}
+	if animated {
+		names = c.appendUndeclaredAnimated(names)
 	}
 	slices.Sort(names)
 	for _, name := range names {
@@ -281,6 +278,22 @@ func (c *styleCascade) applyCustomProperties(style *Style) {
 			delete(style.Properties, name)
 		}
 	}
+}
+
+// appendUndeclaredAnimated appends to names the custom properties that a
+// transition or an animation gives a value and the element does not declare.
+func (c *styleCascade) appendUndeclaredAnimated(names []string) []string {
+	for name := range c.environment.transitions {
+		if _, declared := c.declared[name]; !declared && isCustomProperty(name) {
+			names = append(names, name)
+		}
+	}
+	for name := range c.environment.interpolations {
+		if _, declared := c.declared[name]; !declared {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // lookupAndApply computes the custom property name, unless that is done
@@ -330,13 +343,14 @@ func (c *styleCascade) resolveCustomProperty(name string) customPropertyValue {
 	value, set := c.declared[name]
 	declaration := c.revert.deferred[name].find(value)
 	animated := false
-	if transitioned, ok := c.revert.transitions[name]; ok {
-		value, set, declaration, animated = transitioned, true, nil, true
-	}
-	// A property that is being animated does not transition.
-	if c.interpolate != nil {
-		if interpolated, ok := c.interpolate(name); ok {
-			value, set, declaration, animated = interpolated, true, nil, true
+	if env := c.environment; env != nil {
+		if transitioned, ok := env.transitions[name]; ok {
+			value, set, declaration, animated = transitioned, true, nil, true
+		} else if sample, ok := env.interpolations[name]; ok {
+			animated = true
+			if interpolated, _, ok := env.interpolateCustomProperty(sample, name); ok {
+				value, set, declaration = interpolated, true, nil
+			}
 		}
 	}
 	c.tainted = animated

@@ -752,21 +752,6 @@ type revertLayerResolver struct {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2470 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	node *html.Node
-	// transitions is the values the element's running transitions have now, by
-	// property, nil for none.
-	transitions map[string]string
-	// substituted holds, for each property that is not a custom one and that
-	// a declaration with a value to substitute won, that declaration as it
-	// was before substitute and the keyword passes replaced any of them.
-	substituted map[string]substitutedVar
-}
-
-// substitutedVar is a declared value to substitute, and for one with counter
-// style names what recordNameScope had recorded for them, under its key;
-// treeOrderKey is empty when there is no record.
-type substitutedVar struct {
-	value                   string
-	treeOrderKey, treeOrder string
 }
 
 // cascadeStart is what the cascade held at the start of a layer: the values
@@ -894,14 +879,63 @@ func (r *revertLayerResolver) declarationIn(start cascadeStart, property string)
 	return property, value, set
 }
 
+// copy returns the layers for a second application, as
+// StyleResolver::ApplyAnimatedStyle applies the cascade that the base style
+// was applied from (core/css/resolver/style_resolver.cc:2623-2636 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It must be made before the
+// first one, which computes the values in place. What only the collection
+// writes is shared.
+func (r *revertLayerResolver) copy() *revertLayerResolver {
+	layers := *r
+	layers.style = r.style.Clone()
+	layers.style.cascadePositions = maps.Clone(r.style.cascadePositions)
+	layers.style.cascadeSeq = r.style.cascadeSeq
+	return &layers
+}
+
+// declaresAnimation reports whether the element may have CSS animations. It
+// must be asked before the declarations are computed.
+func (r *revertLayerResolver) declaresAnimation() bool {
+	name, declared := r.style.Properties["animation-name"]
+	return declared && !strings.EqualFold(strings.TrimSpace(name), "none")
+}
+
 // resolveSubstitutedKeywords runs once every declaration is cascaded. It
 // computes the element's custom properties, with those it inherits from
 // parent, and substitutes the var(), env() and attr() of every other
-// property (substitute).
-func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style) {
-	r.recordVarDeclarations()
+// property (substitute). active, nil in the first application, enters the
+// cascade before that, so that a var() reads what an animation or a
+// transition gives a custom property.
+func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style, active *activeInterpolations) {
+	if active != nil {
+		r.keepAnimationAffectingProperties(active.base)
+	}
 	r.cascade = newStyleCascade(r.style, parent, r)
+	if active != nil {
+		active.addInterpolations(r.cascade)
+	}
 	r.substitute()
+}
+
+// keepAnimationAffectingProperties leaves the animation and transition
+// properties as they are in base: they are not applied again, so an animated
+// custom property does not change them (the kNotAnimation filter of
+// StyleResolver::ApplyAnimatedStyle, core/css/resolver/
+// style_resolver.cc:2634 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *revertLayerResolver) keepAnimationAffectingProperties(base *Style) {
+	s := r.style
+	for property := range s.Properties {
+		if !isAnimationAffectingProperty(property) {
+			continue
+		}
+		if value, ok := base.Properties[property]; ok {
+			s.Properties[property] = value
+		} else {
+			delete(s.Properties, property)
+		}
+	}
+	delete(s.Properties, animationNameScope.treeOrderKey)
+	s.animationNameTreeScope, s.animationNameInherited = base.animationNameTreeScope, base.animationNameInherited
 }
 
 // substitute leaves in style the computed custom properties, and in each
@@ -971,110 +1005,6 @@ func (r *revertLayerResolver) substitute() {
 	// The custom properties come last, as in StyleCascade::ApplyMatchResult
 	// (style_cascade.cc:807-849 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	r.cascade.applyCustomProperties(s)
-}
-
-// recordVarDeclarations notes each declared value of resolvesAfterCascade,
-// which substitute or a later pass may replace, for
-// resolveAnimatedSubstitutions to put back. Nothing is noted for a style that
-// no animation can give a value, nor for the animation and transition
-// properties, which are not applied again (the kNotAnimation filter of
-// StyleResolver::ApplyAnimatedStyle, core/css/resolver/
-// style_resolver.cc:2634 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (r *revertLayerResolver) recordVarDeclarations() {
-	if _, animates := r.style.Properties["animation-name"]; !animates {
-		return
-	}
-	r.substituted = make(map[string]substitutedVar)
-	for prop, value := range r.style.Properties {
-		if isCustomProperty(prop) || isAnimationAffectingProperty(prop) || !resolvesAfterCascade(value) || isTreeOrderKey(prop) {
-			continue
-		}
-		declared := substitutedVar{value: value}
-		if name := treeScopedNameOf(prop); r.style.counterStyleNameScope(prop) != nil {
-			if treeOrder, ok := r.style.Properties[name.treeOrderKey]; ok {
-				declared.treeOrderKey, declared.treeOrder = name.treeOrderKey, treeOrder
-			}
-		}
-		r.substituted[prop] = declared
-	}
-}
-
-// applyInterpolations gives the style the values anims have at localTimes
-// and those of the running transitions, and reports whether there are any
-// (the part of StyleResolver::ApplyAnimatedStyle that adds the
-// interpolations and applies the cascade again,
-// core/css/resolver/style_resolver.cc:2611-2636 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). parent is
-// resolveSubstitutedKeywords's. fontParent is the style an animated
-// font-size computes against, StyleResolverState's ParentStyle: nil, the
-// initial style, for the root element (inheritanceParent), whatever parent is
-// (StyleResolver::ApplyBaseStyleNoCache,
-// core/css/resolver/style_resolver.cc:2017-2023 @
-// feb46ee808abee961e9321277b70b55697d3f8ad, :1785-1791 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (r *revertLayerResolver) applyInterpolations(anims []ResolvedAnimation, importantProps map[string]bool, localTimes []float64, parent, fontParent *Style) bool {
-	if len(anims) == 0 && r.transitions == nil {
-		return false
-	}
-	applyCSSAnimations(r.style, r.cascade, anims, importantProps, localTimes, fontParent)
-	r.resolveAnimatedSubstitutions(parent)
-	r.style.applyTransitionValues(r.transitions)
-	return true
-}
-
-// resolveAnimatedSubstitutions runs once the animations are applied. Blink
-// has the animations' interpolations of custom properties in the cascade
-// before it substitutes, the pending-substitution values still on their
-// longhands (StyleCascade::ApplyInterpolationMap and
-// ResolvePendingSubstitution, core/css/resolver/style_cascade.cc:859-892 and
-// :1444 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :892-925 and :1487 @
-// feb46ee808abee961e9321277b70b55697d3f8ad), and louis14 applies them after
-// the cascade. So when an animation gives a custom property a value, each
-// declaration that won with a value to substitute is put back, and the
-// substitution runs again with the new values (setInterpolations). The
-// transitions' values are in the cascade from the start (resolveCustomProperty).
-// parent is resolveSubstitutedKeywords's.
-func (r *revertLayerResolver) resolveAnimatedSubstitutions(parent *Style) {
-	s := r.style
-	animated := s.activeInterpolationsForAnimations
-	if namesCustomProperty(animated) {
-		substitutesRadius := slices.ContainsFunc(borderRadiusLonghands, func(corner string) bool {
-			_, substituted := r.substituted[corner]
-			return substituted
-		})
-		if substitutesRadius {
-			s.spreadBorderRadius() // applyCSSAnimations may hold it whole
-		}
-		for prop, winner := range r.substituted {
-			if animated[prop] {
-				continue // the animation gave the property itself a value
-			}
-			s.Properties[prop] = winner.value
-			if winner.treeOrderKey != "" {
-				s.Properties[winner.treeOrderKey] = winner.treeOrder
-			}
-		}
-		r.substitute()
-		if substitutesRadius {
-			s.holdBorderRadiusWhole()
-		}
-		// What was just substituted may hold `initial`, `unset` or `revert`.
-		// `inherit` is resolved later, as the cascade's.
-		resolveCSSWideKeywordsOf(s, r.substituted, r)
-		computeLegacyKeywords(s, parent)
-	}
-	// So may a keyframe's value.
-	resolveCSSWideKeywordsOf(s, animated, r)
-}
-
-// namesCustomProperty reports whether properties holds a custom property.
-func namesCustomProperty(properties map[string]bool) bool {
-	for property := range properties {
-		if isCustomProperty(property) {
-			return true
-		}
-	}
-	return false
 }
 
 func newRevertLayerResolver(node *html.Node, style *Style, origin allShorthandRevertSnapshot) *revertLayerResolver {
@@ -1186,9 +1116,24 @@ func cascadeOrderLess(a, b *Rule) bool {
 func ComputeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64, ctx *ParserContext) *Style {
 	resolver := &styleResolver{stylesheets: stylesheets, viewport: frameViewport(viewportWidth, viewportHeight), ctx: ctx}
 	declarations := resolver.collectDeclarations(node, nil)
+	var again *collectedDeclarations
+	if declarations.layers.declaresAnimation() {
+		again = declarations.copy()
+	}
 	declarations.apply(nil, nil)
-	declarations.applyInterpolations(declarations.resolveAnimations(), nil, nil)
-	return declarations.takeStyle()
+	if again == nil {
+		return declarations.takeStyle()
+	}
+	cascade := declarations.layers.cascade
+	active := newActiveInterpolations(cascade, declarations.resolveAnimations(), nil, declarations.importantProps)
+	if !active.isEmpty() {
+		active.base = underlyingAnimationStyle(declarations.layers.style, cascade)
+		again.apply(nil, active)
+		declarations = *again
+	}
+	style := declarations.takeStyle()
+	style.currentAnimations |= active.currentAnimations
+	return style
 }
 
 // styleResolver is what one cascade of a document resolves each element's
@@ -1236,8 +1181,8 @@ type styleResolverStats struct {
 	// the same).
 	elementsStyled int
 	// stylesAnimated is how many of them had their declarations applied a
-	// second time, for the values of their transitions (style_resolver.cc:
-	// 1405-1407 @ the same).
+	// second time, for the values of their animations and transitions
+	// (style_resolver.cc:1405-1407 @ the same).
 	stylesAnimated int
 	// ancestorsEnsured is how often an ancestor's style was resolved for the
 	// after-change style of an element below it (ensureAncestorStyles). No
@@ -1278,8 +1223,9 @@ func frameViewport(width, height float64) styleViewport {
 // (core/css/resolver/style_cascade.cc:297-298 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :294-295 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). What follows computes the
-// values in place, in layers.style: apply, then applyInterpolations, then
-// takeStyle, each once. A copy made before apply can go through them again.
+// values in place, in layers.style: apply, then takeStyle, each once. A copy
+// made before apply can go through them again, with the values of the
+// animations and transitions.
 type collectedDeclarations struct {
 	resolver  *styleResolver
 	layers    *revertLayerResolver
@@ -1428,7 +1374,7 @@ func (r *styleResolver) collectDeclarations(node *html.Node, frame *styleScopeFr
 	applyRules(importantRules[inner:], true, cascadeRankInlineImportant)
 
 	// User-agent !important declarations also outrank the animation origin,
-	// so they join the author !important properties applyCSSAnimations
+	// so they join the author !important properties activeInterpolations
 	// skips.
 	for _, p := range applyUserAgentImportantStyles(node, finalStyle) {
 		importantProps[p] = true
@@ -1460,36 +1406,28 @@ func (d *collectedDeclarations) mayTransition() bool {
 	return declaresShorthand || declaresProperty
 }
 
-// copy returns the declarations for a second application, as
-// StyleResolver::ApplyAnimatedStyle applies the cascade that the base style
-// was applied from (core/css/resolver/style_resolver.cc:2623-2636 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It must be made before the
-// first one, which computes the values in place. What only the collection
-// writes is shared.
-func (d *collectedDeclarations) copy() collectedDeclarations {
-	declared, layers := d.layers.style, *d.layers
-	layers.style = declared.Clone()
-	layers.style.cascadePositions = maps.Clone(declared.cascadePositions)
-	layers.style.cascadeSeq = declared.cascadeSeq
-	return collectedDeclarations{
-		resolver:       d.resolver,
-		layers:         &layers,
-		collector:      d.collector,
-		importantProps: maps.Clone(d.importantProps),
-	}
+// copy returns the declarations for a second application
+// (revertLayerResolver.copy).
+func (d *collectedDeclarations) copy() *collectedDeclarations {
+	again := *d
+	again.layers = d.layers.copy()
+	return &again
 }
 
 // apply computes the collected declarations. parent is the parent element's
 // computed style (nil for the root or a probe), whose custom properties
-// pending substitutions resolve against. transitions is
-// revertLayerResolver's.
-func (d *collectedDeclarations) apply(parent *Style, transitions map[string]string) {
+// pending substitutions resolve against, and whose font the element's own
+// computes against. active is nil in the first application, which gives the
+// base style. In the second it is the values of the element's animations and
+// transitions, which are applied with the declarations
+// (StyleResolver::ApplyAnimatedStyle, core/css/resolver/
+// style_resolver.cc:2611-2636 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (d *collectedDeclarations) apply(parent *Style, active *activeInterpolations) {
 	layers, finalStyle := d.layers, d.layers.style
 
 	// Every declaration is cascaded: compute the custom properties, and
 	// substitute them before the CSS-wide keywords they may yield.
-	layers.transitions = transitions
-	layers.resolveSubstitutedKeywords(parent)
+	layers.resolveSubstitutedKeywords(parent, active)
 
 	// CSS Cascade 4 §6.1.2 / §6.1.3 / Cascade 5 §6.1.3: resolve the CSS-wide
 	// keywords that may reach the cascaded value as literal strings —
@@ -1510,13 +1448,17 @@ func (d *collectedDeclarations) apply(parent *Style, transitions map[string]stri
 	computeLegacyKeywords(finalStyle, parent)
 
 	// Store viewport dimensions for viewport unit resolution (vw, vh, vmin,
-	// vmax). Must precede ApplyAnimations: keyframe interpolation resolves
+	// vmax). Must precede the animations: keyframe interpolation resolves
 	// viewport-relative length endpoints against this style (Blink's
 	// StyleResolverState::CssToLengthConversionData carries the viewport
 	// size throughout style resolution, animation sampling included).
 	finalStyle.ViewportWidth = d.resolver.viewport.unitsWidth
 	finalStyle.ViewportHeight = d.resolver.viewport.unitsHeight
 
+	if active != nil {
+		active.apply(finalStyle, layers.cascade, parent)
+		return
+	}
 	d.collector.takeAnimationNameScope(finalStyle)
 }
 
@@ -1524,17 +1466,6 @@ func (d *collectedDeclarations) apply(parent *Style, transitions map[string]stri
 // name: animation-name and the other animation-* longhands have their values.
 func (d *collectedDeclarations) resolveAnimations() []ResolvedAnimation {
 	return resolveAnimations(d.layers.cascade, d.collector.findKeyframesMaps(d.layers.style.animationNameTreeScope))
-}
-
-// applyInterpolations applies the values of anims at localTimes, nil for 0,
-// and of the transitions apply was given. The animation cascade origin sits
-// below author and user-agent !important (CSS Cascade §6.3), so
-// applyCSSAnimations skips any property in importantProps. parent is the style
-// that the element inherits from, its font too.
-func (d *collectedDeclarations) applyInterpolations(anims []ResolvedAnimation, localTimes []float64, parent *Style) {
-	if d.layers.applyInterpolations(anims, d.importantProps, localTimes, parent, parent) {
-		d.collector.takeCounterStyleNameScopes(d.layers.style)
-	}
 }
 
 // takeStyle returns the style with the declarations applied, before anything
@@ -2280,10 +2211,7 @@ func resolvePseudoInheritKeyword(finalStyle *Style, parentStyles []*Style) {
 		if !isInheritKeyword(value) || logicalLonghandStorageKeys[property] != "" {
 			continue
 		}
-		if parentVal, ok := parent.Get(property); ok {
-			finalStyle.Set(property, parentVal)
-			inheritComputedValue(finalStyle, parent, property)
-		} else {
+		if !inheritProperty(finalStyle, parent, property) {
 			delete(finalStyle.Properties, property)
 		}
 	}
@@ -2314,10 +2242,10 @@ func ComputeHighlightPseudoElementStyle(node *html.Node, pseudoElement string, s
 	return computePseudoElementStyle(node, pseudoElement, stylesheets, viewportWidth, viewportHeight, nil, highlightParent, parentStyles...)
 }
 
-// computePseudoElementStyle is ComputePseudoElementStyle, with
-// revertLayerResolver's transitions and ComputeHighlightPseudoElementStyle's
-// highlightParent, both nil for none.
-func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64, transitions map[string]string, highlightParent *Style, parentStyles ...*Style) *Style {
+// computePseudoElementStyle is ComputePseudoElementStyle, with transitions,
+// the values of its running transitions over its base style, and
+// ComputeHighlightPseudoElementStyle's highlightParent, both nil for none.
+func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64, transitions *activeInterpolations, highlightParent *Style, parentStyles ...*Style) *Style {
 	finalStyle := NewStyle()
 	// Match within the originating element's frame (Style.scopeFrame).
 	var frame *styleScopeFrame
@@ -2486,7 +2414,6 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// so this snapshot is the inherited-only baseline.
 	pseudoOriginSnap := snapshotForAllRevert(finalStyle)
 	layers := newRevertLayerResolver(node, finalStyle, pseudoOriginSnap)
-	layers.transitions = transitions
 
 	// Apply rules in order (normal declarations first). Within a rule, `all`
 	// runs before sibling longhand declarations so author idiom
@@ -2574,119 +2501,147 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 		delete(finalStyle.Properties, "color")
 	}
 
-	// Substitute before the CSS-wide keywords that may yield. The custom
-	// properties of a highlight are its originating element's too
-	// (seedHighlightInheritance).
-	pendingParent := highlightParent
-	if pendingParent == nil && len(parentStyles) > 0 {
-		pendingParent = parentStyles[0]
-	}
-	layers.resolveSubstitutedKeywords(originating)
-	inheritCustomProperties(finalStyle, originating)
-
-	// A CSS-wide keyword left on a root highlight's text-shadow, declared or
-	// yielded by a var(), would resolve against the originating element;
-	// with no highlight parent it is the initial value.
-	if rootHighlight {
-		if _, wide := cssWideKeyword(finalStyle.Properties["text-shadow"]); wide {
-			delete(finalStyle.Properties, "text-shadow")
-		}
-	}
-
-	// Resolve longhand-level CSS-wide keywords for the pseudo-element style.
-	// Same rationale as ComputeStyle: must happen before resolvePseudoInheritKeyword
-	// (which is `inherit`-specific) so that `unset` first rewrites itself to
-	// `inherit` for inheritable properties before that pass runs.
-	resolveCSSWideKeywords(finalStyle, layers)
-	collector.takeCounterStyleNameScopes(finalStyle)
-	computeLegacyKeywords(finalStyle, pendingParent)
-
-	// CSS Cascade §7.3: the `inherit` keyword resolves to the parent's computed
-	// value. For pseudo-elements the "parent" is the originating element —
-	// EXCEPT under the highlight cascade (LOU-352), where the inheritance
-	// parent is the parent element's same-highlight style
-	// (StyleRequest.parent_override, style_request.h:81-90 @ 72259ecf; CSS
-	// Pseudo-4 §highlight-cascade). This must run before ApplyAnimations so
-	// that e.g. `animation-delay: inherit` is a real time value when the
-	// keyframe pass reads it.
-	inheritParents := parentStyles
+	pendingParent, inheritParents := highlightParent, parentStyles
 	if highlightParent != nil {
 		inheritParents = []*Style{highlightParent}
+	} else if len(parentStyles) > 0 {
+		pendingParent = parentStyles[0]
 	}
-	resolvePseudoInheritKeyword(finalStyle, inheritParents)
 
-	// Store viewport dimensions before the animation pass — keyframe
-	// interpolation resolves viewport-relative length endpoints against this
-	// style (see ComputeStyle).
-	finalStyle.ViewportWidth = viewportWidth
-	finalStyle.ViewportHeight = viewportHeight
+	// apply computes the collected declarations, of layers, and returns the
+	// finished style: the base style when active is nil, and else the style
+	// with the values of the animations and transitions, as
+	// collectedDeclarations.apply and finishStyle do for an element.
+	apply := func(layers *revertLayerResolver, active *activeInterpolations) *Style {
+		finalStyle := layers.style
 
-	// CSS Animations §4: apply in-effect @keyframes values to the
-	// pseudo-element's computed style (same cascade position as for elements).
-	anims := resolveAnimations(layers.cascade, collector.findKeyframesMaps(collector.takeAnimationNameScope(finalStyle)))
-	if layers.applyInterpolations(anims, importantProps, nil, pendingParent, originating) {
+		// Substitute before the CSS-wide keywords that may yield. The custom
+		// properties of a highlight are its originating element's too
+		// (seedHighlightInheritance).
+		layers.resolveSubstitutedKeywords(originating, active)
+		inheritCustomProperties(finalStyle, originating)
+
+		// A CSS-wide keyword left on a root highlight's text-shadow, declared or
+		// yielded by a var(), would resolve against the originating element;
+		// with no highlight parent it is the initial value.
+		if rootHighlight {
+			if _, wide := cssWideKeyword(finalStyle.Properties["text-shadow"]); wide {
+				delete(finalStyle.Properties, "text-shadow")
+			}
+		}
+
+		// Resolve longhand-level CSS-wide keywords for the pseudo-element style.
+		// Same rationale as ComputeStyle: must happen before resolvePseudoInheritKeyword
+		// (which is `inherit`-specific) so that `unset` first rewrites itself to
+		// `inherit` for inheritable properties before that pass runs.
+		resolveCSSWideKeywords(finalStyle, layers)
 		collector.takeCounterStyleNameScopes(finalStyle)
-	}
+		computeLegacyKeywords(finalStyle, pendingParent)
 
-	// An animated declaration may itself be the `inherit` keyword (e.g.
-	// @keyframes kf { from,to { font-size: inherit } }) — resolve again so the
-	// animation's `inherit` is computed against the same inheritance parent
-	// as above.
-	resolvePseudoInheritKeyword(finalStyle, inheritParents)
-	// Logical longhands onto their physical sides, as for an element, once
-	// the animations have applied theirs.
-	if resolveDirectionAwareProperties(finalStyle) {
+		// CSS Cascade §7.3: the `inherit` keyword resolves to the parent's computed
+		// value. For pseudo-elements the "parent" is the originating element —
+		// EXCEPT under the highlight cascade (LOU-352), where the inheritance
+		// parent is the parent element's same-highlight style
+		// (StyleRequest.parent_override, style_request.h:81-90 @ 72259ecf; CSS
+		// Pseudo-4 §highlight-cascade). This must run before the animations are
+		// resolved so that e.g. `animation-delay: inherit` is a real time value.
 		resolvePseudoInheritKeyword(finalStyle, inheritParents)
-	}
-	// text-align computes against the inheritance parent too. A pseudo-element
-	// is never the document element, even the root's: Blink resolves it with the
-	// PseudoElement as the element (PseudoElement::CustomStyleForLayoutObject,
-	// core/dom/pseudo_element.cc:374 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
-	// :387 @ feb46ee808abee961e9321277b70b55697d3f8ad).
-	applyTextAlignValue(finalStyle, pendingParent, false)
-	// sibling-index() / sibling-count() resolve against the originating
-	// element, before the font step (resolveTreeCountingFunctions).
-	resolveTreeCountingFunctions(node, finalStyle)
 
-	// The pseudo-element's font-size computes against the originating
-	// element's (its inheritance parent) inside applyFontAndLineHeight. This
-	// must run after ApplyAnimations so an animated `font-size: 1em` is
-	// resolved too (e.g. inheritance-pseudo-element.html).
-	if len(parentStyles) > 0 && parentStyles[0] != nil {
-		// The pseudo-element builds its font from the originating element's
-		// font selector (Blink resolves pseudo-element styles through the same
-		// StyleCascade::Apply font step), then line-height computes against
-		// that font and the originating element's line-height.
-		finalStyle.fontSelector = parentStyles[0].fontSelector
-		applyFontAndLineHeight(finalStyle, parentStyles[0])
-	}
-	// The pseudo-element's lengths compute against its now-final font, as
-	// an element's do in applyStylesToNode.
-	absolutizeComputedLengths(finalStyle)
-	finalStyle.applyTransformConversions()
+		// Store viewport dimensions before the animation pass — keyframe
+		// interpolation resolves viewport-relative length endpoints against this
+		// style (see ComputeStyle).
+		finalStyle.ViewportWidth = viewportWidth
+		finalStyle.ViewportHeight = viewportHeight
 
-	// CSS 2.1 §12.1: Pseudo-elements default to display:inline unless
-	// explicitly set by a rule. GetDisplay() defaults to DisplayBlock for
-	// regular elements, but pseudo-elements are inline by default.
-	if _, ok := finalStyle.Get("display"); !ok {
-		finalStyle.Set("display", "inline")
+		if active == nil {
+			collector.takeAnimationNameScope(finalStyle)
+		} else {
+			// CSS Animations §4: the keyframes' values have the same cascade
+			// position as for elements.
+			active.apply(finalStyle, layers.cascade, originating)
+			// A keyframe's value may itself be the `inherit` keyword (e.g.
+			// @keyframes kf { from,to { font-size: inherit } }): it computes
+			// against the same inheritance parent as above.
+			resolvePseudoInheritKeyword(finalStyle, inheritParents)
+		}
+		// Logical longhands onto their physical sides, as for an element, once
+		// the animations have applied theirs.
+		if resolveDirectionAwareProperties(finalStyle) {
+			resolvePseudoInheritKeyword(finalStyle, inheritParents)
+		}
+		// text-align computes against the inheritance parent too. A pseudo-element
+		// is never the document element, even the root's: Blink resolves it with the
+		// PseudoElement as the element (PseudoElement::CustomStyleForLayoutObject,
+		// core/dom/pseudo_element.cc:374 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+		// :387 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+		applyTextAlignValue(finalStyle, pendingParent, false)
+		// sibling-index() / sibling-count() resolve against the originating
+		// element, before the font step (resolveTreeCountingFunctions).
+		resolveTreeCountingFunctions(node, finalStyle)
+
+		// The pseudo-element's font-size computes against the originating
+		// element's (its inheritance parent) inside applyFontAndLineHeight. This
+		// must run after the animations so an animated `font-size: 1em` is
+		// resolved too (e.g. inheritance-pseudo-element.html).
+		if len(parentStyles) > 0 && parentStyles[0] != nil {
+			// The pseudo-element builds its font from the originating element's
+			// font selector (Blink resolves pseudo-element styles through the same
+			// StyleCascade::Apply font step), then line-height computes against
+			// that font and the originating element's line-height.
+			finalStyle.fontSelector = parentStyles[0].fontSelector
+			applyFontAndLineHeight(finalStyle, parentStyles[0])
+		}
+		// The pseudo-element's lengths compute against its now-final font, as
+		// an element's do in applyStylesToNode.
+		absolutizeComputedLengths(finalStyle)
+		finalStyle.applyTransformConversions()
+
+		// CSS 2.1 §12.1: Pseudo-elements default to display:inline unless
+		// explicitly set by a rule. GetDisplay() defaults to DisplayBlock for
+		// regular elements, but pseudo-elements are inline by default.
+		if _, ok := finalStyle.Get("display"); !ok {
+			finalStyle.Set("display", "inline")
+		}
+
+		// CSS Color 5 §4.2: light-dark() resolves against the pseudo-element's
+		// own used color-scheme (now inherited above). ComputePseudoElementStyle
+		// doesn't go through applyStylesToNode, so resolveInheritValues's
+		// light-dark() pass never runs for pseudo-elements otherwise. The
+		// originating element's own already-computed style (parentStyles[0])
+		// stands in for the cross-node parent color (LOU-356:
+		// highlight-styling-004.html, `::selection { color: light-dark(green,
+		// blue) }`).
+		var parentColorStyle *Style
+		if len(parentStyles) > 0 {
+			parentColorStyle = parentStyles[0]
+		}
+		resolveLightDarkValues(finalStyle, parentColorStyle)
+
+		return finalStyle
 	}
 
-	// CSS Color 5 §4.2: light-dark() resolves against the pseudo-element's
-	// own used color-scheme (now inherited above). ComputePseudoElementStyle
-	// doesn't go through applyStylesToNode, so resolveInheritValues's
-	// light-dark() pass never runs for pseudo-elements otherwise. The
-	// originating element's own already-computed style (parentStyles[0])
-	// stands in for the cross-node parent color (LOU-356:
-	// highlight-styling-004.html, `::selection { color: light-dark(green,
-	// blue) }`).
-	var parentColorStyle *Style
-	if len(parentStyles) > 0 {
-		parentColorStyle = parentStyles[0]
+	if !layers.declaresAnimation() {
+		style := apply(layers, transitions)
+		if transitions != nil {
+			style.keepBaseComputedStyle(transitions.base, transitions.transitions)
+		}
+		return style
 	}
-	resolveLightDarkValues(finalStyle, parentColorStyle)
-
-	return finalStyle
+	again := layers.copy()
+	base := apply(layers, nil)
+	anims := resolveAnimations(layers.cascade, collector.findKeyframesMaps(base.animationNameTreeScope))
+	active := newActiveInterpolations(layers.cascade, anims, nil, importantProps)
+	if transitions != nil {
+		active.transitions = transitions.transitions
+	}
+	style := base
+	if !active.isEmpty() {
+		active.setBase(base)
+		style = apply(again, active)
+		style.keepBaseComputedStyle(base, active.transitions)
+	}
+	style.currentAnimations |= active.currentAnimations
+	return style
 }
 
 // seedHighlightInheritance initialises a highlight pseudo-element style
@@ -3245,6 +3200,17 @@ func isInheritKeyword(value string) bool {
 	return len(value) == len("inherit") && asciiToLower(value) == "inherit"
 }
 
+// inheritProperty gives style the computed value that property has in parent,
+// and reports whether parent holds one.
+func inheritProperty(style, parent *Style, property string) bool {
+	value, ok := parent.Get(property)
+	if ok {
+		style.Set(property, value)
+		inheritComputedValue(style, parent, property)
+	}
+	return ok
+}
+
 // resolveInheritKeywords replaces each `inherit` value with the parent's
 // computed value (or drops it when the parent has none). A logical
 // longhand's storage key is skipped: like Blink's StyleCascade, which maps a
@@ -3263,14 +3229,14 @@ func resolveInheritKeywords(node *html.Node, style *Style, styles map[*html.Node
 			// Look up parent's computed style
 			if parent := styleParent(node); parent != nil {
 				if parentStyle, ok := styles[parent]; ok {
-					parentVal, ok := parentStyle.Get(property)
-					if !ok && slices.Contains(borderRadiusLonghands, property) {
-						parentVal, ok = parentStyle.Get("border-radius") // held whole (expandBorderRadiusProperty)
-					}
-					if ok {
-						style.Set(property, parentVal)
-						inheritComputedValue(style, parentStyle, property)
+					if inheritProperty(style, parentStyle, property) {
 						continue
+					}
+					if slices.Contains(borderRadiusLonghands, property) {
+						if held, ok := parentStyle.Get("border-radius"); ok { // held whole (expandBorderRadiusProperty)
+							style.Set(property, held)
+							continue
+						}
 					}
 				}
 			}
@@ -3281,18 +3247,22 @@ func resolveInheritKeywords(node *html.Node, style *Style, styles map[*html.Node
 	}
 }
 
+// isInheritedCurrentColor reports whether value, property's, is a `color` of
+// `currentcolor`, which is treated as `color: inherit` (CSS Color 4 §4.4).
+// Mirrors StyleBuilderConverter::ConvertColor
+// (core/css/resolver/style_builder_converter.cc @
+// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
+func isInheritedCurrentColor(property, value string) bool {
+	return property == "color" && strings.EqualFold(strings.TrimSpace(value), "currentcolor")
+}
+
 // resolveColorProperty resolves the currentcolor and inherit keywords as a color
 // property value. resolveLightDarkValues resolves a currentcolor inside a
 // colour function.
 func resolveColorProperty(node *html.Node, style *Style, styles map[*html.Node]*Style, property, value string) {
-	// CSS Color 4 §4.4: "If the currentcolor keyword is the specified
-	// value of the color property itself, it is treated as
-	// color: inherit." Rewrite the value before the inherit-resolution
-	// pass below so the parent's computed `color` propagates here.
-	// Mirrors Blink's `StyleBuilderConverter::ConvertColor` in
-	// `third_party/blink/renderer/core/css/resolver/style_builder_converter.cc`
-	// (Chromium @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
-	if property == "color" && strings.EqualFold(strings.TrimSpace(value), "currentcolor") {
+	// Rewrite the value before the inherit-resolution pass below so the
+	// parent's computed `color` propagates here.
+	if isInheritedCurrentColor(property, value) {
 		value = "inherit"
 		style.Set(property, value)
 	}
@@ -3440,8 +3410,7 @@ func firstElementChild(n *html.Node) *html.Node {
 }
 
 // inheritFontFamily gives style its parent's font-family when it declares
-// none, or an `inherit` that is not resolved yet (the animations' underlying
-// style). The family is inherited before the size is computed: the size
+// none, or an `inherit` that is not resolved yet. The family is inherited before the size is computed: the size
 // depends on whether the family is the generic monospace (convertFontSize).
 func inheritFontFamily(style, parent *Style) {
 	if parent == nil {
@@ -3485,13 +3454,9 @@ func ApplyInheritedProperties(node *html.Node, style *Style, styles map[*html.No
 
 	for prop := range inheritableProperties {
 		if _, hasOwn := style.Get(prop); !hasOwn {
-			if parentVal, ok := parentStyle.Get(prop); ok {
-				style.Set(prop, parentVal)
-				inheritComputedValue(style, parentStyle, prop)
-				// Track that writing-mode was inherited, not explicitly set.
-				if prop == "writing-mode" {
-					style.Set("_writing-mode-inherited", "true")
-				}
+			// Track that writing-mode was inherited, not explicitly set.
+			if inheritProperty(style, parentStyle, prop) && prop == "writing-mode" {
+				style.Set("_writing-mode-inherited", "true")
 			}
 		}
 	}
@@ -3561,10 +3526,7 @@ func ApplyInheritedFrom(child, parent *Style) {
 	}
 	for prop := range inheritableProperties {
 		if _, hasOwn := child.Get(prop); !hasOwn {
-			if parentVal, ok := parent.Get(prop); ok {
-				child.Set(prop, parentVal)
-				inheritComputedValue(child, parent, prop)
-			}
+			inheritProperty(child, parent, prop)
 		}
 	}
 }
@@ -4002,9 +3964,10 @@ func isPxLiteral(val string) bool {
 
 // resolveStyle computes the style of the element node from the computed styles
 // of its ancestors, complete with what it inherits, its font, its computed
-// lengths and the values of its animations and transitions. frame is node's
-// own. This is node's style recalc: its running animations and transitions
-// are updated. Mirrors StyleResolver::ResolveStyle
+// lengths and the values of its animations and transitions: its base style,
+// or, when something animates it, its cascade applied again with those values.
+// frame is node's own. This is node's style recalc: its running animations
+// and transitions are updated. Mirrors StyleResolver::ResolveStyle
 // (core/css/resolver/style_resolver.cc:1367-1494 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *styleResolver) resolveStyle(node *html.Node, frame *styleScopeFrame) *Style {
@@ -4012,17 +3975,20 @@ func (r *styleResolver) resolveStyle(node *html.Node, frame *styleScopeFrame) *S
 	parentStyle := r.styles[inheritanceParent(node)]
 	declarations := r.collectDeclarations(node, frame)
 	mayTransition := r.runsTransitions && declarations.mayTransition()
-	var again collectedDeclarations
-	if mayTransition {
+	var again *collectedDeclarations
+	if mayTransition || declarations.layers.declaresAnimation() {
 		again = declarations.copy()
 	}
 
 	declarations.apply(parentStyle, nil)
-	baseDisplayNone := r.displayComputesToNone(node, declarations.layers.style)
-	anims, localTimes := calculateAnimationUpdate(node, declarations.resolveAnimations(), r.timeline, baseDisplayNone)
-	declarations.applyInterpolations(anims, localTimes, parentStyle)
 	style := r.finishStyle(&declarations, r.styles)
-	recordDisplayedStyle(node, baseDisplayNone, style.GetDisplay() == DisplayNone)
+	if again != nil {
+		style = r.applyAnimatedStyle(node, &declarations, again, style, mayTransition)
+	} else {
+		displayNone := style.GetDisplay() == DisplayNone
+		calculateAnimationUpdate(node, nil, r.timeline, displayNone)
+		recordDisplayedStyle(node, displayNone, displayNone)
+	}
 	if !r.runsTransitions {
 		return style
 	}
@@ -4030,72 +3996,77 @@ func (r *styleResolver) resolveStyle(node *html.Node, frame *styleScopeFrame) *S
 		clearUndisplayedStyle(node)
 		return style
 	}
+	node.ComputedStyle = style
+	return style
+}
 
-	base := style
-	if node.TagName == "img" && node.LayoutDisposition == html.LayoutDispositionFallbackContent {
+// applyAnimatedStyle updates the animations and transitions of the element
+// node, and returns its style with their values: base, its base style, when
+// there are none, and else again, the copy of its declarations, applied with
+// them. declarations are those base was applied from. Mirrors
+// StyleResolver::ApplyAnimatedStyle (core/css/resolver/
+// style_resolver.cc:2565-2671 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *styleResolver) applyAnimatedStyle(node *html.Node, declarations, again *collectedDeclarations, base *Style, mayTransition bool) *Style {
+	baseDisplayNone := base.GetDisplay() == DisplayNone
+	anims, localTimes := calculateAnimationUpdate(node, declarations.resolveAnimations(), r.timeline, baseDisplayNone)
+	cascade := declarations.layers.cascade
+	active := newActiveInterpolations(cascade, anims, localTimes, declarations.importantProps)
+	adjustedBase := base
+	if r.runsTransitions && node.TagName == "img" && node.LayoutDisposition == html.LayoutDispositionFallbackContent {
 		// The caller adjusts this style once every style is resolved
 		// (AdjustImageFallbackHostStylesInTree), and what the next recalc
 		// compares with must be adjusted like the one it compares. Blink
 		// adjusts in the element's style resolution (Element::AdjustStyle,
 		// core/dom/element.cc:4970 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		adjusted := *style
-		adjusted.Properties = maps.Clone(style.Properties)
-		base = &adjusted
-		AdjustHostStyle(node, base)
+		adjusted := *base
+		adjusted.Properties = maps.Clone(base.Properties)
+		adjustedBase = &adjusted
+		AdjustHostStyle(node, adjustedBase)
 	}
-	if mayTransition {
-		if transitions := r.updateTransitions(node, base, anims, localTimes); transitions != nil {
-			r.stats.stylesAnimated++
-			again.apply(parentStyle, transitions)
-			again.applyInterpolations(anims, localTimes, parentStyle)
-			style = r.finishStyle(&again, r.styles)
+	active.setBase(adjustedBase)
+
+	apply := func(copied *collectedDeclarations) *Style {
+		copied.apply(r.styles[inheritanceParent(node)], active)
+		return r.finishStyle(copied, r.styles)
+	}
+	style := base
+	if active.mayChangeDisplay(again.layers.style.Properties["display"]) {
+		// An element that is not displayed has no transitions, so its display
+		// must be known ahead of the application that has their values.
+		ahead := again
+		if mayTransition {
+			ahead = again.copy()
 		}
+		style = apply(ahead)
 	}
-	if style != base {
-		style.keepBaseComputedStyle(base)
+	recordDisplayedStyle(node, baseDisplayNone, style.GetDisplay() == DisplayNone)
+	if mayTransition && node.HasDisplayedStyle {
+		active.transitions = r.updateTransitions(node, adjustedBase, active.properties)
 	}
-	node.ComputedStyle = style
+
+	if !active.isEmpty() {
+		r.stats.stylesAnimated++
+		if style == base || active.transitions != nil {
+			style = apply(again)
+		}
+		style.keepBaseComputedStyle(adjustedBase, active.transitions)
+	}
+	style.currentAnimations |= active.currentAnimations
 	return style
 }
 
-// displayComputesToNone reports whether node's style, not yet finished, has
-// display: none once it is: display can inherit it, and contents computes to
-// none on some elements (AdjustComputedStyle, which needs only the display for
-// that, and no layout parent). Blink ends the animations of an element whose
-// base style has display: none (core/dom/element.cc:5542-5544), and reads it
-// from the finished base style (StyleResolver::ApplyBaseStyleNoCache,
-// core/css/resolver/style_resolver.cc:1835-1854 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (r *styleResolver) displayComputesToNone(node *html.Node, style *Style) bool {
-	if value, _ := style.Get("display"); isInheritKeyword(value) {
-		if style = r.styles[styleParent(node)]; style == nil {
-			return false
-		}
-	}
-	display := style.GetDisplay()
-	if display == DisplayContents {
-		adjusted := NewStyle()
-		setDisplay(adjusted, display)
-		AdjustComputedStyle(node, adjusted, nil)
-		display = adjusted.GetDisplay()
-	}
-	return display == DisplayNone
-}
-
 // resolveBaseStyle computes the style of the element node without its
-// transitions and with the values of anims, its CSS animations, at localTimes
-// (nil for none), inheriting from parentStyles, and leaves node as it is.
-// @container rules and node's scope read the finished styles. It is for a node
-// whose style this recalc has resolved. Mirrors
+// animations and transitions, inheriting from parentStyles, and leaves node as
+// it is. @container rules and node's scope read the finished styles. It is for
+// a node whose style this recalc has resolved. Mirrors
 // StyleResolver::ResolveBaseStyle (core/css/resolver/style_resolver.cc:
 // 1496-1511 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
 // CSSAnimations::EnsureAfterChangeStyle calls.
-func (r *styleResolver) resolveBaseStyle(node *html.Node, frame *styleScopeFrame, anims []ResolvedAnimation, localTimes []float64, parentStyles map[*html.Node]*Style) *Style {
+func (r *styleResolver) resolveBaseStyle(node *html.Node, frame *styleScopeFrame, parentStyles map[*html.Node]*Style) *Style {
 	parentStyle := parentStyles[inheritanceParent(node)]
 	declarations := r.collectDeclarations(node, frame)
 	declarations.apply(parentStyle, nil)
-	declarations.applyInterpolations(anims, localTimes, parentStyle)
 	return r.finishStyle(&declarations, parentStyles)
 }
 
@@ -5269,24 +5240,27 @@ func computeMathLengthTerms(style *Style, v string) string {
 	if !IsMathFunction(v) {
 		return v
 	}
-	var b strings.Builder
-	rest := v
-	for _, tok := range tokenizeCalc(v) {
-		at := strings.Index(rest, tok)
-		if at < 0 {
-			return v
+	return absolutizeLengths(style, v, func(string) bool { return true })
+}
+
+// absolutizeLengths returns value with the lengths in it that have a unit
+// which include accepts, also those in a function, computed to px against
+// style.
+func absolutizeLengths(style *Style, value string, include func(unit string) bool) string {
+	var absolute strings.Builder
+	written := 0
+	tokenizer := NewCSSTokenizer(value)
+	for token := tokenizer.TokenizeSingle(); !token.IsEOF(); token = tokenizer.TokenizeSingle() {
+		if token.GetType() != DimensionToken || !include(asciiToLower(token.Value())) {
+			continue
 		}
-		b.WriteString(rest[:at])
-		rest = rest[at+len(tok):]
-		if units := dimensionUnits(tok); len(units) == 1 && units[0] != "%" {
-			if px, ok := style.GetLengthForVal(tok); ok {
-				tok = formatPx(px)
-			}
+		if px, ok := style.GetLengthForVal(tokenizer.input[token.start:token.end]); ok {
+			absolute.WriteString(tokenizer.input[written:token.start])
+			absolute.WriteString(formatPx(px))
+			written = token.end
 		}
-		b.WriteString(tok)
 	}
-	b.WriteString(rest)
-	return b.String()
+	return absolute.String() + tokenizer.input[written:]
 }
 
 // isUnitlessMath reports whether v is a math function with no <dimension> or
