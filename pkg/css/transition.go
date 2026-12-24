@@ -507,6 +507,12 @@ type transitionUpdateState struct {
 	// baseStyle is the element's new style with none of its own transitions
 	// applied.
 	baseStyle *Style
+	// animations is the element's CSS animations at localTimes. baseStyle has
+	// their values, and so has oldStyle's base style, so the after-change
+	// style gets them too. In Blink none of the three has them. Nil for a
+	// pseudo-element: pseudoElementStyle always applies its animations.
+	animations []ResolvedAnimation
+	localTimes []float64
 	// hasAnimatingAncestor is whether an element that animatingElement
 	// inherits from has animations or transitions
 	// (StyleRecalcContext::has_animating_ancestor).
@@ -532,7 +538,7 @@ type transitionUpdateState struct {
 // animation-only style recalc, so animation_style_recalc is always false; an
 // element styled for the first time, or not displayed by its previous recalc,
 // has no old style and starts nothing.
-func (r *styleResolver) calculateTransitionUpdate(animatingElement *html.Node, style *Style) *transitionUpdate {
+func (r *styleResolver) calculateTransitionUpdate(animatingElement *html.Node, style *Style, anims []ResolvedAnimation, localTimes []float64) *transitionUpdate {
 	update := &transitionUpdate{}
 	oldStyle, _ := animatingElement.ComputedStyle.(*Style)
 	var activeTransitions map[string]*html.RunningTransition
@@ -554,6 +560,8 @@ func (r *styleResolver) calculateTransitionUpdate(animatingElement *html.Node, s
 			resolver:          r,
 			oldStyle:          oldStyle,
 			baseStyle:         style,
+			animations:        anims,
+			localTimes:        localTimes,
 			activeTransitions: activeTransitions,
 			listedProperties:  listedProperties,
 			transitionData:    transitionData,
@@ -790,9 +798,9 @@ func (state *transitionUpdateState) ensureAfterChangeStyleIfNecessary(property s
 	return state.ensureAfterChangeStyle(root)
 }
 
-// ensureAfterChangeStyle resolves the element's style with no animation or
-// transition on it or on its ancestors up to root, the outermost one that has
-// any. Mirrors CSSAnimations::EnsureAfterChangeStyle and
+// ensureAfterChangeStyle resolves the element's style with no transition on it
+// and no animation or transition on its ancestors up to root, the outermost one
+// that has any. Mirrors CSSAnimations::EnsureAfterChangeStyle and
 // CollectAncestorsToEnsure
 // (core/animation/css/css_animations.cc:3174-3233).
 func (state *transitionUpdateState) ensureAfterChangeStyle(root *html.Node) *Style {
@@ -801,7 +809,7 @@ func (state *transitionUpdateState) ensureAfterChangeStyle(root *html.Node) *Sty
 	if state.animatingElement.IsPseudoElement() {
 		return r.pseudoElementStyle(state.animatingElement, state.baseStyle, nil, styles[state.animatingElement.Parent])
 	}
-	return r.resolveBaseStyle(state.animatingElement, state.baseStyle.scopeFrame, styles)
+	return r.resolveBaseStyle(state.animatingElement, state.baseStyle.scopeFrame, state.animations, state.localTimes, styles)
 }
 
 // ensureAncestorStyles returns the styles that the after-change style of an
@@ -836,7 +844,7 @@ func (r *styleResolver) ensureAncestorStyles(parent, root *html.Node) map[*html.
 		element := styledElement(n)
 		finished := r.styles[element]
 		r.stats.ancestorsEnsured++
-		afterChangeStyle := r.resolveBaseStyle(element, finished.scopeFrame, styles)
+		afterChangeStyle := r.resolveBaseStyle(element, finished.scopeFrame, nil, nil, styles)
 		// Root font units read the root element's finished style, not its
 		// after-change one (ElementResolveContext's root_element_style_,
 		// core/css/resolver/element_resolve_context.cc:111-115).
@@ -991,15 +999,15 @@ func maybeApplyPendingTransitionUpdate(animatingElement *html.Node, update *tran
 
 // updateTransitions runs the transition update of animatingElement's style
 // recalc and returns the values its running transitions have then, by
-// property, nil for none. style is its new style with none of its
-// transitions applied. Blink applies the update in Element::RecalcOwnStyle
-// (MaybeApplyPendingUpdate), after the style resolution that calculated it
-// and took the values from it
+// property, nil for none. style is its new style with none of its transitions
+// applied, but with anims, its CSS animations, at localTimes. Blink applies
+// the update in Element::RecalcOwnStyle (MaybeApplyPendingUpdate), after the
+// style resolution that calculated it and took the values from it
 // (CSSAnimations::CalculateTransitionActiveInterpolations,
 // core/animation/css/css_animations.cc:3436-3473); here it is applied first,
 // and the values are read from the running transitions.
-func (r *styleResolver) updateTransitions(animatingElement *html.Node, style *Style) map[string]string {
-	update := r.calculateTransitionUpdate(animatingElement, style)
+func (r *styleResolver) updateTransitions(animatingElement *html.Node, style *Style, anims []ResolvedAnimation, localTimes []float64) map[string]string {
+	update := r.calculateTransitionUpdate(animatingElement, style, anims, localTimes)
 	maybeApplyPendingTransitionUpdate(animatingElement, update, r.timeline.GetDocument())
 	if animatingElement.ElementAnimations == nil {
 		return nil
@@ -1098,7 +1106,7 @@ func ApplyPseudoElementTransitions(originating *html.Node, pseudoID string, styl
 		return style
 	}
 	pseudo, base := originating.EnsurePseudoElement(pseudoID), style
-	if transitions := r.updateTransitions(pseudo, base); transitions != nil {
+	if transitions := r.updateTransitions(pseudo, base, nil, nil); transitions != nil {
 		style = r.pseudoElementStyle(pseudo, base, transitions, parentStyle)
 		style.keepBaseComputedStyle(base)
 	}

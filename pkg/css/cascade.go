@@ -1187,7 +1187,7 @@ func ComputeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, vie
 	resolver := &styleResolver{stylesheets: stylesheets, viewport: frameViewport(viewportWidth, viewportHeight), ctx: ctx}
 	declarations := resolver.collectDeclarations(node, nil)
 	declarations.apply(nil, nil)
-	declarations.applyInterpolations(declarations.resolveAnimations(), nil, nil, nil)
+	declarations.applyInterpolations(declarations.resolveAnimations(), nil, nil)
 	return declarations.takeStyle()
 }
 
@@ -1529,10 +1529,10 @@ func (d *collectedDeclarations) resolveAnimations() []ResolvedAnimation {
 // applyInterpolations applies the values of anims at localTimes, nil for 0,
 // and of the transitions apply was given. The animation cascade origin sits
 // below author and user-agent !important (CSS Cascade §6.3), so
-// applyCSSAnimations skips any property in importantProps. parent and
-// fontParent are revertLayerResolver.applyInterpolations's.
-func (d *collectedDeclarations) applyInterpolations(anims []ResolvedAnimation, localTimes []float64, parent, fontParent *Style) {
-	if d.layers.applyInterpolations(anims, d.importantProps, localTimes, parent, fontParent) {
+// applyCSSAnimations skips any property in importantProps. parent is the style
+// that the element inherits from, its font too.
+func (d *collectedDeclarations) applyInterpolations(anims []ResolvedAnimation, localTimes []float64, parent *Style) {
+	if d.layers.applyInterpolations(anims, d.importantProps, localTimes, parent, parent) {
 		d.collector.takeCounterStyleNameScopes(d.layers.style)
 	}
 }
@@ -4018,9 +4018,9 @@ func (r *styleResolver) resolveStyle(node *html.Node, frame *styleScopeFrame) *S
 	}
 
 	declarations.apply(parentStyle, nil)
-	baseDisplayNone := declarations.layers.style.GetDisplay() == DisplayNone
+	baseDisplayNone := r.displayComputesToNone(node, declarations.layers.style)
 	anims, localTimes := calculateAnimationUpdate(node, declarations.resolveAnimations(), r.timeline, baseDisplayNone)
-	declarations.applyInterpolations(anims, localTimes, parentStyle, parentStyle)
+	declarations.applyInterpolations(anims, localTimes, parentStyle)
 	style := r.finishStyle(&declarations, r.styles)
 	recordDisplayedStyle(node, baseDisplayNone, style.GetDisplay() == DisplayNone)
 	if !r.runsTransitions {
@@ -4045,10 +4045,10 @@ func (r *styleResolver) resolveStyle(node *html.Node, frame *styleScopeFrame) *S
 		AdjustHostStyle(node, base)
 	}
 	if mayTransition {
-		if transitions := r.updateTransitions(node, base); transitions != nil {
+		if transitions := r.updateTransitions(node, base, anims, localTimes); transitions != nil {
 			r.stats.stylesAnimated++
 			again.apply(parentStyle, transitions)
-			again.applyInterpolations(anims, localTimes, parentStyle, parentStyle)
+			again.applyInterpolations(anims, localTimes, parentStyle)
 			style = r.finishStyle(&again, r.styles)
 		}
 	}
@@ -4059,16 +4059,43 @@ func (r *styleResolver) resolveStyle(node *html.Node, frame *styleScopeFrame) *S
 	return style
 }
 
-// resolveBaseStyle computes the style of the element node with no animation or
-// transition of its own, inheriting from parentStyles, and leaves node as it
-// is. @container rules and node's scope read the finished styles. It is
-// for a node whose style this recalc has resolved. Mirrors
+// displayComputesToNone reports whether node's style, not yet finished, has
+// display: none once it is: display can inherit it, and contents computes to
+// none on some elements (AdjustComputedStyle, which needs only the display for
+// that, and no layout parent). Blink ends the animations of an element whose
+// base style has display: none (core/dom/element.cc:5542-5544), and reads it
+// from the finished base style (StyleResolver::ApplyBaseStyleNoCache,
+// core/css/resolver/style_resolver.cc:1835-1854 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *styleResolver) displayComputesToNone(node *html.Node, style *Style) bool {
+	if value, _ := style.Get("display"); isInheritKeyword(value) {
+		if style = r.styles[styleParent(node)]; style == nil {
+			return false
+		}
+	}
+	display := style.GetDisplay()
+	if display == DisplayContents {
+		adjusted := NewStyle()
+		setDisplay(adjusted, display)
+		AdjustComputedStyle(node, adjusted, nil)
+		display = adjusted.GetDisplay()
+	}
+	return display == DisplayNone
+}
+
+// resolveBaseStyle computes the style of the element node without its
+// transitions and with the values of anims, its CSS animations, at localTimes
+// (nil for none), inheriting from parentStyles, and leaves node as it is.
+// @container rules and node's scope read the finished styles. It is for a node
+// whose style this recalc has resolved. Mirrors
 // StyleResolver::ResolveBaseStyle (core/css/resolver/style_resolver.cc:
 // 1496-1511 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
 // CSSAnimations::EnsureAfterChangeStyle calls.
-func (r *styleResolver) resolveBaseStyle(node *html.Node, frame *styleScopeFrame, parentStyles map[*html.Node]*Style) *Style {
+func (r *styleResolver) resolveBaseStyle(node *html.Node, frame *styleScopeFrame, anims []ResolvedAnimation, localTimes []float64, parentStyles map[*html.Node]*Style) *Style {
+	parentStyle := parentStyles[inheritanceParent(node)]
 	declarations := r.collectDeclarations(node, frame)
-	declarations.apply(parentStyles[inheritanceParent(node)], nil)
+	declarations.apply(parentStyle, nil)
+	declarations.applyInterpolations(anims, localTimes, parentStyle)
 	return r.finishStyle(&declarations, parentStyles)
 }
 
