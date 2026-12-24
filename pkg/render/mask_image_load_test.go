@@ -109,7 +109,8 @@ func TestMaskImage_NoImageFetcher(t *testing.T) {
 // Masks louis14 does not support leave the box as it is; they must not hide
 // it like one that failed to load. Blink masks the box in every row, so a row
 // is to be replaced when its support lands: lists and the longer shorthand
-// (LOU-798), and an id in the element's own shadow tree.
+// (LOU-798), and an id in the element's own shadow tree, which for a
+// pseudo-element is its originating element's.
 func TestMaskImage_UnsupportedValuesDoNotMask(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"two layers", `<div class="m" style="mask-image:url(mask.png),url(mask.png)"></div>`},
@@ -119,6 +120,11 @@ func TestMaskImage_UnsupportedValuesDoNotMask(t *testing.T) {
 			`<style>.m{width:50px;height:50px;background:green;mask-image:url(#half)}</style>` +
 			leftHalfMask("half") +
 			`<div class="m"></div></template></div>`},
+		{"a <mask> in the shadow tree a ::scroll-button()'s scroller is at the top of", `<div><template shadowrootmode="open">` +
+			`<style>.s{width:50px;height:10px;overflow:auto} .s::scroll-button(down){content:"";position:absolute;` +
+			`left:0;top:0;width:50px;height:50px;border:0;background:green;mask-image:url(#half)}</style>` +
+			leftHalfMask("half") +
+			`<div class="s"><div style="height:100px"></div></div></template></div>`},
 	} {
 		img := renderMasked(t, tc.body)
 		for _, x := range []int{10, 40} {
