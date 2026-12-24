@@ -1,6 +1,8 @@
 package render
 
 import (
+	"slices"
+
 	"mazarin/textshape"
 
 	"louis14/pkg/graphics"
@@ -199,7 +201,18 @@ func (r *Renderer) innermostClip() *ClipPaintPropertyNode {
 	return r.clipStack[len(r.clipStack)-1]
 }
 
-// popClipNode undoes pushClipNode.
+// pushClipBarrier saves the draw context's state and records an entry without
+// a node on the clip stack, for a state that is not a clip of the clip tree: a
+// transform, a clip-path, a canvas of its own. switchToClip ends no clip below
+// it, which lies in another space or on another canvas. Every state saved
+// around the painting of a layer needs one, or switchToClip would restore that
+// state in place of a clip. Pair with popClipNode.
+func (r *Renderer) pushClipBarrier() {
+	r.dc.Push()
+	r.clipStack = append(r.clipStack, nil)
+}
+
+// popClipNode undoes pushClipNode or pushClipBarrier.
 func (r *Renderer) popClipNode() {
 	if node := r.innermostClip(); node != nil {
 		node.applied--
@@ -208,69 +221,79 @@ func (r *Renderer) popClipNode() {
 	r.dc.Pop()
 }
 
-// enterLocalBorderBoxClip switches the draw context to the clip layer's
-// painting enters under — its LocalBorderBoxProperties clip — wherever in
-// paint order layer paints. Blink paints each chunk in its own property
-// tree state and the compositor walks from the current clip to it
-// (PaintChunker / GeometryMapper::SourceToDestinationClipRect); louis14
-// paints immediately, so it applies the nodes between the innermost
-// applied ancestor and layer's clip, outermost first. A stacking context's
-// z-order lists hold layers whose containing-block chain passes through
-// clips the context's own brackets did not apply; those are the nodes this
-// adds. Clips are applied before layer's transform, in the parent's space.
-// Returns the number applied, for exitClipNodes.
-func (r *Renderer) enterLocalBorderBoxClip(layer *PaintLayer) int {
-	var missing []*ClipPaintPropertyNode
-	for n := r.clipTree.localBorderBoxClip(layer.Box); n != nil && n.applied == 0; n = n.Parent {
-		missing = append(missing, n)
-	}
-	for i := len(missing) - 1; i >= 0; i-- {
-		r.pushClip(missing[i].Layer, missing[i].Kind, missing[i])
-	}
-	return len(missing)
-}
-
-// exitClipNodes pops n clips enterLocalBorderBoxClip applied.
-func (r *Renderer) exitClipNodes(n int) {
-	for ; n > 0; n-- {
+// switchToClip makes target the innermost applied clip: it ends the applied
+// clips that are not target or above it in the clip tree, then applies the
+// missing ones, outermost first. With a nil target it ends all clips. It
+// returns the function that restores the clips. Blink paints each chunk in
+// its own property tree state, and ConversionContext::SwitchToClip and
+// EndClips walk from one chunk's clip to the next (platform/graphics/
+// compositing/paint_chunks_to_cc_layer.cc:483, :909 @
+// feb46ee808abee961e9321277b70b55697d3f8ad (Chrome 159); :466, :834 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 paints immediately, so it
+// switches around each layer.
+func (r *Renderer) switchToClip(target *ClipPaintPropertyNode) (restore func()) {
+	var ended, started []*ClipPaintPropertyNode
+	for n := r.innermostClip(); n != nil && !n.isAncestorOf(target); n = r.innermostClip() {
+		ended = append(ended, n)
 		r.popClipNode()
 	}
+	for n := target; n != nil && n.applied == 0; n = n.Parent {
+		started = append(started, n)
+	}
+	r.startClips(started)
+	return func() {
+		for range started {
+			r.popClipNode()
+		}
+		r.startClips(ended)
+	}
 }
 
-// localBorderBoxClipContains reports whether node is on the clip chain box's
-// painting enters under (its LocalBorderBoxProperties clip and the clips
-// above it).
-func (b *clipTreeBuilder) localBorderBoxClipContains(box *layout.Box, node *ClipPaintPropertyNode) bool {
-	for n := b.localBorderBoxClip(box); n != nil; n = n.Parent {
-		if n == node {
+// startClips applies clips, which holds the innermost one first.
+func (r *Renderer) startClips(clips []*ClipPaintPropertyNode) {
+	for _, n := range slices.Backward(clips) {
+		r.pushClip(n.Layer, n.Kind, n)
+	}
+}
+
+// isAncestorOf reports whether n is other or a node above it.
+func (n *ClipPaintPropertyNode) isAncestorOf(other *ClipPaintPropertyNode) bool {
+	for ; other != nil; other = other.Parent {
+		if other == n {
 			return true
 		}
 	}
 	return false
 }
 
-// paintZOrderChild paints a z-order child of a stacking context while that
-// context's overflow clip node overflowClip is applied (paintLayerContent's
-// bracket). In Blink each paint chunk carries its own clip state, and an
-// out-of-flow box takes its clip from its containing block
-// (UpdateOutOfFlowContext and SwitchToOOFContext,
-// core/paint/paint_property_tree_builder.cc:3617-3622, 3750-3754 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a stacking context's z-order lists
-// can hold such a box whose containing block is outside it. When the child's
-// clip chain does not pass through overflowClip, the clip is lifted while the
-// child paints. The child stays inside the context's effect (opacity, filter),
-// which is not a clip.
-//
-// overflowClip is nil when the context does not clip, or when the clip tree
-// has no node for it (ownClipNode: a box without style, or a second layer on
-// the same box); the clip then stays applied (LOU-700). It is lifted only when
-// it is the innermost applied clip, so the pop undoes exactly its push.
-// LOU-700 replaces this with Blink's per-chunk clip-state switch.
-func (r *Renderer) paintZOrderChild(child *PaintLayer, overflowClip *ClipPaintPropertyNode) {
-	if overflowClip != nil && child.Box != nil && r.innermostClip() == overflowClip &&
-		!r.clipTree.localBorderBoxClipContains(child.Box, overflowClip) {
-		r.popClipNode()
-		defer r.pushClip(overflowClip.Layer, clipNodeOverflowClip, overflowClip)
+// enterLocalBorderBoxClip switches the draw context to the clip layer's
+// painting enters under, its LocalBorderBoxProperties clip, wherever in paint
+// order layer paints. A stacking context's z-order lists hold layers from
+// anywhere below it: clips between the two may be missing, and an out-of-flow
+// box takes its clip from its containing block (UpdateOutOfFlowContext and
+// SwitchToOOFContext, core/paint/paint_property_tree_builder.cc:3974, :4111 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :3617-3622, :3750-3754 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which can be outside a clip that is
+// applied. The layer stays inside the context's effect, which is not a clip.
+// Clips are applied before layer's transform, in the parent's space. A layer
+// without a box has no clip of its own and stays under the current ones.
+// Returns the function that restores the clips.
+func (r *Renderer) enterLocalBorderBoxClip(layer *PaintLayer) (exit func()) {
+	if layer.Box == nil {
+		return func() {}
 	}
-	r.paintLayer(child)
+	return r.switchToClip(r.clipTree.localBorderBoxClip(layer.Box))
+}
+
+// effectCanUseCurrentClipAsOutputClip mirrors FragmentPaintPropertyTreeBuilder::
+// EffectCanUseCurrentClipAsOutputClip (core/paint/
+// paint_property_tree_builder.cc:1998-2033 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1856-1892 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): whether the clip layer enters under
+// clips its whole effect. It does not when an absolute or fixed descendant's
+// containing block is outside that clip. The effect then has no output clip:
+// all clips end before it, and its contents switch to their own inside it.
+func (r *Renderer) effectCanUseCurrentClipAsOutputClip(layer *PaintLayer) bool {
+	clip := r.clipTree.localBorderBoxClip(layer.Box)
+	return clip == nil || outOfFlowDescendantsContainedBy(layer, clip.Layer.Box)
 }

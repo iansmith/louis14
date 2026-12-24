@@ -79,6 +79,7 @@ var inheritedNonInitialValues = map[string]string{
 	"font-variant-alternates": "historical-forms",
 	"font-variant-caps":       "small-caps",
 	"font-variant-east-asian": "jis78",
+	"font-variant-emoji":      "emoji",
 	"font-variant-ligatures":  "none",
 	"font-variant-numeric":    "tabular-nums",
 	"font-variant-position":   "sub",

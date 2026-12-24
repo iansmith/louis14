@@ -23,6 +23,30 @@ const (
 	FontFallbackPriorityInvalid
 )
 
+// isNonTextFallbackPriority reports the priority of a run of emoji. Mirrors
+// IsNonTextFallbackPriority (platform/fonts/font_fallback_priority.h:33-38 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isNonTextFallbackPriority(p FontFallbackPriority) bool {
+	return p == FontFallbackPriorityEmojiText || p == FontFallbackPriorityEmojiTextWithVs || isEmojiPresentationEmoji(p)
+}
+
+// hasVsFallbackPriority reports the priority of a run whose emoji have a
+// selector of their presentation. Mirrors HasVSFallbackPriority
+// (platform/fonts/font_fallback_priority.h:40-43 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; HasVsFallbackPriority @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func hasVsFallbackPriority(p FontFallbackPriority) bool {
+	return p == FontFallbackPriorityEmojiTextWithVs || p == FontFallbackPriorityEmojiEmojiWithVs
+}
+
+// isEmojiPresentationEmoji reports the priority of a run of emoji in emoji
+// presentation. Mirrors IsEmojiPresentationEmoji
+// (platform/fonts/font_fallback_priority.h:45-48 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isEmojiPresentationEmoji(p FontFallbackPriority) bool {
+	return p == FontFallbackPriorityEmojiEmoji || p == FontFallbackPriorityEmojiEmojiWithVs
+}
+
 // SymbolsIterator cuts text into runs of one FontFallbackPriority. It never
 // returns FontFallbackPriorityEmojiText, which is Text here. Mirrors
 // SymbolsIterator (platform/fonts/symbols_iterator.h:40 @

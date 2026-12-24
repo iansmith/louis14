@@ -95,9 +95,8 @@ func TestInlineLayer_PaintsNoDecorationsOfItsOwn(t *testing.T) {
 	}
 }
 
-// firstLinePage puts member, an inline-block, on a ::first-line whose
-// opacity (0.999) makes it a synthetic paint group; the opacity moves a
-// channel by at most one level.
+// firstLinePage puts member, an inline-block with a layer, on a ::first-line
+// whose opacity (0.999) makes a synthetic paint group. The layer is not in it.
 func firstLinePage(member, content string) string {
 	return `<!DOCTYPE html><style>body{margin:0} p{margin:0} p::first-line{opacity:.999}</style>
 <p><span style="display:inline-block;width:50px;height:50px;` + member + `">` + content + `</span></p>`
@@ -110,20 +109,19 @@ func wantPixelWithinOne(t *testing.T, img *image.RGBA, x, y int, want color.RGBA
 	}
 }
 
-// A synthetic ::first-line paint group takes over only the ::first-line
-// opacity from its members: an inline-block's own filter still applies
-// (blue inverts to yellow).
+// A synthetic ::first-line paint group leaves the effects of an inline-block
+// on the line alone: its own filter still applies (blue inverts to yellow).
 func TestInlineLayer_FirstLineGroupKeepsAtomicMemberEffects(t *testing.T) {
 	img := render.RenderPage(t, firstLinePage("background:blue;filter:invert(1)", ""), 200, 150)
-	wantPixelWithinOne(t, img, 25, 25, inlineLayerYellow, "inline-block's own filter inside a ::first-line group")
+	wantPixel(t, img, 25, 25, inlineLayerYellow, "inline-block's own filter on a transparent ::first-line")
 }
 
-// A ::first-line member that is a stacking context collects its own
+// An inline-block on a transparent ::first-line that is a stacking context collects its own
 // stacking descendants: its z-index:-1 child paints above its background.
 func TestInlineLayer_FirstLineStackingMemberKeepsItsDescendants(t *testing.T) {
 	img := render.RenderPage(t, firstLinePage("background:green;filter:hue-rotate(0deg)",
 		`<span style="display:block;position:relative;z-index:-1;width:50px;height:50px;background:red"></span>`), 200, 150)
-	wantPixelWithinOne(t, img, 25, 25, canvasRed, "the member's z-index:-1 child above its background")
+	wantPixel(t, img, 25, 25, canvasRed, "the member's z-index:-1 child above its background")
 }
 
 // The clip-path reference box is the inline's first line's fragment, also

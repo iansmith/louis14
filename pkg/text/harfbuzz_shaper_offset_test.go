@@ -27,7 +27,8 @@ func TestExtractShapeResultsKeepsAdvancesAndOffsets(t *testing.T) {
 	want := slices.Clone(glyphs)
 	queued := false
 	result := newShapeResult(0, len(text), geometry.DirectionLTR)
-	NewHarfBuzzShaper(text).extractShapeResults(&rangeContext{end: len(text)}, &queued, len(text), FontDataForRangeSet{fontPath: "A1"}, glyphs, language.Latin, canvasRotationRegular, kIntermediate, result)
+	stage := kIntermediate
+	NewHarfBuzzShaper(text).extractShapeResults(&rangeContext{end: len(text)}, &queued, len(text), FontDataForRangeSet{fontPath: "A1"}, glyphs, language.Latin, canvasRotationRegular, &stage, result)
 
 	if len(result.Runs) != 2 {
 		t.Fatalf("%d runs, want 2: %+v", len(result.Runs), result.Runs)
@@ -49,7 +50,7 @@ func TestExtractShapeResultsKeepsAdvancesAndOffsets(t *testing.T) {
 func TestShapeRangeKeepsKerningOffsets(t *testing.T) {
 	const text = "AVAVA"
 	segments := []RunSegmenterRange{{End: len(text), Script: language.Han}}
-	for _, direction := range []geometry.Direction{geometry.DirectionLTR, geometry.DirectionRTL} {
+	for _, direction := range bothDirections {
 		result := NewHarfBuzzShaper(text).ShapeSegments(latinFont(), FontDescription{Size: testFontSize}, direction, 0, len(text), segments)
 		if glyphs := visualGlyphs(result); !slices.ContainsFunc(glyphs, func(g testGlyph) bool { return g.offsetX != 0 }) {
 			t.Errorf("direction %v: %q has no x offset: %+v", direction, text, glyphs)

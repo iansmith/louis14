@@ -27,7 +27,7 @@ type fakeFonts struct {
 func (f *fakeFonts) advance(fontPath string) float64 { return float64(fontPath[len(fontPath)-1] - '0') }
 
 func (f *fakeFonts) shapeRange(text string) shapeRangeFunc {
-	return func(font FontDataForRangeSet, start, end int, direction textshape.Direction, _ language.Script) []ShapeResultGlyph {
+	return func(font FontDataForRangeSet, start, end int, direction textshape.Direction, _ language.Script, _ variationSelectorMode) []ShapeResultGlyph {
 		f.shaped = append(f.shaped, font.fontPath+":"+text[start:end])
 		var glyphs []ShapeResultGlyph
 		for i, c := range text[start:end] {
@@ -153,6 +153,46 @@ func TestShapeSegmentKeepsFaceToItsUnicodeRange(t *testing.T) {
 	}
 }
 
+// The stretches shapeRangeWith shapes one by one: a selector stays with the
+// character before it, and a font without a unicode-range has one stretch.
+func TestUnicodeRangeSpan(t *testing.T) {
+	const text = "ABcdE\ufe0fFg\ufe0fH"
+	upper := FontDataForRangeSet{fontPath: "A1", ranges: []css.UnicodeRange{{From: 'A', To: 'Z'}}}
+	type span struct {
+		end     int
+		inRange bool
+	}
+	for _, tc := range []struct {
+		name       string
+		font       FontDataForRangeSet
+		text       string
+		start, end int
+		want       []span
+	}{
+		// AB | cd | E VS16 F | g VS16 | H
+		{"a font of A-Z", upper, text, 0, len(text), []span{{2, true}, {4, false}, {9, true}, {13, false}, {14, true}}},
+		{"text[1:3]", upper, text, 1, 3, []span{{2, true}, {3, false}}},
+		{"a font without a unicode-range", FontDataForRangeSet{fontPath: "A1"}, text, 1, 12, []span{{12, true}}},
+		// A selector with no character before it is a character like any other.
+		{"a selector first", upper, "\ufe0fAB", 0, 5, []span{{3, false}, {5, true}}},
+		{"a byte that is not UTF-8", upper, "A\xffB", 0, 3, []span{{1, true}, {2, false}, {3, true}}},
+		// Outside the contract, the end cuts VS16 after two of its bytes:
+		// each is read as a character outside the range, and the spans
+		// still stop at the end.
+		{"an end inside a character", upper, "AB\ufe0f", 0, 4, []span{{2, true}, {4, false}}},
+	} {
+		var got []span
+		for start := tc.start; start < tc.end; {
+			var s span
+			s.end, s.inRange = unicodeRangeSpan(tc.font, tc.text, start, tc.end)
+			got, start = append(got, s), s.end
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: spans = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // A right-to-left stretch's glyphs come in descending cluster order; the
 // text of a slice of them is read from the other end (ComputeSlice,
 // harfbuzz_shaper.cc:360-407 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -184,7 +224,8 @@ func TestExtractShapeResultsClusterWithOneNotdefGlyphIsNotdef(t *testing.T) {
 	rc := &rangeContext{end: len(text)}
 	queued := false
 	result := &ShapeResult{}
-	NewHarfBuzzShaper(text).extractShapeResults(rc, &queued, len(text), FontDataForRangeSet{fontPath: "A1"}, glyphs, language.Latin, canvasRotationRegular, kIntermediate, result)
+	stage := kIntermediate
+	NewHarfBuzzShaper(text).extractShapeResults(rc, &queued, len(text), FontDataForRangeSet{fontPath: "A1"}, glyphs, language.Latin, canvasRotationRegular, &stage, result)
 	queue := rc.reshapeQueue
 
 	wantQueue := []reshapeQueueItem{{action: kReshapeQueueNextFont}, {kReshapeQueueRange, 1, 1}}
@@ -234,7 +275,7 @@ func TestShapeRangeWithStretchesInOneDirection(t *testing.T) {
 	font := FontDataForRangeSet{fontPath: "f1", ranges: []css.UnicodeRange{{From: 'A', To: 'z'}}}
 	for _, text := range []string{"ab-XY", "--ab", "ab--XY-cd"} {
 		for _, direction := range []textshape.Direction{textshape.LTR, textshape.RTL, textshape.TTB, textshape.BTT} {
-			glyphs := shapeRangeWith(text, "en", shaper, shaper)(font, 0, len(text), direction, language.Latin)
+			glyphs := shapeRangeWith(text, "en", nil, shaper, shaper)(font, 0, len(text), direction, language.Latin, kUseSpecifiedVariationSelector)
 			if isBackward(direction) {
 				slices.Reverse(glyphs)
 			}
