@@ -38,7 +38,7 @@ func TestCollectTextNode_VerticalScriptCloneUpdatesFontOrientation(t *testing.T)
 
 	data := &InlineItemsData{}
 	var b strings.Builder
-	collectTextNode(&html.Node{Type: html.TextNode, Text: "ᠮᠣᠩᠭᠣᠯ"}, parent, data, &b, nil)
+	collectTextNode(&LayoutInputNode{DOMNode: &html.Node{Type: html.TextNode, Text: "ᠮᠣᠩᠭᠣᠯ"}}, parent, data, &b, nil)
 
 	var got *css.Style
 	for _, it := range data.Items {
