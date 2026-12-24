@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -169,6 +170,38 @@ func textItemsOfBlockOf(t *testing.T, root *html.Node, styles map[*html.Node]*cs
 	return strings.Join(textItemContents(CollectInlines(block)), "|")
 }
 
+type styleMap = map[*html.Node]*css.Style
+
+// abcBlock is a block-level box holding the text "abc".
+func abcBlock(s styleMap) *html.Node {
+	return styledBox(s, "block", capitalizeStyle(), makeTextNode("abc"))
+}
+
+// capitalizeCase is a container of display with text-transform: capitalize;
+// build returns its children and the text whose inline formatting context is
+// collected, and want is the text items of that context.
+type capitalizeCase struct {
+	name    string
+	display string
+	build   func(s styleMap) ([]*html.Node, *html.Node)
+	want    string
+}
+
+func runCapitalizeCases(t *testing.T, cases []capitalizeCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			styles := styleMap{}
+			children, text := tc.build(styles)
+			container := makeNode("div", children...)
+			styles[container] = capitalizeStyle("display", tc.display)
+			if got := textItemsOfBlockOf(t, container, styles, text); got != tc.want {
+				t.Errorf("text items = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // In Blink's tree a run of inline-level children beside a block-level child
 // sits in an anonymous block, and so does a run of texts in a flex or grid
 // container; the walk for the character before a text ends at that block
@@ -179,19 +212,11 @@ func textItemsOfBlockOf(t *testing.T, root *html.Node, styles map[*html.Node]*cs
 // just before the run is (LayoutBlockFlow::AddChild with
 // ReparentPrecedingFloatingOrOutOfFlow, :117-125 and :254-276); a flex or
 // grid container never takes one in (LayoutBlock::AddChild,
-// core/layout/layout_block.cc:121-172).
+// core/layout/layout_block.cc:121-172 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestCollectInlines_CapitalizeStartsAtAnAnonymousBlock(t *testing.T) {
-	type styleMap = map[*html.Node]*css.Style
-	// block is a block-level box holding the text "abc".
-	block := func(s styleMap) *html.Node { return styledBox(s, "block", capitalizeStyle(), makeTextNode("abc")) }
-	for _, tc := range []struct {
-		name    string
-		display string
-		// build returns the children of the container and the text whose
-		// inline formatting context is collected.
-		build func(s styleMap) ([]*html.Node, *html.Node)
-		want  string
-	}{
+	block := abcBlock
+	runCapitalizeCases(t, []capitalizeCase{
 		{"a text after a block", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			def := makeTextNode("def")
 			return []*html.Node{block(s), def}, def
@@ -270,13 +295,146 @@ func TestCollectInlines_CapitalizeStartsAtAnAnonymousBlock(t *testing.T) {
 			bar := makeTextNode("bar")
 			return []*html.Node{styledBox(s, "grid", capitalizeFloat(), block(s), bar)}, bar
 		}, "Bar"},
+	})
+}
+
+// Blink makes no LayoutText for a text of collapsible white space that has
+// no inline-level box before it among the in-flow boxes of its parent, that
+// follows a text ending in white space, or that is a child of a flex or grid
+// container and does not follow a text (Text::TextLayoutObjectIsNeeded with
+// CanHaveWhitespaceChildren, core/dom/text.cc:299-362 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :279-323 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The tree here keeps such a
+// text, and the walk for the character before a text goes past it as if it
+// were not there: what a text is capitalized to does not depend on the white
+// space of the source between two boxes.
+func TestCollectInlines_CapitalizePassesWhiteSpaceWithoutALayoutText(t *testing.T) {
+	block := abcBlock
+	// A block, white space and an out-of-flow positioned box with a text.
+	blockSpaceAbspos := func(s styleMap) ([]*html.Node, *html.Node) {
+		x := makeTextNode("x")
+		return []*html.Node{block(s), makeTextNode("\n"), styledBox(s, "block", capitalizeAbspos(), x)}, x
+	}
+	runCapitalizeCases(t, []capitalizeCase{
+		{"white space between a block and an out-of-flow positioned box", "block", blockSpaceAbspos, "x"},
+		{"white space between an item and an out-of-flow positioned box of a flex container", "flex", blockSpaceAbspos, "x"},
+		{"white space between two out-of-flow positioned boxes", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			return []*html.Node{styledBox(s, "block", capitalizeAbspos(), makeTextNode("abc")), makeTextNode("\n"), styledBox(s, "block", capitalizeAbspos(), x)}, x
+		}, "x"},
+		// The white space is the first text of the run (it is an item
+		// here, which collapses away later), and the float before the run
+		// is in the run's anonymous block.
+		{"white space after a float with a letter between a block and a text", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			def := makeTextNode("def")
+			return []*html.Node{block(s), styledBox(s, "block", capitalizeFloat(), makeTextNode("x")), makeTextNode("\n"), def}, def
+		}, " |def"},
+		// The white space has no LayoutText, so the text after it is the
+		// first of its anonymous block.
+		{"white space between an item and a text of a grid container", "grid", func(s styleMap) ([]*html.Node, *html.Node) {
+			bar := makeTextNode("bar")
+			return []*html.Node{block(s), makeTextNode("\n"), bar}, bar
+		}, " |Bar"},
+		// White space after an inline-level box has a LayoutText: the
+		// character before the text is its space.
+		{"white space between an inline box and an out-of-flow positioned box", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			return []*html.Node{styledBox(s, "inline", capitalizeStyle(), makeTextNode("abc")), makeTextNode(" "), styledBox(s, "block", capitalizeAbspos(), x)}, x
+		}, "X"},
+		{"white space between a text and an out-of-flow positioned box of a flex container", "flex", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			return []*html.Node{makeTextNode("abc"), styledBox(s, "block", capitalizeAbspos()), makeTextNode(" "), styledBox(s, "block", capitalizeAbspos(), x)}, x
+		}, "X"},
+		// So has white space that is not collapsible.
+		{"preserved white space between a block and an out-of-flow positioned box", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			pre := capitalizeStyle("white-space", "pre")
+			children, x := blockSpaceAbspos(s)
+			return []*html.Node{styledBox(s, "block", pre, children...)}, x
+		}, "X"},
+		// White space after a text that ends in white space has none: the
+		// float does not come between the two for that, and its text is
+		// the text before.
+		{"white space after a text ending in white space and a float with a letter", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			return []*html.Node{makeTextNode("abc "), styledBox(s, "block", capitalizeFloat(), makeTextNode("q")), makeTextNode(" "), styledBox(s, "block", capitalizeAbspos(), x)}, x
+		}, "x"},
+		// The transformed text is asked, and for ASCII white space
+		// (EndsWithWhitespace, core/dom/text.cc:295-297 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad): full-width makes the
+		// first space U+3000, so the second has a LayoutText.
+		{"white space after white space made full-width and a float with a letter", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			fullWidth := func() *css.Style { return makeStyle("text-transform", "full-width capitalize") }
+			wide := styledBox(s, "block", fullWidth(),
+				styledBox(s, "inline", fullWidth(), makeTextNode("abc")), makeTextNode(" "),
+				styledBox(s, "block", capitalizeFloat(), makeTextNode("q")), makeTextNode(" "),
+				styledBox(s, "block", capitalizeAbspos(), x))
+			return []*html.Node{wide}, x
+		}, "X"},
+	})
+}
+
+// The white space before a ::first-letter is a part of a text that the tree
+// builder split, not a text of the DOM; in Blink it is in the letter's
+// LayoutTextFragment, whatever is before it
+// (FirstLetterPseudoElement::AttachFirstLetterTextLayoutObjects,
+// core/dom/first_letter_pseudo_element.cc:518-600 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The walk stops at it.
+func TestCollectInlines_CapitalizeStopsAtWhiteSpaceBeforeAFirstLetter(t *testing.T) {
+	sheet, err := css.ParseStylesheet("div::first-letter { color: green }", nil)
+	if err != nil {
+		t.Fatalf("ParseStylesheet: %v", err)
+	}
+	styles := styleMap{}
+	div := makeNode("div", styledBox(styles, "block", capitalizeAbspos(), makeTextNode("abc")), makeTextNode(" x"))
+	styles[div] = capitalizeStyle("display", "block")
+	builder := &LayoutTreeBuilder{styles: styles, stylesheets: []*css.Stylesheet{sheet}, viewportWidth: 800, viewportHeight: 600}
+	if got := strings.Join(textItemContents(CollectInlines(builder.BuildLayoutTree(div))), "|"); got != " |X" {
+		t.Errorf("text items = %q, want %q", got, " |X")
+	}
+}
+
+// The character before a text is asked of the text before it, which is
+// transformed for that when it is of another inline formatting context. The
+// character before that text is asked in turn only where it decides what is
+// asked of the last character (whether it is a letter): a row of n
+// out-of-flow positioned boxes is n transforms, not n*n/2.
+func TestPreviousCharacter_DoesNotAskBeforeTheTextBeforeWithoutNeed(t *testing.T) {
+	styles := map[*html.Node]*css.Style{}
+	var boxes []*html.Node
+	var last *html.Node
+	for range 6 {
+		last = makeTextNode("a")
+		boxes = append(boxes, styledBox(styles, "block", capitalizeAbspos(), last))
+	}
+	div := makeNode("div", boxes...)
+	styles[div] = capitalizeStyle("display", "block")
+	tree := buildTestTree(div, styles)
+	data := new(InlineItemsData)
+	if got := data.previousCharacter(tree.layoutObjectFor(last)); !unicode.IsLetter(got) {
+		t.Errorf("previousCharacter = %q, want a letter", got)
+	}
+	if got := len(data.lastTransformedCharacters); got > 1 {
+		t.Errorf("%d texts were transformed, want no more than the text before", got)
+	}
+}
+
+// Where the character before the text before does decide (U+01F0 is titled
+// to J and the combining mark U+030C, which is no letter), it is asked.
+func TestCollectInlines_CapitalizeAfterATextOfOneLetter(t *testing.T) {
+	for _, tc := range []struct{ first, want string }{
+		{"1", "X"}, // 1, J̌, X
+		{"a", "x"}, // A, ǰ, x
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			styles := styleMap{}
-			children, text := tc.build(styles)
-			container := makeNode("div", children...)
-			styles[container] = capitalizeStyle("display", tc.display)
-			if got := textItemsOfBlockOf(t, container, styles, text); got != tc.want {
+		t.Run(tc.first, func(t *testing.T) {
+			styles := map[*html.Node]*css.Style{}
+			x := makeTextNode("x")
+			div := makeNode("div",
+				styledBox(styles, "block", capitalizeAbspos(), makeTextNode(tc.first)),
+				styledBox(styles, "block", capitalizeAbspos(), makeTextNode("\u01f0")),
+				styledBox(styles, "block", capitalizeAbspos(), x))
+			styles[div] = capitalizeStyle("display", "block")
+			if got := textItemsOfBlockOf(t, div, styles, x); got != tc.want {
 				t.Errorf("text items = %q, want %q", got, tc.want)
 			}
 		})
