@@ -1,7 +1,10 @@
 package html
 
 // CrossOriginAttributeValue is the state of a crossorigin attribute
-// (CrossOriginAttributeValue, core/html/cross_origin_attribute.h).
+// (CrossOriginAttributeValue, platform/loader/fetch/
+// cross_origin_attribute_value.h:15 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type CrossOriginAttributeValue int
 
 const (

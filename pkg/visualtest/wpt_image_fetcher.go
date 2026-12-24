@@ -3,6 +3,7 @@ package visualtest
 import (
 	"net/http"
 	neturl "net/url"
+	"slices"
 	"strings"
 
 	"louis14/pkg/images"
@@ -29,9 +30,14 @@ func (f wptImageFetcher) CreateRequest(url string) images.ImageRequest {
 	return request
 }
 
-// Fetch mirrors network::cors::CorsURLLoader (services/network/cors/
-// cors_url_loader.cc @ feb46ee808abee961e9321277b70b55697d3f8ad) for a
-// response without a redirect: the CORS check, then the response's type.
+// Fetch mirrors network::cors::CorsURLLoader::OnReceiveResponse
+// (services/network/cors/cors_url_loader.cc:811 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :612 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for a response without a
+// redirect: the CORS check, then the response's type. The response's headers
+// are those of the URL's ?pipe=; the .headers files that wptserve also reads
+// (load_headers, handlers.py:169-181 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) are not, and the corpus has none.
 func (f wptImageFetcher) Fetch(request images.ImageRequest) (images.ImageResponse, error) {
 	url := urlpkg.CompleteURL(request.URL, f.resolver.cfg.serverOrigin()+f.resolver.urlDir+"/")
 	origin := request.RequestorOrigin
@@ -64,12 +70,7 @@ func wptPipeHeaders(url string) http.Header {
 	headers := http.Header{}
 	url, _, _ = strings.Cut(url, "#")
 	_, rawQuery, _ := strings.Cut(url, "?")
-	query, _ := neturl.ParseQuery(rawQuery)
-	pipes := query["pipe"]
-	if len(pipes) == 0 {
-		return headers
-	}
-	for _, function := range parseWPTPipe(pipes[len(pipes)-1]) {
+	for _, function := range parseWPTPipe(wptPipe(rawQuery)) {
 		if function.name != "header" || len(function.args) < 2 {
 			continue
 		}
@@ -81,6 +82,20 @@ func wptPipeHeaders(url string) http.Header {
 		}
 	}
 	return headers
+}
+
+// wptPipe returns the last pipe parameter of a URL's query that is not
+// empty, "" for none. Mirrors wptserve's parse_qs (handlers.py:124-141 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which keeps a parameter with a
+// ";" in it; net/url drops one.
+func wptPipe(rawQuery string) string {
+	query, _ := neturl.ParseQuery(strings.ReplaceAll(rawQuery, ";", "%3B"))
+	for _, pipe := range slices.Backward(query["pipe"]) {
+		if pipe != "" {
+			return pipe
+		}
+	}
+	return ""
 }
 
 // wptPipeFunction is one function of a ?pipe= with its arguments.

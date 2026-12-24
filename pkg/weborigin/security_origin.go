@@ -11,9 +11,10 @@ import (
 )
 
 // SecurityOrigin is the origin of a document or a resource
-// (platform/weborigin/security_origin.h): a scheme, host and port, or an
-// opaque origin. The zero value is an origin that is not known, such as that
-// of a page rendered from a string; Blink has no such document.
+// (platform/weborigin/security_origin.h:61 @ feb46ee8, :60 @ a9f50e52): a
+// scheme, host and port, or an opaque origin. The zero value is an origin that
+// is not known, such as that of a page rendered from a string; Blink has no
+// such document.
 //
 // Blink's opaque origin equals itself by its nonce. Here it equals nothing:
 // a URL has no origin to compare but the one Create makes, so no two values
