@@ -3247,18 +3247,22 @@ func resolveInheritKeywords(node *html.Node, style *Style, styles map[*html.Node
 	}
 }
 
+// isInheritedCurrentColor reports whether value, property's, is a `color` of
+// `currentcolor`, which is treated as `color: inherit` (CSS Color 4 §4.4).
+// Mirrors StyleBuilderConverter::ConvertColor
+// (core/css/resolver/style_builder_converter.cc @
+// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
+func isInheritedCurrentColor(property, value string) bool {
+	return property == "color" && strings.EqualFold(strings.TrimSpace(value), "currentcolor")
+}
+
 // resolveColorProperty resolves the currentcolor and inherit keywords as a color
 // property value. resolveLightDarkValues resolves a currentcolor inside a
 // colour function.
 func resolveColorProperty(node *html.Node, style *Style, styles map[*html.Node]*Style, property, value string) {
-	// CSS Color 4 §4.4: "If the currentcolor keyword is the specified
-	// value of the color property itself, it is treated as
-	// color: inherit." Rewrite the value before the inherit-resolution
-	// pass below so the parent's computed `color` propagates here.
-	// Mirrors Blink's `StyleBuilderConverter::ConvertColor` in
-	// `third_party/blink/renderer/core/css/resolver/style_builder_converter.cc`
-	// (Chromium @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
-	if property == "color" && strings.EqualFold(strings.TrimSpace(value), "currentcolor") {
+	// Rewrite the value before the inherit-resolution pass below so the
+	// parent's computed `color` propagates here.
+	if isInheritedCurrentColor(property, value) {
 		value = "inherit"
 		style.Set(property, value)
 	}

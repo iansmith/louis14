@@ -183,6 +183,13 @@ func TestAnimationInCascade_StackedAnimations(t *testing.T) {
 		{"border-top-left-radius", "", "border-radius: 20px", "to { border-top-left-radius: 40px }", "26px"},
 		{"border-top-right-radius", "", "border-radius: 20px", "to { border-top-left-radius: 40px }", "20px"},
 		{"border-spacing", "", "border-spacing: 20px", "to { border-spacing: 40px }", "26px"},
+		{"text-decoration-inset", "text-decoration-inset: 5px", "text-decoration-inset: 10px", "to { text-decoration-inset: 20px }", "13px"},
+		{"color", "", "color: currentcolor", "to { color: rgb(0,0,200) }", "rgb(179, 0, 60)"},
+		// A value that is not of the property's own interpolation type.
+		{"max-width", "max-width: 10px", "max-width: none", "to { max-width: 20px }", "10px"},
+		{"fill", "fill: rgb(255,0,0)", "fill: none", "to { fill: rgb(0,0,200) }", "rgb(255,0,0)"},
+		{"display", "display: flex", "display: inline-table", "to { display: grid }", "flex"},
+		{"background-image", "background-image: url(c.png)", "background-image: linear-gradient(red, blue)", "to { background-image: url(b.png) }", "url(c.png)"},
 		{"filter", "", "filter: blur(10px)", "to { filter: blur(20px) }", "blur(13px)"},
 	} {
 		f := newChildDocument(t, `body { color: red; font-size: 10px; } #t { `+tc.declared+`; animation: k 1s linear paused -0.5s, j 1s linear paused -0.3s; }
@@ -205,6 +212,17 @@ func TestAnimationInCascade_StackedOverRevertLayer(t *testing.T) {
 	}
 	wantLength(t, "declared", styleByID(t, styles, "c"), "margin-left", 37)
 	wantLength(t, "declared", styleByID(t, styles, "c"), "width", 37)
+}
+
+// The number that the next animation continues from is not rounded, and an
+// animation with no effect of its own up to the midpoint leaves the value that
+// one with a neutral keyframe gave. Measured in Chrome 159 (feb46ee8).
+func TestAnimationInCascade_StackedValue(t *testing.T) {
+	f := newChildDocument(t, `#t { z-index: 0; max-width: 10px; animation: k 1s linear paused -0.5s, j 1s linear paused -0.4s; }
+@keyframes k { from { z-index: 0; } to { z-index: 1; max-width: none; } } @keyframes j { to { z-index: 0; max-width: 20px; } }`)
+	styles := f.recalc()
+	wantProperty(t, styleByID(t, styles, "t"), "z-index", "0")
+	wantProperty(t, styleByID(t, styles, "t"), "max-width", "none")
 }
 
 // An element that its animation hides through a custom property is not

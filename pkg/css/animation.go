@@ -610,12 +610,35 @@ type cssInterpolationEnvironment struct {
 	// @keyframes rule. One that base does not hold has no value in the result.
 	underlying map[string]bool
 	// stacked holds the values that the samples applied so far gave the
-	// interpolableProperties, the underlying values of the next sample's
-	// neutral keyframes. Mirrors the UnderlyingValueOwner of
-	// InvalidatableInterpolation::ApplyStack
-	// (core/animation/invalidatable_interpolation.cc:332-399 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	stacked map[string]string
+	// standard properties; nil when there is only one sample.
+	stacked map[string]stackedValue
+}
+
+// stackedValue is the value of a property after some of the animations that
+// give it one, the underlying value of the next one's neutral keyframe. Mirrors
+// the UnderlyingValueOwner of InvalidatableInterpolation::ApplyStack
+// (core/animation/invalidatable_interpolation.cc:332-399 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type stackedValue struct {
+	// value is not rounded (clampNumber).
+	value string
+	// composited reports whether value came from an animation with a neutral
+	// keyframe. Only then is it applied when no later animation has an effect;
+	// otherwise the property keeps the base style's (should_apply).
+	composited bool
+}
+
+// stack records value as prop's, for the samples that come after this one.
+// known is false when it is the base style's and not known here.
+func (env *cssInterpolationEnvironment) stack(prop, value string, known, composited bool) {
+	if env.stacked == nil || isCustomProperty(prop) {
+		return
+	}
+	if !known {
+		delete(env.stacked, prop)
+		return
+	}
+	env.stacked[prop] = stackedValue{value: value, composited: composited}
 }
 
 // keyframeSample is a keyframe effect at a simple iteration progress.
@@ -637,7 +660,10 @@ type keyframeSample struct {
 // (style_cascade.cc:859-892 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
 // :892-925 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func newCSSInterpolationEnvironment(base *Style, cascade *styleCascade, samples []keyframeSample, importantProps map[string]bool) *cssInterpolationEnvironment {
-	env := &cssInterpolationEnvironment{base: base, conversion: base, cascade: cascade, stacked: make(map[string]string)}
+	env := &cssInterpolationEnvironment{base: base, conversion: base, cascade: cascade}
+	if len(samples) > 1 {
+		env.stacked = make(map[string]stackedValue)
+	}
 	if cascade == nil {
 		return env
 	}
@@ -707,18 +733,24 @@ func (env *cssInterpolationEnvironment) resolveKeyframeStyle(sample keyframeSamp
 			}
 			continue
 		}
-		value, underlying, ok := env.interpolate(sample, prop)
-		if ok {
-			out[prop] = value
-		}
-		if underlying {
-			if env.underlying == nil {
-				env.underlying = make(map[string]bool)
-			}
-			env.underlying[prop] = true
-		}
+		env.interpolateInto(out, sample, prop)
 	}
 	return out
+}
+
+// interpolateInto writes the value of prop in sample into out, and prop into
+// env.underlying when that is the underlying value.
+func (env *cssInterpolationEnvironment) interpolateInto(out map[string]string, sample keyframeSample, prop string) {
+	value, underlying, ok := env.interpolate(sample, prop)
+	if ok {
+		out[prop] = clampNumber(prop, value)
+	}
+	if underlying {
+		if env.underlying == nil {
+			env.underlying = make(map[string]bool)
+		}
+		env.underlying[prop] = true
+	}
 }
 
 // propertySpecificKeyframe is a keyframe's value of one property. Mirrors
@@ -733,9 +765,11 @@ type propertySpecificKeyframe struct {
 	// underlying is true for the underlying value. known is false when base
 	// holds none and its text is not known here: the property is left as it is.
 	underlying, known bool
+	// neutral is true for a keyframe that does not declare the property.
+	neutral bool
 }
 
-// interpolate returns the value of prop in sample, and whether
+// interpolate returns the value of prop in sample, not rounded, and whether
 // it is the underlying value (of a neutral keyframe or `revert-layer`); ok is
 // false when no keyframe yields a value, or that underlying value is not known.
 func (env *cssInterpolationEnvironment) interpolate(sample keyframeSample, prop string) (value string, underlying, ok bool) {
@@ -743,12 +777,24 @@ func (env *cssInterpolationEnvironment) interpolate(sample keyframeSample, prop 
 	// Clamp progress into [0,1].
 	simpleProgress := math.Max(0, math.Min(sample.progress, 1))
 
+	earlier, stacked := env.stacked[prop]
+	// unconverted reports whether no interpolation type of prop's own converts
+	// the earlier animations' value. A neutral keyframe over it then converts
+	// to nothing (InvalidatableInterpolation::ConvertSingleKeyframe,
+	// core/animation/invalidatable_interpolation.cc:66-92 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the other keyframe takes over
+	// at the midpoint, and up to there the animation has no effect.
+	unconverted := false
+	if stacked {
+		earlier.value = env.keywordValue(prop, earlier.value)
+		unconverted = !convertsToOwnType(prop, earlier.value)
+	}
 	// Build the per-property keyframe list: offset -> value.
-	pick := func(kf propertySpecificKeyframe) (string, bool, bool) { return kf.value, kf.underlying, kf.known }
 	var list []propertySpecificKeyframe
 	for _, kf := range eff.Keyframes {
 		v, known := kf.Declarations[prop]
-		if !known {
+		neutral := !known
+		if neutral {
 			// A property's keyframes are those that declare it, with a
 			// neutral keyframe (the underlying value) only at offset 0 or
 			// 1 when its first or last keyframe is not there. eff holds a
@@ -760,7 +806,9 @@ func (env *cssInterpolationEnvironment) interpolate(sample keyframeSample, prop 
 			if base == nil || kf.Offset != 0 && kf.Offset != 1 {
 				continue
 			}
-			v, known = env.stacked[prop]
+			if stacked && (!unconverted || earlier.composited) {
+				v, known = earlier.value, true
+			}
 		}
 		underlying := !known
 		if underlying {
@@ -778,13 +826,27 @@ func (env *cssInterpolationEnvironment) interpolate(sample keyframeSample, prop 
 		if underlying && isCustomProperty(prop) && env.cascade != nil {
 			declared = env.cascade.declared[prop]
 		}
-		list = append(list, propertySpecificKeyframe{offset: kf.offsetOrSelf(), declared: declared, value: v, easing: kf.Easing, underlying: underlying, known: known})
+		list = append(list, propertySpecificKeyframe{offset: kf.offsetOrSelf(), declared: declared, value: v, easing: kf.Easing, underlying: underlying, known: known, neutral: neutral})
 	}
 	if len(list) == 0 {
 		return "", false, false
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].offset < list[j].offset })
 
+	// Whether the interpolation that progress is in has a neutral keyframe
+	// (InvalidatableInterpolation::DependsOnUnderlyingValue).
+	composited := false
+	for i := 0; env.stacked != nil && i+1 < len(list); i++ {
+		if list[i].offset <= simpleProgress {
+			composited = list[i].neutral || list[i+1].neutral
+		}
+	}
+	pick := func(kf propertySpecificKeyframe) (string, bool, bool) {
+		if !(kf.neutral && unconverted) {
+			env.stack(prop, kf.value, kf.known, composited)
+		}
+		return kf.value, kf.underlying, kf.known
+	}
 	// Below the first / above the last keyframe: clamp to the endpoint.
 	if simpleProgress <= list[0].offset {
 		return pick(list[0])
@@ -820,14 +882,14 @@ func (env *cssInterpolationEnvironment) interpolate(sample keyframeSample, prop 
 		eased := easing.Evaluate(localFraction, limitRight)
 		from, to := env.keywordValue(prop, lo.value), env.keywordValue(prop, hi.value)
 		var v string
-		if isCustomProperty(prop) && !env.interpolatesCustomProperty(prop, lo, hi) {
+		if composited && unconverted || isCustomProperty(prop) && !env.interpolatesCustomProperty(prop, lo, hi) {
 			// An unregistered one has no interpolation type but the discrete
 			// default (InterpolationTypesMap::Get,
 			// core/animation/interpolation_types_map.cc:110-114, :503-504 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 			v = flipAtMidpoint(from, to, eased)
 		} else {
-			v = interpolateValue(prop, from, to, eased, env.conversion)
+			v = interpolateUnclampedValue(prop, from, to, eased, env.conversion)
 		}
 		// The value of a property that does not interpolate is one of the
 		// two, the first up to the midpoint (interpolateValue).
@@ -837,7 +899,7 @@ func (env *cssInterpolationEnvironment) interpolate(sample keyframeSample, prop 
 		case v == to:
 			return pick(hi)
 		}
-		return v, false, true
+		return pick(propertySpecificKeyframe{value: v, known: true})
 	}
 	return "", false, false
 }
@@ -930,6 +992,9 @@ func (env *cssInterpolationEnvironment) baseValue(prop string) (string, bool) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (env *cssInterpolationEnvironment) keywordValue(prop, value string) string {
 	keyword, wide := cssWideKeyword(value)
+	if isInheritedCurrentColor(prop, value) {
+		keyword, wide = "inherit", true
+	}
 	if !wide || env.cascade == nil {
 		return value
 	}
@@ -982,6 +1047,23 @@ func (k Keyframe) offsetOrSelf() float64 { return k.Offset }
 // returned discretely, flipping at the midpoint (t < 0.5 -> from, else to),
 // as Blink's FlipPrimitiveInterpolation does for a non-interpolable pair.
 func interpolateValue(prop, from, to string, t float64, base *Style) string {
+	return clampNumber(prop, interpolateUnclampedValue(prop, from, to, t, base))
+}
+
+// clampNumber is value as it applies to prop: an order or z-index is rounded.
+// Mirrors ClampNumber (core/animation/number_property_functions.cc:139-142 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func clampNumber(prop, value string) string {
+	if prop == "order" || prop == "z-index" {
+		if number, ok := parseBareNumber(value); ok {
+			return formatNum(roundHalfTowardsPositiveInfinity(number))
+		}
+	}
+	return value
+}
+
+// interpolateUnclampedValue is interpolateValue without clampNumber.
+func interpolateUnclampedValue(prop, from, to string, t float64, base *Style) string {
 	if from == to {
 		return from
 	}
@@ -1071,12 +1153,6 @@ func interpolateValue(prop, from, to string, t float64, base *Style) string {
 	// SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f
 	// (third_party/blink/renderer/core/animation/css_number_interpolation_type.cc).
 	if v, ok := interpolateBareNumber(from, to, t); ok {
-		if prop == "order" || prop == "z-index" {
-			// ClampNumber (core/animation/number_property_functions.cc:139-142
-			// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			number, _ := parseBareNumber(v)
-			return formatNum(roundHalfTowardsPositiveInfinity(number))
-		}
 		return v
 	}
 	// Discrete fallback for unsupported value types.
@@ -1732,44 +1808,74 @@ var highPriorityProperties = map[string]bool{
 	"zoom":                      false,
 }
 
-// interpolableProperties are the properties with an interpolation type besides
-// CSSDefaultInterpolationType, which flips between two values and knows no
-// underlying one (InterpolationTypesMap::Get,
+// interpolableProperties has the properties with an interpolation type besides
+// CSSDefaultInterpolationType (InterpolationTypesMap::Get,
 // core/animation/interpolation_types_map.cc:132-500 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), of those that louis14 has, and
-// the shorthands of such properties that it holds whole. Blink decides by the
-// value too: one that a property's own type cannot convert, as a z-index of
-// `auto`, is of the default type.
+// the shorthands of such properties that it holds whole. The value is true
+// when that type converts the property's keywords too. text-decoration-inset
+// is measured in Chrome 159.
 var interpolableProperties = func() map[string]bool {
 	properties := make(map[string]bool)
 	for _, property := range strings.Fields(`
-	accent-color aspect-ratio backdrop-filter background-color background-image
-	background-position background-size border-bottom-color border-bottom-left-radius
-	border-bottom-right-radius border-bottom-width border-image-outset border-image-slice
-	border-image-source border-image-width border-left-color border-left-width
-	border-right-color border-right-width border-spacing border-top-color
-	border-top-left-radius border-top-right-radius border-top-width bottom box-shadow
-	caret-color clip clip-path color column-count column-gap column-height column-rule-color
-	column-rule-width column-width contain-intrinsic-height contain-intrinsic-width cx cy d
-	display fill fill-opacity filter flex-basis flex-grow flex-shrink flood-color
-	flood-opacity font-palette font-size font-size-adjust font-stretch font-style
-	font-variation-settings font-weight grid-template-columns grid-template-rows height left
-	letter-spacing lighting-color line-height list-style-image margin-bottom margin-left
-	margin-right margin-top math-depth max-height max-width min-height min-width
-	object-position object-view-box offset-path offset-position opacity order orphans
-	outline-color outline-offset outline-width overlay padding-bottom padding-left
-	padding-right padding-top perspective perspective-origin r right rotate row-gap rx ry
-	scale scrollbar-color stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset
-	stroke-miterlimit stroke-opacity stroke-width tab-size text-decoration-color
-	text-decoration-thickness text-emphasis-color text-indent text-shadow text-size-adjust
-	text-underline-offset top transform transform-origin translate vertical-align visibility
-	-webkit-mask-box-image-source -webkit-text-fill-color widows width word-spacing x y
-	z-index zoom
+	accent-color aspect-ratio backdrop-filter background-color background-position
+	background-size border-bottom-color border-bottom-width border-image-outset
+	border-image-slice border-image-width border-left-color border-left-width
+	border-right-color border-right-width border-top-color border-top-width box-shadow
+	caret-color color column-rule-color column-rule-width contain-intrinsic-height
+	contain-intrinsic-width display fill filter flood-color font-palette font-size
+	font-size-adjust font-stretch font-style font-variation-settings font-weight
+	letter-spacing lighting-color object-position outline-color outline-width overlay
+	perspective-origin rotate scale scrollbar-color stop-color stroke text-decoration-color
+	text-decoration-inset text-emphasis-color text-shadow transform transform-origin translate
+	visibility -webkit-text-fill-color word-spacing zoom
 `) {
 		properties[property] = true
 	}
+	for _, property := range strings.Fields(`
+	background-image border-bottom-left-radius border-bottom-right-radius border-image-source
+	border-spacing border-top-left-radius border-top-right-radius bottom clip clip-path
+	column-count column-gap column-height column-width cx cy d fill-opacity flex-basis
+	flex-grow flex-shrink flood-opacity grid-template-columns grid-template-rows height left
+	line-height list-style-image margin-bottom margin-left margin-right margin-top math-depth
+	max-height max-width min-height min-width object-view-box offset-path offset-position
+	opacity order orphans outline-offset padding-bottom padding-left padding-right padding-top
+	perspective r right row-gap rx ry stop-opacity stroke-dasharray stroke-dashoffset
+	stroke-miterlimit stroke-opacity stroke-width tab-size text-decoration-thickness
+	text-indent text-size-adjust text-underline-offset top vertical-align
+	-webkit-mask-box-image-source widows width x y z-index
+`) {
+		properties[property] = false
+	}
 	return properties
 }()
+
+// convertsToOwnType reports whether an interpolation type of prop's own
+// converts value (CSSInterpolationType::MaybeConvertValue); one that none
+// does, as the `auto` of a width, is of CSSDefaultInterpolationType.
+func convertsToOwnType(prop, value string) bool {
+	keywords, interpolable := interpolableProperties[prop]
+	if !interpolable {
+		return false
+	}
+	switch {
+	case containsFoldASCII(value, "gradient("):
+		return false
+	case containsFoldASCII(value, "url("):
+		return strings.HasSuffix(prop, "-image") || strings.HasSuffix(prop, "-source")
+	}
+	name, ident := identValue(strings.TrimSpace(value))
+	keyword := asciiToLower(name)
+	switch {
+	case !ident:
+		return true
+	case prop == "display":
+		return displayInterpolableKeywords[keyword]
+	case strings.HasSuffix(prop, "color") || prop == "fill" || prop == "stroke":
+		return keyword != "auto" && keyword != "none"
+	}
+	return keywords
+}
 
 // interpolationPhaseOf is the phase of property; of a shorthand held whole,
 // that of its first longhand.
@@ -1885,17 +1991,16 @@ func (a *activeInterpolations) apply(style *Style, cascade *styleCascade, fontPa
 // applySample writes the values that sample gives the properties of phase
 // into style.
 func (a *activeInterpolations) applySample(style *Style, env *cssInterpolationEnvironment, sample keyframeSample, phase interpolationPhase, fontSize cssFontSizeInterpolationType) {
-	values := env.resolveKeyframeStyle(sample, func(property string) bool {
+	applies := func(property string) bool {
 		return a.appliesStandardProperty(property) && interpolationPhaseOf(property) == phase
+	}
+	values := env.resolveKeyframeStyle(sample, func(property string) bool {
+		return property != "font-size" && applies(property)
 	})
-	if _, ok := values["font-size"]; ok {
+	if sample.effect.Properties["font-size"] && applies("font-size") {
 		// A font-size's lengths read the parent's font, not base's.
-		if converted := fontSize.convertKeyframes(env, sample.effect); converted == nil {
-			// The effect does not animate font-size.
-			delete(values, "font-size")
-			delete(env.underlying, "font-size")
-		} else if value, _, ok := env.interpolate(keyframeSample{effect: converted, progress: sample.progress}, "font-size"); ok {
-			values["font-size"] = value
+		if converted := fontSize.convertKeyframes(env, sample.effect); converted != nil {
+			env.interpolateInto(values, keyframeSample{effect: converted, progress: sample.progress}, "font-size")
 		}
 	}
 	for property := range env.underlying {
@@ -1903,15 +2008,11 @@ func (a *activeInterpolations) applySample(style *Style, env *cssInterpolationEn
 			// base has no value for it, also when an animated custom property
 			// gives the element's declaration one.
 			delete(style.Properties, property)
-			delete(env.stacked, property)
 		}
 	}
 	// In this order `overflow`, which is held whole too, comes before its
 	// longhands, which win.
 	for _, property := range sortedKeys(values) {
-		if interpolableProperties[property] {
-			env.stacked[property] = values[property]
-		}
 		// expandShorthand may expand property into longhands; an animated
 		// shorthand must not overwrite a longhand protected by !important.
 		// Expand into a scratch style, then copy only the unprotected keys.
