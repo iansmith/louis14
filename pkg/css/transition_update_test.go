@@ -79,19 +79,6 @@ func newTransitionFixture(t *testing.T, body string) *transitionFixture {
 	return f
 }
 
-// nodeWithID returns the element under n whose id is id, or nil.
-func nodeWithID(n *html.Node, id string) *html.Node {
-	if n.Type == html.ElementNode && n.Attributes["id"] == id {
-		return n
-	}
-	for _, c := range n.Children {
-		if found := nodeWithID(c, id); found != nil {
-			return found
-		}
-	}
-	return nil
-}
-
 // recalc runs a document style recalc with its transitions and returns the
 // styles.
 func (f *transitionFixture) recalc() map[*html.Node]*Style {
@@ -477,8 +464,8 @@ func TestTransitionBlockedByAnimation(t *testing.T) {
 // default, and no others.
 func TestTransitionValueInheritedByDescendants(t *testing.T) {
 	f := newTransitionFixture(t, `<div id="parent"><div id="child"></div><div id="stranger"></div></div>`)
-	parent := nodeWithID(f.doc.Root, "parent")
-	child, stranger := nodeWithID(f.doc.Root, "child"), nodeWithID(f.doc.Root, "stranger")
+	parent := f.doc.Root.ElementByID("parent")
+	child, stranger := f.doc.Root.ElementByID("child"), f.doc.Root.ElementByID("stranger")
 	parent.Attributes["class"] = "on"
 	styles := f.recalc()
 	// steps(2, start): half-way at once.
@@ -715,7 +702,7 @@ func TestResolveTransitions(t *testing.T) {
 // resolves to the same margin-left.
 func TestTransitionValueNotCarriedToDeclaringChild(t *testing.T) {
 	f := newTransitionFixture(t, `<div id="lparent"><div id="lchild"></div></div>`)
-	parent, child := nodeWithID(f.doc.Root, "lparent"), nodeWithID(f.doc.Root, "lchild")
+	parent, child := f.doc.Root.ElementByID("lparent"), f.doc.Root.ElementByID("lchild")
 	parent.Attributes["class"] = "on"
 	styles := f.recalc()
 	// steps(2, start): half-way at once.
@@ -775,8 +762,8 @@ func TestDisplayNoneAnimationDoesNotCancelItself(t *testing.T) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b.)
 func TestTransitionValueInheritedThroughLogicalProperty(t *testing.T) {
 	f := newTransitionFixture(t, `<div id="sized" class="sized"><div id="logical"></div><div id="overridden"></div></div>`)
-	parent := nodeWithID(f.doc.Root, "sized")
-	logical, overridden := nodeWithID(f.doc.Root, "logical"), nodeWithID(f.doc.Root, "overridden")
+	parent := f.doc.Root.ElementByID("sized")
+	logical, overridden := f.doc.Root.ElementByID("logical"), f.doc.Root.ElementByID("overridden")
 	parent.Attributes["class"] = "sized on"
 	styles := f.recalc()
 	for _, property := range []string{"width", "margin-left"} {
@@ -793,7 +780,7 @@ func TestTransitionValueInheritedThroughLogicalProperty(t *testing.T) {
 // Blink in transition.go. The test pins the inheritance.)
 func TestCustomPropertyTransitionValueInherited(t *testing.T) {
 	f := newTransitionFixture(t, `<div id="custom"><div id="inner"></div></div>`)
-	parent, child := nodeWithID(f.doc.Root, "custom"), nodeWithID(f.doc.Root, "inner")
+	parent, child := f.doc.Root.ElementByID("custom"), f.doc.Root.ElementByID("inner")
 	parent.Attributes["class"] = "on"
 	styles := f.recalc()
 	wantProperty(t, styles[parent], "--x", "50px")
@@ -809,7 +796,7 @@ func TestExplicitInheritanceIsCaseInsensitive(t *testing.T) {
 	f := newTransitionFixture(t, `<div class="sized"><div id="upper"></div><div id="logical-upper"></div></div>`)
 	styles := f.recalc()
 	for _, id := range []string{"upper", "logical-upper"} {
-		style := styles[nodeWithID(f.doc.Root, id)]
+		style := styles[f.doc.Root.ElementByID(id)]
 		if !style.explicitInheritance["width"] {
 			t.Errorf("#%s: width is not recorded as explicitly inherited", id)
 		}
@@ -860,7 +847,7 @@ func TestAnimationEventsFollowPhases(t *testing.T) {
 	if got := eventLog(f.doc); got != "animationstart" {
 		t.Fatalf("events %q, want animationstart", got)
 	}
-	nodeWithID(f.doc.Root, "a").Attributes["class"] = "off"
+	f.doc.Root.ElementByID("a").Attributes["class"] = "off"
 	f.frames(1)
 	if got := eventLog(f.doc); got != "animationcancel" {
 		t.Errorf("after style removed the animation: events %q, want animationcancel", got)

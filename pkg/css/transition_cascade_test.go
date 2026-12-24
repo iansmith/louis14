@@ -13,7 +13,8 @@ import (
 // (StyleResolver::ApplyAnimatedStyle, core/css/resolver/style_resolver.cc:
 // 2565-2668 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, and
 // StyleCascade::Apply, style_cascade.cc:297-334 @ the same and :294-331 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
+// feb46ee808abee961e9321277b70b55697d3f8ad). The values were recorded from
+// louis14, not measured in Chrome.
 
 // newChildDocument returns the fixture of sheet over an element #t with a child
 // #c, whose fonts are rootUnitsFontSelector's, after its first style recalc.
@@ -161,8 +162,12 @@ func TestTransitionInCascade_SecondRecalcInAFrame(t *testing.T) {
 	}
 }
 
-// The parent's font is animated, not transitioned: the child's own font-size
-// transition starts from the parent's base font and has nothing to change.
+// The parent's font is animated, not transitioned. The child's 2em of it is not
+// the parent's own font-size, so the child's after-change style has the
+// animated value, and a transition to it starts from the value the child had
+// (CSSAnimations::EnsureAfterChangeStyleIfNecessary,
+// core/animation/css/css_animations.cc:3259-3265 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestTransitionInCascade_BelowAnimatedFont(t *testing.T) {
 	f := newChildDocument(t, `
 #t { animation: k 1s linear; }
@@ -171,6 +176,9 @@ func TestTransitionInCascade_BelowAnimatedFont(t *testing.T) {
 	wantFontSize(t, "start", styleByID(t, f.recalc(), "c"), 20)
 	f.nextFrame(500 * time.Millisecond)
 	wantFontSize(t, "half way", styleByID(t, f.recalc(), "c"), 20)
+	if running(f.doc.Root.ElementByID("c"), "font-size") == nil {
+		t.Error("no font-size transition on the child")
+	}
 }
 
 // In a document with no <html> the first element is :root, a <style> element
