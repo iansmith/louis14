@@ -874,8 +874,9 @@ func (gla *GridLayoutAlgorithm) stretchesAutoTracks(prop string) bool {
 // unless it may depend on it (gridItemDependsOnPercentageBlockSize).
 //
 // An item with a percentage block size of its own is then only measured: it
-// keeps its first-pass layout here, and the final loop in Layout lays it out
-// against its row only for a plain percentage or a stretched item. An item
+// keeps its first-pass layout here, and computeGridGeometry's final loop
+// lays it out against its row (itemAreaSpaceBuilder) only for a plain
+// percentage or a stretched item. An item
 // without one is laid out again and keeps that layout, in which nothing is
 // sized to the whole grid: the baselines read it, and it is final for a
 // non-stretched item and for a row of size 0. An item spanning no intrinsic
@@ -888,6 +889,7 @@ func (gla *GridLayoutAlgorithm) layoutRowContribution(colSizes []float64, colGap
 				return gla.measureItemAtColumns(item, colSizes, colGap), item.margins
 			}
 			item.result, _ = gla.layoutItemAtColumns(item, colSizes, colGap, Indefinite)
+			item.availableBlockSize = Indefinite
 		}
 		return NewLogicalFragment(wdm, item.result.Fragment).BlockSize(), item.margins
 	}

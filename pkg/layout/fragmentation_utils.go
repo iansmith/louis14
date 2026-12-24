@@ -1155,6 +1155,18 @@ func SetupFragmentBuilderForFragmentation(space ConstraintSpace, node *LayoutInp
 	return cloneBoxStartDecorations
 }
 
+// ClonedBlockStartDecoration is the size of the block-start box decorations
+// when they are cloned: with box-decoration-break:clone, in every fragment
+// but the first. Mirrors Blink's ClonedBlockStartDecoration
+// (fragmentation_utils.h:344-352 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func ClonedBlockStartDecoration(builder *BoxFragmentBuilder) float64 {
+	breakToken := builder.PreviousBreakToken()
+	if hasCloneBoxDecorationBreak(builder.Style()) && breakToken.IsBreakInside() && !breakToken.IsAtBlockEnd {
+		return builder.BorderScrollbarPadding().BlockStart
+	}
+	return 0
+}
+
 // clonedEdgesOfPreviousFragments is the block border and padding that the
 // fragments before the one resuming previousBreakToken repeated under
 // box-decoration-break:clone, each carrying borderPadding. Mirrors the
