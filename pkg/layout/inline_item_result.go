@@ -22,11 +22,18 @@ type InlineItemResult struct {
 	// @ feb46ee8).
 	hasOnlyBidiTrailingSpaces bool
 	// hasOnlyPreWrapTrailingSpaces is set on the preserved spaces
-	// handleTrailingSpaces ends a line with, which hang: their size is none
-	// where the line sizes its block to min-content, whatever their text
-	// measures (InlineItemResult::has_only_pre_wrap_trailing_spaces,
+	// handleTrailingSpaces ends a line with, which hang
+	// (InlineItemResult::has_only_pre_wrap_trailing_spaces,
 	// core/layout/inline/inline_item_result.h:171 @ a9f50e52 and @ feb46ee8).
 	hasOnlyPreWrapTrailingSpaces bool
+	// keepsSize is set on text of a line sized to min-content whose InlineSize
+	// is not the size of all its text: it is that of the widest of its words,
+	// or leaves out the preserved spaces that end the line. Measuring the text
+	// again beside its neighbours would lose that (LineBreaker::
+	// HandleTextForFastMinContent and HandleTrailingSpaces,
+	// core/layout/inline/line_breaker.cc:1990-2010 and :2498-2510 @ a9f50e52,
+	// :2031-2051 and :2533-2545 @ feb46ee8).
+	keepsSize bool
 	// expansions is where justification widened the text, in the order it was
 	// given out (LineInfo.justify); InlineSize includes it.
 	expansions []textExpansion
@@ -58,6 +65,25 @@ type InlineItemResult struct {
 	// core/layout/inline/inline_item_result.h:135 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and feb46ee8).
 	hyphenInlineSize float64
+	// hyphenated is set on text a hyphen was added to, and stays when the
+	// hyphen is removed because the line goes on (restoreLastHyphen).
+	// InlineItemResult::is_hyphenated beside hyphen (core/layout/inline/
+	// inline_item_result.h:207 @ a9f50e52 and @ feb46ee8).
+	hyphenated bool
+	// breakAfterKnown is set where the line breaker has answered for
+	// CanBreakAfter with more than the text after the result tells: at an
+	// opportunity inside an item and in trailing spaces.
+	breakAfterKnown bool
+	// mayBreakInside is set on text that has more than one part to break
+	// into: InlineItemResult::may_break_inside (core/layout/inline/
+	// inline_item_result.h:161 @ a9f50e52 and @ feb46ee8).
+	mayBreakInside bool
+	// noShapeResult is set on text that overflows and was not measured, as
+	// the line is broken again before it: an InlineItemResult of text with no
+	// shape_result (LineBreaker::BreakText, core/layout/inline/
+	// line_breaker.cc:1668-1672 @ a9f50e52, :1704-1708 @ feb46ee8, with
+	// ShapingLineBreaker::kNoResultIfOverflow).
+	noShapeResult bool
 	// RubyColumn is non-nil when this result is a ruby column produced
 	// by LineBreaker.handleRuby. Mirrors Blink's
 	// InlineItemResult::RubyColumn

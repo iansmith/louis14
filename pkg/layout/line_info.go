@@ -21,48 +21,16 @@ type LineInfo struct {
 	// HasForcedBreak is true if the line ends with a forced break (BR, newline).
 	HasForcedBreak bool
 	// HasContent is true when at least one visible item (text or atomic inline)
-	// has been committed to this line. Maintained incrementally by handleText,
-	// breakTextAtWord, and handleAtomicInline so breakTextAtWord can test for
-	// prior visible content in O(1) instead of scanning Results.
+	// has been committed to this line. Maintained incrementally by handleText
+	// and handleAtomicInline, so that prior visible content is tested for in
+	// O(1) instead of scanning Results.
 	// Mirrors Blink's LineInfo::HasContent().
 	HasContent bool
-	// trailingSpacesStart is the number of results before the line's trailing
-	// spaces while it is sized to min-content, and 0 when it is not in them.
-	trailingSpacesStart int
-	// canBreakInTrailingSpaces is whether the line can break at
-	// trailingSpacesStart, whatever the result before it is: Blink sets
-	// can_break_after on the last result, "even if it was nowrap"
-	// (HandleTrailingSpaces, core/layout/inline/line_breaker.cc:2467-2470,
-	// :2512-2513 @ a9f50e52, :2502-2505, :2547-2548 @ feb46ee8).
-	canBreakInTrailingSpaces bool
-	// spacesBeforeFloat is the number of results up to a float that took the
-	// room of the spaces before it, 0 without one. A break before that float
-	// no longer fits, so HandleOverflow looks for an earlier one first
-	// (width_to_rewind > 0, core/layout/inline/line_breaker.cc:4096-4102 @
-	// a9f50e52, :4165-4171 @ feb46ee8).
-	spacesBeforeFloat int
-	// rewoundTo is the number of results the line was last rewound to, 0 if it
-	// was not. What spaces those end in is found out again (Rewind leaves
-	// trailing_whitespace_ at kUnknown, core/layout/inline/line_breaker.cc:4442
-	// @ a9f50e52, :4511 @ feb46ee8).
-	rewoundTo int
-	// spacesOverflow is true when the spaces that end the line do not hang but
-	// overflow it, with no opportunity to go back to
-	// (nonOverflowingHangWidth).
-	spacesOverflow bool
 	// HasOverflow is true when the content does not fit the line, and no
 	// opportunity to break lets it (LineInfo::HasOverflow, core/layout/inline/
-	// line_info.h:182-183 @ a9f50e52, :176-177 @ feb46ee8). Set by finishLine.
+	// line_info.h:182-183 @ a9f50e52, :176-177 @ feb46ee8). Set by
+	// handleOverflow.
 	HasOverflow bool
-	// overflowBreakTypeItem is the index of the item to look back from for the
-	// type break_iterator_ had where HandleOverflow found no opportunity
-	// (breakTypeAfterItem); meaningful only if HasOverflow.
-	overflowBreakTypeItem int
-	// continuesAtStart is true when a negative start edge took a min-content
-	// line that was over back to its start, so that text goes on there
-	// (HandleOpenTag, core/layout/inline/line_breaker.cc:3955-3964 @ a9f50e52,
-	// :4024-4033 @ feb46ee8).
-	continuesAtStart bool
 	// HangWidth is the inline size of the white space hanging at the end
 	// of the line: blink::LineInfo::HangWidth (inline/line_info.h:162 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), set by finishLine
@@ -118,7 +86,7 @@ func (line *LineInfo) widthForAlignment() float64 {
 // HandleOverflow found no opportunity before them (LineInfo::SetHasOverflow,
 // core/layout/inline/line_breaker.cc:4258 @ a9f50e52, :4327 @ feb46ee8).
 func (line *LineInfo) nonOverflowingHangWidth() float64 {
-	if line.spacesOverflow {
+	if line.HasOverflow {
 		return 0
 	}
 	return line.HangWidth

@@ -215,9 +215,8 @@ func TestLineBreakerBreaksAfterAtomicInline(t *testing.T) {
 }
 
 // A soft hyphen that ends a text item is a break point of that item, taken
-// with a hyphen; between two items the line does not end after a soft
-// hyphen, since no hyphen would be shown there (see
-// startsAfterBreakOpportunity).
+// with a hyphen (HandleOverflow, core/layout/inline/line_breaker.cc:4212-4215
+// @ feb46ee8).
 func TestLineBreakerSoftHyphenAtItemEnd(t *testing.T) {
 	const page = `<!DOCTYPE html><body style="margin:0;font:10px/1 Ahem">`
 	// "abcdef-" ends the line; the inline-block is on a second one.
@@ -226,11 +225,10 @@ func TestLineBreakerSoftHyphenAtItemEnd(t *testing.T) {
 	if b := r["b"]; len(b) != 1 || b[0].x != 0 || b[0].y < 10 {
 		t.Errorf("inline-block after abcdef&shy;: %+v, want it at the start of a second line", b)
 	}
-	// "abc" + soft hyphen + "def" in another item: 60px in 40px, and no
-	// opportunity that could show a hyphen, so one overflowing line.
+	// "abc-" fits in 40px, and "def" in another item starts the second line.
 	root := layoutRootTestHTML(t, page+`<div id="w" style="width:40px">abc&shy;<b>def</b></div>`)
-	if w := findBoxByID(root, "w"); w == nil || w.Height != 10 {
-		t.Errorf("abc&shy;<b>def</b> in 40px: #w %v, want one line 10 tall", w != nil && w.Height == 10)
+	if w := findBoxByID(root, "w"); w == nil || w.Height != 20 {
+		t.Errorf("abc&shy;<b>def</b> in 40px: #w %+v, want two lines, 20 tall", w)
 	}
 }
 
