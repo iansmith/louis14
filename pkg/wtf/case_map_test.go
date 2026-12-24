@@ -282,8 +282,10 @@ func TestCaseMap_DutchIJ(t *testing.T) {
 // TestCaseMap_GreekUpper: ustrcase.cpp GreekUpper::toUpper (ICU 78).
 func TestCaseMap_GreekUpper(t *testing.T) {
 	tests := []struct{ input, want string }{
-		// The accent of a vowel goes.
-		{"\u03ac\u03ad\u03ae\u03af\u03cc\u03cd\u03ce", "\u0391\u0395\u0397\u0399\u039f\u03a5\u03a9"},
+		// The accent of a vowel goes; the iota and the upsilon that follow
+		// a vowel that had one get a dialytika in its place.
+		{"\u03ac\u03ad\u03ae\u03af\u03cc\u03cd\u03ce", "\u0391\u0395\u0397\u03aa\u039f\u03ab\u03a9"},
+		{"\u03ac \u03ad \u03af \u03cc \u03cd \u03ce", "\u0391 \u0395 \u0399 \u039f \u03a5 \u03a9"},
 		// An iota or upsilon after an accented vowel gets a dialytika.
 		{"\u03ac\u03b9", "\u0391\u03aa"},
 		{"\u03cc\u03c5", "\u039f\u03ab"},

@@ -129,12 +129,15 @@ func lastTextNode(n *html.Node) *html.Node {
 // 180-290 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The text box holding
 // the offset is found by walking t's text boxes in tree order; stand-in for
 // OffsetMapping, which louis14 lacks, so collapsed white space shifts the
-// offset.
+// offset. The text boxes hold the text as text-transform made it, so the
+// offset goes through the offset map of the transform first, and back to
+// the start of the character the map put it in (characterStart).
 func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	// The root editable element's box holds every text box of its text.
 	var boxes []*layout.Box
 	if root := r.nodeBoxIndex[html.RootEditableElementOf(t)]; root != nil {
 		collectTextBoxesForNode(root, t, &boxes)
+		offset = transformedTextOffset(textOffsetMap(layoutViewOf(root), t), offset)
 	}
 	var tb *layout.Box
 	local := 0
@@ -167,6 +170,7 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	if !ltr {
 		logical = layout.ReverseAndMirrorRunes(logical)
 	}
+	local = characterStart(logical, local)
 
 	// The caret's inline position, and its block extent: the text
 	// fragment's (cursor_block_size, caret_rect.cc:172-176). caretBlockExtent

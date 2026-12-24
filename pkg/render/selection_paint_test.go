@@ -341,7 +341,7 @@ func TestTargetTextOverlapsForTextNode_SingleRange(t *testing.T) {
 	ranges := []*html.Range{
 		{StartContainer: tn, StartOffset: 0, EndContainer: tn, EndOffset: len(tn.Text)},
 	}
-	spans := targetTextOverlapsForTextNode(ranges, tn, 0, len(tn.Text))
+	spans := targetTextOverlapsForTextNode(ranges, tn, nil, tn.Text, 0)
 	if len(spans) != 1 {
 		t.Fatalf("got %d spans, want 1: %+v", len(spans), spans)
 	}
@@ -360,7 +360,7 @@ func TestTargetTextOverlapsForTextNode_NonOverlapping(t *testing.T) {
 		{StartContainer: tn, StartOffset: 0, EndContainer: tn, EndOffset: 5},  // "match"
 		{StartContainer: tn, StartOffset: 9, EndContainer: tn, EndOffset: 16}, // "and you"
 	}
-	spans := targetTextOverlapsForTextNode(ranges, tn, 0, len(tn.Text))
+	spans := targetTextOverlapsForTextNode(ranges, tn, nil, tn.Text, 0)
 	if len(spans) != 2 {
 		t.Fatalf("got %d spans, want 2: %+v", len(spans), spans)
 	}
@@ -384,7 +384,7 @@ func TestTargetTextOverlapsForTextNode_OverlappingMerged(t *testing.T) {
 		{StartContainer: tn, StartOffset: 0, EndContainer: tn, EndOffset: 8},  // "match me"
 		{StartContainer: tn, StartOffset: 6, EndContainer: tn, EndOffset: 15}, // "me and me"
 	}
-	spans := targetTextOverlapsForTextNode(ranges, tn, 0, len(tn.Text))
+	spans := targetTextOverlapsForTextNode(ranges, tn, nil, tn.Text, 0)
 	if len(spans) != 1 {
 		t.Fatalf("got %d spans, want 1 (merged): %+v", len(spans), spans)
 	}
@@ -397,10 +397,10 @@ func TestTargetTextOverlapsForTextNode_OverlappingMerged(t *testing.T) {
 // context configured" fast path: nil/empty ranges slice yields no spans.
 func TestTargetTextOverlapsForTextNode_NoRanges(t *testing.T) {
 	tn := textNode("hello")
-	if spans := targetTextOverlapsForTextNode(nil, tn, 0, len(tn.Text)); len(spans) != 0 {
+	if spans := targetTextOverlapsForTextNode(nil, tn, nil, tn.Text, 0); len(spans) != 0 {
 		t.Errorf("got %d spans for nil ranges, want 0", len(spans))
 	}
-	if spans := targetTextOverlapsForTextNode([]*html.Range{}, tn, 0, len(tn.Text)); len(spans) != 0 {
+	if spans := targetTextOverlapsForTextNode([]*html.Range{}, tn, nil, tn.Text, 0); len(spans) != 0 {
 		t.Errorf("got %d spans for empty ranges, want 0", len(spans))
 	}
 }

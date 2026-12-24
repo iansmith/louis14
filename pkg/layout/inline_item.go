@@ -282,6 +282,11 @@ type InlineItemsData struct {
 	// inline_items_builder.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	// Valid only during collection.
 	bidiContext []bidiContext
+
+	// lastTransformedCharacters holds the last character of the transformed
+	// text of each text seen so far, for LayoutText::PreviousCharacter
+	// (previousCharacter, layout_text.go). Valid only during collection.
+	lastTransformedCharacters map[*LayoutInputNode]rune
 }
 
 // bidiContext is one open bidi embedding, override or isolate: the control
@@ -304,6 +309,7 @@ func CollectInlines(node *LayoutInputNode) *InlineItemsData {
 	data.exitBlock(&b)
 	data.opaqueToCollapsing = nil // collection-only
 	data.bidiContext = nil
+	data.lastTransformedCharacters = nil
 	data.TextContent = b.String()
 	annotatePaintGroups(data)
 	return data
@@ -335,7 +341,7 @@ func collectInlinesRecursive(
 			if textStyle == nil {
 				textStyle = node.Style()
 			}
-			collectTextNode(child.DOMNode, textStyle, data, text, rubyState)
+			collectTextNode(child, textStyle, data, text, rubyState)
 			continue
 		}
 
@@ -800,15 +806,6 @@ func isAllVerticalScript(content string) bool {
 	return sawVerticalScript
 }
 
-// applyCollectionTextTransform applies measurable text-transform values at
-// collection time via the shared css.ApplyMeasurableTextTransform mapping.
-func applyCollectionTextTransform(content string, style *css.Style) string {
-	if style == nil {
-		return content
-	}
-	return css.ApplyMeasurableTextTransform(content, style.GetTextTransform())
-}
-
 // shouldRemoveNewline says whether a collapsible newline between before and
 // after is removed rather than made a space: beside a ZERO WIDTH SPACE
 // (ShouldRemoveNewline, core/layout/inline/inline_items_builder.cc:104-163 @
@@ -830,14 +827,14 @@ var forcedBreaksToSpaces = strings.NewReplacer("\n", " ", "\r", " ")
 // column (rubyForcedBreakSuppressed) or a box of combined text
 // (InlineItemsData.IsTextCombine).
 func collectTextNode(
-	node *html.Node,
+	layoutText *LayoutInputNode,
 	parentStyle *css.Style,
 	data *InlineItemsData,
 	text *strings.Builder,
 	rubyState *rubyCollectState,
 ) {
-	content := node.Text
-	if len(content) == 0 {
+	node := layoutText.DOMNode
+	if len(node.Text) == 0 {
 		return
 	}
 
@@ -853,14 +850,12 @@ func collectTextNode(
 	// Read the source, as Blink's InlineItemsBuilder does: the parser makes
 	// spaces of the newlines of node.Text, which preserved white space keeps
 	// and the segment break rules of collapsible newlines look for.
-	if node.RawText != "" {
-		content = node.RawText
-		// The parser also makes a space of a form feed written as itself,
-		// which CSS does not collapse; keep doing so where newlines
-		// collapse. One written as a character reference is in node.Text too.
-		if !preserveNewlines && !strings.Contains(node.Text, "\f") {
-			content = strings.ReplaceAll(content, "\f", " ")
-		}
+	content := originalText(node)
+	// The parser also makes a space of a form feed written as itself, which
+	// CSS does not collapse; keep doing so where newlines collapse. One
+	// written as a character reference is in node.Text too.
+	if node.RawText != "" && !preserveNewlines && !strings.Contains(node.Text, "\f") {
+		content = strings.ReplaceAll(content, "\f", " ")
 	}
 
 	// CSS Ruby — forced breaks inside `<rt>` (or any descendant) are
@@ -898,12 +893,12 @@ func collectTextNode(
 
 	startOffset := text.Len()
 
-	// CSS Text 3 §2.1: text-transform applies at item-collection time so
-	// MEASUREMENT sees the transformed text — Blink transforms in
-	// InlineItemsBuilder (core/layout/inline/inline_items_builder.cc
-	// TransformText path @ 4883d11f), not at paint. The paint-time
-	// applyTextTransform in pkg/render is idempotent for these values.
-	content = applyCollectionTextTransform(content, parentStyle)
+	// The items hold the text as text-transform makes it, so that it is
+	// measured, broken and painted transformed: Blink's inline items are
+	// built from LayoutText::TransformedText (InlineItemsBuilder,
+	// core/layout/inline/inline_items_builder.cc:625-640 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	content = data.transformLayoutText(layoutText, parentStyle, content)
 
 	// Whether the text of this node ends in a space standing for a newline.
 	endCollapsibleNewline := false

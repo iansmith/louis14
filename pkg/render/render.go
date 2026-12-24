@@ -4541,38 +4541,6 @@ func (r *Renderer) setColor(c css.Color) {
 	r.dc.SetColor(premultipliedRGBA(c))
 }
 
-// applyTextTransform applies CSS text-transform to a string.
-func applyTextTransform(s string, transform css.TextTransform) string {
-	switch transform {
-	case css.TextTransformUppercase:
-		return strings.ToUpper(s)
-	case css.TextTransformLowercase:
-		return strings.ToLower(s)
-	case css.TextTransformCapitalize:
-		return capitalizeWords(s)
-	}
-	return s
-}
-
-// capitalizeWords capitalizes the first letter of each word (CSS capitalize).
-func capitalizeWords(s string) string {
-	inWord := false
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if unicode.IsSpace(r) || unicode.IsPunct(r) {
-			inWord = false
-			b.WriteRune(r)
-		} else if !inWord {
-			inWord = true
-			b.WriteRune(unicode.ToUpper(r))
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
 // List markers are real laid-out ::marker boxes (marker-foundation Phases
 // 3-4): inside markers flow through the inline pipeline, outside markers are
 // placed by the UnpositionedListMarker carry/claim protocol. Both paint as
@@ -5726,11 +5694,9 @@ func highlightPartDecorations(originating, layers []css.AppliedTextDecoration, o
 func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 	box := layer.Box
 
-	// Apply CSS text-transform.
+	// The text is as layout transformed it (text-transform); paint draws
+	// it as it is.
 	text := box.Text
-	if layer.TextTransform != css.TextTransformNone {
-		text = applyTextTransform(text, layer.TextTransform)
-	}
 
 	fontPath := r.fontPathForLayer(layer)
 	fontID := r.openFont(fontPath, layer.FontSize)

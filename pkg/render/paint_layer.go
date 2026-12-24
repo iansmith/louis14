@@ -343,9 +343,6 @@ type PaintLayer struct {
 	TextEmphasisColor css.Color // defaults to currentColor
 	TextEmphasisOver  bool      // true = over (above), false = under (below)
 
-	// CSS text-transform (uppercase, lowercase, capitalize):
-	TextTransform css.TextTransform
-
 	// List markers are real laid-out ::marker boxes in the fragment tree
 	// (marker-foundation Phases 3-4) — they paint as ordinary box fragments
 	// through the normal box/inline paint paths. The PaintLayer no longer
@@ -1331,8 +1328,6 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 		layer.TextEmphasisColor = s.GetTextEmphasisColor()
 		layer.TextEmphasisOver = layout.TextEmphasisLineLogicalOver(s, isHorizontal, box.IsSidewaysLR)
 	}
-
-	layer.TextTransform = s.GetTextTransform()
 
 	// List markers are real laid-out ::marker boxes (marker-foundation Phases
 	// 3-4) — no paint-layer marker setup is needed; the marker box fragment

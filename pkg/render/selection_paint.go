@@ -27,10 +27,12 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
+	"louis14/pkg/wtf"
 )
 
 // crossAxisOriginExtent reads a box's cross-axis (origin, extent) pair:
@@ -44,19 +46,88 @@ func crossAxisOriginExtent(b *layout.Box, vertical bool) (float64, float64) {
 	return b.Y, b.Height
 }
 
-// selectionOverlapForTextNode returns the [start,end) sub-range of a text
-// fragment — expressed in FRAGMENT-LOCAL offsets (i.e. already shifted so
-// 0 means the start of THIS fragment's own text, not the node's) — that
-// falls inside rng, given the fragment covers node-local offsets
-// [fragStart, fragEnd) of node's text content. ok is false when rng is nil
-// or doesn't touch this node at all, or the computed range is empty.
+// layoutViewOf returns the LayoutView of the document box is a box of.
+func layoutViewOf(box *layout.Box) *layout.LayoutView {
+	for ; box != nil; box = box.Parent {
+		if root := box.LayoutNode.DocumentElement(); root != nil {
+			return root.LayoutView()
+		}
+	}
+	return nil
+}
+
+// textOffsetMap returns the offset map of the text-transform of text, a
+// text laid out in the document of view, and nil where the transform kept
+// the length of the text: LayoutText::GetVariableLengthTransformResult
+// (core/layout/layout_text.cc:955-958 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func textOffsetMap(view *layout.LayoutView, text *html.Node) *wtf.TextOffsetMap {
+	if result := view.GetVariableLengthTransformResult(text); result != nil {
+		return &result.OffsetMap
+	}
+	return nil
+}
+
+// transformedTextOffset returns the offset in the transformed text of a
+// text of a byte offset in the text itself: TextOffsetMap::MapOffset, kept
+// within what the piece of text the offset is in became, as the offset
+// mapping unit of such a piece keeps it (OffsetMappingUnit::
+// ConvertDOMOffsetToTextContent, core/layout/inline/offset_mapping.cc:
+// 154-171 @ feb46ee808abee961e9321277b70b55697d3f8ad, the same lines @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A nil map is that of a text
+// whose transform keeps every offset.
+func transformedTextOffset(offsetMap *wtf.TextOffsetMap, offset int) int {
+	mapped := offsetMap.MapOffset(offset)
+	entries := offsetMap.Entries()
+	if i := sort.Search(len(entries), func(i int) bool { return entries[i].Source > offset }); i < len(entries) {
+		return min(mapped, entries[i].Target)
+	}
+	return mapped
+}
+
+// characterStart returns offset, an offset in text, moved back to the start
+// of the character it is in. An offset mapped from the inside of a piece
+// of text whose length a transform changed can fall in the middle of a
+// character (wtf.TextOffsetMap).
+func characterStart(text string, offset int) int {
+	for offset > 0 && offset < len(text) && !utf8.RuneStart(text[offset]) {
+		offset--
+	}
+	return offset
+}
+
+// selectionOverlapForFragment is selectionOverlapForTransformedText for the
+// fragment that holds fragmentText from fragStart of node's transformed
+// text, with the ends of the range at the starts of characters.
+func selectionOverlapForFragment(rng *html.Range, node *html.Node, offsetMap *wtf.TextOffsetMap, fragmentText string, fragStart int) (start, end int, ok bool) {
+	start, end, ok = selectionOverlapForTransformedText(rng, node, offsetMap, fragStart, fragStart+len(fragmentText))
+	if !ok {
+		return 0, 0, false
+	}
+	start, end = characterStart(fragmentText, start), characterStart(fragmentText, end)
+	return start, end, start < end
+}
+
+// selectionOverlapForTextNode is selectionOverlapForTransformedText for a
+// text whose fragments hold it as it is in the DOM.
+func selectionOverlapForTextNode(rng *html.Range, node *html.Node, fragStart, fragEnd int) (start, end int, ok bool) {
+	return selectionOverlapForTransformedText(rng, node, nil, fragStart, fragEnd)
+}
+
+// selectionOverlapForTransformedText returns the [start,end) sub-range of a
+// text fragment — expressed in FRAGMENT-LOCAL offsets (i.e. already shifted
+// so 0 means the start of THIS fragment's own text, not the node's) — that
+// falls inside rng, given the fragment covers offsets [fragStart, fragEnd)
+// of node's transformed text, to which offsetMap (textOffsetMap) maps the
+// offsets of node's text. ok is false when rng is nil or doesn't touch this
+// node at all, or the computed range is empty.
 //
 // Mirrors the DOM Range "partially contained node" containment check
 // (https://dom.spec.whatwg.org/#concept-range-partially-contained), with
 // node-local offsets just used directly since both StartContainer and
 // EndContainer here are always the same text node (the simplified single-
 // Range model this engine supports — see html.Range's doc comment).
-func selectionOverlapForTextNode(rng *html.Range, node *html.Node, fragStart, fragEnd int) (start, end int, ok bool) {
+func selectionOverlapForTransformedText(rng *html.Range, node *html.Node, offsetMap *wtf.TextOffsetMap, fragStart, fragEnd int) (start, end int, ok bool) {
 	if rng == nil || node == nil {
 		return 0, 0, false
 	}
@@ -94,6 +165,9 @@ func selectionOverlapForTextNode(rng *html.Range, node *html.Node, fragStart, fr
 	if nodeSelStart >= nodeSelEnd {
 		return 0, 0, false
 	}
+	// The fragments hold the transformed text.
+	nodeSelStart = transformedTextOffset(offsetMap, nodeSelStart)
+	nodeSelEnd = transformedTextOffset(offsetMap, nodeSelEnd)
 
 	// Intersect [nodeSelStart, nodeSelEnd) with this fragment's own
 	// [fragStart, fragEnd) node-local span, then shift to fragment-local.
@@ -199,13 +273,13 @@ type highlightSpan struct {
 // reaching here, so every range passed in is guaranteed StartContainer ==
 // EndContainer == some single text node and nodeLocalBoundary's existing
 // same-node fast path applies directly).
-func targetTextOverlapsForTextNode(ranges []*html.Range, node *html.Node, fragStart, fragEnd int) []highlightSpan {
+func targetTextOverlapsForTextNode(ranges []*html.Range, node *html.Node, offsetMap *wtf.TextOffsetMap, fragmentText string, fragStart int) []highlightSpan {
 	if len(ranges) == 0 {
 		return nil
 	}
 	var spans []highlightSpan
 	for _, rng := range ranges {
-		start, end, ok := selectionOverlapForTextNode(rng, node, fragStart, fragEnd)
+		start, end, ok := selectionOverlapForFragment(rng, node, offsetMap, fragmentText, fragStart)
 		if !ok {
 			continue
 		}
@@ -393,32 +467,37 @@ func (r *Renderer) originatingParentStyles(originating *html.Node) []*css.Style 
 	return nil
 }
 
-// findOriginatingTextNode finds the text-node child of parent in the flat
-// tree (a text fragment's node is its text's flat tree parent) whose
+// findOriginatingTextNode finds the text-node child of box's node in the
+// flat tree (a text fragment's node is its text's flat tree parent) whose
 // content, when fragments are consumed in document order, covers the
-// given fragment text — returning the text node plus the node-local
-// [fragStart, fragEnd) range this fragment's box.Text occupies. Uses
+// given fragment text — returning the text node, the offset map of its
+// text-transform (textOffsetMap) and the [fragStart, fragEnd) range this
+// fragment's box.Text occupies in the node's transformed text. Uses
 // r.selectionTextConsumed to track how much of each text node's content
 // has already been claimed by earlier fragments painted this Render call.
 //
-// Offsets are node-local BYTE offsets into node.Text (Go string indexing),
-// NOT the UTF-16 code-unit offsets html.Range's StartOffset/EndOffset use
+// Offsets are BYTE offsets into the transformed text of the node (Go
+// string indexing; node.Text where no transform changes its length), NOT
+// the UTF-16 code-unit offsets html.Range's StartOffset/EndOffset use
 // (see html.UTF16OffsetToByteOffset's doc comment for where that
 // conversion happens before a Range offset reaches this byte space).
-func (r *Renderer) findOriginatingTextNode(parent *html.Node, fragmentText string) (*html.Node, int, int) {
+func (r *Renderer) findOriginatingTextNode(box *layout.Box, fragmentText string) (*html.Node, *wtf.TextOffsetMap, int, int) {
+	parent := box.Node
 	if parent == nil {
-		return nil, 0, 0
+		return nil, nil, 0, 0
 	}
 	if r.selectionTextConsumed == nil {
 		r.selectionTextConsumed = make(map[*html.Node]int)
 	}
 	fragLen := len(fragmentText)
+	view := layoutViewOf(box)
 	for _, child := range html.FlatTreeTraversalChildrenOf(parent) {
 		if child.Type != html.TextNode {
 			continue
 		}
 		consumed := r.selectionTextConsumed[child]
-		remaining := len(child.Text) - consumed
+		offsetMap := textOffsetMap(view, child)
+		remaining := transformedTextOffset(offsetMap, len(child.Text)) - consumed
 		if remaining <= 0 {
 			continue
 		}
@@ -426,17 +505,16 @@ func (r *Renderer) findOriginatingTextNode(parent *html.Node, fragmentText strin
 			fragStart := consumed
 			fragEnd := consumed + fragLen
 			r.selectionTextConsumed[child] = fragEnd
-			return child, fragStart, fragEnd
+			return child, offsetMap, fragStart, fragEnd
 		}
 	}
-	// No exact-fit text-node child found (text-transform changed the
-	// length, or the fragment spans a generated/pseudo text node not
-	// present in the DOM, e.g. ::before content, or a non-text-only
-	// child mix this lookup doesn't model). Selection painting is
-	// skipped for this fragment — drawText's caller falls back to the
-	// single-color path, which is correct-but-unhighlighted rather than
-	// wrong.
-	return nil, 0, 0
+	// No exact-fit text-node child found (the fragment spans a
+	// generated/pseudo text node not present in the DOM, e.g. ::before
+	// content, or a non-text-only child mix this lookup doesn't model).
+	// Selection painting is skipped for this fragment — drawText's caller
+	// falls back to the single-color path, which is
+	// correct-but-unhighlighted rather than wrong.
+	return nil, nil, 0, 0
 }
 
 // selectionSegment describes one paint segment of a split text run: a
@@ -576,32 +654,32 @@ func (r *Renderer) computeSelectionSegments(box *layout.Box, text string) (segs 
 	if r.selectionRange == nil && len(r.targetTextRanges) == 0 && len(r.customHighlights) == 0 {
 		return whole, false
 	}
-	textNode, fragStart, fragEnd := r.findOriginatingTextNode(box.Node, text)
+	textNode, offsetMap, fragStart, fragEnd := r.findOriginatingTextNode(box, text)
 	if textNode == nil {
 		return whole, false
 	}
 
 	var layers []highlightLayer
 	for _, name := range r.customHighlightOrder {
-		spans := targetTextOverlapsForTextNode(r.customHighlights[name], textNode, fragStart, fragEnd)
+		spans := targetTextOverlapsForTextNode(r.customHighlights[name], textNode, offsetMap, text, fragStart)
 		if len(spans) == 0 {
 			continue
 		}
 		layers = append(layers, highlightLayer{id: highlightLayerName{kind: "custom", name: name}, spans: spans})
 	}
-	if spans := targetTextOverlapsForTextNode(r.targetTextRanges, textNode, fragStart, fragEnd); len(spans) > 0 {
+	if spans := targetTextOverlapsForTextNode(r.targetTextRanges, textNode, offsetMap, text, fragStart); len(spans) > 0 {
 		layers = append(layers, highlightLayer{id: highlightLayerName{kind: "target-text"}, spans: spans})
 	}
 	rtl := layout.DirectionFromLevel(box.BidiLevel) == layout.DirectionRTL
 	breakSelected := false
 	if r.selectionRange != nil {
-		if selStart, selEnd, ok := selectionOverlapForTextNode(r.selectionRange, textNode, fragStart, fragEnd); ok {
+		if selStart, selEnd, ok := selectionOverlapForFragment(r.selectionRange, textNode, offsetMap, text, fragStart); ok {
 			selectionOnly = len(layers) == 0 && !r.textNodeHasHighlightMarkers(textNode)
 			layers = append(layers, highlightLayer{id: highlightLayerName{kind: "selection"}, spans: []highlightSpan{{start: selStart, end: selEnd}}})
 			// The selection reaches the fragment's logical end: its text
 			// end for LTR, its visual-order start for RTL.
 			reachesEnd := (!rtl && selEnd == len(text)) || (rtl && selStart == 0)
-			breakSelected = reachesEnd && r.selectsSoftLineBreak(box, textNode, fragEnd)
+			breakSelected = reachesEnd && r.selectsSoftLineBreak(box, textNode, offsetMap, fragEnd)
 		}
 	}
 	if len(layers) == 0 {
@@ -641,8 +719,9 @@ func (r *Renderer) textNodeHasHighlightMarkers(node *html.Node) bool {
 }
 
 // selectsSoftLineBreak reports whether the selection covers the soft line
-// break after textBox, whose selected text reaches its logical end
-// (node-local byte offset fragEnd in textNode): Blink's
+// break after textBox, whose selected text reaches its logical end (byte
+// offset fragEnd in the transformed text of textNode, to which offsetMap
+// maps the offsets of its text): Blink's
 // LayoutSelectionStatus.line_break == kSelected, the
 // `is_continuous && cursor.IsBeforeSoftLineBreak()` of
 // LayoutSelection::ComputeSelectionStatus
@@ -662,7 +741,7 @@ func (r *Renderer) textNodeHasHighlightMarkers(node *html.Node) bool {
 // white space is removed from it), the next rendered text after the line
 // must be selected; on an earlier line the selection must end after
 // (textNode, fragEnd).
-func (r *Renderer) selectsSoftLineBreak(textBox *layout.Box, textNode *html.Node, fragEnd int) bool {
+func (r *Renderer) selectsSoftLineBreak(textBox *layout.Box, textNode *html.Node, offsetMap *wtf.TextOffsetMap, fragEnd int) bool {
 	line := containingLineBox(textBox)
 	if line == nil || !isBeforeSoftLineBreak(textBox, line) || blockFlowShouldTruncateOverflowingText(line) {
 		return false
@@ -684,7 +763,7 @@ func (r *Renderer) selectsSoftLineBreak(textBox *layout.Box, textNode *html.Node
 	}
 	end, ok, excluded := nodeLocalBoundary(rng.EndContainer, rng.EndOffset, textNode, false)
 	if ok && rng.EndContainer == textNode {
-		return end > fragEnd
+		return transformedTextOffset(offsetMap, end) > fragEnd
 	}
 	// The end boundary lies after textNode's subtree, or (an unrelated
 	// container) is treated as such, as selectionOverlapForTextNode does.

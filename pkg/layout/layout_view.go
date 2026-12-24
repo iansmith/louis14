@@ -45,6 +45,15 @@ type LayoutView struct {
 	// PlaceRTLScrollbarsOnLeftSideInMainFrame setting), else the body's
 	// direction.
 	placeVerticalScrollbarOnLeft bool
+	// textToVariableLengthTransformResult holds, for each text whose
+	// text-transform changed its length, the length it had and the offset
+	// map of the transform: LayoutView::
+	// text_to_variable_length_transform_result_ (layout_view.cc:381-400 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad; :385-399 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Keyed by the DOM text
+	// node and made on first use (RegisterVariableLengthTransformResult,
+	// layout_text.go).
+	textToVariableLengthTransformResult map[*html.Node]*VariableLengthTransformResult
 	// hideScrollbars is the page's hide-scrollbars setting
 	// (LayoutContext.HideScrollbars).
 	hideScrollbars bool
