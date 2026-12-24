@@ -152,12 +152,8 @@ func TestLineHeight_ContainerRuleFontOnlyReresolvesLineHeight(t *testing.T) {
 // :root's ex line-height is computed against :root's font before it is copied
 // onto the synthetic doc.Root style, which gets its own font metrics too.
 func TestLineHeight_SyntheticRootFontMetricUnits(t *testing.T) {
-	doc := html.NewDocument()
-	doc.Stylesheets = append(doc.Stylesheets, html.StylesheetSource{
-		Text: ":root { font-size: 10px; line-height: calc(1em + 1ex); } p { font-size: 40px; }"})
-	first := &html.Node{Type: html.ElementNode, TagName: "div", Parent: doc.Root}
-	p := &html.Node{Type: html.ElementNode, TagName: "p", Parent: doc.Root}
-	doc.Root.Children = append(doc.Root.Children, first, p)
+	first, p := newElement("div", nil), newElement("p", nil)
+	doc := fragmentDocument(":root { font-size: 10px; line-height: calc(1em + 1ex); } p { font-size: 40px; }", first, p)
 
 	styles := ApplyStylesToDocumentWithFontSelector(doc, 800, 600, fakeFontSelector{})
 	if got := styles[p].GetLineHeight(); got != 14 {
@@ -173,16 +169,7 @@ func TestLineHeight_SyntheticRootFontMetricUnits(t *testing.T) {
 // propagates to must re-build their fonts.
 func TestTransitionsFirstFrame_ReresolvesFont(t *testing.T) {
 	doc, _ := html.Parse(`<style>div { font-size: 20px; transition: font-size 1s; }</style><div><span>x</span></div>`)
-	styles := ApplyStylesToDocumentWithFontSelector(doc, 800, 600, fakeFontSelector{})
-	prev := make(map[*html.Node]*Style, len(styles))
-	for node, style := range styles {
-		c := style.Clone()
-		if node.TagName == "div" || node.TagName == "span" {
-			c.Properties["font-size"] = "10px"
-		}
-		prev[node] = c
-	}
-	updateTransitionsFrom(doc, styles, prev)
+	styles := changeStyleAttribute(t, doc, elementsByTag(doc, "div")[0], "font-size: 10px", "", fakeFontSelector{})
 	div, span := styleByTag(t, styles, "div"), styleByTag(t, styles, "span")
 	if got := div.GetFontSize(); got != 10 {
 		t.Fatalf("div font-size = %v, want the transition's start value 10", got)

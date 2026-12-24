@@ -110,12 +110,8 @@ func TestLineHeight_SyntheticRootInheritsComputedLength(t *testing.T) {
 		{"10px", 20},
 		{"62.5%", 20}, // of the initial 16px
 	} {
-		doc := html.NewDocument()
-		doc.Stylesheets = append(doc.Stylesheets, html.StylesheetSource{
-			Text: ":root { font-size: " + tc.rootFontSize + "; line-height: 2em; } p { font-size: 40px; }"})
-		first := &html.Node{Type: html.ElementNode, TagName: "div", Parent: doc.Root}
-		p := &html.Node{Type: html.ElementNode, TagName: "p", Parent: doc.Root}
-		doc.Root.Children = append(doc.Root.Children, first, p)
+		first, p := newElement("div", nil), newElement("p", nil)
+		doc := fragmentDocument(":root { font-size: "+tc.rootFontSize+"; line-height: 2em; } p { font-size: 40px; }", first, p)
 
 		style := ApplyStylesToDocument(doc, 800, 600)[p]
 		if got := style.GetLineHeight(); got != tc.want {

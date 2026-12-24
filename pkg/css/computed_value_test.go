@@ -30,7 +30,7 @@ func checkComputedValues(t *testing.T, cases []computedValueCase) {
 		if err != nil {
 			t.Fatalf("html.Parse: %v", err)
 		}
-		f := &transitionFixture{t: t, doc: doc, target: doc.Root.ElementByID("t")}
+		f := transitionFixtureOf(t, doc, nil)
 		styles := f.recalc()
 		if strings.Contains(tc.css, ".on") {
 			f.target.Attributes["class"] = "t on"
