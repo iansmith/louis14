@@ -46,7 +46,7 @@ func wantChildWidth(t *testing.T, rootFamily, value string, want float64) {
 // metrics, whatever the element's own font. CSSToLengthConversionData::
 // FontSizes::Rex / Rch / Ric / Rcap read root_font_
 // (core/css/css_to_length_conversion_data.cc:112/134/160/186 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :106/128/154/180 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestRootFontUnits_Child(t *testing.T) {
 	for _, tc := range []struct {
@@ -94,7 +94,8 @@ func TestRootFontUnits_Inherited(t *testing.T) {
 // absolute, so a monospace element still scales a rex size by 13/16
 // (StyleBuilderConverterBase::ConvertFontSize,
 // core/css/resolver/style_builder_converter.cc:963-965 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). 10rex of a 16px rootface root is
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :965-967 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). 10rex of a 16px rootface root is
 // 72.
 func TestRootFontUnits_NotAbsolute(t *testing.T) {
 	styles := rootUnitsStyles(t, `:root { font-family: rootface; }
@@ -115,9 +116,10 @@ func TestRootFontUnits_InvalidMath(t *testing.T) {
 
 // TestRootFontUnits_OnRoot: on the root element the unit reads the root's own
 // font, except in font-size, which reads the initial style's: the root has no
-// root_element_style_ (core/css/resolver/element_resolve_context.cc:109-113),
-// so FontSizes takes the parent style's font (css_to_length_conversion_data.cc
-// :90-99), both @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+// root_element_style_ (core/css/resolver/element_resolve_context.cc:109-113 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and @
+// feb46ee808abee961e9321277b70b55697d3f8ad), so FontSizes takes the parent
+// style's font (css_to_length_conversion_data.cc:90-99 and :84-93).
 func TestRootFontUnits_OnRoot(t *testing.T) {
 	styles := rootUnitsStyles(t, `:root { font-family: rootface; font-size: 20px; width: 10rex; height: 10rcap; }`)
 	root := styleByTag(t, styles, "html")
@@ -132,7 +134,8 @@ func TestRootFontUnits_OnRoot(t *testing.T) {
 // TestRootFontUnits_Fallbacks: without an x-height rex is half the root's
 // font-size, and without a 水 glyph ric is all of it
 // (css_to_length_conversion_data.cc:115-117 and :167-169 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). rcap without a cap-height takes
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :109-111 and :161-163 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). rcap without a cap-height takes
 // louis14's cap fallback, 0.7em, of the root's size.
 func TestRootFontUnits_Fallbacks(t *testing.T) {
 	for _, tc := range []struct {
@@ -153,6 +156,61 @@ func TestRootFontUnits_MonospaceRoot(t *testing.T) {
 	styles := rootUnitsStyles(t, `:root { font-family: monospace; }
 		div { font-family: childface; font-size: 40px; width: 10rex; }`)
 	wantLength(t, "monospace root", styleByTag(t, styles, "div"), "width", 52)
+}
+
+// TestRootFontUnits_SyntheticRoot: in a fragment DOM the root's metrics reach
+// its siblings, and theirs, through the synthetic doc.Root style.
+func TestRootFontUnits_SyntheticRoot(t *testing.T) {
+	doc := html.NewDocument()
+	doc.Stylesheets = append(doc.Stylesheets, html.StylesheetSource{
+		Text: `:root { font-family: rootface; font-size: 20px; }
+		p, span { font-family: childface; font-size: 10px; width: 10rex; }`})
+	first := &html.Node{Type: html.ElementNode, TagName: "div", Parent: doc.Root}
+	p := &html.Node{Type: html.ElementNode, TagName: "p", Parent: doc.Root}
+	span := &html.Node{Type: html.ElementNode, TagName: "span", Parent: p}
+	p.Children = []*html.Node{span}
+	doc.Root.Children = []*html.Node{first, p}
+
+	styles := ApplyStylesToDocumentWithFontSelector(doc, 800, 600, rootUnitsFontSelector{})
+	wantLength(t, "root's sibling", styles[p], "width", 90)
+	wantLength(t, "its child", styles[span], "width", 90)
+}
+
+// TestRootFontUnits_PseudoElement: a pseudo-element reads the root's metrics
+// too.
+func TestRootFontUnits_PseudoElement(t *testing.T) {
+	doc, err := html.Parse(`<style>:root { font-family: rootface; font-size: 20px; }
+		div::before { content: "x"; font-family: childface; font-size: 10px; width: 10rex; }</style><div></div>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	styles := ApplyStylesToDocumentWithFontSelector(doc, 800, 600, rootUnitsFontSelector{})
+	div := elementsByTag(doc, "div")[0]
+	before := ComputePseudoElementStyle(div, "before", ParseDocumentStylesheets(doc), 800, 600, styles[div])
+	wantLength(t, "::before", before, "width", 90)
+}
+
+// TestRootFontUnits_TransitionedRootFont: when a transition changes the root's
+// font, the root and the descendants that inherit it read the font in use.
+func TestRootFontUnits_TransitionedRootFont(t *testing.T) {
+	doc, err := html.Parse(`<style>:root { font-family: rootface; font-size: 20px; transition: font-size 1s; width: 10rex; }
+		div { width: 10rex; }</style><div></div>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	styles := ApplyStylesToDocumentWithFontSelector(doc, 800, 600, rootUnitsFontSelector{})
+	prev := make(map[*html.Node]*Style, len(styles))
+	for node, style := range styles {
+		c := style.Clone()
+		if node.TagName == "html" {
+			c.Properties["font-size"] = "10px"
+		}
+		prev[node] = c
+	}
+	updateTransitionsFrom(doc, styles, prev)
+	// The transition starts from 10px, where rootface's x-height is 4.5px.
+	wantLength(t, "transitioned root", styleByTag(t, styles, "html"), "width", 45)
+	wantLength(t, "descendant", styleByTag(t, styles, "div"), "width", 45)
 }
 
 // TestRootFontUnits_NoElement: with no root element (media queries, parsers
