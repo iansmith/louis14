@@ -1609,6 +1609,17 @@ func (lb *LineBreaker) shapeLine(item *InlineItem, settings lineBreakSettings, s
 			return endAt(wordEnd)
 		}
 	}
+	if settings.breakType == text.LineBreakBreakAll && wordStart > start {
+		// Blink looks for the opportunity backwards, where word-break:
+		// break-all has none after a combining mark that it finds forwards
+		// (ShapingLineBreaker::PreviousBreakOpportunity, platform/fonts/shaping/
+		// shaping_line_breaker.cc:173-189 @ a9f50e52, :177-193 @ feb46ee8).
+		opportunity := it.PreviousBreakOpportunity(wordStart, start)
+		if opportunity <= start {
+			wordEnd = min(it.NextBreakOpportunityUpTo(wordStart, textEnd), textEnd)
+		}
+		wordStart = opportunity
+	}
 	if wordStart > start {
 		return endAt(wordStart)
 	}
@@ -3245,6 +3256,24 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 	// 2124, :2155 @ a9f50e52, :2104, :2133 @ feb46ee8).
 	if lb.mode != LineBreakerContent && lb.parent == nil {
 		line.Width = max(line.Width, 0)
+	}
+	lb.joinLeadingPreservedSpaces(line)
+}
+
+// joinLeadingPreservedSpaces makes one result of the spaces that begin a
+// preserved line and the text after them, which the line could break between
+// (shapedTextEnd). In Blink they are items of their own. Here they are one item,
+// and the painter leaves the spaces at the start of a piece of text out of its
+// underline, but not a piece of nothing but spaces.
+func (lb *LineBreaker) joinLeadingPreservedSpaces(line *LineInfo) {
+	for i := 1; i < len(line.Results); i++ {
+		spaces, r := &line.Results[i-1], &line.Results[i]
+		if r.Item == spaces.Item && r.Item.Type == InlineItemText && r.TextStart == spaces.TextEnd && lb.generatesBreakOpportunityAt(r.Item, r.TextStart) {
+			r.TextStart = spaces.TextStart
+			r.InlineSize += spaces.InlineSize
+			line.Results = slices.Delete(line.Results, i-1, i)
+			return
+		}
 	}
 }
 

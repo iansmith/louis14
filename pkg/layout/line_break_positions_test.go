@@ -1515,6 +1515,26 @@ func TestManySoftHyphens(t *testing.T) {
 	}
 }
 
+// TestBreakAllAfterCombiningMark checks that a line of word-break: break-all
+// does not end after a combining mark if it could end elsewhere. The opportunity
+// is looked for backwards from the character that does not fit, and the iterator
+// that starts after a mark takes the mark for the class before the break
+// (LazyLineBreakIterator::NextBreakablePosition, platform/text/
+// text_break_iterator.cc:277-281 @ a9f50e52, :296-300 @ feb46ee8). Measured in Chrome 159.
+func TestBreakAllAfterCombiningMark(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"50px", "word-break:break-all", `XXX&#x301;XXX`, "50x20 |0:@0XXX\u0301XX |10:@0X"},
+		{"30px", "word-break:break-all", `XXX&#x301;XXX`, "30x30 |0:@0XX |10:@0X\u0301XX |20:@0X"},
+		{"20px", "word-break:break-all", `XXX&#x301;XXX`, "20x30 |0:@0XX |10:@0X\u0301X |20:@0XX"},
+		{"20px", "word-break:break-all", `XX&#x301;XX&#x301;XX`, "20x40 |0:@0X |10:@0X\u0301X |20:@0X\u0301X |30:@0X"},
+		{"40px", "word-break:break-all", `XX&#x301;XX&#x301;XX`, "40x20 |0:@0XX\u0301X |10:@0X\u0301XX"},
+		{"40px", "word-break:break-all", `XX X&#x301;XX`, "40x20 |0:@0XX |10:@0X\u0301XX"},
+		{"50px", "word-break:break-all", `XX X&#x301;X&#x301;X`, "50x20 |0:@0XX |10:@0X\u0301X\u0301X"},
+		{"20px", "word-break:break-all", `X&#x301;X&#x301;X`, "20x10 |0:@0X\u0301X\u0301X"},
+		{"10px", "word-break:break-all", `X&#x301;X&#x301;X`, "10x20 |0:@0X\u0301X\u0301 |10:@0X"},
+	})
+}
+
 // TestNestedAtomicInlinesLaidOutOnce checks that an atomic inline is laid out
 // once when its line is broken again to break at any character
 // (LineBreaker::RetryAfterOverflow, core/layout/inline/line_breaker.cc:4366-4389
