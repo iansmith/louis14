@@ -113,6 +113,9 @@ type LineBreaker struct {
 	position float64
 	// Whether we've finished all items.
 	done bool
+	// state is the state of the line being broken (LineBreaker::state_,
+	// core/layout/inline/line_breaker.h:338 @ a9f50e52, :343 @ feb46ee8).
+	state lineBreakState
 	// known is what the breaker knows about the results on the line.
 	known knownResults
 
@@ -1448,7 +1451,7 @@ func (lb *LineBreaker) breakLine(line *LineInfo) bool {
 		switch item.Type {
 		case InlineItemText:
 			if state == lineBreakTrailing {
-				if lb.handleTextInTrailing(item, line) {
+				if lb.handleTrailingSpaces(item, line) {
 					lb.finishLine(line)
 					return true
 				}
@@ -1638,10 +1641,10 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 				// :2482-2505 and :2560-2567 @ feb46ee8).
 				return lb.addWholeText(item, line, textStart, textEnd, 0)
 			}
-			return lb.handleTextInTrailing(item, line)
+			return lb.handleTrailingSpaces(item, line)
 		}
 		if trails && lb.indentOverflows(line) {
-			lb.handleTextInTrailing(item, line)
+			lb.handleTrailingSpaces(item, line)
 			return true
 		}
 		position, results := lb.position, len(line.Results)
@@ -1649,7 +1652,7 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 			if trails && lb.position == position && len(line.Results) == results {
 				// "All items are trailable. Done without rewinding"
 				// (RewindOverflow): the line has these spaces already.
-				lb.handleTextInTrailing(item, line)
+				lb.handleTrailingSpaces(item, line)
 			}
 			return true
 		}
@@ -1657,10 +1660,10 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 			line.spacesOverflow = !lb.edgesOverflowAfterSpaces(line)
 			// The first call may only skip a collapsible space, with
 			// U+3000 after it.
-			return lb.handleTextInTrailing(item, line) && lb.handleTextInTrailing(item, line)
+			return lb.handleTrailingSpaces(item, line) && lb.handleTrailingSpaces(item, line)
 		}
 		if startsWithSpace && (lb.resultCanBreakAfter(line, len(line.Results)-1) || hangs && !trails && !settings.autoHyphenate) {
-			return lb.handleTextInTrailing(item, line)
+			return lb.handleTrailingSpaces(item, line)
 		}
 	}
 
@@ -1862,7 +1865,7 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 		return lb.endMinContentWord(item, line)
 	}
 	if lineEnds && lb.mode == LineBreakerContent && !breakSpaces {
-		lineEnds = lb.handleTrailingSpaces(item, line, remaining, settings)
+		lineEnds = lb.moveLineEndIntoSpaces(item, line, remaining, settings)
 		lb.splitSpacesAfterHyphen(line, settings)
 	}
 	return lineEnds
@@ -1910,12 +1913,14 @@ func countLineWork(n int) {
 type lineBreakState int
 
 const (
-	// lineBreakContinue looks for items to fit on the line.
-	lineBreakContinue lineBreakState = iota
+	// lineBreakDone has the line complete.
+	lineBreakDone lineBreakState = iota
 	// lineBreakOverflow has no opportunity on the line: it ends at the first.
 	lineBreakOverflow
 	// lineBreakTrailing takes only trailable items.
 	lineBreakTrailing
+	// lineBreakContinue looks for items to fit on the line.
+	lineBreakContinue
 )
 
 // positionBefore returns the position before result i of the line.
@@ -2022,11 +2027,11 @@ func (lb *LineBreaker) lineBreakState(line *LineInfo) lineBreakState {
 	return state
 }
 
-// handleTextInTrailing takes the spaces text item starts with on a line that
+// handleTrailingSpaces takes the spaces text item starts with on a line that
 // is over in all but its trailing items. It reports whether the line ends in
 // the item (HandleTrailingSpaces, core/layout/inline/line_breaker.cc:2426-2534
 // @ a9f50e52, :2461-2569 @ feb46ee8).
-func (lb *LineBreaker) handleTextInTrailing(item *InlineItem, line *LineInfo) (lineEnds bool) {
+func (lb *LineBreaker) handleTrailingSpaces(item *InlineItem, line *LineInfo) (lineEnds bool) {
 	start := max(item.StartOffset, lb.currentTextOffset)
 	if start == item.EndOffset {
 		return false
@@ -2135,7 +2140,7 @@ func (lb *LineBreaker) excludeWordSpaces(line *LineInfo, r *InlineItemResult, se
 	r.TextEnd = r.TextStart + len(word)
 }
 
-// handleTrailingSpaces moves the end of the line, which is inside text item
+// moveLineEndIntoSpaces moves the end of the line, which is inside text item
 // at a break opportunity, to where it is among the spaces there. It reports
 // whether the line ends in the item: it goes on when they end the item
 // (handleSpacesAfterFullLine).
@@ -2144,7 +2149,7 @@ func (lb *LineBreaker) excludeWordSpaces(line *LineInfo, r *InlineItemResult, se
 // and leaves only breakable spaces, not U+3000, out of a word's size
 // (core/layout/inline/line_breaker.cc:1843-2017 @ a9f50e52; :1884 on @
 // feb46ee8).
-func (lb *LineBreaker) handleTrailingSpaces(item *InlineItem, line *LineInfo, remaining float64, settings lineBreakSettings) bool {
+func (lb *LineBreaker) moveLineEndIntoSpaces(item *InlineItem, line *LineInfo, remaining float64, settings lineBreakSettings) bool {
 	if len(line.Results) == 0 {
 		return true
 	}
