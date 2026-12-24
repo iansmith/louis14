@@ -202,6 +202,9 @@ type LineInfo struct {
 	// opportunity to break lets it (LineInfo::HasOverflow, core/layout/inline/
 	// line_info.h:182-183 @ a9f50e52, :176-177 @ feb46ee8). Set by finishLine.
 	HasOverflow bool
+	// overflowItem is the index of the item HandleOverflow was called at;
+	// meaningful only if HasOverflow.
+	overflowItem int
 	// continuesAtStart is true when a negative start edge took a min-content
 	// line that was over back to its start, so that text goes on there
 	// (HandleOpenTag, core/layout/inline/line_breaker.cc:3955-3964 @ a9f50e52,
@@ -1525,10 +1528,9 @@ func (lb *LineBreaker) computeBaseDirection() Direction {
 // overflowed, retry with the normal line break" (LineBreaker::HandleOverflow,
 // core/layout/inline/line_breaker.cc:4241-4247 @ a9f50e52, :4310-4316 @
 // feb46ee8). Blink does so where HandleOverflow finds no opportunity to rewind
-// to, in the middle of BreakLine, and asks whether the current style breaks
-// between phrases; here the line is broken to its end first, LineInfo.
-// HasOverflow says what HandleOverflow found, and the question is whether any
-// text on the line does.
+// to, in the middle of BreakLine, if the iterator breaks between phrases
+// there; here the line is broken to its end first, and LineInfo.HasOverflow
+// and overflowItem say what HandleOverflow found, and where.
 func (lb *LineBreaker) NextLine(line *LineInfo) bool {
 	if lb.done {
 		return false
@@ -1537,9 +1539,7 @@ func (lb *LineBreaker) NextLine(line *LineInfo) bool {
 	lb.setDisablePhrase(false)
 	itemIndex, textOffset := lb.currentItemIndex, lb.currentTextOffset
 	hasLine := lb.breakLine(line)
-	if !hasLine || !line.HasOverflow || !lb.hasAutoWrapText(line, func(settings lineBreakSettings) bool {
-		return settings.breakType == text.LineBreakPhrase
-	}) {
+	if !hasLine || !line.HasOverflow || lb.breakTypeAfterItem(itemIndex, line.overflowItem) != text.LineBreakPhrase {
 		return hasLine
 	}
 	lb.setDisablePhrase(true)
@@ -1547,12 +1547,22 @@ func (lb *LineBreaker) NextLine(line *LineInfo) bool {
 	return lb.breakLine(line)
 }
 
-// hasAutoWrapText reports whether the line has text that wraps whose settings
-// are as is says: the text a line that overflowed is broken again for.
-func (lb *LineBreaker) hasAutoWrapText(line *LineInfo, is func(lineBreakSettings) bool) bool {
-	return slices.ContainsFunc(line.Results, func(r InlineItemResult) bool {
-		return r.Item.Type == InlineItemText && lb.autoWrapAfterItem(r.ItemIndex) && is(lb.lineBreakSettingsFor(r.Item.Style))
-	})
+// breakTypeAfterItem is break_iterator_.BreakType() once item i of a line that
+// starts at item first is handled: the type of the latest current style that
+// wraps, looking from item i back to the style the line starts in (that after
+// item first-1), since only such a style sets the iterator
+// (LineBreaker::SetCurrentStyleForce, core/layout/inline/
+// line_breaker.cc:4553-4615 @ a9f50e52, :4622-4684 @ feb46ee8; the
+// constructor of LineBreaker, :553 @ a9f50e52, :560 @ feb46ee8). Until one
+// does it is LineBreakType::kNormal (LazyLineBreakIterator,
+// platform/text/text_break_iterator.h:125 @ a9f50e52, :126 @ feb46ee8).
+func (lb *LineBreaker) breakTypeAfterItem(first, i int) text.LineBreakType {
+	for ; i >= first-1; i-- {
+		if lb.autoWrapAfterItem(i) {
+			return lb.lineBreakSettingsFor(lb.wrapAfterItem(i).style).breakType
+		}
+	}
+	return text.LineBreakNormal
 }
 
 // setDisablePhrase sets disablePhrase, and drops what the breaker keeps that
@@ -3055,8 +3065,8 @@ func (lb *LineBreaker) rewindToFit(line *LineInfo, widthToRewind float64) bool {
 // where looking for an opportunity again does: all that is on it but the end
 // fits.
 func (lb *LineBreaker) breakAnywhereAfterOverflow(line *LineInfo) bool {
-	if lb.overrideBreakAnywhere || !lb.hasAutoWrapText(line, func(settings lineBreakSettings) bool {
-		return settings.breakAnywhereIfOverflow
+	if lb.overrideBreakAnywhere || !slices.ContainsFunc(line.Results, func(r InlineItemResult) bool {
+		return r.Item.Type == InlineItemText && lb.autoWrapAfterItem(r.ItemIndex) && lb.lineBreakSettingsFor(r.Item.Style).breakAnywhereIfOverflow
 	}) {
 		return false
 	}
@@ -4867,7 +4877,9 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 		break
 	}
 
-	line.HasOverflow = lb.mode == LineBreakerContent && lb.overflows(line)
+	if lb.mode == LineBreakerContent {
+		line.overflowItem, line.HasOverflow = lb.overflows(line)
+	}
 
 	// Wrap before trailing open tags, except after a forced break, and before
 	// looking at the trailing spaces (RemoveTrailingCollapsibleSpace,
@@ -4940,9 +4952,10 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 // once the line is in its trailing spaces (LineBreakState::kTrailing) the tags
 // that follow do not count (BreakLine and HandleText,
 // core/layout/inline/line_breaker.cc:1024-1147 and :1391-1503 @ feb46ee8).
-func (lb *LineBreaker) overflows(line *LineInfo) bool {
+// It returns the index of the item HandleOverflow was called at too.
+func (lb *LineBreaker) overflows(line *LineInfo) (item int, overflows bool) {
 	if lb.endsAfterIndent(line) {
-		return false
+		return 0, false
 	}
 	end := len(line.Results)
 	if !line.HasForcedBreak && !line.IsLastLine {
@@ -4971,7 +4984,7 @@ func (lb *LineBreaker) overflows(line *LineInfo) bool {
 		case r.Item.Type == InlineItemText && r.TextEnd <= r.TextStart:
 		case r.Item.Type != InlineItemText || !lb.autoWrapAfterItem(r.ItemIndex):
 			if before > available {
-				return true
+				return r.ItemIndex, true
 			}
 			canBreak = false
 		case lb.lineBreakSettingsFor(r.Item.Style).breakSpace == text.BreakAfterEverySpace:
@@ -4979,7 +4992,7 @@ func (lb *LineBreaker) overflows(line *LineInfo) bool {
 			// item after nothing but spaces may be trailable too (HandleText,
 			// :1466-1470 @ a9f50e52, :1502-1506 @ feb46ee8).
 			if before > available || position > available && !lb.isBreakSpaces(r) {
-				return true
+				return r.ItemIndex, true
 			}
 			canBreak = false
 		default:
@@ -4987,7 +5000,7 @@ func (lb *LineBreaker) overflows(line *LineInfo) bool {
 			word := strings.TrimRightFunc(content, isBreakableSpaceOrOtherSeparator)
 			if word != "" {
 				if before > available || before+lb.measureResultText(r, word)+r.hyphenInlineSize > available {
-					return true
+					return r.ItemIndex, true
 				}
 				// Broken again, the text ends before its spaces.
 				canBreak = word != content
@@ -5000,7 +5013,10 @@ func (lb *LineBreaker) overflows(line *LineInfo) bool {
 		// not wrap ends is the close tag's (closeTagTurnsWrappingOn).
 		canBreak = canBreak || position <= available && (i+1 < end || r.RubyColumn != nil) && lb.autoWrapAfterItem(r.ItemIndex) && !closeTagTakesBreak(line, i) && lb.resultCanBreakAfter(line, i)
 	}
-	return !trailing && !canBreak && position > available || line.spacesOverflow
+	if end > 0 {
+		item = line.Results[end-1].ItemIndex
+	}
+	return item, !trailing && !canBreak && position > available || line.spacesOverflow
 }
 
 // hyphenatedSpacesOverflow reports whether text result r is spaces none of which fit in
