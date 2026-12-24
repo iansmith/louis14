@@ -12,6 +12,54 @@ import (
 	"mazarin/textshape"
 )
 
+// resolveClipPathClipper resolves a `clip-path: url(#id)` reference to the
+// <clipPath> whose geometry clips. It returns nil when there is no geometry to
+// clip with:
+//
+//   - A reference that does not resolve to a <clipPath> clips nothing.
+//     ClipPathClipper::LocalClipPathBoundingBox has no box then
+//     (core/paint/clip_path_clipper.cc:457-458 @
+//     feb46ee808abee961e9321277b70b55697d3f8ad; :439-440 @
+//     a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and with no box
+//     FragmentPaintPropertyTreeBuilder::UpdateClipPathClip makes neither a
+//     clip nor a mask (core/paint/paint_property_tree_builder.cc:2918,
+//     2963-2964 @ feb46ee808abee961e9321277b70b55697d3f8ad; :2637, 2681-2682
+//     @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//   - A <clipPath> with no content clips everything away: that clip is
+//     installed on dc here.
+//   - A <clipPath> in a reference cycle clips nothing.
+func resolveClipPathClipper(dc textshape.DrawContext, registry *svg.SVGResourceRegistry, clipPathReferenceID string) *svg.SVGResourceClipper {
+	clipper, _ := registry.LookupClipper(clipPathReferenceID)
+	if clipper == nil {
+		return nil
+	}
+	if !clipper.HasContent() {
+		dc.DrawRectangle(0, 0, 0, 0)
+		dc.Clip()
+		return nil
+	}
+	if clipper.CycleState() == svg.SVGCycleHasCycle {
+		return nil
+	}
+	return clipper
+}
+
+// clipToClipperPath is the shape-based fast path: when the clipper's content
+// is one path (SVGResourceClipper.AsPath), it replays that path on dc, clips
+// to it and returns true.
+func clipToClipperPath(dc textshape.DrawContext, clipper *svg.SVGResourceClipper, referenceBox geometry.RectF) bool {
+	path, ok := clipper.AsPath(referenceBox)
+	if !ok {
+		return false
+	}
+	buildSVGPathOnDC(dc, &path)
+	// A path-based clip-path is an anti-aliased ClipPathOp
+	// (paint_chunks_to_cc_layer.cc:581-583 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	clipPath(dc, graphics.AntiAliased, textshape.ClipOpIntersect)
+	return true
+}
+
 // applySVGClipPath resolves a `clip-path: url(#id)` reference against
 // the SVG resource registry and installs the resolved clip on the
 // current DrawContext. Caller is expected to have just called
@@ -41,44 +89,13 @@ import (
 //     reftests shape-based <clipPath><rect/></clipPath> per the gate.
 //     The fallback path is provided as the structure for when mazarin
 //     adds an alpha-mask API.
-//
-// Returns true when a clip was installed (caller's matching Pop will
-// undo it correctly); returns false when no clip was applied (caller
-// should NOT pop, but the canonical idiom in applyClipPath already
-// Pushed unconditionally and the caller's defer/cleanup handles
-// the Pop either way — so the return value is informational).
-func (r *Renderer) applySVGClipPath(target geometry.RectF, clipPathReferenceID string) bool {
-	if r == nil || clipPathReferenceID == "" {
-		return false
+func (r *Renderer) applySVGClipPath(target geometry.RectF, clipPathReferenceID string) {
+	if r == nil {
+		return
 	}
-	registry := r.lookupSVGResources()
-	if registry == nil {
-		return false
-	}
-	clipper, ok := registry.LookupClipper(clipPathReferenceID)
-	if !ok || clipper == nil || !clipper.HasContent() {
-		// Per SVG 2 §15.3 a reference to a non-existent clip-path
-		// "clips away" the element (paints nothing). Mirror that by
-		// clipping to an empty rect — the simplest way to achieve
-		// "nothing paints" is push a degenerate clip.
-		r.dc.DrawRectangle(0, 0, 0, 0)
-		r.dc.Clip()
-		return true
-	}
-	// Phase 6: a clipper that participates in a reference cycle is
-	// treated as `none` — no clipping is applied. Mirrors Blink's
-	// LayoutSVGResourceContainer::FindCycle outcome.
-	if clipper.CycleState() == svg.SVGCycleHasCycle {
-		return false
-	}
-	if path, ok := clipper.AsPath(target); ok {
-		// Shape-based fast path: replay the path on the DC and clip.
-		buildSVGPathOnDC(r.dc, &path)
-		// A path-based clip-path is an anti-aliased ClipPathOp
-		// (paint_chunks_to_cc_layer.cc:581-583 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		clipPath(r.dc, graphics.AntiAliased, textshape.ClipOpIntersect)
-		return true
+	clipper := resolveClipPathClipper(r.dc, r.lookupSVGResources(), clipPathReferenceID)
+	if clipper == nil || clipToClipperPath(r.dc, clipper, target) {
+		return
 	}
 	// Content-based fallback: rasterize the clipper's subtree into an
 	// alpha buffer at the device-pixel resolution of `target`. For
@@ -88,7 +105,7 @@ func (r *Renderer) applySVGClipPath(target geometry.RectF, clipPathReferenceID s
 	// has anything non-trivial (true content-based shape) we leave
 	// the clip un-installed — and rely on the shape-based fast path
 	// being the only reftest gate.
-	return r.applySVGClipPathContent(clipper, target)
+	r.applySVGClipPathContent(clipper, target)
 }
 
 // applySVGClipPathContent is the content-based fallback. Rasterizes
@@ -98,11 +115,9 @@ func (r *Renderer) applySVGClipPath(target geometry.RectF, clipPathReferenceID s
 // Phase 5 does not hit this path on any gate reftest — the
 // mask-opacity-1d gate uses a `<mask>` not a `<clipPath>`, and the
 // hand-check `<clipPath>` tests all use single-shape clippers.
-//
-// Returns true when an approximate clip was installed.
-func (r *Renderer) applySVGClipPathContent(clipper *svg.SVGResourceClipper, target geometry.RectF) bool {
+func (r *Renderer) applySVGClipPathContent(clipper *svg.SVGResourceClipper, target geometry.RectF) {
 	if r == nil || clipper == nil {
-		return false
+		return
 	}
 	// Determine the device-pixel extent of the clipper's geometry.
 	// For objectBoundingBox the geometry is in `target`'s space; for
@@ -111,7 +126,7 @@ func (r *Renderer) applySVGClipPathContent(clipper *svg.SVGResourceClipper, targ
 	extent := geometry.ToEnclosingRect(target)
 	bx, by, bw, bh := extent.Min.X, extent.Min.Y, extent.Dx(), extent.Dy()
 	if bw <= 0 || bh <= 0 || bw > 4096 || bh > 4096 {
-		return false
+		return
 	}
 	// Rasterize each child shape into a coverage buffer.
 	buf := image.NewRGBA(image.Rect(0, 0, bw, bh))
@@ -163,14 +178,13 @@ func (r *Renderer) applySVGClipPathContent(clipper *svg.SVGResourceClipper, targ
 		// Empty clipper → clip away.
 		r.dc.DrawRectangle(0, 0, 0, 0)
 		r.dc.Clip()
-		return true
+		return
 	}
 	r.dc.DrawRectangle(
 		float64(bx+minX), float64(by+minY),
 		float64(maxX-minX+1), float64(maxY-minY+1),
 	)
 	r.dc.Clip()
-	return true
 }
 
 // buildSVGPathOnDC replays a normalized svg.Path onto a DrawContext.
@@ -187,47 +201,17 @@ func buildSVGPathOnDC(dc textshape.DrawContext, p *svg.Path) bool {
 // SVGClipPainter::Apply. The DC is already in the shape's user-space
 // transform when this is called (the scoped transform state from
 // svg_shape_painter.paint has pushed it), so the clip path is built
-// in user-space coords. Phase 5 doesn't yet hook this into the SVG
-// shape painter — the hand-check tests reference clip-path on shapes
-// but they are reftested via the CSS-box path because the
-// referencing element is the `<rect>` itself which carries
-// `clip-path="url(#c)"` as a presentation attribute that the cascade
-// folds into computed style. See applyClipPath.
-//
-// Returns true when a clip was installed.
-func (r *Renderer) applySVGClipPathOnSVGShape(pctx *svgPaintContext, refBoxUser geometry.RectF, clipPathReferenceID string) bool {
-	if r == nil || pctx == nil || pctx.Resources == nil || clipPathReferenceID == "" {
-		return false
+// in user-space coords.
+func (r *Renderer) applySVGClipPathOnSVGShape(pctx *svgPaintContext, refBoxUser geometry.RectF, clipPathReferenceID string) {
+	if r == nil || pctx == nil {
+		return
 	}
-	// A reference that does not resolve to a <clipPath> clips nothing
-	// (ClipPathClipper::LocalClipPathBoundingBox has no box then,
-	// core/paint/clip_path_clipper.cc:432-441 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a <clipPath> with no
-	// content clips everything away.
-	clipper, ok := pctx.Resources.LookupClipper(clipPathReferenceID)
-	if !ok || clipper == nil {
-		return false
+	if clipper := resolveClipPathClipper(pctx.dc, pctx.Resources, clipPathReferenceID); clipper != nil {
+		// Content-based fallback for SVG-side clip-path is not yet
+		// reftested; defer to a future phase. Content that is not one
+		// path leaves the shape unclipped rather than hiding it.
+		clipToClipperPath(pctx.dc, clipper, refBoxUser)
 	}
-	if !clipper.HasContent() {
-		pctx.dc.DrawRectangle(0, 0, 0, 0)
-		pctx.dc.Clip()
-		return true
-	}
-	// Phase 6: drop the reference for cycle-flagged clippers.
-	if clipper.CycleState() == svg.SVGCycleHasCycle {
-		return false
-	}
-	if path, ok := clipper.AsPath(refBoxUser); ok {
-		buildSVGPathOnDC(pctx.dc, &path)
-		clipPath(pctx.dc, graphics.AntiAliased, textshape.ClipOpIntersect)
-		return true
-	}
-	// Content-based fallback for SVG-side clip-path is not yet
-	// reftested; defer to a future phase. Treat as "no clip" so the
-	// shape paints unclipped (rather than disappearing) — same
-	// invalid-paint resilience the SVG 2 §15.3 spec demands when the
-	// implementation can't resolve the reference.
-	return false
 }
 
 // luminanceAlpha returns the per-pixel luminance value of `src` at
