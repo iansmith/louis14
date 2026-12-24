@@ -169,16 +169,7 @@ func TestLineHeight_SyntheticRootFontMetricUnits(t *testing.T) {
 // propagates to must re-build their fonts.
 func TestTransitionsFirstFrame_ReresolvesFont(t *testing.T) {
 	doc, _ := html.Parse(`<style>div { font-size: 20px; transition: font-size 1s; }</style><div><span>x</span></div>`)
-	styles := ApplyStylesToDocumentWithFontSelector(doc, 800, 600, fakeFontSelector{})
-	prev := make(map[*html.Node]*Style, len(styles))
-	for node, style := range styles {
-		c := style.Clone()
-		if node.TagName == "div" || node.TagName == "span" {
-			c.Properties["font-size"] = "10px"
-		}
-		prev[node] = c
-	}
-	updateTransitionsFrom(doc, styles, prev)
+	styles := changeStyleAttribute(t, doc, elementsByTag(doc, "div")[0], "font-size: 10px", "", fakeFontSelector{})
 	div, span := styleByTag(t, styles, "div"), styleByTag(t, styles, "span")
 	if got := div.GetFontSize(); got != 10 {
 		t.Fatalf("div font-size = %v, want the transition's start value 10", got)

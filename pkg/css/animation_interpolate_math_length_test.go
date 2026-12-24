@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
-
-	"louis14/pkg/html"
 )
 
 // LOU-865: a width or height endpoint that is min(), max() or clamp() with a
@@ -392,18 +390,10 @@ func TestKeyframeMathLength_DiscreteAndOtherTypes(t *testing.T) {
 }
 
 func TestTransitionMathLength(t *testing.T) {
-	mk := func(width string) *Style {
-		s := viewportBase()
-		s.Properties["width"] = width
-		return s
-	}
-	n := &html.Node{Type: html.ElementNode, TagName: "div"}
-	after := mk("max(75%, 100px)")
-	after.Properties["transition"] = "width 100s linear -50s"
-	styles := map[*html.Node]*Style{n: after}
-	updateTransitionsFrom(documentOf(n), styles, map[*html.Node]*Style{n: mk("min(50px, 30%)")})
-	got := styles[n].Properties["width"]
-	assertUsedLength(t, "width", got, styles[n], 200, 100)
+	n := newElement("div", nil)
+	styles := changeStyleAttribute(t, fragmentDocument("", n), n,
+		"width: min(50px, 30%)", "width: max(75%, 100px); transition: width 100s linear -50s", nil)
+	assertUsedLength(t, "width", styles[n].Properties["width"], styles[n], 200, 100)
 }
 
 // A blend writes the expression inside a calc(). An exponent stays readable

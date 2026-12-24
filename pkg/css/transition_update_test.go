@@ -101,9 +101,10 @@ func (f *transitionFixture) recalc() map[*html.Node]*Style {
 }
 
 // recalcBefore runs the style recalc of n's ::before with its transitions, as
-// LayoutTreeBuilder.createPseudoElement does, and returns the style. parent is
-// n's.
-func (f *transitionFixture) recalcBefore(n *html.Node, parent *Style) *Style {
+// LayoutTreeBuilder.createPseudoElement does after n's own, and returns the
+// style.
+func (f *transitionFixture) recalcBefore(n *html.Node) *Style {
+	parent := n.ComputedStyle.(*Style)
 	sheets := ActiveDocumentStylesheets(f.doc, 800, 600)
 	style := ComputePseudoElementStyle(n, "before", sheets, 800, 600, parent)
 	if content, _ := style.GetContentValues(); len(content) == 0 {
@@ -622,20 +623,14 @@ func TestTransitionEventElapsedTimeWithNegativeDelay(t *testing.T) {
 // pseudo-element stops generating a box, and their events target the
 // originating element and name the pseudo-element.
 func TestPseudoElementTransitions(t *testing.T) {
-	doc := html.NewDocument()
+	f := newTransitionFixture(t, `<style>
+#t::before { content: "x"; opacity: 0; transition: opacity 1s linear; }
+#t.shown::before { opacity: 1; }
+</style><div id="t"></div>`)
+	doc, originating := f.doc, f.target
 	doc.HasListenerType = func(string) bool { return true }
-	originating := &html.Node{Type: html.ElementNode, TagName: "div", Parent: doc.Root}
-	doc.Root.Children = append(doc.Root.Children, originating)
-	pseudoStyle := func(opacity string) *Style {
-		s := NewStyle()
-		s.Properties["opacity"] = opacity
-		s.Properties["transition"] = "opacity 1s linear"
-		return s
-	}
-	parentStyle := NewStyle()
 
-	first := pseudoStyle("0")
-	UpdatePseudoElementTransitions(doc, originating, "before", first, first, parentStyle)
+	f.recalcBefore(originating)
 	pseudo := originating.GetPseudoElement("before")
 	if pseudo == nil {
 		t.Fatal("no ::before pseudo-element node")
@@ -644,8 +639,8 @@ func TestPseudoElementTransitions(t *testing.T) {
 		t.Fatal("a transition on the pseudo-element's first style")
 	}
 
-	second := pseudoStyle("1")
-	UpdatePseudoElementTransitions(doc, originating, "before", second, second, parentStyle)
+	f.restyle("shown")
+	f.recalcBefore(originating)
 	transition := running(pseudo, "opacity")
 	if transition == nil {
 		t.Fatal("no transition on ::before")
@@ -660,9 +655,7 @@ func TestPseudoElementTransitions(t *testing.T) {
 		t.Errorf("the originating element's getAnimations() lists %d, want 0", len(got))
 	}
 
-	doc.Timeline().GetPendingAnimations().Update()
-	doc.AnimationClock.UpdateTime(30 * html.ApproximateFrameTime)
-	doc.Timeline().ServiceAnimations(html.TimingUpdateForAnimationFrame)
+	f.nextFrame(30 * html.ApproximateFrameTime)
 	events := takeTransitionEvents(doc)
 	if len(events) != 2 || events[0].Type != "transitionrun" {
 		t.Fatalf("events = %v, want transitionrun, transitionstart", events)
@@ -670,9 +663,8 @@ func TestPseudoElementTransitions(t *testing.T) {
 	if events[0].Target != originating || events[0].PseudoElement != "::before" {
 		t.Errorf("event target/pseudoElement = %v / %q, want the originating element / ::before", events[0].Target, events[0].PseudoElement)
 	}
-	style := pseudoStyle("1")
-	UpdatePseudoElementTransitions(doc, originating, "before", style, style, parentStyle)
-	wantOpacity(t, style, 0.5)
+	f.recalc()
+	wantOpacity(t, f.recalcBefore(originating), 0.5)
 
 	originating.ClearPseudoElement("before")
 	if originating.GetPseudoElement("before") != nil {
