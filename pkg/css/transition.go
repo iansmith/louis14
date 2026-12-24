@@ -58,11 +58,12 @@ import (
 //     before this port), so the transition list is read from the longhands
 //     when transition-property is set and from the shorthand otherwise; a
 //     longhand does not override part of a shorthand.
-//   - The base computed style is the style before transitions, which has the
-//     element's CSS animations applied. Blink's has neither; the properties
-//     the animations set never transition, so only the values read for them
-//     differ. A separately resolved after-change style has neither, as in
-//     Blink.
+//   - The base computed style, which is the style before transitions, and a
+//     separately resolved after-change style have the element's own CSS
+//     animations applied; in Blink neither has. The properties the animations
+//     set never transition, so only the values read for them differ, and what
+//     computes from those: an em length can start a transition as an animated
+//     font-size changes.
 //   - A transition that finished leaves the element's transitions and no
 //     longer applies, as in Blink, but script that seeks it back does not
 //     bring its value back: only the element's transitions are sampled, not
@@ -509,8 +510,9 @@ type transitionUpdateState struct {
 	baseStyle *Style
 	// animations is the element's CSS animations at localTimes. baseStyle has
 	// their values, and so has oldStyle's base style, so the after-change
-	// style gets them too. In Blink none of the three has them. Nil for a
-	// pseudo-element: pseudoElementStyle always applies its animations.
+	// style gets them too (a difference from Blink, see the top of this
+	// file). Nil for a pseudo-element: pseudoElementStyle always applies its
+	// animations.
 	animations []ResolvedAnimation
 	localTimes []float64
 	// hasAnimatingAncestor is whether an element that animatingElement
