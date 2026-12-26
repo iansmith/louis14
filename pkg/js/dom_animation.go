@@ -422,7 +422,8 @@ func (e *Engine) runInScript(fn func()) {
 // louis14 has no dirty bits and its style update is a full layout pass, so
 // the pass runs only when script has run since the last one
 // (needsLayoutTreeUpdate) and only for a document a style recalc can start,
-// update or end an animation in (css.DocumentMayAnimate). The gate is a
+// update or end an animation in (css.DocumentMayAnimate), or whose script may
+// read the images of its styles. The gate is a
 // louis14 optimisation with no Blink analog. What keeps it from showing:
 //
 //   - It reads the style sheets as script left them
@@ -434,6 +435,10 @@ func (e *Engine) runInScript(fn func()) {
 //     (html.Node.ComputedStyle) behind the DOM, so they are forgotten
 //     (Document.ForgetComputedStyles): the next update stores new ones and
 //     starts no transition from a value committed frames earlier.
+//   - A skipped update requests none of the images of the styles, and only
+//     what computedStyleMap() returns can tell: no update is skipped when
+//     the text of a script names it or script has called it
+//     (mayReadStyleImages).
 //
 // One difference remains. After a skipped frame, the frame that first makes
 // the document able to animate starts no transition for a value that same
@@ -445,13 +450,14 @@ func (e *Engine) updateAllLifecyclePhases() {
 	}
 	if e.needsLayoutTreeUpdate && e.ctx != nil {
 		e.doc.UpdateActiveStyleSheets()
-		if css.DocumentMayAnimate(e.doc) {
+		if e.mayReadStyleImages || css.DocumentMayAnimate(e.doc) {
 			e.ctx.updateStyleAndLayoutTree()
 		} else {
 			e.doc.ForgetComputedStyles()
 		}
 	}
 	e.needsLayoutTreeUpdate = false
+	e.finishStyleImageLoads()
 	e.updateAnimations()
 }
 

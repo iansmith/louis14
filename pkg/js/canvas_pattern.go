@@ -79,17 +79,13 @@ func (c *canvasRenderingContext2D) createPattern(ctx *domContext, call goja.Func
 	vm := ctx.vm
 	context := failedToExecute("createPattern", canvasRenderingContext2DInterface)
 	requireArgumentCount(vm, context, call.Arguments, 2)
-	source := ctx.unwrapNode(call.Argument(0))
-	isCanvas := source.HasHTMLTagName("canvas")
-	if !isCanvas && !isImageElement(source) && !source.HasHTMLTagName("video") {
-		throwTypeError(vm, context+"The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.")
-	}
+	source := toCanvasImageSource(ctx, context, call.Argument(0))
 	repetition := ""
 	if v := call.Argument(1); !goja.IsNull(v) {
 		repetition = toUSVString(vm, context, v)
 	}
-	if isCanvas {
-		if w, h := source.CanvasSize(); w == 0 || h == 0 {
+	if canvas := source.element; canvas.HasHTMLTagName("canvas") {
+		if w, h := canvas.CanvasSize(); w == 0 || h == 0 {
 			ctx.throwNamedError("InvalidStateError", context+"The image argument is a canvas element with a width or height of 0.")
 		}
 	}
@@ -103,8 +99,9 @@ func (c *canvasRenderingContext2D) createPattern(ctx *domContext, call goja.Func
 	case normalSourceImageStatus, invalidSourceImageStatus:
 		// Invalid is a <video>, which has no frame in louis14
 		// (HTMLVideoElement::GetSourceImageForCanvas, core/html/media/
-		// html_video_element.cc:1004): Blink makes a pattern of an empty
-		// image, which draws nothing.
+		// html_video_element.cc:1004), or a CSSImageValue whose image has
+		// not loaded: Blink makes a pattern of an empty image, which draws
+		// nothing, also once the image has loaded.
 	case undecodableSourceImageStatus:
 		ctx.throwNamedError("InvalidStateError", context+"Source image is in the 'broken' state.")
 	default:
