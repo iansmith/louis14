@@ -44,14 +44,8 @@ func runLayoutScript(t *testing.T, root, body, script string) (*html.Document, *
 func runLayoutScripts(t *testing.T, css, root, body string, scripts ...string) (*html.Document, *layout.LayoutEngine) {
 	t.Helper()
 	doc := parseHTML(t, `<html`+root+`>`+css+`<body>`+body+`</body></html>`)
-	layoutPass := func() *layout.LayoutEngine {
-		e := layout.NewLayoutEngine(800, 600)
-		e.Layout(doc)
-		return e
-	}
-	first := layoutPass()
 	eng := New()
-	eng.setLayoutPasses(first, layoutPass)
+	layoutPass := setTestLayout(eng, doc)
 	doc.Scripts = append(doc.Scripts, scripts...)
 	if err := eng.Execute(doc); err != nil {
 		t.Fatal(err)
@@ -553,14 +547,8 @@ func TestCancelAnimationFrameCancelsAWaitingCallback(t *testing.T) {
 // run.
 func TestUnfinishedFrameLeavesNoCallbackBehind(t *testing.T) {
 	doc := parseHTML(t, `<html>`+twoTransitionsCSS+`<body><div id="two">x</div></body></html>`)
-	layoutPass := func() *layout.LayoutEngine {
-		e := layout.NewLayoutEngine(800, 600)
-		e.Layout(doc)
-		return e
-	}
-	first := layoutPass()
 	eng := New()
-	eng.setLayoutPasses(first, layoutPass)
+	setTestLayout(eng, doc)
 	_ = eng.vm.Set("goPanic", func(goja.FunctionCall) goja.Value { panic("unwinding through the frame") })
 	doc.Scripts = append(doc.Scripts, endTwoTransitionsNextFrame+`
 		el.addEventListener("transitionend", function () {

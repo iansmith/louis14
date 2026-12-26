@@ -3,3 +3,14 @@ Each `NAME.js` is a script that calls `log(s)`; `NAME.txt` is the log Chrome 159
 loaded from a `file:` URL with `--allow-file-access-from-files`) wrote for it,
 its entries joined with `;`. `chrome159_scenario_test.go` runs each script in a
 document whose URL is a `file:` URL and compares the log.
+
+A `NAME_pixels.js` paints canvases instead: its `run(record)` calls
+`record(name, canvas)` for each, and `NAME_pixels.txt` has a line
+`name=WxH:RGBA bytes in hex` for it. `chrome159_canvas_test.go` compares them.
+The bytes of `canvas_pattern_pixels.txt` are getImageData's. Chrome taints a
+canvas a CSSImageValue was drawn on, so those of `css_image_value_pixels.txt`
+come from two screenshots of the canvases (each at a whole pixel, 1:1), on a
+white page and on a black one: a pixel that is the page's colour in both is
+transparent, any other is opaque. That page and the files of
+`css_image_value_pixels/` were served over HTTP, `other` being the same
+directory under another host name.

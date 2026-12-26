@@ -1,7 +1,10 @@
 package js
 
 import (
+	"cmp"
+	"fmt"
 	"strconv"
+	"strings"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -18,10 +21,7 @@ import (
 //   - For layout-dependent properties (width, height, margin-*, padding-*),
 //     the used value is read from the node's principal Box and formatted as
 //     "Npx".
-//   - For all other properties, the value is serialized from the computed
-//     style (cssValueFromComputedStyle) where the property has a serializer,
-//     and otherwise the string is read from the cascade style map
-//     (css.Style.Properties), or "" if absent.
+//   - For all other properties, it is the computed value (computedCSSValue).
 //
 // The declaration is live: each read first brings style and layout up to
 // date (updateStyleAndLayout) and then reads ctx's layout snapshot.
@@ -157,7 +157,36 @@ var cssValueFromComputedStyle = map[string]func(*css.Style) string{
 	"text-anchor":    func(s *css.Style) string { return s.GetTextAnchor().String() },
 	"vector-effect":  func(s *css.Style) string { return s.VectorEffect().String() },
 
-	"background-size": (*css.Style).ComputedBackgroundSize,
+	"display": initialCSSValue("display", string(css.DisplayBlock)),
+
+	"background-image":    imageCSSValue("background-image", "none"),
+	"border-image-source": imageCSSValue("border-image-source", "none"),
+	"cursor":              imageCSSValue("cursor", "auto"),
+	"list-style-image":    imageCSSValue("list-style-image", "none"),
+	"mask-image":          imageCSSValue("mask-image", "none"),
+	"shape-outside":       imageCSSValue("shape-outside", "none"),
+	"background-position": layersCSSValue("background-position", "0% 0%", positionCSSText),
+	"background-repeat":   layersCSSValue("background-repeat", "repeat", repeatCSSText),
+	"background-size":     layersCSSValue("background-size", "auto", sizeCSSText),
+
+	"background-attachment": initialCSSValue("background-attachment", "scroll"),
+	"background-origin":     initialCSSValue("background-origin", "padding-box"),
+	"background-clip":       initialCSSValue("background-clip", "border-box"),
+
+	// The computed values of the properties layoutUsedValueProps gives the
+	// used value of, for an element without a box and for a computed style
+	// map.
+	"width":          lengthPercentageCSSValue("width", "auto", css.ValueRangeNonNegative),
+	"height":         lengthPercentageCSSValue("height", "auto", css.ValueRangeNonNegative),
+	"margin-top":     lengthPercentageCSSValue("margin-top", "0px", css.ValueRangeAll),
+	"margin-right":   lengthPercentageCSSValue("margin-right", "0px", css.ValueRangeAll),
+	"margin-bottom":  lengthPercentageCSSValue("margin-bottom", "0px", css.ValueRangeAll),
+	"margin-left":    lengthPercentageCSSValue("margin-left", "0px", css.ValueRangeAll),
+	"padding-top":    lengthPercentageCSSValue("padding-top", "0px", css.ValueRangeNonNegative),
+	"padding-right":  lengthPercentageCSSValue("padding-right", "0px", css.ValueRangeNonNegative),
+	"padding-bottom": lengthPercentageCSSValue("padding-bottom", "0px", css.ValueRangeNonNegative),
+	"padding-left":   lengthPercentageCSSValue("padding-left", "0px", css.ValueRangeNonNegative),
+
 	// BorderTopWidth::CSSValueFromComputedStyleInternal and its three
 	// siblings: the computed style's width, not the box's, which in a
 	// collapsed-border table is a share of the edge
@@ -167,6 +196,29 @@ var cssValueFromComputedStyle = map[string]func(*css.Style) string{
 	"border-right-width":  borderWidthCSSValue(func(w css.BoxEdge) float64 { return w.Right }),
 	"border-bottom-width": borderWidthCSSValue(func(w css.BoxEdge) float64 { return w.Bottom }),
 	"border-left-width":   borderWidthCSSValue(func(w css.BoxEdge) float64 { return w.Left }),
+
+	// The properties of a <color> without typed values. The others are
+	// colorProperties'.
+	"column-rule-color":           colorCSSValue("column-rule-color"),
+	"row-rule-color":              colorCSSValue("row-rule-color"),
+	"-webkit-tap-highlight-color": colorCSSValue("-webkit-tap-highlight-color"),
+	"-webkit-text-fill-color":     colorCSSValue("-webkit-text-fill-color"),
+	"-webkit-text-stroke-color":   colorCSSValue("-webkit-text-stroke-color"),
+
+	"fill":   paintCSSValue("fill"),
+	"stroke": paintCSSValue("stroke"),
+
+	"grid-template-columns": trackListCSSValue("grid-template-columns"),
+	"grid-template-rows":    trackListCSSValue("grid-template-rows"),
+	"transition-property":   layersCSSValue("transition-property", "", transitionPropertyCSSText),
+}
+
+func init() {
+	// Not in the literal: it reads the map.
+	cssValueFromComputedStyle["background"] = backgroundCSSValue
+	for property := range colorProperties {
+		cssValueFromComputedStyle[property] = colorCSSValue(property)
+	}
 }
 
 // borderWidthCSSValue serializes the side of a computed style's border widths
@@ -178,37 +230,160 @@ func borderWidthCSSValue(side func(css.BoxEdge) float64) func(*css.Style) string
 // spacingCSSValue serializes letter-spacing or word-spacing, whose fixed zero
 // (unset, normal or a zero length) reads as zero.
 func spacingCSSValue(property, zero string) func(*css.Style) string {
+	length := lengthPercentageCSSValue(property, "normal", css.ValueRangeAll)
 	return func(s *css.Style) string {
-		switch value, _ := s.Get(property); value {
-		case "", "normal", "0", "0px":
-			return zero
+		if text := length(s); text != "normal" && text != "0px" {
+			return text
+		}
+		return zero
+	}
+}
+
+// initialCSSValue serializes a property whose initial value is initial.
+func initialCSSValue(property, initial string) func(*css.Style) string {
+	return func(s *css.Style) string {
+		value, _ := s.Get(declaredName(s, property))
+		if value == "" {
+			return initial
+		}
+		return keywordCSSText(property, value)
+	}
+}
+
+// imageCSSValue serializes a property that takes images, whose initial value
+// is initial.
+func imageCSSValue(property, initial string) func(*css.Style) string {
+	return layersCSSValue(property, initial, func(_ *css.Style, image string) string { return imageCSSText(property, image) })
+}
+
+// backgroundCSSValue serializes the background shorthand with every
+// longhand, as many layers as the longest list has and the color in the last.
+// Mirrors ComputedStyleUtils::ValuesForBackgroundShorthand
+// (core/css/properties/computed_style_utils.cc:359 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :343 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func backgroundCSSValue(s *css.Style) string {
+	var lists [][]string
+	layerCount := 0
+	for _, value := range []string{
+		computedCSSValue(s, "background-image"),
+		computedCSSValue(s, "background-repeat"),
+		computedCSSValue(s, "background-attachment"),
+		computedCSSValue(s, "background-position"),
+		"/",
+		computedCSSValue(s, "background-size"),
+		computedCSSValue(s, "background-origin"),
+		computedCSSValue(s, "background-clip"),
+	} {
+		list := css.SplitTopLevelCommas(value)
+		lists = append(lists, list)
+		layerCount = max(layerCount, len(list))
+	}
+	layers := make([]string, layerCount)
+	for i := range layers {
+		var parts []string
+		if i == layerCount-1 {
+			parts = append(parts, cmp.Or(computedCSSValue(s, "background-color"), "rgba(0, 0, 0, 0)"))
+		}
+		for _, list := range lists {
+			parts = append(parts, list[i%len(list)])
+		}
+		layers[i] = strings.Join(parts, " ")
+	}
+	return strings.Join(layers, ", ")
+}
+
+// serializeURI mirrors blink::SerializeURI (imageCSSText).
+func serializeURI(url string) string { return "url(" + serializeCSSString(url) + ")" }
+
+// serializeCSSString mirrors blink::SerializeString (core/css/
+// css_markup.cc:188 @ feb46ee808abee961e9321277b70b55697d3f8ad, :186 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). package css has the same port,
+// not exported (serializeString in url_token.go).
+func serializeCSSString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r <= 0x1f || r == 0x7f:
+			fmt.Fprintf(&b, "\\%x ", r)
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			fallthrough
 		default:
-			return value
+			b.WriteRune(r)
 		}
 	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // resolve returns the CSSOM resolved value for a kebab-case property name.
 // Layout-dependent properties come from the Box fragment (used values);
-// longhands in cssValueFromComputedStyle serialize the computed style;
-// everything else comes from the cascade Properties map.
+// everything else is the computed value.
 func (c *computedStyleAccessor) resolve(prop string) string {
 	c.updateStyleAndLayout()
-	prop = css.ResolveCSSPropertyID(prop) // CSSComputedStyleDeclaration::getPropertyValue's CssPropertyID
+	prop = resolveCSSPropertyID(prop) // CSSComputedStyleDeclaration::getPropertyValue's CssPropertyID
+	style := c.style()
 	if _, isLayoutDep := layoutUsedValueProps[prop]; isLayoutDep {
-		if box := c.box(); box != nil {
+		if box := c.box(); box != nil && !hasFixedMarginOrPadding(style, prop) {
 			return usedValueFromBox(box, prop)
 		}
 	}
-	if style := c.style(); style != nil {
-		if serialize, ok := cssValueFromComputedStyle[prop]; ok {
-			return serialize(style)
-		}
-		if v, ok := style.Properties[prop]; ok {
-			return v
-		}
+	if style != nil {
+		return computedCSSValue(style, prop)
 	}
 	return ""
+}
+
+// hasFixedMarginOrPadding reports whether prop is a margin or a padding that
+// style declares as a length, whose resolved value is the computed one: the
+// box has it in LayoutUnits (MarginTop:: and PaddingTop::
+// CSSValueFromComputedStyleInternal and their siblings, core/css/properties/
+// longhands/longhands_custom.cc:7134 and :8298 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :6889 and :8110 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func hasFixedMarginOrPadding(style *css.Style, prop string) bool {
+	if style == nil || prop == "width" || prop == "height" {
+		return false
+	}
+	value := cascadedValue(style, prop)
+	_, isLength := style.GetLengthForVal(value)
+	return isLength && !strings.Contains(value, "%")
+}
+
+// computedCSSValue returns the computed value of prop, a kebab-case property
+// name that is not an alias, in style: serialized from the computed style
+// where the property has a serializer (cssValueFromComputedStyle), and
+// otherwise the cascade Properties map's, "" when it has none.
+func computedCSSValue(style *css.Style, prop string) string {
+	if serialize, ok := cssValueFromComputedStyle[prop]; ok {
+		return serialize(style)
+	}
+	if strings.HasPrefix(prop, "--") {
+		return strings.TrimSpace(style.Properties[prop])
+	}
+	return keywordCSSText(prop, cascadedValue(style, prop))
+}
+
+// cascadedValue returns the text the cascade Properties map has for prop, a
+// name that is not an alias, "" when it has none.
+func cascadedValue(style *css.Style, prop string) string {
+	return style.Properties[declaredName(style, prop)]
+}
+
+// declaredName returns the name the cascade Properties map has prop, a name
+// that is not an alias, under: an alias that was declared when it does not
+// have prop itself (aliasTargets).
+func declaredName(style *css.Style, prop string) string {
+	if _, ok := style.Properties[prop]; !ok {
+		for _, alias := range aliasesOf[prop] {
+			if _, ok := style.Properties[alias]; ok {
+				return alias
+			}
+		}
+	}
+	return prop
 }
 
 // usedValueFromBox returns the used value for a layout-dependent CSS property,
@@ -238,14 +413,4 @@ func usedValueFromBox(box *layout.Box, prop string) string {
 		v = box.Padding.Left
 	}
 	return formatPx(v)
-}
-
-// formatPx formats a pixel length the way browsers do in getComputedStyle:
-// integer values get no decimal, fractional values use the shortest
-// round-trippable representation.
-func formatPx(v float64) string {
-	if v == float64(int64(v)) {
-		return strconv.FormatInt(int64(v), 10) + "px"
-	}
-	return strconv.FormatFloat(v, 'f', -1, 64) + "px"
 }

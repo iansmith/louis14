@@ -5,6 +5,7 @@ import (
 	"image"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"louis14/pkg/css"
@@ -33,6 +34,13 @@ type Engine struct {
 	// loaded image was fetched with, by its URL as the memory cache keys
 	// it (shouldLoadImmediately in html_image_element.go).
 	availableImages map[string]images.ImageRequest
+	// styleImages holds the images the document's styles requested, by
+	// styleImageKey (element_style_resources.go), and loadingStyleImages
+	// those whose request has not ended. mayReadStyleImages is true for a
+	// page whose script can tell when they load (updateAllLifecyclePhases).
+	styleImages        map[string]*styleImage
+	loadingStyleImages []*styleImage
+	mayReadStyleImages bool
 	// tasks queues posted tasks (postTask), run after the current one.
 	tasks []*postedTask
 	// publicURLs holds the blob: URLs script registered
@@ -344,13 +352,16 @@ func (e *Engine) postTask(fn func()) *postedTask {
 	return t
 }
 
-// runPostedTasks runs the queued tasks in order, including any they post.
+// runPostedTasks runs the queued tasks in order, including any they post. An
+// image a style requested in one task has loaded in the next.
 func (e *Engine) runPostedTasks() {
+	e.finishStyleImageLoads()
 	for len(e.tasks) > 0 {
 		t := e.tasks[0]
 		e.tasks = e.tasks[1:]
 		if !t.canceled {
 			t.run()
+			e.finishStyleImageLoads()
 		}
 	}
 	e.tasks = nil
@@ -441,6 +452,20 @@ func hasScripts(doc *html.Document) bool {
 		(doc.Root != nil && walkTree(doc.Root, hasEventHandlerContentAttribute))
 }
 
+// scriptNames reports whether the text of a script or of an event handler
+// content attribute of doc has name.
+func scriptNames(doc *html.Document, name string) bool {
+	names := func(script string) bool { return strings.Contains(script, name) }
+	return slices.ContainsFunc(doc.Scripts, names) || doc.Root != nil && walkTree(doc.Root, func(element *html.Node) bool {
+		for attribute := range eventHandlerContentAttributes {
+			if names(element.Attributes[attribute]) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 // bodyOnloadHandler returns the source of the <body onload="..."> event
 // handler content attribute, or "" when there is none.
 func bodyOnloadHandler(doc *html.Document) string {
@@ -472,6 +497,8 @@ func (e *Engine) Execute(doc *html.Document) error {
 	clear(e.imageLoaders)
 	e.availableImages = nil
 	e.publicURLs = publicURLManager{}
+	e.styleImages, e.loadingStyleImages = nil, nil
+	e.mayReadStyleImages = scriptNames(doc, "computedStyleMap")
 	// Register document global pointing at this document's DOM
 	ctx := registerDocument(e.vm, doc)
 	// Give the DOM context a reference to the engine so element proxies
@@ -480,6 +507,8 @@ func (e *Engine) Execute(doc *html.Document) error {
 	e.ctx = ctx
 	ctx.layoutStyles = e.layoutStyles
 	ctx.layoutBoxes = e.layoutBoxes
+	// The images of the parsed document load while its first script runs.
+	e.loadPendingStyleImages(ctx)
 	// The parser set each element's attributes as it created it.
 	if doc.Root != nil {
 		ctx.parseEventHandlerAttributes(doc.Root)
@@ -498,6 +527,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 			doc.UpdateActiveStyleSheets()
 			boxes := update()
 			ctx.layoutStyles, ctx.layoutBoxes = e.layoutStyles, boxes
+			e.loadPendingStyleImages(ctx)
 			return boxes
 		}
 	}
@@ -508,6 +538,8 @@ func (e *Engine) Execute(doc *html.Document) error {
 	registerDOMMatrixReadOnly(ctx)
 	registerDOMMatrix(ctx)
 	registerCanvasPattern(ctx)
+	registerCSSStyleValue(ctx)
+	registerStylePropertyMapReadOnly(ctx)
 	registerURLFileAPI(ctx)
 	registerFileReader(ctx)
 	registerResponse(ctx)
