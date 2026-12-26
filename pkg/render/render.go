@@ -6003,9 +6003,8 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode, skip 
 			r.drawLineRelativeTextDecoration(layer, box, inlineLen, fontID, ascent, glyphs, skip, false)
 		}
 
-		rotated := lineRelativeBox(box)
 		r.dc.Push()
-		concatRelativeToPhysical(r.dc, rotated, layer.IsSidewaysLR)
+		rotated := concatRelativeToPhysical(r.dc, box, layer.IsSidewaysLR)
 		if !layer.IsUprightVertical {
 			r.drawTextDecoration(layer, text, rotated, fontID, ascent, skip, false)
 			r.setColor(layer.TextColor)
@@ -6147,28 +6146,31 @@ func (r *Renderer) uprightClusterX(str, fontPath string, fontID int32, size floa
 	return verticalBaselineXOffset(fontPath, size) - r.measureTextStr(str, fontID, in)/2
 }
 
-// lineRelativeBox is the text box of a vertical writing mode in the
-// line-relative space of its text: the inline size along x, the block size
-// along y, from the same corner (LineRelativeRect::CreateFromLineBox,
-// core/paint/line_relative_rect.h:112-117 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
-func lineRelativeBox(box *layout.Box) *layout.Box {
-	rotated := *box
-	rotated.Width, rotated.Height = box.Height, box.Width
-	return &rotated
-}
-
 // concatRelativeToPhysical turns dc from physical space to the line-relative
-// space of rotated: a quarter turn clockwise, or counterclockwise for
-// sideways-lr (LineRelativeRect::ComputeRelativeToPhysicalTransform,
-// core/paint/line_relative_rect.cc:21-76 @
+// space of box, a text box of a vertical writing mode, and returns the box
+// there: its inline size along x, its block size along y. The turn is
+// clockwise, or counterclockwise for sideways-lr
+// (LineRelativeRect::CreateFromLineBox and ComputeRelativeToPhysicalTransform,
+// core/paint/line_relative_rect.h:112-117, line_relative_rect.cc:21-76 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func concatRelativeToPhysical(dc textshape.DrawContext, rotated *layout.Box, sidewaysLR bool) {
+//
+// Unlike Blink's, this space has its origin at the line-over edge of the box:
+// x is the page's y, negated for sideways-lr, and y is 0 at the box. Whole
+// pixels along x are then whole rows of the page, and a fraction in box.Y
+// stays out of y, where it would shift the decorations across the line.
+// Blink has no such fraction: it rounds the line's physical top
+// (ComputePhysicalBoxGeometry, core/paint/text_fragment_painter.cc:92-99 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) and its advances (LOU-662).
+func concatRelativeToPhysical(dc textshape.DrawContext, box *layout.Box, sidewaysLR bool) *layout.Box {
+	rotated := *box
+	rotated.X, rotated.Y, rotated.Width, rotated.Height = box.Y, 0, box.Height, box.Width
 	if sidewaysLR {
-		dc.MultiplyMatrix(0, -1, 1, 0, rotated.X-rotated.Y, rotated.X+rotated.Y+rotated.Width)
-		return
+		rotated.X = -(box.Y + box.Height)
+		dc.MultiplyMatrix(0, -1, 1, 0, box.X, 0)
+	} else {
+		dc.MultiplyMatrix(0, 1, -1, 0, box.X+box.Width, 0)
 	}
-	dc.MultiplyMatrix(0, 1, -1, 0, rotated.X+rotated.Y+rotated.Height, rotated.Y-rotated.X)
+	return &rotated
 }
 
 // emHeightOverAdjustment is text.EmHeightOverAdjustment for an emphasized
@@ -6289,12 +6291,11 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []upr
 	// platform/fonts/font.cc:251-257 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	markInputs := fontFeatureInputs{layer: layer}
-	markW := r.measureTextStr(mark, emphFontID, markInputs)
 
 	// The marks are as high as a ruby annotation of their size: its line
 	// height is the annotation's ascent and descent, rounded up.
 	annotH := int(math.Ceil(emphAscent + emphDescent))
-	if markW <= 0 || annotH <= 0 {
+	if annotH <= 0 {
 		return
 	}
 
@@ -6341,7 +6342,7 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []upr
 	// annotation set in the text's font has it: the annotation's central
 	// baseline is in the middle of its em height, and its alphabetic one
 	// as far below that as the primary font has it.
-	markBaseline := math.Round(emphAscent)
+	markBaseline := emphAscent
 	if geometry.central {
 		markBaseline = float64(annotH)/2 + verticalBaselineXOffset(fontPath, emphFontSize)
 	}
@@ -6373,9 +6374,8 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []upr
 		}
 	} else {
 		// The mark is horizontal text on a canvas turned as the text's is.
-		markAdvance = markW
-		line := &layout.Box{X: screenX, Y: box.Y, Width: box.Height, Height: float64(annotH)}
-		concatRelativeToPhysical(r.dc, line, layer.IsSidewaysLR)
+		markAdvance = r.measureTextStr(mark, emphFontID, markInputs)
+		line := concatRelativeToPhysical(r.dc, &layout.Box{X: screenX, Y: box.Y, Width: float64(annotH), Height: box.Height}, layer.IsSidewaysLR)
 		drawMark = func(inline float64) {
 			r.drawTextRuns(r.dc, mark, emphFontID, line.X+inline, line.Y+markBaseline, markInputs)
 		}
@@ -6778,7 +6778,7 @@ func (r *Renderer) computeSpaceSkipWidths(layer *PaintLayer) spaceSkipWidths {
 
 // drawTextDecoration renders underline, overline, or line-through decoration
 // lines for horizontal text and for the text of the sideways writing modes,
-// whose box is then the line-relative one (lineRelativeBox).
+// whose box is then the line-relative one (concatRelativeToPhysical).
 //
 // CSS Text Decor 3 §2: a text run paints every AppliedTextDecoration on its
 // accumulated vector (one per ancestor that established a decoration). When
