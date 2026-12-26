@@ -402,6 +402,17 @@ func (a svgElementAdapter) IsAtShadowBoundary() bool {
 	return a.node.Parent != nil && a.node.Parent.IsShadowRoot()
 }
 
+// SVGAncestor returns the nearest ancestor that is an SVG element, nil if
+// there is none below the document or the shadow root the element is in.
+func (a svgElementAdapter) SVGAncestor() svg.ElementAdapter {
+	for p := a.node.Parent; p != nil; p = p.Parent {
+		if p.IsSVGElement() {
+			return svgElementAdapter{node: p}
+		}
+	}
+	return nil
+}
+
 // ChildNodes implements svg.ElementAdapter: the SVG element and text node
 // children in DOM order. Comments, elements of other namespaces and other
 // nodes are left out.

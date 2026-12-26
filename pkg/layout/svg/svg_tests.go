@@ -3,6 +3,7 @@ package svg
 import (
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"louis14/pkg/html"
 )
@@ -12,35 +13,67 @@ import (
 // feb46ee808abee961e9321277b70b55697d3f8ad). louis14 has no setting for them.
 var acceptLanguages = []string{"en-US", "en"}
 
-// svgTestsTags are the elements, with the shapes (svgShapeTags), whose
-// conditional processing attributes count: the graphics elements
-// (SVGGraphicsElement::IsValid, core/svg/svg_graphics_element.h:49) and the
-// animation elements (SVGAnimationElement::IsValid, core/svg/
-// svg_animation_element.cc:591-605 @
+// svgGraphicsElementTags are, with the shapes (svgShapeTags), the elements
+// whose own conditional processing attributes decide on them
+// (SVGGraphicsElement::IsValid, core/svg/svg_graphics_element.h:49 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Those of <mask> and <pattern>
 // do not (core/svg/svg_mask_element.h:53-55, svg_pattern_element.h:76-78 @
 // feb46ee808abee961e9321277b70b55697d3f8ad; they still did at a9f50e52).
-var svgTestsTags = map[string]bool{
+var svgGraphicsElementTags = map[string]bool{
 	"a": true, "defs": true, "foreignobject": true, "g": true, "image": true, "svg": true, "switch": true,
 	"symbol": true, "text": true, "textpath": true, "tspan": true, "use": true,
+}
+
+// svgAnimationElementTags are the elements whose ancestors decide on them too
+// (SVGAnimationElement::IsValid, core/svg/svg_animation_element.cc:591-605 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+var svgAnimationElementTags = map[string]bool{
 	"animate": true, "animatemotion": true, "animatetransform": true, "set": true,
 }
 
-// isValid reports whether elt passes its conditional processing attributes,
-// systemLanguage and requiredExtensions: without that it has no layout object.
-// Mirrors SVGElement::IsValid (core/svg/svg_element.h:119) and
-// SVGTests::IsValid (core/svg/svg_tests.cc:107-143 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// isValid reports whether elt passes conditional processing: without that it
+// has no layout object. Mirrors SVGElement::IsValid (core/svg/svg_element.h:119
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and its overrides.
 func isValid(elt ElementAdapter) bool {
-	if tag := elt.TagName(); !svgTestsTags[tag] && !svgShapeTags[tag] {
+	if !passesSVGTests(elt) {
+		return false
+	}
+	if svgAnimationElementTags[elt.TagName()] {
+		// Each ancestor's own attributes only: the loop gets to those above it.
+		for ancestor := svgAncestor(elt); ancestor != nil; ancestor = svgAncestor(ancestor) {
+			if !passesSVGTests(ancestor) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// svgAncestor returns the nearest ancestor of elt that is an SVG element,
+// nil if there is none in its tree scope or elt's adapter does not know: only
+// that of a DOM element does.
+func svgAncestor(elt ElementAdapter) ElementAdapter {
+	if elt, ok := elt.(interface{ SVGAncestor() ElementAdapter }); ok {
+		return elt.SVGAncestor()
+	}
+	return nil
+}
+
+// passesSVGTests evaluates elt's own conditional processing attributes,
+// systemLanguage and requiredExtensions; an element they do not count on
+// passes. Mirrors SVGTests::IsValid (core/svg/
+// svg_tests.cc:107-143) with SVGStringListBase's parsing (core/svg/
+// svg_string_list.cc:54-70 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func passesSVGTests(elt ElementAdapter) bool {
+	if tag := elt.TagName(); !svgGraphicsElementTags[tag] && !svgAnimationElementTags[tag] && !svgShapeTags[tag] {
 		return true
 	}
-	if languages, ok := elt.Attribute("systemlanguage"); ok &&
+	if languages, ok := camelCaseAttribute(elt, "systemLanguage"); ok &&
 		!slices.ContainsFunc(strings.Split(languages, ","), isAcceptedLanguage) {
 		return false
 	}
-	if value, ok := elt.Attribute("requiredextensions"); ok {
-		extensions := strings.Fields(value)
+	if value, ok := camelCaseAttribute(elt, "requiredExtensions"); ok {
+		extensions := strings.FieldsFunc(value, isSVGSpaceRune)
 		return len(extensions) > 0 && !slices.ContainsFunc(extensions, func(extension string) bool {
 			return extension != html.XHTMLNamespaceURI && extension != html.MathMLNamespaceURI
 		})
@@ -48,11 +81,17 @@ func isValid(elt ElementAdapter) bool {
 	return true
 }
 
+// isSVGSpaceRune is isSVGSpace for the functions of package strings, whose
+// own idea of white space takes in more, such as the no-break space.
+func isSVGSpaceRune(r rune) bool {
+	return r < utf8.RuneSelf && isSVGSpace(byte(r))
+}
+
 // isAcceptedLanguage reports whether an accepted language is langTag or a
 // prefix of it that ends before a "-" (MatchLanguageList and IsLangTagPrefix,
 // core/svg/svg_tests.cc:89-105 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func isAcceptedLanguage(langTag string) bool {
-	langTag = strings.ToLower(strings.TrimSpace(langTag)) + "-"
+	langTag = strings.ToLower(strings.TrimFunc(langTag, isSVGSpaceRune)) + "-"
 	return slices.ContainsFunc(acceptLanguages, func(language string) bool {
 		return strings.HasPrefix(langTag, strings.ToLower(language)+"-")
 	})
