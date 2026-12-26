@@ -41,6 +41,12 @@ type Parser struct {
 	// current node, is the early insertion mode: see
 	// processStartTagBeforeInBody.
 	htmlElement, headElement, bodyElement *Node
+	// leftInitialMode is set once the tree builder has left kInitialMode,
+	// the one insertion mode the open elements do not tell from the next
+	// (kBeforeHTMLMode): in it a doctype gives the document its
+	// compatibility mode, and anything else but white space and comments
+	// makes that quirks mode. See inInitialMode.
+	leftInitialMode bool
 	// overrideInsertionTargets holds the shadow root nodes that take the
 	// content of the open declarative <template>s
 	// (HTMLTemplateElement::override_insertion_target_,
@@ -102,7 +108,11 @@ func (p *Parser) Parse() (*Document, error) {
 		}
 
 		switch token.Type {
+		case TokenDoctype:
+			p.processDoctypeToken(token.Doctype)
+
 		case TokenStartTag:
+			p.defaultForInitial()
 			// The element the start tag makes.
 			node := &Node{
 				Type:       ElementNode,
@@ -356,6 +366,7 @@ func (p *Parser) Parse() (*Document, error) {
 				// where it is met; Blink drops it before the head.
 				// An XML document implies nothing.
 				if !p.isXML && !p.fragmentMode && !isHTMLSpaceOnly(text) {
+					p.defaultForInitial()
 					p.defaultsBeforeInBody()
 					parent = p.currentParent()
 				}
@@ -365,6 +376,7 @@ func (p *Parser) Parse() (*Document, error) {
 			}
 
 		case TokenEndTag:
+			p.defaultForInitial()
 			// Reset commentSeenInPre when leaving a <pre> element.
 			if token.TagName == "pre" {
 				p.commentSeenInPre = false
@@ -596,6 +608,7 @@ func (p *Parser) inAfterHeadMode() bool {
 // closed first, as the in-head-noscript and text modes pop theirs
 // (:2812-2815, :2841-2855).
 func (p *Parser) processEndOfFile() {
+	p.defaultForInitial()
 	if p.htmlElement == nil {
 		p.defaultForBeforeHTML()
 	}
@@ -608,6 +621,185 @@ func (p *Parser) processEndOfFile() {
 		p.defaultForAfterHead()
 	}
 }
+
+// inInitialMode reports kInitialMode: nothing but white space, comments and
+// bogus comments has been met, the mode a document's tree builder starts in
+// (HTMLTreeBuilder::HTMLTreeBuilder, core/html/parser/html_tree_builder.cc:
+// 358 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A fragment's tree
+// builder starts past it (its constructor calls HTMLTreeBuilder::
+// ResetInsertionModeAppropriately, :415, defined at :1949), and an XML
+// document has no insertion modes.
+func (p *Parser) inInitialMode() bool {
+	return !p.leftInitialMode && !p.fragmentMode && !p.isXML
+}
+
+// defaultForInitial leaves kInitialMode for a document with no doctype,
+// which is then in quirks mode: HTMLTreeBuilder::DefaultForInitial
+// (html_tree_builder.cc:2864-2869 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and HTMLConstructionSite::
+// SetDefaultCompatibilityMode (html_construction_site.cc:654 @ that SHA,
+// :534 @ feb46ee808abee961e9321277b70b55697d3f8ad). It is called where
+// Blink calls it in kInitialMode: for a start tag (:1400-1402), an end tag
+// (:2357-2359), characters that are not white space (:2620-2626) and the
+// end of the file (:2784-2786); in every other mode it does nothing.
+func (p *Parser) defaultForInitial() {
+	if !p.inInitialMode() {
+		return
+	}
+	p.doc.SetCompatibilityMode(QuirksMode)
+	p.leftInitialMode = true
+}
+
+// processDoctypeToken gives the document the compatibility mode of its
+// doctype: HTMLTreeBuilder::ProcessDoctypeToken (html_tree_builder.cc:
+// 584-598 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and the mode half of
+// HTMLConstructionSite::InsertDoctype (html_construction_site.cc:821-848 @
+// that SHA, :699-727 @ feb46ee808abee961e9321277b70b55697d3f8ad). A doctype
+// met after kInitialMode is a parse error and changes nothing, and so is
+// one in a fragment (InsertDoctype returns at is_parsing_fragment_).
+//
+// Not ported: the DocumentType node InsertDoctype attaches; louis14's DOM
+// has none.
+func (p *Parser) processDoctypeToken(doctype *DoctypeData) {
+	if !p.inInitialMode() {
+		return
+	}
+	p.leftInitialMode = true
+	if doctype.ForceQuirks {
+		p.doc.SetCompatibilityMode(QuirksMode)
+		return
+	}
+	p.doc.SetCompatibilityMode(compatibilityModeFromDoctype(doctype.Name, doctype.PublicIdentifier, doctype.SystemIdentifier))
+}
+
+// compatibilityModeFromDoctype is HTMLConstructionSite::
+// SetCompatibilityModeFromDoctype (html_construction_site.cc:547-686 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :666-805 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; HTML §13.2.6.4.1 "The initial
+// insertion mode"), returning the mode it sets. Every comparison ignores
+// the case of ASCII letters and of nothing else.
+func compatibilityModeFromDoctype(name, publicID, systemID string) CompatibilityMode {
+	// The public identifiers that mean quirks mode without a system
+	// identifier and limited quirks mode with one.
+	html401 := hasAnyPrefixIgnoringASCIICase(publicID, html401PublicIDPrefixes)
+	// :562-668 @ feb46ee8.
+	if !equalIgnoringASCIICase(name, "html") ||
+		hasAnyPrefixIgnoringASCIICase(publicID, quirksModePublicIDPrefixes) ||
+		equalsAnyIgnoringASCIICase(publicID, quirksModePublicIDs) ||
+		equalIgnoringASCIICase(systemID, quirksModeSystemID) ||
+		(systemID == "" && html401) {
+		return QuirksMode
+	}
+	// :672-682 @ feb46ee8.
+	if hasAnyPrefixIgnoringASCIICase(publicID, limitedQuirksModePublicIDPrefixes) || html401 {
+		return LimitedQuirksMode
+	}
+	return NoQuirksMode
+}
+
+// hasAnyPrefixIgnoringASCIICase reports whether s starts with one of
+// lowerPrefixes, and equalsAnyIgnoringASCIICase whether it is one of
+// lowerKeywords.
+func hasAnyPrefixIgnoringASCIICase(s string, lowerPrefixes []string) bool {
+	return slices.ContainsFunc(lowerPrefixes, func(prefix string) bool { return startsWithIgnoringASCIICase(s, prefix) })
+}
+
+func equalsAnyIgnoringASCIICase(s string, lowerKeywords []string) bool {
+	return slices.ContainsFunc(lowerKeywords, func(keyword string) bool { return equalIgnoringASCIICase(s, keyword) })
+}
+
+// lowerCased returns the ASCII strings lowercased, for
+// equalIgnoringASCIICase and startsWithIgnoringASCIICase, which take the
+// string to match in lowercase. The lists below stay as Blink writes them.
+func lowerCased(ss ...string) []string {
+	for i, s := range ss {
+		ss[i] = strings.ToLower(s)
+	}
+	return ss
+}
+
+// The doctype identifiers SetCompatibilityModeFromDoctype tests, in its
+// order within each list.
+var (
+	// quirksModePublicIDPrefixes: a public identifier starting with one of
+	// them means quirks mode.
+	quirksModePublicIDPrefixes = lowerCased(
+		"+//Silmaril//dtd html Pro v0r11 19970101//",
+		"-//AdvaSoft Ltd//DTD HTML 3.0 asWedit + extensions//",
+		"-//AS//DTD HTML 3.0 asWedit + extensions//",
+		"-//IETF//DTD HTML 2.0 Level 1//",
+		"-//IETF//DTD HTML 2.0 Level 2//",
+		"-//IETF//DTD HTML 2.0 Strict Level 1//",
+		"-//IETF//DTD HTML 2.0 Strict Level 2//",
+		"-//IETF//DTD HTML 2.0 Strict//",
+		"-//IETF//DTD HTML 2.0//",
+		"-//IETF//DTD HTML 2.1E//",
+		"-//IETF//DTD HTML 3.0//",
+		"-//IETF//DTD HTML 3.2 Final//",
+		"-//IETF//DTD HTML 3.2//",
+		"-//IETF//DTD HTML 3//",
+		"-//IETF//DTD HTML Level 0//",
+		"-//IETF//DTD HTML Level 1//",
+		"-//IETF//DTD HTML Level 2//",
+		"-//IETF//DTD HTML Level 3//",
+		"-//IETF//DTD HTML Strict Level 0//",
+		"-//IETF//DTD HTML Strict Level 1//",
+		"-//IETF//DTD HTML Strict Level 2//",
+		"-//IETF//DTD HTML Strict Level 3//",
+		"-//IETF//DTD HTML Strict//",
+		"-//IETF//DTD HTML//",
+		"-//Metrius//DTD Metrius Presentational//",
+		"-//Microsoft//DTD Internet Explorer 2.0 HTML Strict//",
+		"-//Microsoft//DTD Internet Explorer 2.0 HTML//",
+		"-//Microsoft//DTD Internet Explorer 2.0 Tables//",
+		"-//Microsoft//DTD Internet Explorer 3.0 HTML Strict//",
+		"-//Microsoft//DTD Internet Explorer 3.0 HTML//",
+		"-//Microsoft//DTD Internet Explorer 3.0 Tables//",
+		"-//Netscape Comm. Corp.//DTD HTML//",
+		"-//Netscape Comm. Corp.//DTD Strict HTML//",
+		"-//O'Reilly and Associates//DTD HTML 2.0//",
+		"-//O'Reilly and Associates//DTD HTML Extended 1.0//",
+		"-//O'Reilly and Associates//DTD HTML Extended Relaxed 1.0//",
+		"-//Spyglass//DTD HTML 2.0 Extended//",
+		"-//SQ//DTD HTML 2.0 HoTMetaL + extensions//",
+		"-//Sun Microsystems Corp.//DTD HotJava HTML//",
+		"-//Sun Microsystems Corp.//DTD HotJava Strict HTML//",
+		"-//W3C//DTD HTML 3 1995-03-24//",
+		"-//W3C//DTD HTML 3.2 Draft//",
+		"-//W3C//DTD HTML 3.2 Final//",
+		"-//W3C//DTD HTML 3.2//",
+		"-//W3C//DTD HTML 3.2S Draft//",
+		"-//W3C//DTD HTML 4.0 Frameset//",
+		"-//W3C//DTD HTML 4.0 Transitional//",
+		"-//W3C//DTD HTML Experimental 19960712//",
+		"-//W3C//DTD HTML Experimental 970421//",
+		"-//W3C//DTD W3 HTML//",
+		"-//W3O//DTD W3 HTML 3.0//",
+		"-//WebTechs//DTD Mozilla HTML 2.0//",
+		"-//WebTechs//DTD Mozilla HTML//",
+	)
+	// quirksModePublicIDs: a public identifier that is one of them means
+	// quirks mode.
+	quirksModePublicIDs = lowerCased(
+		"-//W3O//DTD W3 HTML Strict 3.0//EN//",
+		"-/W3C/DTD HTML 4.0 Transitional/EN",
+		"HTML",
+	)
+	// html401PublicIDPrefixes: quirks mode when the doctype has no system
+	// identifier, limited quirks mode when it has one.
+	html401PublicIDPrefixes = lowerCased(
+		"-//W3C//DTD HTML 4.01 Frameset//",
+		"-//W3C//DTD HTML 4.01 Transitional//",
+	)
+	// limitedQuirksModePublicIDPrefixes: limited quirks mode.
+	limitedQuirksModePublicIDPrefixes = lowerCased(
+		"-//W3C//DTD XHTML 1.0 Frameset//",
+		"-//W3C//DTD XHTML 1.0 Transitional//",
+	)
+)
+
+// quirksModeSystemID is the system identifier that means quirks mode.
+const quirksModeSystemID = "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd"
 
 // popUntilHTMLElement pops the open elements above the html element,
 // leaving it the current node.

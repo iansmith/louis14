@@ -6,6 +6,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
+	"louis14/pkg/html"
 )
 
 // ComputeBlockSizeForFragment returns the border-box block size of a box
@@ -75,6 +76,125 @@ func anonymousChildAvailableBlockSize(space ConstraintSpace, node *LayoutInputNo
 		return space.AvailableSize.BlockSize.Float64()
 	}
 	return blockSize
+}
+
+// nodeDocument returns the document node is laid out in: that of its DOM
+// node, or of the nearest ancestor that has one (an anonymous box has
+// none). The result may be nil; html.Document's compatibility-mode readers
+// take a nil document as one in no-quirks mode. Blink's
+// LayoutInputNode::GetDocument (layout_input_node.h:208 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func nodeDocument(node *LayoutInputNode) *html.Document {
+	for n := node; n != nil; n = n.parent {
+		if n.DOMNode != nil {
+			return n.DOMNode.GetDocument()
+		}
+	}
+	return nil
+}
+
+// isInlineLevel reports whether node is an inline-level box: an inline box
+// or an atomic inline. Floats and out-of-flow boxes are blockified, so
+// never inline-level. BlockNode::IsInlineLevel (block_node.cc:1348-1350 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1321-1323 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which reads
+// LayoutObject::IsInline (layout_object.h:1377-1380 @ a9f50e52).
+func isInlineLevel(node *LayoutInputNode) bool {
+	style := node.Style()
+	return style != nil && (style.IsAtomicInlineDisplay() || IsLayoutInline(style, node.DOMNode))
+}
+
+// isQuirkyAndFillsViewport reports whether node fills the viewport: the
+// box of the document element or of a <body>, in a quirks-mode document,
+// that is not out of flow, floating or inline-level
+// (https://quirks.spec.whatwg.org/#the-body-element-fills-the-html-element-quirk).
+// Mirrors BlockNode::IsQuirkyAndFillsViewport (core/layout/block_node.h:
+// 160-174 @ feb46ee808abee961e9321277b70b55697d3f8ad, :164-178 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); LayoutObject::IsBody is any
+// HTML <body> (core/layout/layout_object.h:1050-1053 @ a9f50e52). The
+// element test comes first here: it is the cheap one.
+func isQuirkyAndFillsViewport(node *LayoutInputNode) bool {
+	if node == nil || node.IsAnonymous() ||
+		!(node.IsDocumentElement() || node.DOMNode.HasHTMLTagName("body")) {
+		return false
+	}
+	if node.IsFloatingOrOutOfFlowPositioned() || isInlineLevel(node) {
+		return false
+	}
+	return nodeDocument(node).InQuirksMode()
+}
+
+// isLayoutBlock reports whether node's box is a LayoutBlock: a block
+// container, a flex or grid container or a table. An inline box, a
+// replaced box, a table row and a row group are LayoutBoxes that are not
+// (a table column has no box here).
+func isLayoutBlock(node *LayoutInputNode) bool {
+	style := node.Style()
+	if style == nil || node.IsText() || node.IsReplaced() || IsLayoutInline(style, node.DOMNode) {
+		return false
+	}
+	switch style.GetDisplay() {
+	case css.DisplayNone, css.DisplayContents,
+		css.DisplayTableRow, css.DisplayTableRowGroup, css.DisplayTableHeaderGroup,
+		css.DisplayTableFooterGroup:
+		return false
+	}
+	return true
+}
+
+// hasAutoLogicalHeight reports whether style's block size is auto
+// (ComputedStyle::LogicalHeight().IsAuto(), style/computed_style.h:1277-1279
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, :1330-1332 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func hasAutoLogicalHeight(style *css.Style) bool {
+	return isAutoSizeValue(style, logicalBlockSizeProperty(NewWritingDirectionMode(style)))
+}
+
+// calculateDefaultBlockSize is the border-box block size of a box that
+// fills the viewport, before its children are laid out: the available block
+// size less its own margins, and no less than border, scrollbar and
+// padding. Its children resolve their block percentages against it.
+// Indefinite for every other box, and for a fragment that resumes after a
+// break. Mirrors blink::CalculateDefaultBlockSize (core/layout/
+// length_utils.cc:1662-1675 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :1658-1671 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); as there, an
+// indefinite available size is not told apart, and leaves border, scrollbar
+// and padding.
+func calculateDefaultBlockSize(space ConstraintSpace, node *LayoutInputNode, style *css.Style, wdm WritingDirectionMode, geom FragmentGeometry) float64 {
+	if !isQuirkyAndFillsViewport(node) || space.BreakToken.IsBreakInside() {
+		return Indefinite
+	}
+	margins := ResolveMargins(style, wdm, space.AvailableSize.InlineSize.Float64())
+	return max(space.AvailableSize.BlockSize.Float64()-margins.BlockSum(), 0, geom.BlockBorderPadding())
+}
+
+// clampIntrinsicBlockSizeToFillViewport is the quirks-mode step of
+// blink::ClampIntrinsicBlockSize (core/layout/length_utils.cc:1893-1905 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1887-1899 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the content of an auto-height
+// box that fills the viewport is at least the available block size less
+// the box's margins, where that size is definite
+// (https://quirks.spec.whatwg.org/#the-html-element-fills-the-viewport-quirk,
+// #the-body-element-fills-the-html-element-quirk). marginBlockSum is what
+// BlockLayoutAlgorithm::CalculateQuirkyBodyMarginBlockSum gave, the margins
+// of a <body> as they collapse; without one (hasMarginBlockSum false) the
+// box's own margins are summed. intrinsicContentBlockSize and the result
+// are content-box sizes, where Blink's include border, scrollbar and
+// padding. The caller applies size containment first (:1885-1891 @
+// feb46ee8), which the quirk does not override. Block layout alone calls
+// this and calculateDefaultBlockSize: an <html> or <body> that is a flex or
+// grid container, a fieldset, a multicol or a table does not fill the
+// viewport yet.
+func clampIntrinsicBlockSizeToFillViewport(space ConstraintSpace, node *LayoutInputNode, style *css.Style, wdm WritingDirectionMode, geom FragmentGeometry, intrinsicContentBlockSize, marginBlockSum float64, hasMarginBlockSum bool) float64 {
+	if space.BreakToken.IsBreakInside() || !isQuirkyAndFillsViewport(node) ||
+		!hasAutoLogicalHeight(style) || space.AvailableSize.BlockSize.Float64() == Indefinite {
+		return intrinsicContentBlockSize
+	}
+	if !hasMarginBlockSum {
+		marginBlockSum = ResolveMargins(style, wdm, space.AvailableSize.InlineSize.Float64()).BlockSum()
+	}
+	borderBox := max(0, space.AvailableSize.BlockSize.Float64()-marginBlockSum)
+	return max(intrinsicContentBlockSize, borderBox-geom.BlockBorderPadding())
 }
 
 // css.Style returns a length's float value; the layout algorithms take it as
@@ -374,7 +494,10 @@ func (r replacedLengthResolver) minMaxInline(sizes func() float64) MinMaxSizes {
 // minMaxBlock is the border-box min/max block-sizes, the max encompassing
 // the min (ResolveMinBlockLength / ResolveMaxBlockLength,
 // length_utils.h:175-220 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (r replacedLengthResolver) minMaxBlock(blockSize func() float64) MinMaxSizes {
+// Their percentages resolve against percentageResolutionBlockSize, the
+// helpers' override_percentage_resolution_size.
+func (r replacedLengthResolver) minMaxBlock(blockSize func() float64, percentageResolutionBlockSize layoutunit.LayoutUnit) MinMaxSizes {
+	r.space.PercentageResolutionSize.BlockSize = percentageResolutionBlockSize
 	mm := MinMaxSizes{
 		MinContent: r.resolveBlock(minBlockProperty(r.wdm), replacedLengthTypeMin, replacedLengthAuto, blockSize),
 		MaxContent: r.resolveBlock(maxBlockProperty(r.wdm), replacedLengthTypeMax, replacedLengthAuto, blockSize),
@@ -409,7 +532,7 @@ func replacedMinMaxSizes(ctx *LayoutContext, node *LayoutInputNode, space Constr
 		return newReplacedSizer(ctx, node, r).naturalSize
 	})
 	return r.minMaxInline(func() float64 { return natural().InlineSize }),
-		r.minMaxBlock(func() float64 { return natural().BlockSize })
+		r.minMaxBlock(func() float64 { return natural().BlockSize }, space.PercentageResolutionSize.BlockSize)
 }
 
 // InlineSizeFromAspectRatio is the border-box inline-size blockSize (also
@@ -648,6 +771,8 @@ type replacedSizer struct {
 	noRatio        bool
 	naturalSize    LogicalSize
 	hasNaturalSize bool
+	// node is the replaced box, for its document's compatibility mode.
+	node *LayoutInputNode
 }
 
 // ComputeReplacedSize returns the border-box size of a replaced box laid
@@ -679,7 +804,7 @@ func ComputeReplacedSize(ctx *LayoutContext, node *LayoutInputNode, space Constr
 func newReplacedSizer(ctx *LayoutContext, node *LayoutInputNode, r replacedLengthResolver) replacedSizer {
 	style := node.Style()
 	info := GetNaturalSizingInfo(ctx, node)
-	s := replacedSizer{r: r, borderBox: boxSizingForAspectRatio(style)}
+	s := replacedSizer{r: r, borderBox: boxSizingForAspectRatio(style), node: node}
 	s.aspectRatio = replacedAspectRatio(style, info, r.wdm)
 	s.noRatio = isEmptyAspectRatio(s.aspectRatio)
 	s.naturalSize, s.hasNaturalSize = computeNormalizedNaturalSize(style, info, r.wdm, r.bp, s.borderBox, s.aspectRatio)
@@ -702,7 +827,6 @@ func lazyOnce[T any](f func() T) func() T {
 
 // computeReplacedSizeInternal mirrors Blink's ComputeReplacedSizeInternal
 // (length_utils.cc:1012-1229 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-// Quirks-mode min/max block percentages (:1050-1059) are not modelled.
 func (s replacedSizer) computeReplacedSizeInternal(mode ReplacedSizeMode) LogicalSize {
 	r, bp, space := s.r, s.r.bp, s.r.space
 
@@ -722,7 +846,18 @@ func (s replacedSizer) computeReplacedSizeInternal(mode ReplacedSizeMode) Logica
 	blockMinMax := MinMaxSizes{MinContent: 0, MaxContent: replacedLengthLayoutMax}
 	replacedBlock, hasReplacedBlock := 0.0, false
 	if mode != ReplacedSizeModeIgnoreBlockLengths {
-		blockMinMax = r.minMaxBlock(blockSizeFunc)
+		// In a quirks-mode document the min and max block-sizes of a
+		// replaced box that is not out-of-flow resolve their percentages
+		// against the available block-size, not the percentage-resolution
+		// one, which the quirk passes through auto-height boxes
+		// (length_utils.cc:1050-1059 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad; :1048-1057 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		minMaxPercentageResolutionBlockSize := space.PercentageResolutionSize.BlockSize
+		if !r.style.HasOutOfFlowPosition() && nodeDocument(s.node).InQuirksMode() {
+			minMaxPercentageResolutionBlockSize = space.AvailableSize.BlockSize
+		}
+		blockMinMax = r.minMaxBlock(blockSizeFunc, minMaxPercentageResolutionBlockSize)
 		if space.IsFixedBlockSize && !space.IsFixedBlockSizeIndefinite {
 			replacedBlock, hasReplacedBlock = space.AvailableSize.BlockSize.Float64(), true
 		} else {

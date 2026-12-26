@@ -184,6 +184,19 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 		}
 	}
 
+	// In quirks mode, empty tables ignore any specified block-size: the
+	// block size is neither distributed to the rows nor a floor for the
+	// table grid (TableLayoutAlgorithm::ComputeRows,
+	// is_empty_quirks_mode_table and minimal_table_grid_block_size,
+	// table/table_layout_algorithm.cc:844-851 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad, :810-817 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	isEmptyQuirksModeTable := nodeDocument(tla.node).InQuirksMode() && !tla.hasSections()
+	minimalTableGridBlockSize := explicitTableBorderBoxBlock
+	if isEmptyQuirksModeTable {
+		minimalTableGridBlockSize = Indefinite
+	}
+
 	// The table's block size is specified (not auto), which lets a cell
 	// that grew have a definite initial block size (TableLayoutAlgorithm::
 	// Layout, table/table_layout_algorithm.cc:313 @
@@ -549,14 +562,13 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 		}
 	}
 
-	// CSS 2.1 §17.5.3: if the table has an explicit block-size larger
+	// CSS 2.1 §17.5.3: if the table's minimal grid block size is larger
 	// than its intrinsic content, distribute the excess across the rows.
-	// `explicitTableBorderBoxBlock` is geom.BorderBoxSize.BlockSize floored
-	// by min-block-size and clamped by max-block-size — see the comment at
-	// the top of Layout(). Reading from it (not directly from geom) ensures
-	// min-height triggers the distribution even when CSS height is auto.
-	if explicitTableBorderBoxBlock != Indefinite && len(rows) > 0 {
-		explicitContentBlock := explicitTableBorderBoxBlock - geom.BlockBorderPadding()
+	// It carries min-block-size and max-block-size (see the top of
+	// Layout()), so min-height triggers the distribution even when CSS
+	// height is auto.
+	if minimalTableGridBlockSize != Indefinite && len(rows) > 0 {
+		explicitContentBlock := minimalTableGridBlockSize - geom.BlockBorderPadding()
 		if explicitContentBlock < 0 {
 			explicitContentBlock = 0
 		}
@@ -1014,9 +1026,9 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 	// padding. Mirrors Blink GenerateFragment's bottom-caption loop
 	// (table_layout_algorithm.cc:1585-1589 @ d4ecdfed88f9).
 	gridBorderBoxBlock := blockOffset - gridStart + geom.BlockBorderPadding()
-	if explicitTableBorderBoxBlock != Indefinite && explicitTableBorderBoxBlock > gridBorderBoxBlock {
-		blockOffset += explicitTableBorderBoxBlock - gridBorderBoxBlock
-		gridBorderBoxBlock = explicitTableBorderBoxBlock
+	if minimalTableGridBlockSize != Indefinite && minimalTableGridBlockSize > gridBorderBoxBlock {
+		blockOffset += minimalTableGridBlockSize - gridBorderBoxBlock
+		gridBorderBoxBlock = minimalTableGridBlockSize
 	}
 	for _, cap := range bottomCaptions {
 		tla.addCaptionResult(builder, wdm, tla.layoutCaption(cap, wdm, borderBoxInline), &blockOffset,
@@ -1029,6 +1041,18 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 	finalBlockSize := max(0, blockOffset)
 
 	borderBoxBlock := finalBlockSize + geom.BlockBorderPadding()
+	// A block size the parent fixed (a column flexbox's main size) is the
+	// fragment's, whatever the table grid's is (TableLayoutAlgorithm::
+	// GenerateFragment, table/table_layout_algorithm.cc:1654-1655 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad, :1612-1613 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Only a fixed block size
+	// that overrides is Blink's IsFixedBlockSize here: a grid item's
+	// stretched size is Blink's kStretchExplicit, which the empty table
+	// ignores like a specified size. Only the empty table needs this step:
+	// any other is floored at the fixed size above.
+	if isEmptyQuirksModeTable && tla.space.IsFixedBlockSize && tla.space.IsBlockSizeOverride && !tla.space.IsFixedBlockSizeIndefinite {
+		borderBoxBlock = tla.space.AvailableSize.BlockSize.Float64()
+	}
 
 	builder.SetSize(LogicalSize{
 		InlineSize: borderBoxInline,
@@ -1182,6 +1206,24 @@ func (tla *TableLayoutAlgorithm) computeCaptionConstraint(captions []tableCaptio
 func (tla *TableLayoutAlgorithm) isFixedTableLayout() bool {
 	return tla.style.GetTableLayout() == css.TableLayoutFixed &&
 		!isAutoSizeInDirection(tla.style, tla.space.WritingDirection, true)
+}
+
+// hasSections reports whether the table has a header, a body or a footer,
+// with or without rows. Captions and columns are not sections:
+// TableGroupedChildren::begin() != end() (table/
+// table_layout_algorithm_types.cc:340-346, :424-449 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (tla *TableLayoutAlgorithm) hasSections() bool {
+	for _, child := range tla.node.Children() {
+		if child.IsText() || child.Style() == nil {
+			continue
+		}
+		switch child.Style().GetDisplay() {
+		case css.DisplayTableHeaderGroup, css.DisplayTableRowGroup, css.DisplayTableFooterGroup:
+			return true
+		}
+	}
+	return false
 }
 
 // collectRowsAndCaptions extracts table rows, captions, and col/colgroup width specs
@@ -2118,6 +2160,13 @@ type captionResult struct {
 // An auto-width caption stretches to the available size minus its inline
 // margins: Blink's kStretchImplicit (:73) feeds the kStretch inline size,
 // which subtracts the box's own margins (length_utils.cc:46-62).
+//
+// A caption's percentage resolution block size is indefinite, like its
+// available block size: CreateCaptionConstraintSpace sets both from the one
+// available size, {table inline size, kIndefiniteSize}
+// (table/table_layout_algorithm.cc:102-103 with :169 and :1273-1274 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :71-72 with :139 and :1230-1231 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (tla *TableLayoutAlgorithm) layoutCaption(cap tableCaption, wdm WritingDirectionMode, tableInline float64) captionResult {
 	margins := ResolveMargins(cap.style, wdm, tableInline)
 	capWDM := wdm
@@ -2135,7 +2184,7 @@ func (tla *TableLayoutAlgorithm) layoutCaption(cap tableCaption, wdm WritingDire
 		}).
 		SetPercentageResolutionSize(LogicalSize{
 			InlineSize: tableInline,
-			BlockSize:  0,
+			BlockSize:  Indefinite,
 		}).
 		SetPercentageResolutionInlineSize(tableInline).
 		Build()

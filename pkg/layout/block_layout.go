@@ -118,37 +118,127 @@ func (bla *BlockLayoutAlgorithm) SetBoxType(t BoxType) {
 	bla.boxType = t
 }
 
-// childPercResolutionBlockSize returns the percentage-resolution block size
-// to pass to children. When this block is an anonymous wrap (e.g. block-in-
-// inline split) with auto block size, the parent's resolution base passes
-// through so percent CB-block resolution (CSS 2.1 §9.4.3 relative-offset,
-// height:% etc.) reaches the real containing block. Mirrors Blink's
-// PercentageResolutionBlockSize propagation for anonymous auto-height blocks.
-// An anonymous space (a column box, whose own block-size is the
-// fragmentainer's, not the containing block's CSS height) passes its own
-// percentage-resolution block-size to its children: the dedicated one the
-// multicol passes in (CalculateChildPercentageSize, length_utils.cc:
-// 1810-1818; CreateConstraintSpaceForFragmentainer, fragmentation_utils.cc:
-// 1388, :1393 @ a9f50e522efa).
-func childPercResolutionBlockSize(bla *BlockLayoutAlgorithm, hasExplicitBlock bool, explicitBlockSize float64) float64 {
+// childAvailableBlockSize is the block size this block offers its children,
+// block-level ones and lines alike, before the anonymous-block step of
+// CalculateChildAvailableSize (anonymousChildAvailableBlockSize): its own
+// content block size when it has one (explicitBlockSize), else indefinite.
+// geom is the block's initial fragment geometry.
+//
+// A box that fills the viewport has a block size before its children are
+// laid out, clamped by its min and max block sizes: the intrinsic size of
+// CalculateInitialFragmentGeometry's ComputeInitialBlockSizeForFragment
+// (length_utils.cc:1743-1746 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :1739-1742 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The box is sized
+// by its content all the same (clampIntrinsicBlockSizeToFillViewport).
+//
+// An anonymous space (a fragmentainer's) gives its children its available
+// block-size (CalculateChildAvailableSize, length_utils.cc:1781-1785 @
+// a9f50e522efa; CreateConstraintSpaceForFragmentainer sets IsAnonymous,
+// fragmentation_utils.cc:1393 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (bla *BlockLayoutAlgorithm) childAvailableBlockSize(wdm WritingDirectionMode, geom FragmentGeometry, explicitBlockSize float64, hasExplicitBlock bool) float64 {
 	if bla.space.IsAnonymous {
-		return bla.space.PercentageResolutionSize.BlockSize.Float64()
+		return bla.space.AvailableSize.BlockSize.Float64()
 	}
 	if hasExplicitBlock {
 		return explicitBlockSize
 	}
-	if bla.space.IsBlockSizeIndefinite() {
+	if defaultBlockSize := calculateDefaultBlockSize(bla.space, bla.node, bla.style, wdm, geom); defaultBlockSize != Indefinite {
+		_, available := ComputeBlockSizeForFragment(bla.style, wdm, bla.space, geom, defaultBlockSize-geom.BlockBorderPadding())
+		return available
+	}
+	return Indefinite
+}
+
+// childPercResolutionBlockSize returns the block size this block's
+// children resolve their percentages against, given the block size it
+// offers them (childAvailableBlock). An anonymous space (a column box,
+// whose own block-size is the fragmentainer's, not the containing block's
+// CSS height) passes its own percentage-resolution block-size on: the
+// dedicated one the multicol passes in (CreateConstraintSpaceForFragmentainer,
+// fragmentation_utils.cc:1388, :1393 @ a9f50e522efa). So does an anonymous
+// block (a block-in-inline split, say), so that the percentages reach the
+// real containing block: LayoutObject::IsAnonymousBlockFlow
+// (core/layout/layout_object.h:1334-1338 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which a fieldset's anonymous
+// content box, a flow root, is not. Any other block gives its child
+// available block size, and when that is indefinite, its own
+// percentage-resolution block-size if it passes it through: in a
+// quirks-mode document, most auto-height boxes
+// (https://quirks.spec.whatwg.org/#the-percentage-height-calculation-quirk).
+// A table cell's child (isTableCellChild) never does.
+//
+// Mirrors blink::CalculateChildPercentageSize and AdjustChildPercentageSize
+// (core/layout/length_utils.cc:1816-1834, :1800-1811 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1810-1828, :1794-1805 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). ConstraintSpace::
+// IsTableCellChild (set in CreateConstraintSpaceForChild,
+// block_layout_algorithm.cc:3520-3521 @ feb46ee8) is read off the tree here.
+func childPercResolutionBlockSize(bla *BlockLayoutAlgorithm, childAvailableBlock float64) float64 {
+	spacePercentageBlockSize := bla.space.PercentageResolutionSize.BlockSize.Float64()
+	if bla.space.IsAnonymous {
+		return spacePercentageBlockSize
+	}
+	if childAvailableBlock != Indefinite {
+		return childAvailableBlock
+	}
+	if bla.space.IsBlockSizeIndefinite() || bla.node == nil {
 		return Indefinite
 	}
-	if bla.node != nil && bla.node.isAnonymous {
-		if bla.space.PercentageResolutionSize.BlockSize.Float64() > 0 {
-			return bla.space.PercentageResolutionSize.BlockSize.Float64()
-		}
+	if (bla.node.isAnonymous && bla.style.GetDisplay() == css.DisplayBlock) ||
+		(!isTableCellChild(bla.node) && useParentPercentageResolutionBlockSizeForChildren(bla.node)) {
+		return spacePercentageBlockSize
 	}
-	// An auto block-size gives children an indefinite percentage block-size
-	// (CalculateChildPercentageSize returns the child available size,
-	// length_utils.cc:1810-1828 @ a9f50e522efa), never a definite 0.
+	// Otherwise an auto block-size gives children an indefinite percentage
+	// block-size.
 	return Indefinite
+}
+
+// calculateQuirkyBodyMarginBlockSum returns the block margins of a <body>
+// that fills the viewport, as they collapse: what its border box leaves of
+// the available block size. endMarginStrut is the strut at the end of the
+// children. While every margin so far adjoins the body's block-start
+// (bfcBlockOffsetUnresolved) it collapses with the body's block-start
+// margin, and the block-end margin is added whole. Once the body's offset
+// is resolved, blockStartStrut, the strut that collapsed up through its
+// block-start, moved it together with its block-start margin, and the
+// block-end margin joins endMarginStrut. No sum (false) for a box that is
+// not such a body, has a block size, or is a new formatting context: those
+// keep their own margins.
+//
+// Mirrors BlockLayoutAlgorithm::CalculateQuirkyBodyMarginBlockSum
+// (core/layout/block_layout_algorithm.cc:3919-3944 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :3850-3875 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink reads the offset the body
+// moved by off the BFC offsets, which hold the margins of the body's earlier
+// siblings too; the space does not carry their strut here, so a displayed
+// <head> with a block-end margin is not counted. Quirky margins
+// (HasMarginBlockEndQuirk) are not ported.
+func (bla *BlockLayoutAlgorithm) calculateQuirkyBodyMarginBlockSum(wdm WritingDirectionMode, endMarginStrut, blockStartStrut MarginStrut, bfcBlockOffsetUnresolved bool) (float64, bool) {
+	if bla.space.IsNewFormattingContext || !isQuirkyAndFillsViewport(bla.node) || !hasAutoLogicalHeight(bla.style) {
+		return 0, false
+	}
+	margins := ResolveMargins(bla.style, wdm, bla.space.AvailableSize.InlineSize.Float64())
+	if bfcBlockOffsetUnresolved {
+		endMarginStrut.Append(margins.BlockStart)
+		return endMarginStrut.Resolve() + margins.BlockEnd, true
+	}
+	blockStartStrut.Append(margins.BlockStart)
+	endMarginStrut.Append(margins.BlockEnd)
+	return blockStartStrut.Resolve() + endMarginStrut.Resolve(), true
+}
+
+// isTableCellChild reports whether node is laid out by a table cell's block
+// layout as its child, ConstraintSpace::IsTableCellChild: the flag is set
+// in BlockLayoutAlgorithm::CreateConstraintSpaceForChild
+// (block_layout_algorithm.cc:3520-3521 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :3465-3466 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which builds the space of the
+// cell's in-flow block-level children alone: a float and an atomic inline
+// keep the quirk.
+func isTableCellChild(node *LayoutInputNode) bool {
+	return node.parent != nil && node.parent.style != nil &&
+		node.parent.style.GetDisplay() == css.DisplayTableCell &&
+		!node.IsFloatingOrOutOfFlowPositioned() && !isInlineLevel(node)
 }
 
 // replacedChildPercentageBlockSize is the block size this block's replaced
@@ -157,8 +247,11 @@ func childPercResolutionBlockSize(bla *BlockLayoutAlgorithm, hasExplicitBlock bo
 // in the measure and the final layout alike, so its replaced descendants
 // keep one size across both; an anonymous block passes on its parent's.
 // Mirrors Blink's CalculateReplacedChildPercentageSize (length_utils.cc:
-// 1830-1867 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); its quirks-mode
-// default is not ported. Computed once per algorithm, as Blink's
+// 1830-1867 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Its last step
+// (:1864-1866), the quirks-mode pass-through of the space's replaced
+// percentage size, is the other children's here: only an anonymous block
+// and a line are given a replaced size of their own, and they are the
+// first case. Computed once per algorithm, as Blink's
 // replaced_child_percentage_size_ is.
 func (bla *BlockLayoutAlgorithm) replacedChildPercentageBlockSize() (float64, bool) {
 	if bla.replacedChildPercentage == nil {
@@ -172,6 +265,23 @@ func (bla *BlockLayoutAlgorithm) replacedChildPercentageBlockSize() (float64, bo
 type replacedChildPercentage struct {
 	blockSize float64
 	ok        bool
+}
+
+// percentageBlockSizeForChild is the block size child, an in-flow child or
+// a float, resolves its percentages against: the replaced percentage size
+// for a replaced child, where this block has one of its own
+// (replacedChildPercentageBlockSize), else childPercentageBlockSize, the
+// one of its other children (childPercResolutionBlockSize). Mirrors
+// BlockLayoutAlgorithm::PercentageSizeForChild
+// (core/layout/block_layout_algorithm.h:217-220 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (bla *BlockLayoutAlgorithm) percentageBlockSizeForChild(child *LayoutInputNode, childPercentageBlockSize float64) float64 {
+	if child.IsReplaced() {
+		if replacedBlock, ok := bla.replacedChildPercentageBlockSize(); ok {
+			return replacedBlock
+		}
+	}
+	return childPercentageBlockSize
 }
 
 func computeReplacedChildPercentageBlockSize(bla *BlockLayoutAlgorithm) (float64, bool) {
@@ -438,17 +548,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 
 	// Build child constraint space.
 	childAvailableInline := contentInlineSize
-	childAvailableBlock := Indefinite
-	if hasExplicitBlock {
-		childAvailableBlock = explicitBlockSize
-	}
-	// An anonymous space (a fragmentainer's) gives its children its
-	// available block-size (CalculateChildAvailableSize, length_utils.cc:
-	// 1781-1785 @ a9f50e522efa; CreateConstraintSpaceForFragmentainer sets
-	// IsAnonymous, fragmentation_utils.cc:1393).
-	if bla.space.IsAnonymous {
-		childAvailableBlock = bla.space.AvailableSize.BlockSize.Float64()
-	}
+	childAvailableBlock := bla.childAvailableBlockSize(wdm, geom, explicitBlockSize, hasExplicitBlock)
 	// The builder's child available size, against which AddChild resolves
 	// the children's relative offsets. BLA's own content sizes (replaced
 	// and fragmentainer cases above) stand in for CalculateChildAvailableSize's
@@ -457,6 +557,11 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 		InlineSize: contentInlineSize,
 		BlockSize:  anonymousChildAvailableBlockSize(bla.space, bla.node, childAvailableBlock),
 	})
+
+	// Blink's child_percentage_size_. Only the spaces of block-level
+	// children read it, so it waits for the first of them: in a
+	// quirks-mode document it may take a walk to the document.
+	childPercentageBlockSize := lazyOnce(func() float64 { return childPercResolutionBlockSize(bla, childAvailableBlock) })
 
 	// §10.3.2: Compute the available block-size for orthogonal children.
 	// This accounts for the parent's height/min-height/max-height constraints
@@ -646,6 +751,10 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// block-in-inline wrappers are in-flow children of the block walk.
 	isInlineFormattingContext := hasOnlyInlineChildren(bla.node)
 	hasBlockInInline := isInlineFormattingContext && containsBlockInInline(bla.node)
+	// hasBlockLevelChild: the block walk met an in-flow block-level child
+	// (a block-in-inline wrapper included). Without one Blink's children
+	// are inline, also when there is no in-flow child at all.
+	hasBlockLevelChild := false
 	isInlineSVGRoot := bla.node.DOMNode != nil && bla.node.DOMNode.TagName == "svg" && IsInlineSVG(bla.node)
 
 	// Iframe/object with a document source: lay out the nested document
@@ -1002,10 +1111,12 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			if childStyle.IsFloating() {
 				floatOrigin := nextBorderEdge(prevMarginStrut)
 				bla.handleFloat(child, entry.BlockToken(), incomingBreakToken, bfcBlockOrigin+floatOrigin,
-					contentInlineSize, childAvailableBlock, bfcBlockOrigin, bfcInlineOrigin,
-					bfcContainerInlineSize)
+					contentInlineSize, childAvailableBlock, bla.percentageBlockSizeForChild(child, childPercentageBlockSize()),
+					bfcBlockOrigin, bfcInlineOrigin, bfcContainerInlineSize)
 				continue
 			}
+
+			hasBlockLevelChild = true
 
 			// The child is a column spanner. Mirrors Blink's spanner branch
 			// (block_layout_algorithm.cc:1013-1070 @ a9f50e522efa), detected
@@ -1301,7 +1412,6 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			if child.IsAnonymous() || (!isOrthogonal && ShouldBlockContainerChildStretchAutoInlineSize(child)) {
 				childInlineAutoBehavior = AutoSizeBehaviorStretchImplicit
 			}
-			childPercentageBlockSize := childPercResolutionBlockSize(bla, hasExplicitBlock, explicitBlockSize)
 			// The floats that wait for this block's offset wait in the child
 			// too: its margins may move them, and it has clearance past them
 			// (Blink's SetAdjoiningObjectTypes in CreateConstraintSpaceForChild,
@@ -1336,19 +1446,16 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 					}).
 					SetPercentageResolutionSize(LogicalSize{
 						InlineSize: contentInlineSize,
-						BlockSize:  childPercentageBlockSize,
+						BlockSize:  bla.percentageBlockSizeForChild(child, childPercentageBlockSize()),
 					}).
 					SetPercentageResolutionInlineSize(contentInlineSize).
 					SetExclusionSpace(exclusionSpaceForChild())
-				// A replaced child resolves against the replaced percentage
-				// size; an anonymous block carries it to its inline content
-				// (CreateConstraintSpaceForChild, block_layout_algorithm.cc:
-				// 3458-3463; PercentageSizeForChild @
+				// An anonymous block carries the replaced percentage size to
+				// its inline content (CreateConstraintSpaceForChild,
+				// block_layout_algorithm.cc:3458-3463 @
 				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-				if replacedBlock, ok := bla.replacedChildPercentageBlockSize(); ok {
-					if child.IsReplaced() {
-						b.SetPercentageResolutionSize(LogicalSize{InlineSize: contentInlineSize, BlockSize: replacedBlock})
-					} else if child.IsAnonymous() {
+				if child.IsAnonymous() {
+					if replacedBlock, ok := bla.replacedChildPercentageBlockSize(); ok {
 						b.SetReplacedChildPercentageResolutionBlockSize(replacedBlock)
 					}
 				}
@@ -1365,7 +1472,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				// block_layout_algorithm.cc:3474-3487 @
 				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 				if bla.space.TableSectionData != nil && bla.space.IsRestrictedBlockSizeTableCell &&
-					childPercentageBlockSize == Indefinite &&
+					childPercentageBlockSize() == Indefinite &&
 					!child.IsSemiReplaced() && child.Style() != nil &&
 					propertyHasPercent(child.Style(), logicalBlockSizeProperty(childWDM)) &&
 					isOverflowAutoOrScrollInBlockDirection(child.Style(), childWDM) {
@@ -1913,6 +2020,26 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 		}
 	}
 
+	// A list item whose children are inline holds its marker in a line box,
+	// also when nothing else is on the line: the marker is an inline item
+	// that forces the last line to be non-empty (LineBreaker::BreakLine,
+	// inline/line_breaker.cc:1153-1155 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad, :1138-1140 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 has no such line:
+	// it places the marker without line boxes, here, as the content the
+	// line is: it resolves this block's BFC block-offset and ends the
+	// margins before it, as the lines of the inline path do, and size
+	// containment and the end margin strut rule below see its block size.
+	// Not where in-flow content broke inside, as at the later call: a line
+	// that holds a block-in-inline can break before this block has a
+	// block-level child (FinishLayout, block_layout_algorithm.cc:1461-1471
+	// @ feb46ee808abee961e9321277b70b55697d3f8ad, :1440-1450 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if !hasBlockLevelChild && !bla.containerBuilder.HasInflowChildBreakInside() && bla.positionListMarkerWithoutLineBoxes(&blockCursor) {
+		resolveBfcBlockOffset(prevMarginStrut)
+		prevMarginStrut = MarginStrut{}
+	}
+
 	// CSS 2.1 §8.3.1: The bottom margin of an in-flow block box with a
 	// 'height' of 'auto' collapses with its last child's bottom margin if
 	// the box has no bottom border and no bottom padding. When block-size
@@ -1982,18 +2109,35 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// block_layout_algorithm.cc:1504 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	unconstrainedIntrinsicBlockSize := intrinsicBlockSize
 	intrinsicBlockSize = sizeContainedIntrinsicBlockSize(bla.style, hasExplicitBlock, intrinsicBlockSize)
+	// In a quirks-mode document the html and body boxes fill the viewport
+	// (ClampIntrinsicBlockSize in FinishLayout, block_layout_algorithm.cc:
+	// 1376-1380 @ feb46ee808abee961e9321277b70b55697d3f8ad, :1377-1381 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); size containment comes
+	// first there.
+	if !bla.style.ShouldApplySizeContainment() {
+		marginBlockSum, hasMarginBlockSum := bla.calculateQuirkyBodyMarginBlockSum(
+			wdm, prevMarginStrut, propagatedTopMargin, isBfcBlockOffsetUnresolved())
+		intrinsicBlockSize = clampIntrinsicBlockSizeToFillViewport(
+			bla.space, bla.node, bla.style, wdm, geom, intrinsicBlockSize, marginBlockSum, hasMarginBlockSum)
+	}
 
 	// CSS Lists §3 / Blink PositionListMarkerWithoutLineBoxes: if a list item
-	// produced no line boxes / no child with a baseline, its still-pending
+	// with a block-level child had no child with a baseline (one without
+	// such a child placed its marker above, as its line), its still-pending
 	// OUTSIDE marker is top-aligned at block offset 0 and contributes its
 	// block-size to the list item's intrinsic block size. This MUST run before
 	// builder.SetIntrinsicBlockSize / SetSize so the bump propagates (Blink
 	// runs it from FinishLayout, before the builder is finalized).
 	// Not when a child broke inside: the marker goes with the content of a
 	// later fragment (block_layout_algorithm.cc:1440-1448 @ a9f50e522efa).
-	if !bla.containerBuilder.HasInflowChildBreakInside() {
+	// Blink places it after the end margin strut rule below
+	// (BlockLayoutAlgorithm::FinishLayout, block_layout_algorithm.cc:
+	// 1461-1471 @ feb46ee808abee961e9321277b70b55697d3f8ad, :1440-1450 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which reads the content
+	// size without the marker: intrinsicBlockSizeBeforeMarker.
+	intrinsicBlockSizeBeforeMarker := intrinsicBlockSize
+	placedListMarker := !bla.containerBuilder.HasInflowChildBreakInside() &&
 		bla.positionListMarkerWithoutLineBoxes(&intrinsicBlockSize)
-	}
 
 	// A fragment that breaks — a child broke inside, or a child continues
 	// in a parallel flow past this box's end — carries no block-end edge in
@@ -2099,11 +2243,38 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// block_layout_algorithm.cc:1409-1420 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1430-1441 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	//
+	// The margins that moved it stay its end margin strut where the block
+	// is as tall as its content, with no block size of its own: a body
+	// that fills the viewport. Any other size ends the collapsing (:1443-1459
+	// @ feb46ee8, :1422-1438 @ a9f50e52). Blink's strut holds the block's
+	// own block-start margin too, which the parent adds here.
+	//
+	// Both read the sizes before the marker of an item with a block-level
+	// child is placed (one placed above, as a line, is content). Placing it
+	// resolves the offset of a block that is still without a block-size,
+	// after the rule: its margins stay
+	// (BlockLayoutAlgorithm::PositionListMarkerWithoutLineBoxes,
+	// :4001-4030 @ feb46ee8, :3932-3962 @ a9f50e52).
+	logMargins := ResolveMargins(bla.style, wdm, bla.space.AvailableSize.InlineSize.Float64())
 	if isBfcBlockOffsetUnresolved() {
-		if fragmentBlockSize != 0 || bla.containerBuilder.FoundColumnSpanner() {
+		blockSizeBeforeMarker := fragmentBlockSize
+		if placedListMarker && hasFragmentBlockSize {
+			blockSizeBeforeMarker, _ = ComputeBlockSizeForFragment(bla.style, wdm, bla.space, geom, intrinsicBlockSizeBeforeMarker)
+		}
+		switch {
+		case blockSizeBeforeMarker != 0 || bla.containerBuilder.FoundColumnSpanner():
 			resolveBfcBlockOffset(prevMarginStrut)
-			prevMarginStrut = MarginStrut{}
-		} else {
+			if canPropagateBottom && hasFragmentBlockSize &&
+				layoutunit.FromFloat64Round(blockSizeBeforeMarker) == layoutunit.FromFloat64Round(intrinsicBlockSizeBeforeMarker+geom.BlockBorderPadding()) {
+				prevMarginStrut.Append(logMargins.BlockStart)
+			} else {
+				prevMarginStrut = MarginStrut{}
+			}
+		case placedListMarker:
+			resolveBfcBlockOffset(prevMarginStrut)
+			prevMarginStrut.Append(logMargins.BlockStart)
+		default:
 			expectBfcBlockOffset(MarginStrut{})
 		}
 	}
@@ -2132,7 +2303,6 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// scroll container's block-end margin edge stands in for it only where
 	// the box is an inline-block's (ForceInlineBaselineSynthesis, read by
 	// the parent and by the atomic inline's baseline).
-	logMargins := ResolveMargins(bla.style, wdm, bla.space.AvailableSize.InlineSize.Float64())
 	if inlineBlockBaseline {
 		// block_layout_algorithm.cc:1510-1513 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
@@ -2407,7 +2577,12 @@ func (bla *BlockLayoutAlgorithm) adoptBlockInInlineResult(wdm WritingDirectionMo
 // before or inside continues in the next fragmentainer in a parallel flow:
 // its token joins the builder's child break tokens, and the walk goes on.
 // originBfcBlockOffset is the next border edge after the preceding in-flow
-// content. Mirrors Blink's BlockLayoutAlgorithm::HandleFloat
+// content. availableBlock and percentageBlock are the block sizes this block
+// gives its in-flow children (childAvailableBlockSize,
+// percentageBlockSizeForChild), where Blink passes ChildAvailableSize() and
+// PercentageSizeForChild(child) (:1779-1783 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1761-1765 @ a9f50e52). Mirrors
+// Blink's BlockLayoutAlgorithm::HandleFloat
 // (block_layout_algorithm.cc:1722-1822 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (bla *BlockLayoutAlgorithm) handleFloat(
@@ -2417,6 +2592,7 @@ func (bla *BlockLayoutAlgorithm) handleFloat(
 	originBfcBlockOffset float64,
 	contentInlineSize float64,
 	availableBlock float64,
+	percentageBlock float64,
 	bfcBlockOrigin float64,
 	bfcInlineOrigin float64,
 	bfcContainerInlineSize float64,
@@ -2441,9 +2617,10 @@ func (bla *BlockLayoutAlgorithm) handleFloat(
 		}
 	}
 
-	childSize := LogicalSize{InlineSize: contentInlineSize, BlockSize: availableBlock}
-	uf := bla.newUnpositionedFloat(child, childBreakToken, childSize, childSize, bfcInlineOrigin,
-		originBfcBlockOffset, bfcBlockOrigin, bfcContainerInlineSize)
+	uf := bla.newUnpositionedFloat(child, childBreakToken,
+		LogicalSize{InlineSize: contentInlineSize, BlockSize: availableBlock},
+		LogicalSize{InlineSize: contentInlineSize, BlockSize: percentageBlock},
+		bfcInlineOrigin, originBfcBlockOffset, bfcBlockOrigin, bfcContainerInlineSize)
 	es, breakToken := bla.addPositionedFloat(uf, bla.containerBuilder.GetExclusionSpace(), bfcBlockOrigin, bfcInlineOrigin)
 	bla.containerBuilder.SetExclusionSpace(es)
 	// A break before the float (:1792-1800), or inside it (AddResult →
@@ -3136,21 +3313,26 @@ func (bla *BlockLayoutAlgorithm) positionOrPropagateListMarker(
 // list item produced no line boxes / no child with a baseline. The marker is
 // top-aligned at block offset 0 and contributes to the intrinsic block size.
 // Mirrors Blink's BlockLayoutAlgorithm::PositionListMarkerWithoutLineBoxes
-// (block_layout_algorithm.cc:3926-3954). intrinsicBlockSize is updated in
+// (block_layout_algorithm.cc:4001-4030 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :3932-3962 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). intrinsicBlockSize is updated in
 // place — this MUST run before builder.SetIntrinsicBlockSize / SetSize so the
-// marker's block-size contribution propagates.
+// marker's block-size contribution propagates. Reports whether it placed a
+// marker: that resolves the list item's BFC block-offset, which the caller
+// does.
 func (bla *BlockLayoutAlgorithm) positionListMarkerWithoutLineBoxes(
-	intrinsicBlockSize *float64) {
+	intrinsicBlockSize *float64) bool {
 	marker := bla.containerBuilder.GetUnpositionedListMarker()
 	if !marker.IsValid() {
-		return
+		return false
 	}
 	markerResult := marker.Layout(bla.ctx, bla.space)
 	if markerResult == nil {
-		return
+		return false
 	}
 	marker.AddToBoxWithoutLineBoxes(bla.ctx, markerResult, bla.containerBuilder, intrinsicBlockSize)
 	bla.containerBuilder.ClearUnpositionedListMarker()
+	return true
 }
 
 // isAutoOrUnsetInline reports whether the style's inline-size property
