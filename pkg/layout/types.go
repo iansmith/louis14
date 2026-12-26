@@ -71,6 +71,24 @@ type Box struct {
 	TextNode  *html.Node
 	BidiLevel int
 
+	// TextOffset is the range of a text box's text in that of TextNode as
+	// laid out, copied from its PhysicalFragment by fragmentToBox.
+	TextOffset TextOffsetRange
+	// laidText is a text box's PhysicalFragment.laidText (ShownTextOffset).
+	laidText string
+	// IsInlineBox marks the box of a non-atomic inline box's fragment,
+	// copied from PhysicalFragment.IsInlineBox.
+	IsInlineBox bool
+	// IsLineBreak marks the box of a text's forced line break, copied from
+	// PhysicalFragment.IsLineBreak.
+	IsLineBreak bool
+	// HasSoftWrapToNextLine is a line box's, copied from its
+	// PhysicalFragment.
+	HasSoftWrapToNextLine bool
+	// unshown are a line box's fragments that show nothing, which are no
+	// children of it (FragmentItems).
+	unshown []unshownBox
+
 	// TextShapeResult is a text box's shape result, its
 	// PhysicalFragment's: the runs of Text, each with the font its stretch
 	// of Text is set in. For an odd BidiLevel, where Text is the

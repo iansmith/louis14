@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"louis14/pkg/css"
+	"louis14/pkg/geometry"
 	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/html"
 	"louis14/pkg/text"
@@ -608,6 +609,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	// inline item — not per line a span spans across — so a per-line
 	// stack would miss spans that wrap across multiple lines.
 	positionedInlineMap, atomicInlineContainers := bla.inlineItemsCache.positionedInlineMap, bla.inlineItemsCache.atomicInlineContainers
+	textOffsets := bla.inlineItemsCache.textOffsets
 
 	// Phase 1c: Lay out inline floats (compute their size only). Positioning
 	// is deferred until line breaking so that floats declared after a forced
@@ -1039,7 +1041,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			})
 			lineFragment, _, _, lineOffsetForTextAlign, _ := createLineBoxEx(
 				itemsData, &emptyLine, effectiveWDM, lineAvailableInline, fonts, wdm.UsesCentralBaselineWithStyle(bla.style),
-				bla.containerBuilder.ChildAvailableSize(), bla.style, openInlineStack, nil, isFirstLine, atomicInlineContainers, nil, true,
+				bla.containerBuilder.ChildAvailableSize(), bla.style, openInlineStack, nil, isFirstLine, atomicInlineContainers, nil, true, textOffsets,
 			)
 			lineOffset := LogicalOffset{InlineOffset: lineBoxInlineOffset(lineOffsetForTextAlign, 0), BlockOffset: blockOffset}
 			for i := range emptyLine.Results {
@@ -1326,7 +1328,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			}
 		}
 		lineFragment, lineHeight, lineAscent, lineOffsetForTextAlign, lineOOFCandidates := createLineBoxEx(
-			itemsData, &line, effectiveWDM, lineAvailableInline, fonts, centralBaseline, relativeAvailableSize, bla.style, openInlineStack, firstLineBgStyle, isFirstLineForCreate, atomicInlineContainers, truncator, false,
+			itemsData, &line, effectiveWDM, lineAvailableInline, fonts, centralBaseline, relativeAvailableSize, bla.style, openInlineStack, firstLineBgStyle, isFirstLineForCreate, atomicInlineContainers, truncator, false, textOffsets,
 		)
 		clearanceAfterLine, lineStatus := addAnyClearanceAfterLine(
 			lb.space, lastLogicalItem, bfcBlockOrigin+blockOffset+lineHeight)
@@ -1752,6 +1754,8 @@ type inlineItems struct {
 	atomicInlineContainers map[*InlineItem]AtomicInlineContainers
 	// blockInInline maps each block-in-inline wrapper to its item.
 	blockInInline map[*LayoutInputNode]blockInInlineItem
+	// textOffsets gives where each item of a text node starts in its text.
+	textOffsets nodeTextOffsets
 
 	// floats are the measured floats (inlineFloats, built on first use).
 	floats              map[*InlineItem]*pendingFloat
@@ -1787,7 +1791,7 @@ func (bla *BlockLayoutAlgorithm) prepareInlineItems(wdm WritingDirectionMode) (*
 		return c.data, c.baseDir
 	}
 	itemsData, baseDir := bla.collectInlineItems(wdm)
-	c := &inlineItems{data: itemsData, baseDir: baseDir}
+	c := &inlineItems{data: itemsData, baseDir: baseDir, textOffsets: newNodeTextOffsets(itemsData)}
 	c.positionedInlineMap, c.atomicInlineContainers = BuildPositionedInlineMap(itemsData.Items)
 	var open []*InlineItem
 	openEnd := 0
@@ -2532,7 +2536,7 @@ func createLineBox(
 	availableInline float64,
 	fonts text.FontConfig,
 ) (*PhysicalFragment, float64, float64) {
-	frag, h, a, _, _ := createLineBoxEx(itemsData, line, wdm, availableInline, fonts, wdm.UsesCentralBaseline(), LogicalSize{}, nil, nil, nil, true, nil, nil, false)
+	frag, h, a, _, _ := createLineBoxEx(itemsData, line, wdm, availableInline, fonts, wdm.UsesCentralBaseline(), LogicalSize{}, nil, nil, nil, true, nil, nil, false, nil)
 	return frag, h, a
 }
 
@@ -2566,6 +2570,7 @@ func createLineBoxEx(
 	atomicInlineContainers map[*InlineItem]AtomicInlineContainers,
 	truncator *LineTruncator,
 	isEmptyLine bool,
+	textOffsets nodeTextOffsets,
 ) (*PhysicalFragment, float64, float64, float64, []OutOfFlowCandidate) { // returns (fragment, lineHeight, maxAscent, lineOffsetForTextAlign, oofCandidates)
 	// Step 1: Compute line height from font metrics of all items.
 	//
@@ -3132,12 +3137,22 @@ func createLineBoxEx(
 			// justification_utils.cc:115-178 @ a9f50e52, :116-179 @
 			// feb46ee8); louis14 draws each text fragment as it is shaped,
 			// so a justified item is a fragment for each piece.
+
+			// addUnshown adds a fragment of the text that shows nothing.
+			addUnshown := func(fragment PhysicalFragment, offset float64) {
+				lineBox = append(lineBox, unshownTextItem(fragment, r.Item, rStyle, wdm, textHeight,
+					LogicalOffset{InlineOffset: offset, BlockOffset: blockPos}, textRelativeOffset))
+			}
 			emitHyphen := func() {
-				if r.hyphen.text == "" {
+				if !r.hyphen.added {
 					return
 				}
 				level := r.hyphenBidiLevel(rStyle)
 				offset, size := r.hyphenOffset(), r.hyphen.inlineSize
+				if r.hyphen.text == "" {
+					addUnshown(PhysicalFragment{HyphenOf: r.Item.Node}, inlinePos+offset)
+					return
+				}
 				tds := r.partDecorations(decorations, rStyle, offset, size)
 				for _, segment := range segmentFontOrientation(r.hyphen.text, size, unspacedStyle(rStyle), wdm, level, fonts) {
 					frag := emitSegment(segment, level, tds, size, inlinePos+offset)
@@ -3151,13 +3166,19 @@ func createLineBoxEx(
 			for _, piece := range pieces(r) {
 				// CSS Text 3 §5.2: a soft hyphen (U+00AD) does not show
 				// itself; where the line breaks at it, the hyphen follows.
-				content := strings.ReplaceAll(itemsData.TextContent[piece.start:piece.end], string(text.SoftHyphen), "")
+				laid := itemsData.TextContent[piece.start:piece.end]
+				offsets := textOffsets.of(r.Item, piece.start, piece.end)
+				content := shownText(laid)
 				if content == "" {
+					if laid != "" {
+						addUnshown(PhysicalFragment{TextNode: r.Item.Node, TextOffset: offsets}, inlinePos+piece.inlineOffset)
+					}
 					continue
 				}
 				tds := r.partDecorations(decorations, rStyle, piece.inlineOffset, piece.inlineSize)
 				for _, segment := range segmentFontOrientation(content, piece.inlineSize, rStyle, wdm, r.Item.BidiLevel, fonts) {
-					emitSegment(segment, r.Item.BidiLevel, tds, piece.inlineSize, inlinePos+piece.inlineOffset)
+					frag := emitSegment(segment, r.Item.BidiLevel, tds, piece.inlineSize, inlinePos+piece.inlineOffset)
+					frag.setTextRange(offsets, laid, segment.start, segment.start+len(segment.text))
 				}
 			}
 			if !r.hyphenLeft() {
@@ -3187,6 +3208,7 @@ func createLineBoxEx(
 					lineHeight:      lineHeight,
 					maxAscent:       maxAscent,
 					textContent:     itemsData.TextContent,
+					textOffsets:     textOffsets,
 					blockStyle:      itemsData.ContainerStyle,
 					wdm:             wdm,
 					fonts:           fonts,
@@ -3278,6 +3300,18 @@ func createLineBoxEx(
 
 		case InlineItemControl:
 			// A forced break or a break opportunity: nothing to position.
+			// A text's forced break has a fragment that shows nothing
+			// (PlaceControlItem, logical_line_builder.cc:409-450 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad); that of a <br>
+			// has no text node.
+			if item := r.Item; item.TextType == TextItemForcedLineBreak && item.Node != nil && item.Node.Type == html.TextNode {
+				_, ascent, textHeight := textFragmentMetrics(rStyle, fonts, wdm, centralBaseline)
+				lineBox = append(lineBox, unshownTextItem(PhysicalFragment{
+					TextNode:    item.Node,
+					TextOffset:  textOffsets.of(item, item.StartOffset, item.EndOffset),
+					IsLineBreak: true,
+				}, item, rStyle, wdm, textHeight, LogicalOffset{InlineOffset: inlinePos, BlockOffset: maxAscent - ascent + baselineShifts.result(i)}, relativeOffset))
+			}
 			continue
 		}
 
@@ -3318,13 +3352,33 @@ func createLineBoxEx(
 	}
 	lineBuilder.SetInlineSize(inlineSize)
 	markTextOnLineEnds(lineBox, line.Results, enteringSpanStack, itemsData, fonts)
-	for _, c := range lineBox {
+	// The items that show nothing are no children of the line box; each is
+	// kept with the number of children before it.
+	type unshownItem struct {
+		before int
+		item   LogicalLineItem
+	}
+	var unshown []unshownItem
+	for i, c := range lineBox {
 		c.Offset.InlineOffset -= lineOffset
+		if c.Fragment.showsNothing {
+			unshown = append(unshown, unshownItem{i - len(unshown), c})
+			continue
+		}
 		lineBuilder.AddChildWithRelativeOffset(c.Fragment, c.Offset, c.RelativeOffset)
 	}
 
 	result := lineBuilder.Build()
 	result.Fragment.IsEmptyLineBox = isEmptyLine
+	result.Fragment.HasSoftWrapToNextLine = !line.IsLastLine && !line.HasForcedBreak
+	conv := NewConverter(lineWDM, geomSizeToOld(result.Fragment.Size))
+	for _, u := range unshown {
+		offset := conv.ToPhysicalOffset(u.item.Offset.Add(u.item.RelativeOffset), geomSizeToOld(u.item.Fragment.Size))
+		result.Fragment.unshown = append(result.Fragment.unshown, unshownFragment{u.before, ChildLink{
+			Offset:   geometry.PhysicalOffsetFromF64Round(offset.X, offset.Y),
+			Fragment: u.item.Fragment,
+		}})
+	}
 	return result.Fragment, lineHeight, maxAscent, lineOffset, lineOOFCandidates
 }
 
@@ -4116,7 +4170,7 @@ func (r *InlineItemResult) textPieces(positions func(text string) []float64, tex
 		// positions does not know: they share the width.
 		tabSize = unexpanded / float64(len(content))
 	} else {
-		shaped = strings.ReplaceAll(content, string(text.SoftHyphen), "")
+		shaped = shownText(content)
 	}
 	countLineWork(len(shaped))
 	shapedPositions := positions(shaped)

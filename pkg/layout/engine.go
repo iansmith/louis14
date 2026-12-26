@@ -675,6 +675,11 @@ func fragmentToBox(frag *PhysicalFragment, parent *Box, absX, absY float64) *Box
 		HyphenIsLineLeft:              frag.HyphenIsLineLeft,
 		TextNode:                      frag.TextNode,
 		BidiLevel:                     frag.BidiLevel,
+		TextOffset:                    frag.TextOffset,
+		laidText:                      frag.laidText,
+		IsInlineBox:                   frag.IsInlineBox(),
+		IsLineBreak:                   frag.IsLineBreak,
+		HasSoftWrapToNextLine:         frag.HasSoftWrapToNextLine,
 		TextShapeResult:               frag.TextShapeResult,
 		AnnotationMetrics:             frag.AnnotationMetrics,
 	}
@@ -773,6 +778,10 @@ func fragmentToBox(frag *PhysicalFragment, parent *Box, absX, absY float64) *Box
 			shiftViewFixedBoxes(childBox, dx, dy)
 		}
 		box.Children = append(box.Children, childBox)
+	}
+	for _, u := range frag.unshown {
+		offset := u.link.Offset
+		box.unshown = append(box.unshown, unshownBox{u.before, fragmentToBox(u.link.Fragment, box, offset.LeftF64(), offset.TopF64())})
 	}
 
 	return box

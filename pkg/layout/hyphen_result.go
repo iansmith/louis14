@@ -11,6 +11,9 @@ import (
 // and the inline size of that, with no letter-spacing or word-spacing. It is
 // generated text, no part of the result's text.
 type hyphenResult struct {
+	// added tells an empty hyphen string (hyphenate-character: '') from no
+	// hyphen.
+	added      bool
 	text       string
 	inlineSize float64
 	// textSpacing is the letter-spacing between the result's text and the
@@ -45,7 +48,7 @@ func hyphenString(style *css.Style, font *text.Font) string {
 func (lb *LineBreaker) shapeHyphen(item *InlineItem, start, end int) hyphenResult {
 	style := lb.measuringStyle(item)
 	s := hyphenString(style, lb.fontFor(style))
-	h := hyphenResult{text: s, inlineSize: lb.measureInItemStyle(item, s, false)}
+	h := hyphenResult{added: true, text: s, inlineSize: lb.measureInItemStyle(item, s, false)}
 	if lb.letterSpacingBeforeControl(item, start, end) == 0 {
 		h.textSpacing = lb.leftOutLetterSpacing(item, lb.itemsData.TextContent[start:end])
 	}

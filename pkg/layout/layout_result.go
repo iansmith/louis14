@@ -715,6 +715,30 @@ type PhysicalFragment struct {
 	// place the caret (pkg/render frame_caret.go).
 	TextNode *html.Node
 
+	// TextOffset is the range of a text fragment's text in that of TextNode
+	// as laid out (TextOffsetRange).
+	TextOffset TextOffsetRange
+
+	// IsLineBreak marks the fragment of a text's forced line break
+	// (FragmentItem::IsLineBreak, core/layout/inline/fragment_item.h:419 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	IsLineBreak bool
+
+	// HasSoftWrapToNextLine is set on a line box whose line ends at a soft
+	// wrap (InlineCursorPosition::HasSoftWrapToNextLine, core/layout/inline/
+	// inline_cursor.cc:298-302 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	HasSoftWrapToNextLine bool
+
+	// laidText is a text fragment's text as laid out, that of TextOffset:
+	// what it shows and the soft hyphens, which show nothing. Empty if it
+	// shows nothing.
+	laidText string
+
+	// showsNothing marks a text fragment that shows nothing
+	// (unshownTextItem), and unshown are those of a line box.
+	showsNothing bool
+	unshown      []unshownFragment
+
 	// IsHiddenForPaint marks a text or atomic inline fragment the line
 	// truncator hid: it keeps its geometry but paints nothing. Mirrors
 	// Blink's FragmentItem::IsHiddenForPaint / LayoutObject::IsTruncated

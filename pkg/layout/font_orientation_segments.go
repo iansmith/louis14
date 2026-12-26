@@ -22,6 +22,7 @@ func glyphOrientation(o text.RenderOrientation) css.FontOrientation {
 // logical start and end.
 type orientationSegment struct {
 	text         string
+	start        int // of text in the content
 	offset, size float64
 	style        *css.Style
 	first, last  bool
@@ -95,7 +96,7 @@ func segmentFontOrientation(content string, size float64, style *css.Style, wdm 
 		if i < len(runs)-1 {
 			end = min(size, letterSpacing+measureTextContent(content[:run.End], fontSize, font, features, letterSpacing, wordSpacing, orientation))
 		}
-		segment := orientationSegment{text: content[run.Start:run.End], offset: start, size: end - start, style: style, first: i == 0, last: i == len(runs)-1}
+		segment := orientationSegment{text: content[run.Start:run.End], start: run.Start, offset: start, size: end - start, style: style, first: i == 0, last: i == len(runs)-1}
 		if run.Orientation == text.OrientationKeep {
 			if uprightStyle == nil {
 				uprightStyle = upright()

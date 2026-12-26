@@ -67,10 +67,7 @@ func layoutViewOf(box *layout.Box) *layout.LayoutView {
 // feb46ee808abee961e9321277b70b55697d3f8ad); Blink's fragments keep their
 // soft hyphens, and need no more than it.
 func textOffsetMap(view *layout.LayoutView, t *html.Node) *wtf.TextOffsetMap {
-	var transform *wtf.TextOffsetMap
-	if result := view.GetVariableLengthTransformResult(t); result != nil {
-		transform = &result.OffsetMap
-	}
+	transform := transformOffsetMap(view, t)
 	if !strings.ContainsRune(t.Text, text.SoftHyphen) {
 		return transform
 	}
@@ -95,8 +92,17 @@ func textOffsetMap(view *layout.LayoutView, t *html.Node) *wtf.TextOffsetMap {
 	return &offsetMap
 }
 
+// transformOffsetMap returns the map from the offsets of a text to those of
+// the text its transform made, nil if the two are the same length.
+func transformOffsetMap(view *layout.LayoutView, t *html.Node) *wtf.TextOffsetMap {
+	if result := view.GetVariableLengthTransformResult(t); result != nil {
+		return &result.OffsetMap
+	}
+	return nil
+}
+
 // transformedTextOffset returns the offset, in what the fragments of a text
-// hold (textOffsetMap), of a byte offset in the text itself:
+// hold, of a byte offset in the text itself:
 // TextOffsetMap::MapOffset, kept within what the piece of text the offset is in became, as the offset
 // mapping unit of such a piece keeps it (OffsetMappingUnit::
 // ConvertDOMOffsetToTextContent, core/layout/inline/offset_mapping.cc:
@@ -1113,13 +1119,6 @@ func containingLineBox(textBox *layout.Box) *layout.Box {
 	return nil
 }
 
-// holdsHyphenOf reports whether b is, or has inside it, the hyphen after text
-// of node t.
-func holdsHyphenOf(b *layout.Box, t *html.Node) bool {
-	return b != nil && (b.HyphenOf == t ||
-		slices.ContainsFunc(b.Children, func(c *layout.Box) bool { return holdsHyphenOf(c, t) }))
-}
-
 // isBeforeSoftLineBreak mirrors InlineCursor::IsBeforeSoftLineBreak
 // (core/layout/inline/inline_cursor.cc:367-392 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), less its last-line-of-an-
@@ -1133,32 +1132,17 @@ func holdsHyphenOf(b *layout.Box, t *html.Node) bool {
 // Blink ends a forced-break line with a line-break item, so its text is
 // not the last leaf; the selected break item instead gets a space-width
 // rect of its own (CurrentLocalSelectionRectForText, :527-535), painting
-// the same band. louis14 emits no fragment for the break, so widening the
-// text stands in for it.
+// the same band. Selection does not use the fragment louis14 has for the
+// break (Box.FragmentItems), so widening the text stands in for it.
 func isBeforeSoftLineBreak(textBox, line *layout.Box) bool {
-	lineRTL := isLineRTL(line)
-	leaf := line
-	for len(leaf.Children) > 0 && (leaf == line || leaf.Style == nil || !leaf.Style.IsAtomicInlineDisplay()) {
-		if lineRTL {
-			leaf = leaf.Children[0]
-		} else {
-			leaf = leaf.Children[len(leaf.Children)-1]
-		}
-	}
+	leaf := layout.LastLogicalLeaf(line.Children, line.IsRTLLine(), false)
 	return leaf == textBox && runsInBaseDirection(textBox, line)
-}
-
-// isLineRTL reports whether line's base direction, its block's direction, is
-// right to left.
-func isLineRTL(line *layout.Box) bool {
-	block := line.Parent
-	return block != nil && block.Style != nil && block.Style.GetDirection() == css.DirectionRTL
 }
 
 // runsInBaseDirection reports whether textBox's resolved direction is the
 // base direction of line, its line box.
 func runsInBaseDirection(textBox, line *layout.Box) bool {
-	return isLineRTL(line) == (layout.DirectionFromLevel(textBox.BidiLevel) == layout.DirectionRTL)
+	return line.IsRTLLine() == (layout.DirectionFromLevel(textBox.BidiLevel) == layout.DirectionRTL)
 }
 
 // isLastLineInBlock reports whether no line box follows line among its

@@ -67,6 +67,9 @@ func TestFrameCaret_OffsetAtSoftHyphen(t *testing.T) {
 		{name: "right to left, the hyphen alone on its line", css: "width:40px;unicode-bidi:bidi-override", attr: "dir=rtl", body: "&shy;XXXX", offsets: []int{0, 1}, want: image.Pt(39, 0)},
 		{name: "right to left, the hyphen alone on a line between text", css: "width:40px;white-space:pre-wrap;unicode-bidi:bidi-override", attr: "dir=rtl", body: "XX- &shy;XXX", offsets: []int{4, 5}, want: image.Pt(39, 20)},
 		{name: "before, left to right text in a right to left block, alone on its line", css: "width:40px", attr: "dir=rtl", body: "&shy;XXXX", offsets: []int{0}, want: image.Pt(20, 0)},
+		{name: "leading collapsed white space", css: "width:280px", body: " &shy;XX", offsets: []int{0, 1, 2}, want: image.Pt(0, 0)},
+		{name: "mid-line, left to right text then right to left", css: "width:280px;font-family:Ahem,Ar", body: "abc&shy;ابت", offsets: []int{3}, want: image.Pt(60, 0)},
+		{name: "mid-line, right to left text then left to right", css: "width:280px;font-family:Ahem,Ar", body: "ابت&shy;abc", offsets: []int{3}, want: image.Pt(28, 0)},
 	} {
 		for _, off := range tc.offsets {
 			t.Run(fmt.Sprintf("%s/%d", tc.name, off), func(t *testing.T) {

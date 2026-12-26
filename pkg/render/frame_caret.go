@@ -1,10 +1,7 @@
 package render
 
 import (
-	"cmp"
 	"math"
-	"strings"
-	"unicode/utf8"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -129,82 +126,20 @@ func lastTextNode(n *html.Node) *html.Node {
 // caretAtTextOffset returns the caret at byte offset in text node t.
 // Mirrors ComputeLocalCaretRectAtTextOffset and
 // ComputeLogicalCaretRectAtTextOffset (core/layout/inline/caret_rect.cc:
-// 180-290 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The text box holding
-// the offset is found by walking t's text boxes in tree order; stand-in for
-// OffsetMapping, which louis14 lacks, so collapsed white space shifts the
-// offset. The text boxes hold the text as text-transform made it, so the
-// offset goes through the offset map of the transform first, and back to
-// the start of the character the map put it in (characterStart). An offset
-// that ends one box and starts the next is the next one's, except beside a
-// soft hyphen at or near a line break (holdsCaret).
+// 180-290 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), in the text fragment
+// layout.ComputeInlineCaretPosition gives. The fragments' ranges are in the
+// text as text-transform made it, so the offset goes through the offset map
+// of the transform first, and in the fragment back to the start of the
+// character the map put it in (characterStart). louis14 lacks an
+// OffsetMapping, so collapsed white space shifts the offset.
 func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	// The root editable element's box holds every text box of its text.
-	var boxes []*layout.Box
-	boxOffset := offset // in the boxes' text
-	if root := r.nodeBoxIndex[html.RootEditableElementOf(t)]; root != nil {
-		collectTextBoxesForNode(root, t, &boxes)
-		boxOffset = transformedTextOffset(textOffsetMap(layoutViewOf(root), t), offset)
+	root := r.nodeBoxIndex[html.RootEditableElementOf(t)]
+	if root == nil {
+		return nil
 	}
-	// The offsets either side of a soft hyphen are one offset in the boxes'
-	// text, which leaves it out. No line breaks between a soft hyphen and
-	// white space after it, so it is on the earlier line unless the next one
-	// starts with that white space. Before other text it is on the earlier
-	// line if that line broke at it: the line shows the hyphen, or could not
-	// have broken before the soft hyphen. Chrome 159 paints the caret before
-	// such a soft hyphen on the earlier line, and after it there too, unless
-	// the next line's text runs against the block's direction. Its bidi
-	// adjustment (core/layout/inline/inline_caret_position.cc:247-253 @
-	// feb46ee808abee961e9321277b70b55697d3f8ad) is not ported.
-	holdsCaret := func(b, next *layout.Box) bool {
-		softHyphen := string(text.SoftHyphen)
-		before := strings.TrimRight(t.Text[:offset], softHyphen)
-		after := strings.TrimLeft(t.Text[offset:], softHyphen)
-		if len(before)+len(after) == len(t.Text) {
-			return false // no soft hyphen beside the offset
-		}
-		line, nextLine := containingLineBox(b), containingLineBox(next)
-		following, _ := utf8.DecodeRuneInString(after)
-		if text.IsASCIISpace(following) {
-			if line == nextLine {
-				// Spaces in a box of their own follow the hyphen the line
-				// shows: the caret stays before it.
-				return holdsHyphenOf(line, t)
-			}
-			// A preserved newline ends the earlier line, whatever the next
-			// one starts with. The parser makes a space of it in t.Text, so
-			// look in the source, after the last of these soft hyphens.
-			if b.Style.GetWhiteSpaceCollapse() != css.WhiteSpaceCollapseCollapse {
-				source := cmp.Or(t.RawText, t.Text)
-				for range strings.Count(t.Text[:len(t.Text)-len(after)], softHyphen) {
-					_, source, _ = strings.Cut(source, softHyphen)
-				}
-				if strings.HasPrefix(strings.TrimLeft(source, " \t\r\f"), "\n") {
-					return true
-				}
-			}
-			first, _ := utf8.DecodeRuneInString(fragmentLogicalText(next))
-			return !text.IsASCIISpace(first)
-		}
-		if line == nextLine {
-			return false
-		}
-		if !holdsHyphenOf(line, t) &&
-			text.NewLazyLineBreakIterator(t.Text, "", text.LineBreakNormal).IsBreakable(len(before)) {
-			return false
-		}
-		return strings.HasPrefix(t.Text[offset:], softHyphen) || runsInBaseDirection(next, nextLine)
-	}
-	var tb *layout.Box
-	local := 0
-	consumed := 0
-	for i, b := range boxes {
-		n := len(b.Text)
-		if boxOffset < consumed+n || (boxOffset == consumed+n && (i == len(boxes)-1 || holdsCaret(b, boxes[i+1]))) {
-			tb, local = b, boxOffset-consumed
-			break
-		}
-		consumed += n
-	}
+	textOffset := transformedTextOffset(transformOffsetMap(layoutViewOf(root), t), offset)
+	tb, next := layout.ComputeInlineCaretPosition(root, t, textOffset)
 	if tb == nil {
 		return nil
 	}
@@ -222,7 +157,8 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	vertical := tb.IsVerticalText
 	logical := fragmentLogicalText(tb)
 	ltr := layout.DirectionFromLevel(tb.BidiLevel) == layout.DirectionLTR
-	local = characterStart(logical, local)
+	// Truncated text is shorter than its range.
+	local := characterStart(logical, min(tb.ShownTextOffset(textOffset), len(logical)))
 
 	// The caret's inline position, and its block extent: the text
 	// fragment's (cursor_block_size, caret_rect.cc:172-176). caretBlockExtent
@@ -233,7 +169,12 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 		inlineLen = tb.Height
 	}
 	blockStart, blockSize := caretBlockExtent(tb, vertical)
-	advance := r.measureSegmentAdvance(logical[:local], fontID, layer)
+	// The end of the text is where the fragment ends, whatever justification
+	// gave a space in it.
+	advance := inlineLen
+	if local < len(logical) {
+		advance = r.measureSegmentAdvance(logical[:local], fontID, layer)
+	}
 	caretLeft := advance
 	if !ltr {
 		caretLeft = inlineLen - advance
@@ -250,7 +191,7 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 			// The character is a grapheme cluster (LengthOfGraphemeCluster
 			// in ComputeCharacterWidthAtOffset, caret_rect.cc:58-66).
 			inlineSize = r.measureSegmentVisualWidth(logical[local:local+text.LengthOfGraphemeCluster(logical, local)], fontID, layer)
-		} else if next := nextTextBoxInLine(tb); next != nil {
+		} else if next != nil && next.Text != "" {
 			nextLayer := newPaintLayer(next)
 			if nextFont := r.fontIDForLayer(nextLayer); nextFont >= 0 {
 				inlineSize = r.measureSegmentVisualWidth(next.Text[:text.LengthOfGraphemeCluster(next.Text, 0)], nextFont, nextLayer)
@@ -428,34 +369,6 @@ func caretBlockOf(tb *layout.Box) *layout.Box {
 		return b
 	}
 	return nil
-}
-
-// nextTextBoxInLine returns the text box after tb in its line box, if the
-// very next item is text (InlineCursor::MoveToNext in
-// ComputeNextCharacterLogicalRect).
-func nextTextBoxInLine(tb *layout.Box) *layout.Box {
-	line := tb.Parent
-	if line == nil {
-		return nil
-	}
-	for i, c := range line.Children {
-		if c == tb && i+1 < len(line.Children) {
-			if next := line.Children[i+1]; next.Text != "" {
-				return next
-			}
-			return nil
-		}
-	}
-	return nil
-}
-
-func collectTextBoxesForNode(b *layout.Box, t *html.Node, out *[]*layout.Box) {
-	if b.TextNode == t && b.Text != "" && !b.IsHiddenForPaint {
-		*out = append(*out, b)
-	}
-	for _, c := range b.Children {
-		collectTextBoxesForNode(c, t, out)
-	}
 }
 
 // isFlippedLinesWritingMode mirrors blink::IsFlippedLinesWritingMode

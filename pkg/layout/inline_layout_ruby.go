@@ -88,6 +88,8 @@ type rubyColumnEmitter struct {
 	// breaker (CreateSubLineInfo) shares the same backing buffer, so item
 	// TextStart/TextEnd offsets index directly into it.
 	textContent string
+	// textOffsets gives where each item of a text node starts in its text.
+	textOffsets nodeTextOffsets
 	// blockStyle is the outer InlineItemsData.ContainerStyle.
 	blockStyle      *css.Style
 	wdm             WritingDirectionMode
@@ -481,12 +483,11 @@ func (e subLineEmitter) placeAtomicInline(r *InlineItemResult, inlinePos float64
 // emitTextItem emits the fragment(s) for one InlineItemText result and returns
 // the advanced inline cursor.
 func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) float64 {
-	content := e.textContent[r.TextStart:r.TextEnd]
-	if len(content) == 0 {
+	laid := e.textContent[r.TextStart:r.TextEnd]
+	if len(laid) == 0 {
 		return inlinePos + r.InlineSize
 	}
-	// CSS Text 3 §5.2: strip soft hyphens (U+00AD) — invisible off-break.
-	content = strings.ReplaceAll(content, "­", "")
+	content := shownText(laid)
 	// No hyphen is drawn here: the line of a ruby column is as long as its
 	// content (CreateSubLineInfo), and a line that ends the content loses its
 	// hyphen (BreakLine calling removeHyphen). Breaking inside a column would
@@ -500,24 +501,35 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 
 	parentNode := textFragmentNode(r.Item.Node)
 
+	if content == "" {
+		e.lineBox.AddChild(unshownTextItem(PhysicalFragment{
+			TextNode:   r.Item.Node,
+			TextOffset: e.textOffsets.of(r.Item, r.TextStart, r.TextEnd),
+		}, r.Item, style, e.wdm, textHeight, LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos}, e.relativeOffset))
+		return inlinePos + r.InlineSize
+	}
+
 	// ruby-align space-between/space-around: split at spaces, expand each.
 	if e.justifyExpansion > 0 && strings.Contains(content, " ") {
 		return e.emitJustifiedText(r, content, inlinePos, blockPos, fontSize, textHeight, parentNode)
 	}
 
-	e.addText(r, content, r.InlineSize, textHeight, parentNode, LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos})
+	e.addText(r, content, 0, r.InlineSize, textHeight, parentNode, LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos})
 	return inlinePos + r.InlineSize
 }
 
-// addText adds the fragment of content, a part of the text item result r, or
-// one for each of its orientation segments.
-func (e subLineEmitter) addText(r InlineItemResult, content string, size, textHeight float64, parentNode *html.Node, offset LogicalOffset) {
+// addText adds the fragment of content, a part of what the text item result r
+// shows that starts at its offset from, or one for each of its orientation
+// segments.
+func (e subLineEmitter) addText(r InlineItemResult, content string, from int, size, textHeight float64, parentNode *html.Node, offset LogicalOffset) {
+	laid := e.textContent[r.TextStart:r.TextEnd]
+	offsets := e.textOffsets.of(r.Item, r.TextStart, r.TextEnd)
 	style := r.EffectiveStyle()
 	// Those of the whole item, whichever part content is.
 	annotationMetrics := textEmphasisAnnotationMetrics(style, e.wdm, e.fonts, e.textContent[r.TextStart:r.TextEnd], e.emphasisColumn)
 	tabInterval := tabStopInterval(&r, e.blockStyle, e.fonts, e.wdm)
 	for _, segment := range segmentFontOrientation(content, size, style, e.wdm, r.Item.BidiLevel, e.fonts) {
-		e.lineBox.AddChild(LogicalLineItem{Fragment: &PhysicalFragment{
+		frag := &PhysicalFragment{
 			Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
 				InlineSize: segment.size,
 				BlockSize:  textHeight,
@@ -526,13 +538,16 @@ func (e subLineEmitter) addText(r InlineItemResult, content string, size, textHe
 			PaintGroup:        e.paintGroup(r.Item.EnclosingPaintGroup),
 			TextContent:       segment.text,
 			TextShapeResult:   textShapeResult(segment.text, segment.style, r.Item.BidiLevel, e.fonts),
+			TextNode:          r.Item.Node,
 			BidiLevel:         r.Item.BidiLevel,
 			Node:              parentNode,
 			Style:             segment.style,
 			WritingDirection:  e.wdm,
 			AnnotationMetrics: annotationMetrics,
 			TabStopInterval:   tabInterval,
-		}, InlineItem: e.lineItem(r.Item), Offset: LogicalOffset{InlineOffset: offset.InlineOffset + segment.offset, BlockOffset: offset.BlockOffset}, RelativeOffset: e.relativeOffset, InlineSize: segment.size})
+		}
+		frag.setTextRange(offsets, laid, from+segment.start, from+segment.start+len(segment.text))
+		e.lineBox.AddChild(LogicalLineItem{Fragment: frag, InlineItem: e.lineItem(r.Item), Offset: LogicalOffset{InlineOffset: offset.InlineOffset + segment.offset, BlockOffset: offset.BlockOffset}, RelativeOffset: e.relativeOffset, InlineSize: segment.size})
 	}
 }
 
@@ -574,7 +589,7 @@ func (e subLineEmitter) emitJustifiedText(r InlineItemResult, content string, in
 	emit := func(fragmentText string, end int, expansion float64) {
 		next := offsetAt(end)
 		size := next - pos + expansion
-		e.addText(r, fragmentText, size, textHeight, parentNode, LogicalOffset{InlineOffset: inlinePos + pos + expanded, BlockOffset: blockPos})
+		e.addText(r, fragmentText, end-len(fragmentText), size, textHeight, parentNode, LogicalOffset{InlineOffset: inlinePos + pos + expanded, BlockOffset: blockPos})
 		pos, expanded = next, expanded+expansion
 	}
 	for start := 0; start < len(content); {

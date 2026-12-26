@@ -1245,7 +1245,7 @@ func (lb *LineBreaker) breakLine(line *LineInfo) bool {
 // which are zero-width when not at a break point.
 func measureTextContent(content string, fontSize float64, font *text.Font, features []textshape.FontFeature, letterSpacing, wordSpacing float64, orientation css.FontOrientation) float64 {
 	// Strip soft hyphens for measurement — they are invisible when not breaking.
-	visible := strings.ReplaceAll(content, string(text.SoftHyphen), "")
+	visible := shownText(content)
 	if len(visible) == 0 {
 		return 0
 	}
@@ -3471,7 +3471,7 @@ func (lb *LineBreaker) leftOutLetterSpacing(item *InlineItem, content string) fl
 	if style == nil || style.GetLetterSpacing() == 0 {
 		return 0
 	}
-	visible := strings.ReplaceAll(content, string(text.SoftHyphen), "")
+	visible := shownText(content)
 	unspaced := func(c rune) bool { return text.TreatAsZeroWidthSpace(c) || text.IsCursiveScriptCharacter(c) }
 	if visible == "" || strings.ContainsFunc(visible, unspaced) || len(text.GraphemeClusterEnds(visible)) < runeLen(visible) {
 		return 0
