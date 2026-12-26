@@ -156,3 +156,25 @@ func TestLocationMatchesChrome159(t *testing.T) { runChrome159Scenario(t, "locat
 func TestLocationPutForwardsMatchesChrome159(t *testing.T) {
 	runChrome159Scenario(t, "location_put_forwards")
 }
+
+// TestLocationOfAnEnginesSecondDocument covers the window's location
+// accessor, which script cannot redefine and so is defined once on the
+// global object an engine's documents share: it is the Location of the
+// document the engine runs now.
+func TestLocationOfAnEnginesSecondDocument(t *testing.T) {
+	engine := New()
+	for _, url := range []string{"http://first.test/a", "http://second.test/b"} {
+		doc := parseHTMLAt(t, url, `<p>x</p>`)
+		doc.Scripts = append(doc.Scripts, `
+			location = "#f";
+			window.__readBack = [location.href, document.location.href, location === document.location].join();
+		`)
+		if err := engine.Execute(doc); err != nil {
+			t.Fatal(err)
+		}
+		got := engine.vm.Get("__readBack").String()
+		if want := url + "#f," + url + "#f,true"; got != want {
+			t.Errorf("document %s: location = %q, want %q", url, got, want)
+		}
+	}
+}

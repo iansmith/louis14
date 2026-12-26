@@ -30,8 +30,10 @@
 // made canonical: KURL (kurl.go) is the canonicalizer of whole URLs, and
 // CompleteURL does not go through it. Not ported: Windows
 // drive letters and UNC paths, filesystem: URLs, the query's character
-// encoding, and the separate rules of a scheme that is not special (such a
-// base is read as a special one).
+// encoding, and for the base CompleteURL is given, a string, the separate
+// rules of a scheme that is not special (such a base is read as a special
+// one). A KURL base of such a scheme is resolved by those rules, on its
+// parsed parts (NewKURLWithBase, url_canon_relative.go).
 //
 // Import alias suggestion at use sites: `urlpkg "louis14/pkg/url"` to
 // avoid colliding with the standard `net/url` import.
@@ -39,7 +41,6 @@ package url
 
 import (
 	"bytes"
-	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -88,8 +89,8 @@ type baseURL struct {
 	query string
 	// fixture says the base is a fixture directory, not a URL.
 	fixture bool
-	// hierarchical is false for a base nothing is relative to: a scheme
-	// with an opaque path (about:blank, data:).
+	// hierarchical is false for a base only a bare fragment is relative
+	// to: a scheme with an opaque path (about:blank, data:).
 	hierarchical bool
 }
 
@@ -279,11 +280,14 @@ func parsePath(s string) (path, query, ref string) {
 // DoIsRelativeUrl (url/url_canon_relative.cc:104-222 @ feb46ee8). A url
 // with a scheme is an absolute URL otherwise (:186-190, :221). ok is false
 // where Chromium fails: nothing is relative to a base that is no hierarchy
-// (:153-156, and :169-172 for what is before a ":" but is no scheme).
+// (:115-119, :153-156, and :169-172 for what is before a ":" but is no
+// scheme), but for a bare fragment, which any base that has a scheme takes
+// (:150-152, :166-168; DoResolveRelativeUrl fails without one, :554-562).
 func doIsRelativeURL(base baseURL, url string) (component string, isRelative, ok bool) {
 	n := schemeLength(url)
 	if n == 0 {
-		return url, base.hierarchical, base.hierarchical
+		ok = base.hierarchical || (strings.HasPrefix(url, "#") && base.scheme != "")
+		return url, ok, ok
 	}
 	if !isStandardScheme(base.scheme) || !strings.EqualFold(url[:n], base.scheme) {
 		return "", false, true
@@ -382,10 +386,9 @@ func doResolveRelativePath(base baseURL, relative string) string {
 		}
 		return dir + query + ref
 	}
-	// Without a host, a path that begins with two slashes would read as
-	// one: "/." goes before it (:425-432).
-	if !base.hasHost && bytes.HasPrefix(out[pathBegin:], []byte("//")) {
-		out = slices.Insert(out, pathBegin, '/', '.')
+	// "/." goes before a path that would read as a host (:418-432).
+	if !base.hasHost {
+		out, _ = insertSlashDot(out, pathBegin)
 	}
 	return string(appendQueryAndRef(out, query, ref))
 }

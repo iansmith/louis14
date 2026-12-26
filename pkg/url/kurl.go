@@ -7,9 +7,15 @@ import (
 
 // KURL is a URL in canonical form with its parts, or what is left of a text
 // that is no URL. Mirrors Blink's KURL
-// (third_party/blink/renderer/platform/weborigin/kurl.h @ feb46ee8), whose
-// members named here are the same at the pin a9f50e52 (kurl.cc is the same
-// file at both).
+// (third_party/blink/renderer/platform/weborigin/kurl.h:66 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :67 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). kurl.cc is the same file at
+// both, so a line of it given below with one SHA holds at the other; a line
+// of kurl.h is given for both.
+//
+// A part of a URL that is not valid reads as empty, whatever was parsed of
+// it (KURL::ComponentStringView, kurl.cc:1012-1014 @ feb46ee8): component is
+// what each getter reads its part through.
 //
 // The zero KURL is Blink's null URL. Not ported: the inner URL of a
 // filesystem: one, a query's character encoding (every query is UTF-8), and
@@ -33,39 +39,71 @@ func NewKURL(url string) KURL {
 // url/url_util.cc:321-389 @ feb46ee8): the tabs and new lines of relative are
 // removed; what has a scheme of its own, other than base's with fewer than
 // two slashes after it, is canonicalized alone; anything else is resolved
-// against base, which is not possible when base has an opaque path, a bare
-// fragment aside.
+// against base, which is not possible when base has an opaque path and no
+// slash after its scheme, a bare fragment aside.
+//
+// A base with a special scheme is canonical with a path, so the resolver of
+// written bases (doResolveRelativeURL) gives Chromium's text, and its parts
+// are read off that. A base whose scheme is not special is resolved on its
+// parts (resolveRelativeURL), as Chromium does: the parts of the result are
+// the base's with some replaced, which is not always what its text reads as.
 func NewKURLWithBase(base KURL, relative string) KURL {
 	relative = doRemoveURLWhitespace(relative)
-	b := baseURL{}
-	if base.parsed.scheme.isNonempty() {
+	scheme := base.parsed.scheme.text
+	special := isStandardScheme(scheme + ":")
+	// base_is_authority_based and base_is_hierarchical count the slashes
+	// and backslashes after the scheme; is_hierarchical_base is the parsed
+	// base's (url/url_util.cc:334-345 @ feb46ee8). A base without a scheme
+	// has nothing relative to it.
+	var b baseURL
+	numSlashes := 0
+	switch {
+	case scheme == "":
+	case special:
 		b = splitBase(base.spec)
-		b.hierarchical = !base.parsed.hasOpaquePath
+	default:
+		numSlashes = countConsecutiveSlashesOrBackslashes(base.spec[len(scheme)+1:])
+		b = baseURL{scheme: scheme + ":", hierarchical: numSlashes > 0 || !base.parsed.hasOpaquePath}
 	}
-	trimmed := trimURL(relative)
-	// A bare fragment resolves against any base that has a scheme
-	// (DoIsRelativeUrl, url/url_canon_relative.cc:148-151, :163-166 @
-	// feb46ee8): it replaces base's own (DoResolveRelativePath, :444-466).
-	if strings.HasPrefix(trimmed, "#") && base.parsed.scheme.isNonempty() {
-		source := base.parsed
-		source.ref = some(trimmed[1:])
-		return newCanonicalKURL(canonicalizeParsed(source))
-	}
-	component, isRelative, ok := doIsRelativeURL(b, trimmed)
+	component, isRelative, ok := doIsRelativeURL(b, trimURL(relative))
 	switch {
 	case !ok:
 		return KURL{}
 	case !isRelative:
 		return newCanonicalKURL(doCanonicalize(relative))
+	case special:
+		// The resolver canonicalizes the path, the query and the fragment;
+		// the authority of a reference that has one is canonicalized here,
+		// with the parts read off the result.
+		return newCanonicalKURL(doCanonicalize(doResolveRelativeURL(b, component)))
+	case numSlashes > 1 && base.parsed.hasOpaquePath:
+		// An opaque path that begins with two backslashes: base is read as
+		// a standard URL for the time of the resolution, to keep what it
+		// has for an authority, and the result is parsed anew. Without a
+		// host there the reference is canonicalized alone (:360-374,
+		// :386-388).
+		authorityBased := parseStandardURL(base.spec, len(scheme)+1)
+		if !authorityBased.host.isNonempty() {
+			return newCanonicalKURL(doCanonicalize(relative))
+		}
+		temporary, _, didResolveSucceed := resolveRelativeURL(base.spec, authorityBased, component)
+		spec, np, _ := doCanonicalize(temporary)
+		return newCanonicalKURL(spec, np, didResolveSucceed)
 	}
-	// The resolver canonicalizes the path, the query and the fragment; the
-	// authority of a reference that has one is canonicalized here, with the
-	// parts read off the result.
-	return newCanonicalKURL(doCanonicalize(doResolveRelativeURL(b, component)))
+	return newCanonicalKURL(resolveRelativeURL(base.spec, base.parsed, component))
 }
 
 func newCanonicalKURL(spec string, p parsed, ok bool) KURL {
 	return KURL{spec: spec, isValid: ok, parsed: p}
+}
+
+// component returns the text of one part, empty when the URL is not valid.
+// Mirrors KURL::ComponentStringView (kurl.cc:1012-1014 @ feb46ee8).
+func (u KURL) component(c component) string {
+	if !u.isValid {
+		return ""
+	}
+	return c.text
 }
 
 // IsNull mirrors KURL::IsNull (kurl.cc:316 @ feb46ee8) for the zero KURL; a
@@ -75,18 +113,17 @@ func (u KURL) IsNull() bool { return u.spec == "" && !u.isValid }
 // IsValid mirrors KURL::IsValid (kurl.cc:324 @ feb46ee8).
 func (u KURL) IsValid() bool { return u.isValid }
 
-// GetString returns the canonical text. Mirrors KURL::GetString (kurl.h @
-// feb46ee8).
+// GetString returns the canonical text. Mirrors KURL::GetString (kurl.h:160
+// @ feb46ee8, :161 @ a9f50e52).
 func (u KURL) GetString() string { return u.spec }
 
-// Protocol returns the scheme, without its ":". Mirrors KURL::Protocol
-// (kurl.cc:374 @ feb46ee8).
-func (u KURL) Protocol() string { return u.parsed.scheme.text }
+// Protocol returns the scheme, without its ":": protocol_, which is empty for
+// a URL that is not valid. Mirrors KURL::Protocol (kurl.cc:374 @ feb46ee8)
+// with KURL::InitProtocolMetadata (:959-978).
+func (u KURL) Protocol() string { return u.component(u.parsed.scheme) }
 
-// ProtocolIs mirrors KURL::ProtocolIs (kurl.cc @ feb46ee8).
-func (u KURL) ProtocolIs(protocol string) bool {
-	return u.isValid && u.parsed.scheme.text == protocol
-}
+// ProtocolIs mirrors KURL::ProtocolIs (kurl.cc:995 @ feb46ee8).
+func (u KURL) ProtocolIs(protocol string) bool { return u.Protocol() == protocol }
 
 // ProtocolIs reports whether the text url, which need be no valid URL, has
 // the scheme protocol, given in lower case. Mirrors the function ProtocolIs
@@ -119,7 +156,7 @@ func ProtocolIs(url, protocol string) bool {
 }
 
 // Host mirrors KURL::Host (kurl.cc:379 @ feb46ee8).
-func (u KURL) Host() string { return u.parsed.host.text }
+func (u KURL) Host() string { return u.component(u.parsed.host) }
 
 // HasPort mirrors KURL::HasPort (kurl.cc:328 @ feb46ee8).
 func (u KURL) HasPort() bool { return u.parsed.port.valid }
@@ -134,19 +171,19 @@ func (u KURL) Port() uint16 {
 }
 
 // User mirrors KURL::User (kurl.cc:404 @ feb46ee8).
-func (u KURL) User() string { return u.parsed.username.text }
+func (u KURL) User() string { return u.component(u.parsed.username) }
 
 // Pass mirrors KURL::Pass (kurl.cc:396 @ feb46ee8).
-func (u KURL) Pass() string { return u.parsed.password.text }
+func (u KURL) Pass() string { return u.component(u.parsed.password) }
 
 // GetPath mirrors KURL::GetPath (kurl.cc:457 @ feb46ee8).
-func (u KURL) GetPath() string { return u.parsed.path.text }
+func (u KURL) GetPath() string { return u.component(u.parsed.path) }
 
 // QueryWithLeadingQuestionMark returns the query with its "?", and "" for
 // none or an empty one. Mirrors KURL::QueryWithLeadingQuestionMark
 // (kurl.cc:446 @ feb46ee8).
 func (u KURL) QueryWithLeadingQuestionMark() string {
-	return withLeading('?', u.isValid, u.parsed.query)
+	return withLeading('?', u.component(u.parsed.query))
 }
 
 // HasFragmentIdentifier mirrors KURL::HasFragmentIdentifier (kurl.cc:431 @
@@ -155,26 +192,25 @@ func (u KURL) HasFragmentIdentifier() bool { return u.parsed.ref.valid }
 
 // FragmentIdentifier returns the fragment without its "#". Mirrors
 // KURL::FragmentIdentifier (kurl.cc:411 @ feb46ee8).
-func (u KURL) FragmentIdentifier() string { return u.parsed.ref.text }
+func (u KURL) FragmentIdentifier() string { return u.component(u.parsed.ref) }
 
 // FragmentIdentifierWithLeadingNumberSign returns the fragment with its "#",
 // and "" for none or an empty one. Mirrors
 // KURL::FragmentIdentifierWithLeadingNumberSign (kurl.cc:421 @ feb46ee8).
 func (u KURL) FragmentIdentifierWithLeadingNumberSign() string {
-	return withLeading('#', u.isValid, u.parsed.ref)
+	return withLeading('#', u.component(u.parsed.ref))
 }
 
-func withLeading(delimiter byte, isValid bool, c component) string {
-	if !isValid || c.text == "" {
+func withLeading(delimiter byte, text string) string {
+	if text == "" {
 		return ""
 	}
-	return string(delimiter) + c.text
+	return string(delimiter) + text
 }
 
-// IncludesCredentials mirrors KURL::IncludesCredentials (kurl.h @ feb46ee8).
-func (u KURL) IncludesCredentials() bool {
-	return u.parsed.username.text != "" || u.parsed.password.text != ""
-}
+// IncludesCredentials mirrors KURL::IncludesCredentials (kurl.h:283 @
+// feb46ee8, :284 @ a9f50e52).
+func (u KURL) IncludesCredentials() bool { return u.User() != "" || u.Pass() != "" }
 
 // IsStandard reports whether the scheme is special. Mirrors KURL::IsStandard
 // (kurl.cc:816 @ feb46ee8).
@@ -228,7 +264,7 @@ func (u *KURL) SetProtocol(protocol string) bool {
 		}
 		const file = "file"
 		newIsFile, oldIsFile := canon == file, u.ProtocolIs(file)
-		if newIsFile && !oldIsFile && (u.HasPort() || u.IncludesCredentials()) {
+		if newIsFile && !oldIsFile && (u.HasPort() || u.parsed.username.isNonempty() || u.parsed.password.isNonempty()) {
 			return true
 		}
 		if !newIsFile && oldIsFile && u.parsed.host.text == "" {

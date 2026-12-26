@@ -1,6 +1,7 @@
 package url
 
 import (
+	"bytes"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,8 +20,9 @@ import (
 // Chromium's own list, and no scheme is an "opaque non-special" one).
 
 // component is one part of a URL: its text, and whether the URL has that
-// part at all. Mirrors url::Component (url/third_party/mozilla/url_parse.h),
-// which is a range of the spec: a URL may hold an empty query ("?"), which is
+// part at all. Mirrors url::Component
+// (url/third_party/mozilla/url_parse.h:33 @ feb46ee8 and @ a9f50e52), which
+// is a range of the spec: a URL may hold an empty query ("?"), which is
 // not the same as none.
 type component struct {
 	text  string
@@ -34,8 +36,8 @@ func some(s string) component { return component{text: s, valid: true} }
 func (c component) isNonempty() bool { return c.valid && c.text != "" }
 
 // parsed holds the parts of a URL. Mirrors url::Parsed
-// (url/third_party/mozilla/url_parse.h), with each part's text in place of
-// its range.
+// (url/third_party/mozilla/url_parse.h:171 @ feb46ee8 and @ a9f50e52), with
+// each part's text in place of its range.
 type parsed struct {
 	scheme, username, password, host, port, path, query, ref component
 	// hasOpaquePath: the URL is not hierarchical (data:, about:blank).
@@ -58,7 +60,8 @@ func DefaultPortForScheme(scheme string) int {
 }
 
 // The results of parsePort that are no port number. Mirror PORT_UNSPECIFIED
-// and PORT_INVALID (url/third_party/mozilla/url_parse.h).
+// and PORT_INVALID (url/third_party/mozilla/url_parse.h:486 @ feb46ee8 and @
+// a9f50e52).
 const (
 	portUnspecified = -1
 	portInvalid     = -2
@@ -186,14 +189,22 @@ func parseFileURL(spec string, schemeLen int) parsed {
 	return p
 }
 
-// parseNonSpecialURL parses a URL whose scheme is not special: two slashes
-// begin an authority, which ends at the next "/", "?" or "#" (a backslash is
-// no slash here); one slash begins a path; with no slash the path is opaque.
-// Mirrors DoParseAfterNonSpecialScheme
-// (url/third_party/mozilla/url_parse.cc:374-457 @ feb46ee8).
+// parseNonSpecialURL parses a URL whose scheme is not special, the scheme
+// with its ":" being the first schemeLen bytes. Mirrors DoParseNonSpecialUrl
+// (url/third_party/mozilla/url_parse.cc:460-479 @ feb46ee8).
 func parseNonSpecialURL(spec string, schemeLen int) parsed {
-	p := parsed{scheme: some(spec[:schemeLen-1])}
-	rest := spec[schemeLen:]
+	p := doParseAfterNonSpecialScheme(spec[schemeLen:])
+	p.scheme = some(spec[:schemeLen-1])
+	return p
+}
+
+// doParseAfterNonSpecialScheme parses what follows a scheme that is not
+// special: two slashes begin an authority, which ends at the next "/", "?"
+// or "#" (a backslash is no slash here); one slash begins a path; with no
+// slash the path is opaque. Mirrors DoParseAfterNonSpecialScheme
+// (url/third_party/mozilla/url_parse.cc:374-457 @ feb46ee8).
+func doParseAfterNonSpecialScheme(rest string) parsed {
+	var p parsed
 	if strings.HasPrefix(rest, "//") {
 		rest = rest[2:]
 		end := strings.IndexAny(rest, "/?#")
@@ -237,7 +248,9 @@ func doScheme(out []byte, scheme component) (canonical []byte, text string, ok b
 }
 
 // appendUTF8EscapedChar appends the UTF-8 bytes of r, each percent-encoded.
-// Mirrors AppendUtf8EscapedChar (url/url_canon_internal.h @ feb46ee8).
+// Mirrors AppendUtf8EscapedValue (url/url_canon_internal.h:320 @ feb46ee8
+// and @ a9f50e52), which AppendUtf8EscapedChar (:372, :385) calls for the
+// character it read.
 func appendUTF8EscapedChar(out []byte, r rune) []byte {
 	for _, b := range utf8.AppendRune(nil, r) {
 		out = appendEscapedChar(out, b)
@@ -307,13 +320,14 @@ func appendInvalidNarrowString(out []byte, s string) []byte {
 }
 
 // isInC0ControlPercentEncodeSet mirrors IsInC0ControlPercentEncodeSet
-// (url/url_canon_internal.h @ feb46ee8).
+// (url/url_canon_internal.h:399 @ feb46ee8 and @ a9f50e52).
 func isInC0ControlPercentEncodeSet(c byte) bool {
 	return c < 0x20 || c > 0x7e
 }
 
 // hostCharEscape marks, in hostCharLookup, a character a host has
-// percent-encoded. Mirrors kEsc (url/url_canon_host.cc @ feb46ee8).
+// percent-encoded. Mirrors kEsc (url/url_canon_host.cc:23 @ feb46ee8 and @
+// a9f50e52).
 const hostCharEscape = 0xff
 
 // hostCharLookup returns what a host has for the ASCII character c: the
@@ -335,7 +349,7 @@ func hostCharLookup(c byte) byte {
 }
 
 // decodeEscaped reads the percent-escape s begins with. Mirrors
-// DecodeEscaped (url/url_canon_internal.h @ feb46ee8).
+// DecodeEscaped (url/url_canon_internal.h:420 @ feb46ee8 and @ a9f50e52).
 func decodeEscaped(s string) (value byte, ok bool) {
 	if len(s) < 3 {
 		return 0, false
@@ -393,14 +407,13 @@ func doSimpleHost(out []byte, host string) (canonical []byte, hasNonASCII, ok bo
 	return out, hasNonASCII, ok
 }
 
-// idnToASCII is UTS 46 processing as IDNToASCII asks ICU for it
+// idnProfile is UTS 46 processing as IDNToASCII asks ICU for it
 // (url/url_idna_icu.cc:85 @ feb46ee8, with the options of CreateIDNA,
 // :47-62): not transitional, with the Bidi and the joiner rules
 // (kUseIDNAContextJRules is on, url/url_features.cc:23 @ feb46ee8), STD3
 // rules off, and neither CheckHyphens (the three hyphen errors are masked,
-// :108-110) nor VerifyDnsLength (:113-115). A label that starts with "xn--"
-// must still be valid Punycode.
-var idnToASCII = idna.New(
+// :108-110) nor VerifyDnsLength (:113-115).
+var idnProfile = idna.New(
 	idna.MapForLookup(),
 	idna.Transitional(false),
 	idna.BidiRule(),
@@ -408,6 +421,82 @@ var idnToASCII = idna.New(
 	idna.CheckHyphens(false),
 	idna.StrictDomainName(false),
 )
+
+// idnMapping is the mapping of UTS 46 without the validation of labels: what
+// ICU's UTS46::processLabel is given, and, for one label, what it decodes
+// from Punycode.
+var idnMapping = idna.New(
+	idna.MapForLookup(),
+	idna.Transitional(false),
+	idna.ValidateLabels(false),
+	idna.StrictDomainName(false),
+)
+
+// idnToASCII returns the ASCII form of host, which is not ASCII, and false
+// for a host that has none. Mirrors IDNToASCII (url/url_idna_icu.cc:85 @
+// feb46ee8): a host that maps to nothing fails (:128), and a label that
+// starts with "xn--" must be valid Punycode, for which hasInvalidACELabel
+// holds the rules of ICU that golang.org/x/net/idna does not have.
+func idnToASCII(host string) (string, bool) {
+	ascii, err := idnProfile.ToASCII(host)
+	if err != nil || ascii == "" || hasInvalidACELabel(host) {
+		return "", false
+	}
+	return ascii, true
+}
+
+// acePrefix begins a label that is Punycode.
+const acePrefix = "xn--"
+
+// hyphenSources are the runes UTS 46 maps to a hyphen: "-", U+FE63 SMALL
+// HYPHEN-MINUS and U+FF0D FULLWIDTH HYPHEN-MINUS.
+const hyphenSources = "-\ufe63\uff0d"
+
+// hasInvalidACELabel reports whether a label of host that begins with "xn--"
+// once host is mapped is one ICU calls an invalid ACE label where
+// golang.org/x/net/idna decodes it: "xn--" alone, and one that ends with a
+// hyphen ("xn--ss-"), which are other spellings of ASCII labels; and one
+// whose decoded text begins with "xn--" again. Mirrors UTS46::processLabel
+// (third_party/icu/source/common/uts46.cpp:716-718 and :764-766 @
+// chromium/deps/icu d3c612f4414600bd06a68db89944df130b5bc248, the revision
+// of Chrome 159, DEPS:2443-2444 @ feb46ee8; the same file @
+// d578f2e8b7bd5938e21cfb6bf15c079e0aa5b738, the pin's, DEPS:2320-2321 @
+// a9f50e52). "xn---" is not among them (:714-715): its Punycode does not decode,
+// in ICU or here.
+//
+// The mapping is made a rune at a time, since idna maps and decodes in one
+// step: what it misses, the normalization of a sequence, makes no "xn--" and
+// no final hyphen.
+func hasInvalidACELabel(host string) bool {
+	// No label is "xn--" without a hyphen, and a hyphen is mapped from
+	// itself and from these two alone.
+	if !strings.ContainsAny(host, hyphenSources) {
+		return false
+	}
+	var mapped strings.Builder
+	for _, r := range host {
+		if r < utf8.RuneSelf {
+			mapped.WriteRune(r)
+			continue
+		}
+		// A rune the mapping disallows fails idnProfile.
+		s, _ := idnMapping.ToUnicode(string(r))
+		mapped.WriteString(s)
+	}
+	for _, label := range strings.Split(mapped.String(), ".") {
+		if !strings.HasPrefix(label, acePrefix) {
+			continue
+		}
+		if len(label) == len(acePrefix) || (len(label) > len(acePrefix)+1 && strings.HasSuffix(label, "-")) {
+			return true
+		}
+		// A label that does not decode fails idnProfile.
+		if decoded, _ := idnMapping.ToUnicode(label); strings.HasPrefix(decoded, acePrefix) {
+			return true
+		}
+	}
+	return false
+}
 
 // doHostSubstring appends the canonical form of a special URL's host that is
 // no IP address: doSimpleHost's, after UTS 46 for a host that is not ASCII
@@ -425,15 +514,15 @@ func doHostSubstring(out []byte, host string) (canonical []byte, ok bool) {
 	if !utf8.ValidString(unescaped) {
 		return appendInvalidNarrowString(out, unescaped), false
 	}
-	ascii, err := idnToASCII.ToASCII(unescaped)
-	if err != nil {
+	ascii, idnOK := idnToASCII(unescaped)
+	if !idnOK {
 		return appendInvalidNarrowString(out, unescaped), false
 	}
-	out, hasNonASCII, idnOK := doSimpleHost(out, ascii)
+	out, hasNonASCII, asciiOK := doSimpleHost(out, ascii)
 	if hasNonASCII {
 		return appendInvalidNarrowString(out[:begin], ascii), false
 	}
-	return out, ok && idnOK
+	return out, ok && asciiOK
 }
 
 // isForbiddenHostCodePoint mirrors IsForbiddenHostCodePoint with
@@ -460,7 +549,7 @@ func doOpaqueHost(out []byte, host string) (canonical []byte, ok bool) {
 }
 
 // canonMode says which kind of URL a host or a path belongs to. Mirrors
-// CanonMode (url/url_canon.h @ feb46ee8).
+// CanonMode (url/url_canon.h:38 @ feb46ee8 and @ a9f50e52).
 type canonMode int
 
 const (
@@ -504,7 +593,8 @@ func doHost(out []byte, host component, mode canonMode) (canonical []byte, text 
 	return out, some(string(out[begin:])), ok
 }
 
-// hostFamily mirrors CanonHostInfo::Family (url/url_canon.h @ feb46ee8).
+// hostFamily mirrors CanonHostInfo::Family (url/url_canon.h:387 @ feb46ee8
+// and @ a9f50e52).
 type hostFamily int
 
 const (
@@ -843,6 +933,20 @@ func doCanonicalizeFileURL(source parsed) (string, parsed, bool) {
 	return string(out), np, ok
 }
 
+// insertSlashDot puts "/." before the path of a URL without a host, which
+// begins at pathBegin of out, when it begins with two slashes and would read
+// as a host: "git:/.//a". It returns where the path now begins, since "/."
+// is no part of it. Chromium writes it in DoCanonicalizeNonSpecialUrl
+// (url/url_canon_non_special_url.cc:132-160 @ feb46ee8) and in
+// DoResolveRelativePath (url/url_canon_relative.cc:418-432 @ feb46ee8),
+// both the same at a9f50e52.
+func insertSlashDot(out []byte, pathBegin int) ([]byte, int) {
+	if !bytes.HasPrefix(out[pathBegin:], []byte("//")) {
+		return out, pathBegin
+	}
+	return slices.Insert(out, pathBegin, '/', '.'), pathBegin + 2
+}
+
 // doCanonicalizeNonSpecialURL canonicalizes the parts of a hierarchical URL
 // whose scheme is not special: its host is opaque, and may be empty; it has
 // no default port; a path without a host that would begin with two slashes
@@ -878,9 +982,8 @@ func doCanonicalizeNonSpecialURL(source parsed) (string, parsed, bool) {
 			out = append(out, '/')
 		} else {
 			out = doPath(out, source.path.text, canonNonSpecialURL)
-			if !source.host.valid && strings.HasPrefix(string(out[begin:]), "//") {
-				out = slices.Insert(out, begin, '/', '.')
-				begin += 2
+			if !source.host.valid {
+				out, begin = insertSlashDot(out, begin)
 			}
 		}
 		np.path = some(string(out[begin:]))

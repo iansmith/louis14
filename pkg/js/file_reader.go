@@ -9,7 +9,9 @@ import (
 )
 
 // The values of FileReader.readyState (FileReader::ReadyState,
-// core/fileapi/file_reader.h; the constants of file_reader.idl).
+// core/fileapi/file_reader.h:70; the constants of file_reader.idl, :48-50;
+// both @ feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 const (
 	fileReaderEmpty   = 0
 	fileReaderLoading = 1
@@ -17,7 +19,7 @@ const (
 )
 
 // fileReaderLoadingState mirrors FileReader::LoadingState
-// (core/fileapi/file_reader.h).
+// (core/fileapi/file_reader.h:129 @ feb46ee8 and @ a9f50e52).
 type fileReaderLoadingState int
 
 const (
@@ -27,7 +29,8 @@ const (
 	loadingStateAborted
 )
 
-// fileReadType mirrors FileReadType (core/fileapi/file_read_type.h).
+// fileReadType mirrors FileReadType (core/fileapi/file_read_type.h:10 @
+// feb46ee8 and @ a9f50e52).
 type fileReadType int
 
 const (

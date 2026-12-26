@@ -65,13 +65,15 @@ func (m *publicURLManager) resolve(url urlpkg.KURL) *blob {
 	return m.urls[url.GetString()]
 }
 
-// blobURLFetcher answers the request of a blob: URL from the document's blob
-// URL store: PublicURLManager::Resolve (:234, :202), which gives a request
-// the URLLoaderFactory of its blob. The response is the blob's bytes with
-// its type as the Content-Type, of the origin that registered the URL; a URL
-// that names no blob is a network error.
+// blobURLFetcher answers the request of a blob: URL with the blob the URL
+// named when the fetcher was made, nil when it named none:
+// PublicURLManager::Resolve (:234, :202), which gives a request the
+// URLLoaderFactory of its blob, so that revoking the URL afterwards does not
+// fail the request. The response is the blob's bytes with its type as the
+// Content-Type, of the origin that registered the URL; a URL that named no
+// blob is a network error.
 type blobURLFetcher struct {
-	manager *publicURLManager
+	blob *blob
 }
 
 func (f blobURLFetcher) CreateRequest(url string) images.ImageRequest {
@@ -79,28 +81,28 @@ func (f blobURLFetcher) CreateRequest(url string) images.ImageRequest {
 }
 
 func (f blobURLFetcher) Fetch(request images.ImageRequest) (images.ImageResponse, error) {
-	b := f.manager.resolve(urlpkg.NewKURL(request.URL))
-	if b == nil {
+	if f.blob == nil {
 		return images.ImageResponse{}, fmt.Errorf("no blob is registered for %s", request.URL)
 	}
-	return images.ImageResponse{Data: b.data, Type: cors.FetchResponseTypeBasic}, nil
+	return images.ImageResponse{Data: f.blob.data, Type: cors.FetchResponseTypeBasic}, nil
 }
 
 // ResponseMIMEType is the responseMIMETyper of a blob: URL.
-func (f blobURLFetcher) ResponseMIMEType(url string) string {
-	if b := f.manager.resolve(urlpkg.NewKURL(url)); b != nil {
-		return b.contentType
+func (f blobURLFetcher) ResponseMIMEType(string) string {
+	if f.blob == nil {
+		return ""
 	}
-	return ""
+	return f.blob.contentType
 }
 
-// fetcherForURL returns the fetcher that loads url for the page: the
-// document's blob URL store for a blob: URL, the page's fetcher, nil when it
-// has none, for any other. It is asked for every image the page loads, so
-// it reads only the scheme of url, which may be a data: URL of megabytes.
+// fetcherForURL returns the fetcher that loads url for the page: for a
+// blob: URL the loader of the blob the document's blob URL store has for it
+// now, for any other the page's fetcher, nil when it has none. It is asked
+// for every image the page loads, so it reads only the scheme of a url that
+// is not a blob: URL, which may be a data: URL of megabytes.
 func (e *Engine) fetcherForURL(url string) images.ImageFetcher {
 	if urlpkg.ProtocolIs(url, "blob") {
-		return blobURLFetcher{manager: &e.publicURLs}
+		return blobURLFetcher{blob: e.publicURLs.resolve(urlpkg.NewKURL(url))}
 	}
 	return e.imageFetcher
 }
@@ -125,7 +127,12 @@ type pageImageFetcher struct {
 }
 
 func (f pageImageFetcher) CreateRequest(url string) images.ImageRequest {
-	return f.engine.fetcherForURL(url).CreateRequest(url)
+	// The request of a blob: URL does not depend on its blob, which Fetch
+	// resolves.
+	if urlpkg.ProtocolIs(url, "blob") {
+		return blobURLFetcher{}.CreateRequest(url)
+	}
+	return f.engine.imageFetcher.CreateRequest(url)
 }
 
 func (f pageImageFetcher) Fetch(request images.ImageRequest) (images.ImageResponse, error) {

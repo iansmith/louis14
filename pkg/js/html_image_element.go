@@ -177,7 +177,7 @@ func selectImageSource(ctx *domContext, node *html.Node) {
 // elementImageRequest returns what the image element node requests for url,
 // an image source: the URL completed against the base URL of node's
 // document (documentOf), and the image fetcher making its requests for
-// node, which for a blob: URL is the document's blob URL store
+// node, which for a blob: URL answers with the blob the URL names now
 // (fetcherForURL). Mirrors ImageLoader::
 // ImageSourceToKURL and ConfigureRequest (image_loader.cc:705, :338 @
 // feb46ee808abee961e9321277b70b55697d3f8ad, :725, :337 @

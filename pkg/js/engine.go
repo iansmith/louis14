@@ -468,8 +468,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the list of available
 	// images is the engine's own (no Blink analog: the memory cache is the
 	// renderer's and holds a resource weakly), so that what a page loads
-	// does not depend on the page before it. publicURLs is emptied in
-	// place: blobURLFetcher points at it.
+	// does not depend on the page before it.
 	clear(e.imageLoaders)
 	e.availableImages = nil
 	e.publicURLs = publicURLManager{}

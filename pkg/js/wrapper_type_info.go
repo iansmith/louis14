@@ -136,10 +136,17 @@ func (info *wrapperTypeInfo[T]) toImpl(v goja.Value) *T {
 // operation makes the function of a member of the interface: fn runs for the
 // wrapper it is called on, and any other `this` throws.
 func (info *wrapperTypeInfo[T]) operation(name string, length int, fn func(impl *T, call goja.FunctionCall) goja.Value) *goja.Object {
-	return newFunction(info.vm, name, length, func(call goja.FunctionCall) goja.Value {
-		impl := info.toImpl(call.This)
+	return operationOf(info.vm, name, length, info.toImpl, fn)
+}
+
+// operationOf makes the function of an operation or of an accessor of the
+// object toImpl finds for a `this`: nil is a `this` the member is not of,
+// and throws.
+func operationOf[T any](vm *goja.Runtime, name string, length int, toImpl func(this goja.Value) *T, fn func(impl *T, call goja.FunctionCall) goja.Value) *goja.Object {
+	return newFunction(vm, name, length, func(call goja.FunctionCall) goja.Value {
+		impl := toImpl(call.This)
 		if impl == nil {
-			throwTypeError(info.vm, "Illegal invocation")
+			throwTypeError(vm, "Illegal invocation")
 		}
 		return fn(impl, call)
 	})
@@ -159,10 +166,16 @@ func (info *wrapperTypeInfo[T]) unforgeableAttribute(wrapper *goja.Object, name 
 }
 
 func (info *wrapperTypeInfo[T]) attributeOn(holder *goja.Object, configurable goja.Flag, name string, get func(impl *T) goja.Value, set func(impl *T, value goja.Value)) {
-	getter := info.operation("get "+name, 0, func(impl *T, _ goja.FunctionCall) goja.Value { return get(impl) })
+	defineAttribute(info.vm, holder, configurable, name, info.toImpl, get, set)
+}
+
+// defineAttribute defines the accessor property of an attribute on holder,
+// read-only when set is nil, for the object toImpl finds for a `this`.
+func defineAttribute[T any](vm *goja.Runtime, holder *goja.Object, configurable goja.Flag, name string, toImpl func(this goja.Value) *T, get func(impl *T) goja.Value, set func(impl *T, value goja.Value)) {
+	getter := operationOf(vm, "get "+name, 0, toImpl, func(impl *T, _ goja.FunctionCall) goja.Value { return get(impl) })
 	var setter goja.Value
 	if set != nil {
-		setter = info.operation("set "+name, 1, func(impl *T, call goja.FunctionCall) goja.Value {
+		setter = operationOf(vm, "set "+name, 1, toImpl, func(impl *T, call goja.FunctionCall) goja.Value {
 			set(impl, call.Argument(0))
 			return goja.Undefined()
 		})
@@ -255,6 +268,11 @@ func isUndefined(v goja.Value) bool {
 	return v == nil || goja.IsUndefined(v)
 }
 
+// isUndefinedOrNull reports whether v is undefined, missing or null.
+func isUndefinedOrNull(v goja.Value) bool {
+	return isUndefined(v) || goja.IsNull(v)
+}
+
 // toUSVString converts v to an IDL USVString: its string, a lone surrogate
 // replaced by U+FFFD.
 func toUSVString(v goja.Value) string {
@@ -292,7 +310,7 @@ type dictionary struct {
 // are the dictionary with no member set, which is nil; any other value that
 // is not an object throws.
 func toDictionary(vm *goja.Runtime, context, name string, v goja.Value) *dictionary {
-	if isUndefined(v) || goja.IsNull(v) {
+	if isUndefinedOrNull(v) {
 		return nil
 	}
 	object, ok := v.(*goja.Object)
@@ -307,6 +325,12 @@ func (d *dictionary) get(member string) goja.Value {
 	return d.object.Get(member)
 }
 
+// throwForMember throws the TypeError of a member whose value cannot be
+// converted to its type.
+func (d *dictionary) throwForMember(member, message string) {
+	throwTypeError(d.vm, d.context+"Failed to read the '"+member+"' property from '"+d.name+"': "+message)
+}
+
 // enumMember reads a member whose type is the IDL enum enumType, none of
 // whose values is the empty string: "" when the member is not set. A value
 // that is not one of values throws.
@@ -317,8 +341,26 @@ func (d *dictionary) enumMember(member, enumType string, values ...string) strin
 	}
 	value := v.String()
 	if !slices.Contains(values, value) {
-		panic(d.vm.NewTypeError("%sFailed to read the '%s' property from '%s': The provided value '%s' is not a valid enum value of type %s.",
-			d.context, member, d.name, value, enumType))
+		d.throwForMember(member, "The provided value '"+value+"' is not a valid enum value of type "+enumType+".")
 	}
 	return value
+}
+
+// byteStringMember reads a member whose type is the IDL ByteString: its
+// string, and whether the member is set. A string with a code unit above
+// 0xFF throws (NativeValueTraits<IDLByteStringBase>::NativeValue,
+// bindings/core/v8/native_value_traits_impl.h:330 @ feb46ee8, :349 @
+// a9f50e52).
+func (d *dictionary) byteStringMember(member string) (value string, isSet bool) {
+	v := d.get(member)
+	if isUndefined(v) {
+		return "", false
+	}
+	value = v.String()
+	for _, r := range value {
+		if r > 0xFF {
+			d.throwForMember(member, "String contains non ISO-8859-1 code point.")
+		}
+	}
+	return value, true
 }

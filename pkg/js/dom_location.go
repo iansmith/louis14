@@ -105,23 +105,47 @@ func (ctx *domContext) notifyFragmentChanged() {
 	ctx.doc.TargetTextRanges = html.FindTextFragmentMatches(ctx.doc.Root, selectors)
 }
 
+// setHref mirrors Location::setHref (location.cc:157).
+func (l *location) setHref(value goja.Value) {
+	l.setLocation(failedToSet("href", locationInterface), toUSVString(value))
+}
+
+// windowLocationSlot keys, on the global object, the Location
+// DOMWindow::location returns (core/frame/dom_window.cc:297 at both SHAs),
+// with its wrapper. An engine's documents share one global object, so it is
+// the Location of the document registered last.
+var windowLocationSlot = goja.NewSymbol("location")
+
+// defineLocationAttribute defines the attribute location of the window or of
+// the document on holder: "[PutForwards=href, LegacyUnforgeable] readonly
+// attribute Location location" (core/frame/window.idl:43 at both SHAs;
+// core/dom/document.idl:94 @ feb46ee8, :98 @ a9f50e52). It is an accessor of
+// the object itself that script cannot redefine, and its setter sets the
+// Location's href, which is unforgeable too, so it is set without a lookup.
+// of returns the Location of the `this` an accessor is called on, nil for a
+// `this` that is not holder.
+func defineLocationAttribute(vm *goja.Runtime, holder *goja.Object, of func(this goja.Value) *scriptWrappable[location]) {
+	defineAttribute(vm, holder, goja.FLAG_FALSE, "location", of,
+		func(l *scriptWrappable[location]) goja.Value { return l.wrapper },
+		func(l *scriptWrappable[location], value goja.Value) { l.impl.setHref(value) })
+}
+
 // registerLocationAPI defines the Location interface
 // (core/frame/location.idl at both SHAs) and the one Location of the
-// window, which window.location and document.location both return. Every
+// window, which window.location and document.location (Document::location,
+// core/dom/document.cc:1293 @ feb46ee8, :1242 @ a9f50e52) both return. Every
 // member is [LegacyUnforgeable]: an own property of the object that script
 // cannot redefine.
 func registerLocationAPI(ctx *domContext, docObj *goja.Object) {
 	vm := ctx.vm
 	info := newWrapperTypeInfo[location](vm, locationInterface, 0, nil)
-	wrapper := info.wrap(&location{ctx: ctx})
+	impl := &location{ctx: ctx}
+	wrapper := info.wrap(impl)
 	stringAttribute := func(get func(l *location) string) func(l *location) goja.Value {
 		return func(l *location) goja.Value { return vm.ToValue(get(l)) }
 	}
 
-	info.unforgeableAttribute(wrapper, "href", stringAttribute((*location).href), func(l *location, value goja.Value) {
-		// Location::setHref (location.cc:157).
-		l.setLocation(failedToSet("href", locationInterface), toUSVString(value))
-	})
+	info.unforgeableAttribute(wrapper, "href", stringAttribute((*location).href), (*location).setHref)
 	// Location::toString (location.cc:149).
 	_ = wrapper.DefineDataProperty("toString", info.operation("toString", 0, func(l *location, _ goja.FunctionCall) goja.Value {
 		return vm.ToValue(l.href())
@@ -139,6 +163,30 @@ func registerLocationAPI(ctx *domContext, docObj *goja.Object) {
 		info.unforgeableAttribute(wrapper, attribute.name, stringAttribute(func(l *location) string { return attribute.get(l.url()) }), set)
 	}
 
-	vm.Set("location", wrapper)
-	docObj.Set("location", wrapper)
+	current := scriptWrappable[location]{impl: impl, wrapper: wrapper}
+	defineLocationAttribute(vm, docObj, func(this goja.Value) *scriptWrappable[location] {
+		if !docObj.StrictEquals(this) {
+			return nil
+		}
+		return &current
+	})
+	// The window is the global object, which outlives a document: its
+	// accessor is defined once and reads the slot.
+	window := vm.GlobalObject()
+	var ofWindow *scriptWrappable[location]
+	if slot, ok := window.GetSymbol(windowLocationSlot).(*goja.Object); ok {
+		ofWindow = slot.Export().(*scriptWrappable[location])
+	} else {
+		ofWindow = &scriptWrappable[location]{}
+		_ = window.DefineDataPropertySymbol(windowLocationSlot, vm.ToValue(ofWindow), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_FALSE)
+		defineLocationAttribute(vm, window, func(this goja.Value) *scriptWrappable[location] {
+			// The window's own members run for the global object when
+			// they are called on nothing.
+			if !isUndefinedOrNull(this) && !window.StrictEquals(this) {
+				return nil
+			}
+			return ofWindow
+		})
+	}
+	*ofWindow = current
 }

@@ -20,8 +20,11 @@ import (
 //
 // Not ported: abort signals, redirects, the HTTP status and headers of a
 // response (a fetcher answers bytes, which is a 200 "OK", or an error, which
-// is the network error), keepalive, fetchLater, Subresource Integrity and
-// the console messages and DevTools issues of a failure.
+// is the network error), a method other than GET for an http: or https:
+// URL (a fetcher has no method to be told, so such a request is the network
+// error; see performHTTPFetch), a request's body, keepalive, fetchLater,
+// Subresource Integrity and the console messages and DevTools issues of a
+// failure.
 
 // responseMIMETyper is a page fetcher that knows the MIME type of what it
 // serves: the Content-Type header of a response, which images.ImageResponse
@@ -148,18 +151,27 @@ func (l *fetchLoader) performNetworkError() { l.failed() }
 // performHTTPFetch mirrors FetchManager::Loader::PerformHTTPFetch (:1179,
 // :1106): the request goes to the page's fetcher, which makes it for the
 // document (its origin) and is told the mode and the credentials mode. A
-// blob: URL is answered by the document's blob URL store
-// (Engine.fetcherForURL).
+// blob: URL is answered by the loader of its blob, which the request has had
+// since it was made (:1285, :1221).
+//
+// A louis14 fetcher can make a GET request alone, so a request of any other
+// method is the network error: what Blink answers for a blob: URL
+// (BlobURLLoader::Start, storage/browser/blob/blob_url_loader.cc:124 @
+// feb46ee8, :128 @ a9f50e52), but not for an http: or https: URL, where it
+// sends the method.
 func (l *fetchLoader) performHTTPFetch() {
 	ctx, engine := l.ctx, l.ctx.engine
 	// "ResourceRequest request(fetch_request_data_->Url())": a request
 	// carries no fragment.
 	url := l.request.url
 	url.RemoveFragmentIdentifier()
-	base := engine.fetcherForURL(url.GetString())
+	base := l.request.urlLoaderFactory
+	if base == nil {
+		base = engine.imageFetcher
+	}
 	fetcher := images.FetcherForDocument(base, ctx.doc)
 	engine.postTask(func() {
-		if fetcher == nil {
+		if fetcher == nil || l.request.method != httpMethodGET {
 			engine.runInScript(l.failed)
 			return
 		}
@@ -189,7 +201,9 @@ func (l *fetchLoader) performHTTPFetch() {
 
 // performDataFetch mirrors FetchManager::Loader::PerformDataFetch (:1307,
 // :1243): the response to a data: URL is what the URL holds, of the
-// document's own origin.
+// document's own origin. The request may be of any method, and the response
+// to HEAD has no body (DataURL::BuildResponse, net/base/data_url.cc:511 at
+// both SHAs).
 func (l *fetchLoader) performDataFetch() {
 	engine := l.ctx.engine
 	url := l.request.url
@@ -200,6 +214,9 @@ func (l *fetchLoader) performDataFetch() {
 		if !ok || err != nil {
 			engine.runInScript(l.failed)
 			return
+		}
+		if l.request.method == httpMethodHEAD {
+			data = nil
 		}
 		engine.runInScript(func() { l.didReceiveResponse(cors.FetchResponseTypeBasic, contentType, data) })
 	})

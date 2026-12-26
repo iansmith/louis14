@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
+	"unicode"
 )
 
 // NewKURL and NewKURLWithBase give, for every parse case of
@@ -149,6 +151,21 @@ func TestProtocolIs(t *testing.T) {
 		}
 		if u := NewKURL(tc.url); u.IsValid() && u.ProtocolIs(tc.protocol) != tc.want {
 			t.Errorf("NewKURL(%q).ProtocolIs(%q) = %v, want %v", tc.url, tc.protocol, !tc.want, tc.want)
+		}
+	}
+}
+
+// TestHyphenSources checks hyphenSources against the mapping: a rune that
+// maps to text with a hyphen and is not listed would let hasInvalidACELabel
+// miss a label that begins with "xn--".
+func TestHyphenSources(t *testing.T) {
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if r >= 0xD800 && r <= 0xDFFF {
+			continue
+		}
+		mapped, _ := idnMapping.ToUnicode(string(r))
+		if strings.Contains(mapped, "-") != strings.ContainsRune(hyphenSources, r) {
+			t.Errorf("U+%04X maps to %q: hyphenSources is %q", r, mapped, hyphenSources)
 		}
 	}
 }
