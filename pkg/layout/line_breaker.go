@@ -4097,7 +4097,7 @@ func (lb *LineBreaker) percentageMarginBase() float64 {
 // out or sized against: the line's available block size, whatever its
 // percentage resolution size (BlockNode::LayoutAtomicInline,
 // core/layout/block_node.cc:1504 @ feb46ee808abee961e9321277b70b55697d3f8ad,
-// :1476 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An orthogonal atomic,
+// :1477 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An orthogonal atomic,
 // which takes it as its available inline size, gets the container's
 // orthogonal available block size instead, from
 // computeOrthogonalAvailableBlock (the container's definite block size, else

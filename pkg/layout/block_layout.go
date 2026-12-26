@@ -184,19 +184,12 @@ func childPercResolutionBlockSize(bla *BlockLayoutAlgorithm, childAvailableBlock
 	if bla.space.IsBlockSizeIndefinite() || bla.node == nil {
 		return Indefinite
 	}
-	if bla.node.isAnonymous && bla.style.GetDisplay() == css.DisplayBlock {
-		// Blink passes the space's size on whatever it is; a size of 0
-		// is indefinite here.
-		if spacePercentageBlockSize > 0 {
-			return spacePercentageBlockSize
-		}
-		return Indefinite
-	}
-	if !isTableCellChild(bla.node) && useParentPercentageResolutionBlockSizeForChildren(bla.node) {
+	if (bla.node.isAnonymous && bla.style.GetDisplay() == css.DisplayBlock) ||
+		(!isTableCellChild(bla.node) && useParentPercentageResolutionBlockSizeForChildren(bla.node)) {
 		return spacePercentageBlockSize
 	}
-	// An auto block-size gives children an indefinite percentage block-size,
-	// never a definite 0.
+	// Otherwise an auto block-size gives children an indefinite percentage
+	// block-size.
 	return Indefinite
 }
 
