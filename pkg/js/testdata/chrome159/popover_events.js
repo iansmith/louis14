@@ -89,6 +89,24 @@ step("event handlers read back", [function () {
 		log([" " + name, before === null, set, a[name] === null].join(" "));
 	});
 }]);
+step("nodes with event handlers", [function () {
+	[document.createElementNS("http://www.w3.org/2000/svg", "g"), document.createElementNS("http://www.w3.org/1998/Math/MathML", "mi"),
+		document.createElementNS("urn:x", "x"), document.createTextNode("x")].forEach(function (node) {
+		["onbeforetoggle", "ontoggle", "onload", "onerror"].forEach(function (name) {
+			function f() {}
+			var before = [name in node, node[name]];
+			node[name] = f;
+			log(["", node.nodeName, name].concat(before, node[name] === f).join(" "));
+		});
+	});
+}]);
+step("composed", [function () {
+	a = add("manual");
+	a.onbeforetoggle = function (event) { log(" " + event.composed); };
+	a.showPopover();
+	a.hidePopover();
+	a.showPopover({source: host});
+}]);
 step("event handlers of content attributes", [function () {
 	host.innerHTML = '<div onload="return 1"></div><div onload="}"></div>';
 	log([" " + typeof host.firstChild.onload, host.firstChild.onload === host.firstChild.onload,
