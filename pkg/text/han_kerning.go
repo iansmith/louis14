@@ -127,7 +127,8 @@ type HanKerningOptions struct {
 }
 
 // FontFeatureRange is a font feature with its value for a part of the text
-// (FontFeatureRange, fonts/shaping/font_features.h). Start and End are byte
+// (FontFeatureRange, fonts/shaping/font_features.h:47 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Start and End are byte
 // offsets of the whole text. textshape.FontFeature has them as characters of
 // the text that is handed to the shaper, which may be a part of the whole one.
 type FontFeatureRange struct {
@@ -357,14 +358,15 @@ var hanScripts = map[string]language.Script{
 	ScriptTraditionalHan:     language.Han,
 }
 
-// newHanKerningFontData reads the data from the font: false if it does not
-// open. The characters are shaped, as their glyphs depend on the language and
-// the direction (HanKerning::FontData::FontData, fonts/shaping/
+// newHanKerningFontData reads the data from the font: false if it is not open
+// in the layout. The characters are shaped, as their glyphs depend on the
+// language and the direction (HanKerning::FontData::FontData, fonts/shaping/
 // han_kerning.cc:400).
 func newHanKerningFontData(font simpleFontData, locale string, isHorizontal bool) (data hanKerningFontData, ok bool) {
 	fontPath, size := font.platformData.fontPath, font.platformData.size
 	m := openFont(fontPath, size)
-	if m.FontID < 0 {
+	// openFont may still have the ID of the layout before (SetTextLayout).
+	if m.FontID < 0 || getLayout().CachedFontMetrics(m.FontID) != m {
 		return data, false
 	}
 	alternate, contextual := [4]byte{'v', 'h', 'a', 'l'}, [4]byte{'v', 'c', 'h', 'w'}

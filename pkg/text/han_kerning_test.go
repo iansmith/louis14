@@ -360,6 +360,74 @@ func TestHanKerningData_Cache(t *testing.T) {
 	}
 }
 
+// Data that was read while SetTextLayout changed the layout is not kept: the
+// font may not be open in the new one, which then says that it has no features
+// and that its glyphs are empty.
+func TestHanKerningData_LayoutChanges(t *testing.T) {
+	font := notoCJKData(t, "halt", 74)
+	want := hanKerningFontData{hasAlternateSpacing: true, isQuoteFullwidth: true, typeForDot: HanKerningMiddle, typeForColon: HanKerningMiddle, typeForSemicolon: HanKerningMiddle}
+	check := func(when string) {
+		t.Helper()
+		if got := *font.HanKerningData("zh-hant", true); got != want {
+			t.Errorf("after %s: %+v, want %+v", when, got, want)
+		}
+	}
+
+	// The new layout is set and the fonts opened in the old one are not
+	// forgotten yet.
+	key := fontIDKey{path: font.platformData.fontPath, size: 74}
+	setFontID := func(metrics textshape.FontMetrics) {
+		fontIDCacheMu.Lock()
+		defer fontIDCacheMu.Unlock()
+		fontIDCache[key] = metrics
+	}
+	metrics := openFont(key.path, 74)
+	setFontID(textshape.FontMetrics{FontID: textshape.MaxFonts - 1})
+	font.HanKerningData("zh-hant", true)
+	setFontID(metrics)
+	check("a font that is not open in the layout")
+
+	// The layout is changed between two glyphs.
+	font.platformData.size = 75
+	layout := SharedTextLayout()
+	defer SetTextLayout(layout)
+	SetTextLayout(&layoutReplacedAtBounds{textshape.NewTextLayoutWithProvider(CurrentProvider()), layout})
+	font.HanKerningData("zh-hant", true)
+	if SharedTextLayout() != layout {
+		t.Fatal("test premise: the layout was changed")
+	}
+	check("a change of the layout")
+}
+
+// layoutReplacedAtBounds is a layout that replacement takes the place of when
+// it is asked for a glyph's bounds.
+type layoutReplacedAtBounds struct {
+	textshape.TextLayout
+	replacement textshape.TextLayout
+}
+
+func (l *layoutReplacedAtBounds) GlyphBounds(int32, uint32) textshape.RectF {
+	SetTextLayout(l.replacement)
+	return textshape.RectF{}
+}
+
+// A font at a size of 0 has empty boxes (SimpleFontData::BoundsForGlyphs,
+// platform/fonts/simple_font_data.cc:542), which end at the half of an advance
+// of 0. So has one below half a pixel here, as it is opened at 0 pixels.
+func TestHanKerningFontData_NoSize(t *testing.T) {
+	for _, size := range []float64{0, 0.4} {
+		if got := notoCJKData(t, "halt", size).BoundsForGlyph(5); got != (textshape.RectF{}) {
+			t.Errorf("%vpx: the box of a glyph is %+v", size, got)
+		}
+	}
+	want := hanKerningFontData{hasAlternateSpacing: true, typeForDot: HanKerningClose, typeForColon: HanKerningClose, typeForSemicolon: HanKerningClose}
+	for _, horizontal := range []bool{true, false} {
+		if got := *notoCJKData(t, "halt", 0).HanKerningData("ja", horizontal); got != want {
+			t.Errorf("horizontal %v: %+v, want %+v", horizontal, got, want)
+		}
+	}
+}
+
 // The font's data is not made for a stretch without a character that may be
 // halved, whatever the rest of the segment has
 // (HanKerning::AppendFontFeatures, fonts/shaping/han_kerning.cc:237-241).
