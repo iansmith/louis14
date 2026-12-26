@@ -78,6 +78,13 @@ func TestSVGConditionalProcessing_Paint(t *testing.T) {
 		{"contents svg", `<switch><svg style="display:contents">` + svgGreenRect + svgBlueRect + `</svg></switch>`, "gg"},
 		{"contents child that fails in a g", `<g X style="display:contents">` + svgGreenRect + `</g>`, "gg"},
 		{"FO that fails in a contents g", `<g style="display:contents"><foreignObject X width=20 height=20><div class=b></div></foreignObject></g>`, ".."},
+		// An animation element fails with any SVG ancestor that fails, HTML
+		// between them or not.
+		{"animate below a contents g that fails", `<g X style="display:contents"><switch><animate/>` + svgGreenRect + `</switch></g>`, "gg"},
+		{"set in a contents child that fails", `<switch><g X style="display:contents"><set/>` + svgGreenRect + `</g></switch>`, "gg"},
+		{"animate below a contents g that fails and an FO", `<g X style="display:contents"><foreignObject width=20 height=20><svg><switch><animate/>` + svgGreenRect + `</switch></svg></foreignObject></g>`, "gg"},
+		{"animate below a contents g", `<g style="display:contents"><switch><animate/>` + svgBlueRect + `</switch></g>`, ".."},
+		{"animate below many others", `<switch>` + strings.Repeat(`<animate>`, 40) + strings.Repeat(`</animate>`, 40) + svgBlueRect + `</switch>`, ".."},
 		// The children of an <a> in a <switch> are those of the <switch> too,
 		// but not what is in one of them.
 		{"a with two rects", `<switch><a>` + svgGreenRect + svgBlueRect + `</a></switch>`, "gg"},
@@ -146,6 +153,13 @@ func TestSVGConditionalProcessing_Paint(t *testing.T) {
 		{"systemLanguage eng", lang("eng"), ".."},
 		{"systemLanguage e", lang("e"), ".."},
 		{"systemLanguage ", lang(""), ".."},
+		// Only the HTML spaces separate and surround values.
+		{"systemLanguage en in tabs", lang("fr,\t\n\f\ren\t"), "gg"},
+		{"systemLanguage en after a no-break space", lang("&nbsp;en"), ".."},
+		{"systemLanguage en before a no-break space", lang("en&nbsp;"), ".."},
+		{"extensions with tabs between", `<rect width=20 height=20 fill="green" requiredExtensions="&#9;http://www.w3.org/1999/xhtml&#12;http://www.w3.org/1999/xhtml"/>`, "gg"},
+		{"extensions with a no-break space between", `<rect width=20 height=20 fill="blue" requiredExtensions="http://www.w3.org/1999/xhtml&nbsp;http://www.w3.org/1999/xhtml"/>`, ".."},
+		{"extension before a no-break space", `<rect width=20 height=20 fill="blue" requiredExtensions="http://www.w3.org/1999/xhtml&nbsp;"/>`, ".."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svg := strings.ReplaceAll(tc.svg, " X", ` requiredExtensions="x"`)
@@ -177,12 +191,38 @@ func TestSVGConditionalProcessing_OutermostSVG(t *testing.T) {
 }
 
 // The document element is exempt from its own conditional attributes, its
-// children are not.
+// children are not, and an animation element in it still fails with it.
 func TestSVGConditionalProcessing_DocumentElement(t *testing.T) {
-	doc, err := html.ParseSVGDocument(`<svg xmlns="http://www.w3.org/2000/svg" requiredExtensions="x" width="20" height="20"><rect width="20" height="20" fill="green"/><rect requiredExtensions="x" width="20" height="20" fill="blue"/></svg>`)
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct{ name, content string }{
+		{"rect that fails", `<rect width="20" height="20" fill="green"/><rect requiredExtensions="x" width="20" height="20" fill="blue"/>`},
+		{"animate", `<switch><animate/><rect width="20" height="20" fill="green"/></switch>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := html.ParseSVGDocument(`<svg xmlns="http://www.w3.org/2000/svg" requiredExtensions="x" width="20" height="20">` + tc.content + `</svg>`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			img, _ := render.RenderDocument(t, doc, 20, 20)
+			wantPixel(t, img, 10, 10, canvasGreen, "center")
+		})
 	}
-	img, _ := render.RenderDocument(t, doc, 20, 20)
-	wantPixel(t, img, 10, 10, canvasGreen, "only the document element has a box")
+}
+
+// Script sets the attributes with their case kept, where the HTML parser
+// lowercases them.
+func TestSVGConditionalProcessing_ScriptAttributes(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		want        color.RGBA
+	}{
+		{"requiredExtensions", "x", canvasWhite},
+		{"systemLanguage", "fr", canvasWhite},
+		{"systemLanguage", "en", canvasGreen},
+	} {
+		t.Run(tc.name+" "+tc.value, func(t *testing.T) {
+			img, _ := renderScripted(t, `<!DOCTYPE html><style>body{margin:0}svg{display:block}</style><svg width=20 height=20>`+svgGreenRect+`</svg>
+<script>document.querySelector("rect").setAttribute("`+tc.name+`", "`+tc.value+`")</script>`, 20, 20)
+			wantPixel(t, img, 10, 10, tc.want, "center")
+		})
+	}
 }

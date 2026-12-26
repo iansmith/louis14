@@ -30,3 +30,34 @@ func TestSVGConditionalProcessing_Counters(t *testing.T) {
 		})
 	}
 }
+
+// Nor do the elements without a layout object count for the initial value of a
+// reversed counter, here seen in the number of the list's first item. The <ol>
+// results are Chrome 159's; it has no reversed() in counter-reset, where CSS
+// Lists 3 says the same of an element without a box (#counters-without-boxes).
+func TestSVGConditionalProcessing_ReversedCounters(t *testing.T) {
+	const item = `<foreignObject width=9 height=9><li></li></foreignObject>`
+	for _, tt := range []struct{ name, svg, want string }{
+		{"foreignObject", `<svg>` + item + `</svg>`, "2."},
+		{"foreignObject that fails", `<svg><foreignObject requiredExtensions="x"><li></li></foreignObject></svg>`, "1."},
+		{"second child of a switch", `<svg><switch><g/>` + item + `</switch></svg>`, "1."},
+		{"outermost svg that fails", `<svg requiredExtensions="x">` + item + `</svg>`, "1."},
+	} {
+		for _, display := range []string{"block", "contents"} {
+			t.Run(tt.name+", list display "+display, func(t *testing.T) {
+				root := layoutRootTestHTML(t, `<!DOCTYPE html><div><ol reversed style="display:`+display+`"><li></li><div>`+tt.svg+`</div></ol></div>`)
+				if got := pseudoTexts(root, "::marker"); len(got) == 0 || got[0] != tt.want {
+					t.Errorf("markers = %q, want the first %q", got, tt.want)
+				}
+			})
+		}
+	}
+	for _, tt := range []struct{ name, html, want string }{
+		{"child", `<div class=r><svg><rect class=i requiredExtensions="x"/></svg><p class=i></p></div>`, "1"},
+		{"following sibling", `<div><div class=r></div><svg class=i requiredExtensions="x"></svg><p class=i></p></div>`, "1"},
+	} {
+		t.Run("reversed(), "+tt.name, func(t *testing.T) {
+			checkPseudoTexts(t, `<style>.r{counter-reset:reversed(c)}.i{counter-increment:c -1}p::before{content:counter(c)}</style>`+tt.html, "::before", tt.want)
+		})
+	}
+}
