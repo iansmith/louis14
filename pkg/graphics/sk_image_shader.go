@@ -25,11 +25,18 @@ import (
 //   - every other repetition, and a matrix the legacy sampler refuses, takes
 //     the raster pipeline: float32 arithmetic, exact bilinear weights.
 //
+// A tile one pixel wide or high is not repeated on that axis but clamped
+// (optimizeTileMode), so a pattern repeating on both axes over a 1xN tile
+// has two tile modes and takes the pipeline too. A 1x1 tile is clamped on
+// both, and where the legacy sampler refuses its matrix Skia filters it in
+// one stage (bilerp_clamp_8888, :728). That stage is not ported: its four
+// taps are the one texel, as they are in the stages below.
+//
 // The pipeline stages are the high precision ones of
 // src/opts/SkRasterPipeline_opts.h. The low precision set has no repeat and
 // no bilinear stage (SK_RASTER_PIPELINE_OPS_LOWP,
-// src/core/SkRasterPipelineOpList.h), so only a nearest sample of a tile cut
-// off on both axes runs there, and it reads the same texels.
+// src/core/SkRasterPipelineOpList.h), so only a nearest sample of a tile
+// that repeats on neither axis runs there, and it reads the same texels.
 //
 // The values were measured on Chrome 159 for arm64, whose pipeline fuses each
 // multiply-add (mad is vfmaq_f32, src/opts/SkRasterPipeline_opts.h:240).
@@ -44,8 +51,8 @@ import (
 // skImageShader is an SkImageShader with its local matrix, set up for one
 // draw with an identity CTM.
 type skImageShader struct {
-	tile             *image.RGBA
-	repeatX, repeatY bool
+	tile                 *image.RGBA
+	tileModeX, tileModeY skTileMode
 	// legacy is the SkBitmapProcState context, nil when the raster pipeline
 	// draws.
 	legacy *skBitmapProcState
@@ -67,10 +74,18 @@ func newSkImageShader(tile *image.RGBA, repeatX, repeatY bool, local skMatrix) *
 	if !ok {
 		return nil
 	}
-	s := &skImageShader{tile: tile, repeatX: repeatX, repeatY: repeatY, inv: inv}
-
 	b := tile.Bounds()
-	if repeatX && repeatY && b.Dx() <= 32767 && b.Dy() <= 32767 && legacyShaderCanHandle(inv) {
+	s := &skImageShader{
+		tile:      tile,
+		tileModeX: optimizeTileMode(patternTileMode(repeatX), b.Dx()),
+		tileModeY: optimizeTileMode(patternTileMode(repeatY), b.Dy()),
+		inv:       inv,
+	}
+
+	// onMakeContext (:216): the legacy sampler takes one tile mode for both
+	// axes, and no decal (for clamp, see skBitmapProcState).
+	if s.tileModeX == s.tileModeY && s.tileModeX != skTileModeDecal &&
+		b.Dx() <= 32767 && b.Dy() <= 32767 && legacyShaderCanHandle(inv) {
 		s.legacy = newSkBitmapProcState(tile, inv)
 		return s
 	}
@@ -79,6 +94,36 @@ func newSkImageShader(tile *image.RGBA, repeatX, repeatY bool, local skMatrix) *
 		inv.transX == float32(saturateToInt32(inv.transX)) &&
 		inv.transY == float32(saturateToInt32(inv.transY))
 	return s
+}
+
+// skTileMode is SkTileMode without kMirror, which no pattern asks for.
+type skTileMode uint8
+
+const (
+	skTileModeClamp skTileMode = iota
+	skTileModeRepeat
+	skTileModeDecal
+)
+
+// patternTileMode is the tile mode ImagePattern::CreateShader
+// (platform/graphics/image_pattern.cc:45 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) gives an axis: repeat, or decal
+// where the pattern does not repeat.
+func patternTileMode(repeat bool) skTileMode {
+	if repeat {
+		return skTileModeRepeat
+	}
+	return skTileModeDecal
+}
+
+// optimizeTileMode mirrors optimize (:76), which the SkImageShader
+// constructor (:103) runs on each axis: repeating a single pixel is clamping
+// to it, while a decal still ends in transparent black.
+func optimizeTileMode(mode skTileMode, dimension int) skTileMode {
+	if mode != skTileModeDecal && dimension == 1 {
+		return skTileModeClamp
+	}
+	return mode
 }
 
 // legacyShaderCanHandle mirrors legacy_shader_can_handle (:192): the fixed
@@ -224,14 +269,17 @@ func (s *skImageShader) gather(x, y float32) [4]float32 {
 	if s.nearest {
 		edgeX, edgeY = w, h
 	}
-	if s.repeatX {
+	// A clamped axis has no stage: ix_and_ptr below clamps.
+	switch s.tileModeX {
+	case skTileModeRepeat:
 		x = exclusiveRepeat(x, w)
-	} else {
+	case skTileModeDecal:
 		inside = inside && ((0 < x && x < w) || x == edgeX)
 	}
-	if s.repeatY {
+	switch s.tileModeY {
+	case skTileModeRepeat:
 		y = exclusiveRepeat(y, h)
-	} else {
+	case skTileModeDecal:
 		inside = inside && ((0 < y && y < h) || y == edgeY)
 	}
 	if !inside {

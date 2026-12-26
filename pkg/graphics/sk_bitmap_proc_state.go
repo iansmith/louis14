@@ -7,10 +7,11 @@ import (
 
 // This file ports Skia's SkBitmapProcState, the fixed-point sampler behind
 // the "legacy" image shader context. SkImageShader::onMakeContext
-// (sk_image_shader.go) gives it a pattern that repeats on both axes; the
-// other repetitions go through the raster pipeline. It works in 32.32 fixed
-// point from a float32 inverse matrix and filters with 4-bit weights, so its
-// pixels differ from an exact bilinear filter, and Chrome's are these.
+// (sk_image_shader.go) gives it a pattern with one tile mode on both axes
+// that is not decal; the others go through the raster pipeline. It works in
+// 32.32 fixed point from a float32 inverse matrix and filters with 4-bit
+// weights, so its pixels differ from an exact bilinear filter, and Chrome's
+// are these.
 //
 // Citations are src/core/SkBitmapProcState.cpp @ skia
 // 0426edc17189413179d678b2cb18ba27d97a364b (the revision Chrome 159 builds)
@@ -94,7 +95,15 @@ const (
 )
 
 // skBitmapProcState is SkBitmapProcState for a premultiplied 8-bit tile
-// repeated on both axes, at full paint alpha.
+// repeated on both axes, or a single pixel clamped on both
+// (optimizeTileMode), at full paint alpha.
+//
+// Skia's clamping procedures are not ported: with one texel they and the
+// repeating ones give that texel. Every coordinate tiles to 0, a filter's
+// weights add up to one, dividing the matrix by the tile's size (:221, which
+// clamping skips) divides by one, and the one procedure that paints nothing
+// (:556) needs a translation of more than 2^30, which legacyShaderCanHandle
+// refuses.
 type skBitmapProcState struct {
 	tile          *image.RGBA
 	width, height int32
