@@ -116,7 +116,8 @@ func TestTableColumnDisplaySetsColumnWidths(t *testing.T) {
 
 // A group's columns are its children: the group's own span does not count,
 // and its width is the default of the ones that have no width of their own,
-// but in a fixed-layout table (VisitLayoutTableColumn, core/layout/table/
+// but in a fixed-layout table. A column's max-width does not cut it when its
+// group has a width (VisitLayoutTableColumn, core/layout/table/
 // layout_table_column_visitor.h:34-79; ColumnConstraintsBuilder, core/layout/
 // table/table_layout_utils.cc:336-393; TableTypes::CreateColumn, core/layout/
 // table/table_layout_algorithm_types.cc:86-115, all @
@@ -139,6 +140,16 @@ func TestTableColumnGroupWithColumns(t *testing.T) {
 			"t=0,0 50x20; a=0,0 50x20"},
 		{"group width with own and later column", `<table id="t"><colgroup style="width:70px"><col><col style="width:30px"></colgroup><col><tr><td id="a"><b></b><td id="b"><b></b><td id="c"><b></b></table>`,
 			"t=0,0 116x20; a=0,0 70x20; b=70,0 30x20; c=100,0 16x20"},
+		{"group width, col max", `<table id="t"><colgroup style="width:100px"><col style="max-width:40px"></colgroup><tr>CELLS2</table>`,
+			"t=0,0 116x20; a=0,0 100x20; b=100,0 16x20"},
+		{"group width, col max, group min", `<table id="t"><colgroup style="width:30px;min-width:60px"><col style="max-width:40px"></colgroup><tr>CELLS1</table>`,
+			"t=0,0 60x20; a=0,0 60x20"},
+		{"group width, col own width over max", `<table id="t"><colgroup style="width:100px"><col style="width:90px;max-width:40px"></colgroup><tr>CELLS2</table>`,
+			"t=0,0 106x20; a=0,0 90x20; b=90,0 16x20"},
+		{"group width, col own width over max, fixed", `<table id="t" style="table-layout:fixed;width:300px"><colgroup style="width:100px"><col style="width:90px;max-width:40px"></colgroup><tr>CELLS2</table>`,
+			"t=0,0 300x20; a=0,0 90x20; b=90,0 210x20"},
+		{"vertical group height, col max", `<table id="t" style="writing-mode:vertical-lr"><colgroup style="height:100px"><col style="max-height:40px"></colgroup><tr>CELLS2</table>`,
+			"t=0,0 16x120; a=0,0 16x100; b=0,100 16x20"},
 		{"col in group block", `<table id="t"><colgroup style="width:50px"><col style="display:block;width:70px"></colgroup><col style="width:40px"><tr>CELLS2</table>`,
 			"t=0,0 90x20; a=0,0 50x20; b=50,0 40x20"},
 	})
