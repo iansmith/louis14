@@ -81,9 +81,7 @@ func getNaturalDimensions(ctx *LayoutContext, node *LayoutInputNode) NaturalSizi
 		return MakeSizeNaturalSizingInfo(geometry.SizeF{Width: 300, Height: 150})
 	case "textarea":
 		// Form controls have intrinsic dimensions but no aspect ratio.
-		// Textarea default: ~173×54 border-box per UA stylesheet; content-box
-		// is 167×48 (minus 2×1px border + 2×2px padding).
-		return MakeSizeNaturalSizingInfo(geometry.SizeF{Width: 167, Height: 48})
+		return MakeSizeNaturalSizingInfo(textareaNaturalSize(node.Style()))
 	case "input":
 		if isCheckboxOrRadio(node.DOMNode) {
 			return toggleNaturalDimensions(node.Style())
@@ -97,6 +95,34 @@ func getNaturalDimensions(ctx *LayoutContext, node *LayoutInputNode) NaturalSizi
 	default:
 		return MakeSizeNaturalSizingInfo(geometry.SizeF{Width: 300, Height: 150})
 	}
+}
+
+// textareaNaturalSize is a textarea's default content-box size, the classic
+// scrollbar it may have included: the inline-size adds its thickness under
+// block-direction overflow scroll or auto, the block-size only under
+// inline-direction overflow scroll. Mirrors TextAreaIntrinsicInlineSize and
+// TextAreaIntrinsicBlockSize (core/layout/layout_box.cc:167-180 and 227-254 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :170-183 and 230-257 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) for the scrollbar; the size
+// without it, 167×48, stands in for their cols and rows.
+func textareaNaturalSize(style *css.Style) geometry.SizeF {
+	inline, block := 167.0, 48.0
+	if style == nil {
+		return geometry.SizeF{Width: inline, Height: block}
+	}
+	wdm := NewWritingDirectionMode(style)
+	if isOverflowAutoOrScrollInBlockDirection(style, wdm) {
+		inline += classicScrollbarWidth(style)
+	}
+	inlineOverflow := style.GetOverflowX()
+	if wdm.IsVertical() {
+		inlineOverflow = style.GetOverflowY()
+	}
+	if inlineOverflow == css.OverflowScroll {
+		block += classicScrollbarWidth(style)
+	}
+	size := ToPhysicalSize(LogicalSize{InlineSize: inline, BlockSize: block}, wdm.WM)
+	return geometry.SizeF{Width: size.Width, Height: size.Height}
 }
 
 // isCheckboxOrRadio reports whether node is an <input> in the checkbox or
