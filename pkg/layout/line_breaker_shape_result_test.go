@@ -189,6 +189,12 @@ func TestLineBreaker_ItemShapeResults(t *testing.T) {
 		{"first line of another size", firstLine("font-size:300px"), `A<span>V</span>`, 389, [][]float64{{187, 202}}},
 		{"first line of another size, two lines", "width:500px;" + firstLine("font-size:300px"), `A<span>V</span> A<span>V</span>`, 500, [][]float64{{187, 202}, {125, 135}}},
 		{"first line of another size, min-content", "width:min-content;" + firstLine("font-size:300px"), `AV AV AV`, 389, [][]float64{{389}, {260}, {260}}},
+		// Every line is measured in the first line's style.
+		{"first line of another size over a tag, min-content", "width:min-content;" + firstLine("font-size:300px"), `A <span>BCDE</span>`, 785, [][]float64{{211}, {524}}},
+		{"first line of another size and a line break", firstLine("font-size:300px"), `A<br>BCDE`, 785, [][]float64{{211}, {524}}},
+		{"first line of another size and an indent, min-content", "text-indent:50px;width:min-content;" + firstLine("font-size:300px"), `A BCDE`, 785, [][]float64{{211}, {524}}},
+		{"first line of a smaller size over a tag, min-content", "width:min-content;" + firstLine("font-size:100px"), `A <span>BCDE</span>`, 261, [][]float64{{71}, {524}}},
+		{"first line of a smaller size and a line break", firstLine("font-size:100px"), `A<br>BCDE`, 261, [][]float64{{71}, {524}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			block, texts := layoutTextBoxes(t, fonts, c.style, c.content)
