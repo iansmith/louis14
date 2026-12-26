@@ -1,0 +1,207 @@
+package render_test
+
+import (
+	"image"
+	"image/color"
+	"slices"
+	"testing"
+
+	"louis14/pkg/render"
+)
+
+// text-decoration-skip-spaces trims the spaces at the start and end of a
+// line, not of every text fragment: TextFragmentPainter::Paint
+// (core/paint/text_fragment_painter.cc:541-620 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) walks the inline leaves before
+// and after the fragment. The expected runs are Chrome 159's with its
+// CSSTextDecorationSkipSpaces feature enabled.
+
+// redUnderline is the decoration of every page here: a red 2px underline
+// that starts below the glyphs.
+const redUnderline = `text-decoration: underline red; text-decoration-thickness: 2px; text-underline-offset: 8px`
+
+const skipSpacesRules = `
+body { margin: 0; font: 20px/40px Ahem }
+b { font-weight: 400 }
+div { width: 400px; ` + redUnderline + `; text-decoration-skip-ink: none; text-decoration-skip-spaces: start end }`
+
+// verticalPageRules size the div of a vertical line to its 40x400 page.
+const verticalPageRules = `div { width: 40px; height: 400px }`
+
+// colorSpans returns the stretches along a line that hold pixels of c between
+// lo and hi across it: stretches of x, or of y for a vertical line.
+func colorSpans(img *image.RGBA, c color.RGBA, vertical bool, lo, hi int) [][2]int {
+	length := img.Bounds().Dx()
+	if vertical {
+		length = img.Bounds().Dy()
+	}
+	var spans [][2]int
+	for along := range length {
+		found := false
+		for across := lo; across < hi && !found; across++ {
+			x, y := along, across
+			if vertical {
+				x, y = across, along
+			}
+			found = img.RGBAAt(x, y) == c
+		}
+		if !found {
+			continue
+		}
+		if n := len(spans); n > 0 && spans[n-1][1] == along {
+			spans[n-1][1]++
+		} else {
+			spans = append(spans, [2]int{along, along + 1})
+		}
+	}
+	return spans
+}
+
+// underlineRows is the band the underline of the horizontal line at index
+// line paints in.
+func underlineRows(line int) (lo, hi int) { return 40*line + 31, 40*line + 40 }
+
+func TestTextDecorationSkipSpaces_Horizontal(t *testing.T) {
+	const pre = `white-space: pre`
+	tests := []struct {
+		name  string
+		style string // the div's
+		body  string
+		lines [][][2]int // the underline of each line
+	}{
+		{"spaces-only boxes at both ends, pre-wrap", "white-space: pre-wrap",
+			`<span>   </span>XXX<span>   </span>`, [][][2]int{{{60, 120}}}},
+		{"spaces-only boxes at both ends, break-spaces", "white-space: break-spaces",
+			`<span>   </span>XXX<span>   </span>`, [][][2]int{{{60, 120}}}},
+		{"several spaces-only boxes at each end", pre,
+			`<span> </span><span>  </span>XXX<span>  </span><span> </span>`, [][][2]int{{{60, 120}}}},
+		{"space before a child element", "",
+			`XXX <b>XXX</b>`, [][][2]int{{{0, 140}}}},
+		{"spaces at a culled inline's ends", "",
+			`XXX<b> XXX </b>XXX`, [][][2]int{{{0, 220}}}},
+		// Blink's cursor over text inside a box fragment holds only that
+		// box's items, so the box's first and last text are trimmed.
+		{"spaces at a boxed inline's ends", "",
+			`XXX<b style="background:#eee"> XXX </b>XXX`,
+			[][][2]int{{{0, 60}, {80, 140}, {160, 220}}}},
+		{"spaces at a relative inline's ends", "",
+			`XXX<b style="position:relative"> XXX </b>XXX`,
+			[][][2]int{{{0, 60}, {80, 140}, {160, 220}}}},
+		{"atomic inlines end the walk", pre,
+			`<i style="display:inline-block;width:20px"></i>   XXX   <i style="display:inline-block;width:20px"></i>`,
+			[][][2]int{{{20, 200}}}},
+		{"an empty inline box is no leaf", pre,
+			`<i style="padding-left:20px;background:#eee"></i>   XXX`, [][][2]int{{{80, 140}}}},
+		{"two lines", pre,
+			"<span>   </span>XXX<span>   </span>\n   XXX   ", [][][2]int{{{60, 120}}, {{60, 120}}}},
+		{"lines broken by br", pre,
+			`XXX <br> XXX`, [][][2]int{{{0, 60}}, {{20, 80}}}},
+		{"a line of spaces only", pre, `      `, [][][2]int{nil}},
+		{"a decorating inline in mid-line", pre + "; text-decoration: none",
+			`XXX<span style="` + redUnderline + `">  XXX  </span>XXX`,
+			[][][2]int{{{60, 200}}}},
+		{"start only", pre + "; text-decoration-skip-spaces: start", `  XXX  `, [][][2]int{{{40, 140}}}},
+		{"end only", pre + "; text-decoration-skip-spaces: end", `  XXX  `, [][][2]int{{{0, 100}}}},
+		{"space separators", pre, "&nbsp;&#x3000;XXX&#x2003;&nbsp;", [][][2]int{{{40, 100}}}},
+		{"rtl line", pre + "; direction: rtl",
+			`<span>   </span>XXX<span>  </span>`, [][][2]int{{{280, 340}}}},
+		// Blink trims the width of the logical leading spaces from
+		// line-left and of the trailing ones from line-right.
+		{"rtl override", pre + "; direction: rtl; unicode-bidi: bidi-override",
+			`   XXX `, [][][2]int{{{320, 380}}}},
+		{"skip-spaces unset", pre + "; text-decoration-skip-spaces: none",
+			`<span>   </span>XXX`, [][][2]int{{{0, 120}}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			img := render.RenderPage(t, `<!DOCTYPE html><style>`+skipSpacesRules+`</style><div style="`+
+				tt.style+`">`+tt.body+`</div>`, 400, 40*len(tt.lines))
+			for i, want := range tt.lines {
+				lo, hi := underlineRows(i)
+				if got := colorSpans(img, canvasRed, false, lo, hi); !slices.Equal(got, want) {
+					t.Errorf("line %d underline = %v, want %v", i+1, got, want)
+				}
+			}
+		})
+	}
+}
+
+// The trim is at line-left and line-right: top and bottom of a vertical line,
+// bottom and top in sideways-lr.
+func TestTextDecorationSkipSpaces_Vertical(t *testing.T) {
+	const body = `<span>   </span>XXX<span>   </span>`
+	tests := []struct {
+		name   string
+		style  string // the div's
+		body   string
+		lo, hi int // the columns the decoration paints in
+		want   [][2]int
+	}{
+		{"sideways underline", "writing-mode: vertical-rl", body, 0, 8, [][2]int{{60, 120}}},
+		{"sideways underline above the text", "writing-mode: vertical-rl; text-underline-position: right",
+			body, 32, 40, [][2]int{{60, 120}}},
+		// The line-through is the only red in the line: its glyphs are black.
+		{"sideways line-through", "writing-mode: vertical-rl; text-decoration-line: line-through",
+			body, 0, 40, [][2]int{{60, 120}}},
+		{"upright underline", "writing-mode: vertical-rl; text-orientation: upright", body, 0, 8, [][2]int{{60, 120}}},
+		{"sideways-lr start", "writing-mode: sideways-lr; text-decoration-skip-spaces: start",
+			"   XXX   ", 31, 40, [][2]int{{220, 340}}},
+		{"sideways-lr end", "writing-mode: sideways-lr; text-decoration-skip-spaces: end",
+			"   XXX   ", 31, 40, [][2]int{{280, 400}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			img := render.RenderPage(t, `<!DOCTYPE html><style>`+skipSpacesRules+verticalPageRules+`
+div { white-space: pre }</style><div style="`+tt.style+`">`+tt.body+`</div>`, 40, 400)
+			if got := colorSpans(img, canvasRed, true, tt.lo, tt.hi); !slices.Equal(got, tt.want) {
+				t.Errorf("decoration = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// A highlight cuts the fragment into parts painted one by one; the trim is
+// the whole fragment's. The text is in a <pre>, whose DOM text keeps the
+// spaces the selection offsets count.
+func TestTextDecorationSkipSpaces_HighlightedParts(t *testing.T) {
+	tests := []struct {
+		name       string
+		style      string // the div's
+		start, end int    // the selection
+		vertical   bool
+		selected   [][2]int // where the selection's background paints
+		lo, hi     int      // the rows or columns the underline paints in
+		want       [][2]int
+	}{
+		{"selection inside the leading spaces", "", 0, 2, false,
+			[][2]int{{0, 40}}, 31, 40, [][2]int{{60, 120}}},
+		{"selection from the leading spaces into the word", "", 1, 5, false,
+			[][2]int{{20, 100}}, 31, 40, [][2]int{{60, 120}}},
+		{"selection over the trailing spaces", "", 6, 9, false,
+			[][2]int{{120, 180}}, 31, 40, [][2]int{{60, 120}}},
+		{"vertical", "writing-mode: vertical-rl", 1, 5, true,
+			[][2]int{{20, 100}}, 0, 8, [][2]int{{60, 120}}},
+		{"sideways-lr", "writing-mode: sideways-lr", 1, 5, true,
+			[][2]int{{300, 380}}, 31, 40, [][2]int{{280, 340}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w, h, box := 400, 40, ""
+			if tt.vertical {
+				w, h, box = 40, 400, verticalPageRules
+			}
+			doc := render.ParsePage(t, `<!DOCTYPE html><style>`+skipSpacesRules+`
+pre { margin: 0; font: inherit }
+pre::selection { color: red; background-color: yellow }
+`+box+`</style><div style="`+tt.style+`"><pre id="d">   XXX   </pre></div>`)
+			highlightRange(doc, "selection", doc.Root.ElementByID("d").Children[0], tt.start, tt.end)
+			img, _ := render.RenderDocument(t, doc, w, h, render.WithEditingState())
+			if got := colorSpans(img, inlineLayerYellow, tt.vertical, 0, 40); !slices.Equal(got, tt.selected) {
+				t.Fatalf("selection = %v, want %v", got, tt.selected)
+			}
+			if got := colorSpans(img, canvasRed, tt.vertical, tt.lo, tt.hi); !slices.Equal(got, tt.want) {
+				t.Errorf("underline = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

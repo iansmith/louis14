@@ -303,23 +303,6 @@ func highlightTextPage(t *testing.T, kind, family, highlightColor, text string, 
 	return render.RenderDocument(t, doc, 200, 40, render.WithEditingState())
 }
 
-// rowRuns are the [start, end) stretches of row y of img that hold c.
-func rowRuns(img *image.RGBA, y int, c color.RGBA) [][2]int {
-	var runs [][2]int
-	width := img.Bounds().Max.X
-	for x := 0; x < width; x++ {
-		if img.RGBAAt(x, y) != c {
-			continue
-		}
-		start := x
-		for x < width && img.RGBAAt(x, y) == c {
-			x++
-		}
-		runs = append(runs, [2]int{start, x})
-	}
-	return runs
-}
-
 // firstTextBox is the first text box, in tree order, that keep accepts.
 func firstTextBox(boxes []*layout.Box, keep func(*layout.Box) bool) *layout.Box {
 	for _, b := range boxes {
@@ -368,7 +351,7 @@ func TestHighlightRangeRect_AcrossDirectionChangeIsTwoRectangles(t *testing.T) {
 			if hebrew == nil {
 				t.Fatal("no right-to-left fragment")
 			}
-			runs := rowRuns(img, row, inlineLayerLime)
+			runs := colorSpans(img, inlineLayerLime, false, row, row+1)
 			if len(runs) != 2 {
 				t.Fatalf("lime stretches = %v, want two", runs)
 			}
@@ -377,7 +360,7 @@ func TestHighlightRangeRect_AcrossDirectionChangeIsTwoRectangles(t *testing.T) {
 
 			// The third Hebrew letter.
 			lastLetterImg, _ := highlightTextPage(t, kind, `"Liberation Sans"`, "lime", line, 6, 7)
-			lastLetter := rowRuns(lastLetterImg, row, inlineLayerLime)
+			lastLetter := colorSpans(lastLetterImg, inlineLayerLime, false, row, row+1)
 			if len(lastLetter) != 1 {
 				t.Fatalf("lime stretches of the fragment's last letter = %v, want one", lastLetter)
 			}
