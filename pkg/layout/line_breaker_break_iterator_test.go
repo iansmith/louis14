@@ -20,7 +20,7 @@ func lineEndsForTest(t *testing.T, div *html.Node, styles map[*html.Node]*css.St
 		AvailableSize:    oldLogicalToGeom(LogicalSize{InlineSize: width, BlockSize: Indefinite}),
 		WritingDirection: WritingDirectionMode{WritingModeHorizontalTB, DirectionLTR},
 	}
-	data := CollectInlines(tree)
+	data := collectShapedInlines(tree, ctx.FontConfig)
 	lb := NewLineBreaker(data, ctx, space, ctx.FontConfig, LineBreakerContent)
 	var line LineInfo
 	for lb.NextLine(&line) {
@@ -290,7 +290,7 @@ func TestResultsRecordTheirItemIndex(t *testing.T) {
 
 	ctx := testContext()
 	ctx.FontConfig = text.DefaultFontConfig()
-	data := CollectInlines(buildTestTree(div, styles))
+	data := collectShapedInlines(buildTestTree(div, styles), ctx.FontConfig)
 	seen := map[InlineItemType]bool{}
 	for _, mode := range []LineBreakerMode{LineBreakerContent, LineBreakerMinContent, LineBreakerMaxContent} {
 		lb := NewLineBreaker(data, ctx, ConstraintSpace{

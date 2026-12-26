@@ -495,12 +495,17 @@ func (r *ShapeResultRun) mergeIfPossible(other *ShapeResultRun) bool {
 // (ShapeResultRun::NextSafeToBreakOffset, shaping/shape_result.cc:139 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *ShapeResultRun) nextSafeToBreakOffset(offset int) int {
-	for i := range r.Glyphs {
-		g := &r.Glyphs[i]
+	at := func(i int) *ShapeResultGlyph {
 		if r.RTL {
-			g = &r.Glyphs[len(r.Glyphs)-1-i]
+			i = len(r.Glyphs) - 1 - i
 		}
-		if !g.unsafeToBreakBefore && g.CharacterIndex >= offset {
+		return &r.Glyphs[i]
+	}
+	// The glyphs are in the order of their characters: the first at offset or
+	// after it needs no walk from the start of the run.
+	first := sort.Search(len(r.Glyphs), func(i int) bool { return at(i).CharacterIndex >= offset })
+	for i := first; i < len(r.Glyphs); i++ {
+		if g := at(i); !g.unsafeToBreakBefore {
 			return g.CharacterIndex
 		}
 	}
@@ -516,12 +521,15 @@ func (r *ShapeResultRun) nextSafeToBreakOffset(offset int) int {
 // shaping/shape_result_view.cc:55 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func previousSafeToBreakOffset(glyphs []ShapeResultGlyph, rtl bool, offset int) (index int, ok bool) {
-	for i := range glyphs {
-		g := &glyphs[i]
+	at := func(i int) *ShapeResultGlyph {
 		if !rtl {
-			g = &glyphs[len(glyphs)-1-i]
+			i = len(glyphs) - 1 - i
 		}
-		if !g.unsafeToBreakBefore && g.CharacterIndex <= offset {
+		return &glyphs[i]
+	}
+	last := sort.Search(len(glyphs), func(i int) bool { return at(i).CharacterIndex <= offset })
+	for i := last; i < len(glyphs); i++ {
+		if g := at(i); !g.unsafeToBreakBefore {
 			return g.CharacterIndex, true
 		}
 	}
@@ -704,6 +712,56 @@ func (r *ShapeResult) SubRange(start, end int) *ShapeResult {
 	sub := newShapeResult(0, 0, r.direction)
 	r.CopyRange(start, end, sub)
 	return sub
+}
+
+// CopyAdjustedOffset returns a copy of the result whose characters start at
+// startIndex (ShapeResult::CopyAdjustedOffset, shaping/shape_result.cc:2021 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (r *ShapeResult) CopyAdjustedOffset(startIndex int) *ShapeResult {
+	adjusted := *r
+	delta := startIndex - r.startIndex
+	adjusted.startIndex, adjusted.characterPosition = startIndex, nil
+	adjusted.Runs = slices.Clone(r.Runs)
+	for i := range adjusted.Runs {
+		run := &adjusted.Runs[i]
+		run.StartIndex += delta
+		run.Glyphs = copyGlyphs(run.Glyphs, delta)
+	}
+	return &adjusted
+}
+
+// CopyMappedOffsets returns a copy of the result for a text without some of its
+// characters: mapOffset returns the offset there of a character, or of the next
+// one left if it is gone. The glyphs of a cluster that has no character left go
+// with it. No Blink analog: its text keeps the bidi controls.
+func (r *ShapeResult) CopyMappedOffsets(mapOffset func(offset int) int) *ShapeResult {
+	mapped := *r
+	mapped.startIndex, mapped.characterPosition = mapOffset(r.startIndex), nil
+	mapped.numCharacters = mapOffset(r.EndIndex()) - mapped.startIndex
+	mapped.Runs, mapped.Width = nil, 0
+	var gone []int // the clusters without a character left
+	for _, cluster := range r.Clusters() {
+		if mapOffset(cluster.Start) == mapOffset(cluster.End) {
+			gone = append(gone, cluster.Start)
+		}
+	}
+	for _, run := range r.Runs {
+		run.Glyphs = slices.DeleteFunc(slices.Clone(run.Glyphs), func(g ShapeResultGlyph) bool {
+			_, found := slices.BinarySearch(gone, g.CharacterIndex)
+			return found
+		})
+		if len(run.Glyphs) == 0 {
+			continue
+		}
+		for i := range run.Glyphs {
+			run.Glyphs[i].CharacterIndex = mapOffset(run.Glyphs[i].CharacterIndex)
+		}
+		end := mapOffset(run.EndIndex())
+		run.StartIndex = mapOffset(run.StartIndex)
+		run.NumCharacters = end - run.StartIndex
+		mapped.insertRun(run)
+	}
+	return &mapped
 }
 
 // EnsurePositionData computes what the functions named Cached read, Width too

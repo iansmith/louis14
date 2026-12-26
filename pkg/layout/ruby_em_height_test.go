@@ -30,7 +30,7 @@ func TestBaseEmHeightFromSubLine_EmHeight(t *testing.T) {
 		s.Set("font-size", "16px")
 		s.UpdateFont(text.NewCSSFontSelector(fc))
 		line := &LineInfo{Results: []InlineItemResult{{Item: &InlineItem{Type: InlineItemText, Style: s}}}}
-		if got := baseEmHeightFromSubLine(line, rubyLineBoxMetrics{}, NewWritingDirectionMode(s), fc, false, "").Ascent; got != tc.want {
+		if got := baseEmHeightFromSubLine(line, rubyLineBoxMetrics{}, NewWritingDirectionMode(s), fc, false).Ascent; got != tc.want {
 			t.Errorf("%s 16px: base em-height ascent = %v, want %v", tc.family, got, tc.want)
 		}
 	}
@@ -59,7 +59,7 @@ func TestBaseEmHeightFromSubLine_CentralEmHeight(t *testing.T) {
 		s.Set("writing-mode", "vertical-rl")
 		s.UpdateFont(text.NewCSSFontSelector(fc))
 		line := &LineInfo{Results: []InlineItemResult{{Item: &InlineItem{Type: InlineItemText, Style: s}}}}
-		if got := baseEmHeightFromSubLine(line, rubyLineBoxMetrics{}, NewWritingDirectionMode(s), fc, true, "").Ascent; got != tc.want {
+		if got := baseEmHeightFromSubLine(line, rubyLineBoxMetrics{}, NewWritingDirectionMode(s), fc, true).Ascent; got != tc.want {
 			t.Errorf("%s 16px central: base em-height ascent = %v, want %v", tc.family, got, tc.want)
 		}
 	}
@@ -83,11 +83,13 @@ func TestEmHeightOfFallbackFonts(t *testing.T) {
 		content                string
 		adjustment, baseAscent float64
 	}{{"ab", -1, 13}, {"漢字", 0, 14}, {"a漢", 0, 14}} {
-		if got := textEmphasisAnnotationMetrics(s, wdm, fc, tc.content, nil).Ascent; got != tc.adjustment {
+		result := InlineItemResult{Item: &InlineItem{Type: InlineItemText, Style: s}, TextEnd: len(tc.content),
+			shapeResult: textShapeResult(tc.content, s, 0, fc).View()}
+		if got := textEmphasisAnnotationMetrics(&result, wdm, fc, nil).Ascent; got != tc.adjustment {
 			t.Errorf("%s: annotation ascent = %v, want %v", tc.content, got, tc.adjustment)
 		}
-		line := &LineInfo{Results: []InlineItemResult{{Item: &InlineItem{Type: InlineItemText, Style: s}, TextEnd: len(tc.content)}}}
-		if got := baseEmHeightFromSubLine(line, rubyLineBoxMetrics{}, wdm, fc, false, tc.content).Ascent; got != tc.baseAscent {
+		line := &LineInfo{Results: []InlineItemResult{result}}
+		if got := baseEmHeightFromSubLine(line, rubyLineBoxMetrics{}, wdm, fc, false).Ascent; got != tc.baseAscent {
 			t.Errorf("%s: base em-height ascent = %v, want %v", tc.content, got, tc.baseAscent)
 		}
 	}

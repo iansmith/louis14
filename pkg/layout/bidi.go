@@ -2,6 +2,7 @@ package layout
 
 import (
 	"slices"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -970,7 +971,7 @@ func StripBidiControls(itemsData *InlineItemsData) {
 		return
 	}
 
-	offsetMap := make([]int, len(text)+1)
+	controls := &strippedBidiControls{text: text}
 	var stripped strings.Builder
 	stripped.Grow(len(text))
 	var strippedLevels []int
@@ -984,8 +985,7 @@ func StripBidiControls(itemsData *InlineItemsData) {
 	newOff := 0
 	runeIdx := 0
 
-	for oldOff, r := range text {
-		offsetMap[oldOff] = newOff
+	for _, r := range text {
 		if !isBidiControlChar(r) {
 			stripped.WriteRune(r)
 			newOff += utf8.RuneLen(r)
@@ -995,25 +995,59 @@ func StripBidiControls(itemsData *InlineItemsData) {
 			if itemsData.ParagraphLevels != nil && runeIdx < len(itemsData.ParagraphLevels) {
 				strippedParaLevels = append(strippedParaLevels, itemsData.ParagraphLevels[runeIdx])
 			}
+		} else {
+			controls.offsets = append(controls.offsets, newOff)
 		}
 		runeIdx++
 	}
-	offsetMap[len(text)] = newOff
 
 	for i, item := range itemsData.Items {
-		item.bidiControlAfter = itemsData.startOfItem(i+1) > item.EndOffset
+		item.bidiControlAfter = itemsData.hasBidiControlAfter(i)
 	}
 	setBidiControlLevels(itemsData)
 	setBidiControlNext(itemsData)
 
 	itemsData.TextContent = stripped.String()
+	itemsData.strippedControls = controls
 	itemsData.RuneLevels = strippedLevels
 	itemsData.ParagraphLevels = strippedParaLevels
 
 	for _, item := range itemsData.Items {
-		item.StartOffset = offsetMap[item.StartOffset]
-		item.EndOffset = offsetMap[item.EndOffset]
+		item.StartOffset = controls.offsetWithoutControls(item.StartOffset)
+		item.EndOffset = controls.offsetWithoutControls(item.EndOffset)
 	}
+}
+
+// strippedBidiControls is what StripBidiControls removed from a text. No Blink
+// analog: its text keeps the controls.
+type strippedBidiControls struct {
+	// text is the text with the controls.
+	text string
+	// offsets is where the controls were, in the text without them, in order.
+	offsets []int
+}
+
+// bidiControlSize is the size of each of the bidi controls (isBidiControlChar).
+const bidiControlSize = len(string(firstStrongIsolate))
+
+// offsetWithControls returns the offset, in the text with the controls, of the
+// character at offset in the text without them.
+func (c *strippedBidiControls) offsetWithControls(offset int) int {
+	return offset + sort.SearchInts(c.offsets, offset+1)*bidiControlSize
+}
+
+// offsetWithoutControls returns the offset, in the text without the controls,
+// of the character at offset in the text with them, or of the next if that is a
+// control.
+func (c *strippedBidiControls) offsetWithoutControls(offset int) int {
+	before := sort.Search(len(c.offsets), func(i int) bool { return c.offsets[i]+i*bidiControlSize >= offset })
+	return offset - before*bidiControlSize
+}
+
+// hasBidiControlAfter reports whether the builder wrote a bidi control right
+// after item i, before or after StripBidiControls took it out of the text.
+func (d *InlineItemsData) hasBidiControlAfter(i int) bool {
+	return d.Items[i].bidiControlAfter || d.startOfItem(i+1) > d.Items[i].EndOffset
 }
 
 // startOfItem returns the offset item i starts at, the end of the text after the

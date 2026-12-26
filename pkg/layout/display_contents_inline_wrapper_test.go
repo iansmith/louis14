@@ -120,18 +120,17 @@ func TestFirstLineSkipsDisplayContentsInlineWrapper(t *testing.T) {
 // level split that runs before line breaking.
 func TestDisplayContentsWrapperItemsSkipFirstLineMeasuring(t *testing.T) {
 	tree, _ := displayContentsFirstLine002Tree()
-	data := CollectInlines(tree)
-	ResolveBidiLevels(data, DirectionLTR)
-	SplitItemsAtLevelBoundaries(data)
+	tree.FirstLineStyle = makeStyle("color", "red")
+	data, _ := prepareInlineLayout(tree, text.DefaultFontConfig(), DirectionLTR)
 
-	lb := &LineBreaker{itemsData: data, useFirstLineStyle: true, firstLineStyle: makeStyle("color", "red")}
+	lb := &LineBreaker{itemsData: data, useFirstLineStyle: true}
 	sawWrapped := false
 	for _, item := range data.Items {
 		if item.Type != InlineItemText {
 			continue
 		}
 		txt := data.TextContent[item.StartOffset:item.EndOffset]
-		got, _ := lb.measuringStyle(item).Get("color")
+		got, _ := lb.styleOf(item).Get("color")
 		switch txt {
 		case "P":
 			sawWrapped = true

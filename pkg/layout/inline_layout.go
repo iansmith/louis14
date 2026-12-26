@@ -942,7 +942,6 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// post-break `applyFirstLineStyles` below only changes paint metrics;
 		// the breaker needs the font BEFORE breaking, which this provides.
 		lb.useFirstLineStyle = isFirstLine && bla.node.FirstLineStyle != nil
-		lb.firstLineStyle = bla.node.FirstLineStyle
 		// Each line breaks against the exclusion space current at it, as
 		// Blink constructs each line's LineBreaker with it
 		// (inline/line_breaker.cc:492 @ a9f50e522efa).
@@ -950,9 +949,6 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 
 		if !lb.NextLine(&line) {
 			break
-		}
-		if lineBroken != nil {
-			lineBroken(bla, lb, &line)
 		}
 		// A block-in-inline line ends this run of lines: the block is the
 		// containing block's next in-flow child (see blockInInlineChildren).
@@ -1140,11 +1136,11 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 					lineStyle = mergeFirstLineStyle(bla.style, bla.node.FirstLineStyle, fonts)
 				}
 				centralBaseline := wdm.UsesCentralBaselineWithStyle(bla.style)
-				ascent, descent, baselineShifts := computeLineMetricsEx(&line, wdm, fonts, centralBaseline, lineStyle, itemsData.TextContent, openInlineStack, bla.containerBuilder.ChildAvailableSize().InlineSize)
+				ascent, descent, baselineShifts := computeLineMetricsEx(&line, wdm, fonts, centralBaseline, lineStyle, openInlineStack, bla.containerBuilder.ChildAvailableSize().InlineSize)
 				// "Also include the ruby annotations so that they don't
 				// intersect with any floats" (:1399-1420 @ a9f50e52,
 				// :1412-1433 @ feb46ee8).
-				growLineForAnnotations(&line, wdm, fonts, centralBaseline, itemsData.TextContent, baselineShifts, &ascent, &descent)
+				growLineForAnnotations(&line, wdm, fonts, centralBaseline, baselineShifts, &ascent, &descent)
 				if layoutunit.FromFloat64Round(ascent+descent).Float64() > layoutunit.FromFloat64Round(current.blockEnd-current.blockStart).Float64() {
 					if o, ok := next(); ok {
 						retry(o)
@@ -1787,13 +1783,13 @@ type pendingFloat struct {
 	isInitialLetter     bool
 }
 
-// prepareInlineItems collects this block's inline items and resolves their
-// bidi levels, once per layout.
+// prepareInlineItems collects this block's inline items, resolves their bidi
+// levels and shapes their text, once per layout.
 func (bla *BlockLayoutAlgorithm) prepareInlineItems(wdm WritingDirectionMode) (*InlineItemsData, Direction) {
 	if c := bla.inlineItemsCache; c != nil {
 		return c.data, c.baseDir
 	}
-	itemsData, baseDir := bla.collectInlineItems(wdm)
+	itemsData, baseDir := prepareInlineLayout(bla.node, bla.ctx.FontConfig, wdm.Dir)
 	c := &inlineItems{data: itemsData, baseDir: baseDir, textOffsets: newNodeTextOffsets(itemsData)}
 	c.positionedInlineMap, c.atomicInlineContainers = BuildPositionedInlineMap(itemsData.Items)
 	var open []*InlineItem
@@ -1854,61 +1850,6 @@ func (bla *BlockLayoutAlgorithm) inlineFloats(contentInlineSize, bfcBlockOrigin,
 		}
 	}
 	return c.floats, c.initialLetterAdjust
-}
-
-// lineBroken, where a test sets it, is called with each line lb has broken for
-// layout. No Blink analog: it lets the tests compare the shape results of the
-// items with what the line breaker measured.
-var lineBroken func(bla *BlockLayoutAlgorithm, lb *LineBreaker, line *LineInfo)
-
-func (bla *BlockLayoutAlgorithm) collectInlineItems(wdm WritingDirectionMode) (*InlineItemsData, Direction) {
-	// Phase 1: Collect inline items from the layout subtree.
-	itemsData := CollectInlines(bla.node)
-
-	if len(itemsData.Items) == 0 {
-		return itemsData, wdm.Dir
-	}
-
-	// Phase 1a: (removed) ::marker pseudo-element for inside markers is now
-	// handled as a proper layout node child of the list item — the marker
-	// text flows through the normal inline pipeline via the ::marker inline
-	// element child created in LayoutTreeBuilder.createMarkerPseudoElement.
-
-	// Phase 1b: Bidi pipeline (mirrors Blink's BidiParagraph + SegmentText).
-	// Uses a pure-Go UAX#9 resolver (the Go bidi package has a neutral
-	// resolution bug), then strips control chars and splits at level
-	// boundaries for correct L2 reordering.
-	//
-	// Per CSS Writing Modes §2.2, when the block container has
-	// unicode-bidi: plaintext, each bidi paragraph (separated by forced
-	// breaks) independently determines its base direction from the first
-	// strong character (UAX#9 P2/P3). This mirrors Blink's NGBidiParagraph
-	// which calls ICU with UBIDI_DEFAULT_LTR per paragraph for plaintext.
-	baseDir := wdm.Dir
-	isPlaintext := false
-	if bla.style != nil {
-		if bidi, ok := bla.style.Get("unicode-bidi"); ok && bidi == "plaintext" {
-			isPlaintext = true
-		}
-	}
-	if isPlaintext {
-		ResolveBidiLevelsPlaintext(itemsData)
-		// The direction of the first paragraph (InlineNode::BaseDirection,
-		// set in SegmentBidiRuns, core/layout/inline/inline_node.cc:1353 @
-		// a9f50e52, :1343 @ feb46ee8).
-		baseDir = DirectionLTR
-		if levels := itemsData.ParagraphLevels; len(levels) > 0 {
-			baseDir = DirectionFromLevel(levels[0])
-		}
-	} else {
-		ResolveBidiLevels(itemsData, baseDir)
-	}
-	StripBidiControls(itemsData)
-	SplitItemsAtLevelBoundaries(itemsData)
-	// Blink segments and shapes the text here (InlineNode::PrepareLayout).
-	// The line breaker does not read the results yet, so they are made when
-	// something asks for them: see ensureItemsShaped.
-	return itemsData, baseDir
 }
 
 // inlineSegment selects the run of lines layoutInlineChildren lays out: in
@@ -2594,10 +2535,10 @@ func createLineBoxEx(
 	if firstLineStyle != nil {
 		lineStyle = mergeFirstLineStyle(parentStyle, firstLineStyle, fonts)
 	}
-	maxAscent, maxDescent, baselineShifts := computeLineMetricsEx(line, wdm, fonts, centralBaseline, lineStyle, itemsData.TextContent, enteringSpanStack, relativeAvailableSize.InlineSize)
+	maxAscent, maxDescent, baselineShifts := computeLineMetricsEx(line, wdm, fonts, centralBaseline, lineStyle, enteringSpanStack, relativeAvailableSize.InlineSize)
 	var lineOOFCandidates []OutOfFlowCandidate
 
-	rbpc, rubyLineBox := growLineForAnnotations(line, wdm, fonts, centralBaseline, itemsData.TextContent, baselineShifts, &maxAscent, &maxDescent)
+	rbpc, rubyLineBox := growLineForAnnotations(line, wdm, fonts, centralBaseline, baselineShifts, &maxAscent, &maxDescent)
 
 	lineHeight := maxAscent + maxDescent
 	if isEmptyLine {
@@ -2716,7 +2657,7 @@ func createLineBoxEx(
 	if firstLineStyle != nil && hasVisibleInlinePaint(firstLineStyle) {
 		// Same band geometry as an inline span background (see the Step 3a
 		// pre-pass below): max(font box, line box), font box baseline-anchored.
-		_, flAscent, flTextHeight := textFragmentMetrics(firstLineStyle, fonts, wdm, centralBaseline)
+		flAscent, flTextHeight := textFragmentMetrics(firstLineStyle, fonts, wdm, centralBaseline)
 		flBlockSize, flBlockOffset := lineHeight, 0.0
 		if flTextHeight >= lineHeight {
 			flBlockSize, flBlockOffset = flTextHeight, maxAscent-flAscent
@@ -2867,7 +2808,7 @@ func createLineBoxEx(
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a band the height of
 			// the line has no baseline to be aligned by. That holds when the
 			// shift comes out as zero too.
-			_, spanAscent, spanTextHeight := textFragmentMetrics(span.style, fonts, wdm, centralBaseline)
+			spanAscent, spanTextHeight := textFragmentMetrics(span.style, fonts, wdm, centralBaseline)
 			spanFontBox := spanTextHeight >= lineHeight || span.baselineShift != 0 ||
 				span.style.GetVerticalAlign() != css.VerticalAlignBaseline
 			spanContentBlock := lineHeight
@@ -3049,14 +2990,6 @@ func createLineBoxEx(
 		}
 	}
 
-	pieces := func(r *InlineItemResult) []textPiece {
-		return r.textPieces(func(content string) []float64 {
-			style := r.EffectiveStyle()
-			fontSize, _, _, _, _ := fontPropsFromStyle(style)
-			return textPositions(resolveFont(style, fonts), content, fontSize, text.GetFontFeatures(style), measurementOrientation(style, wdm))
-		}, itemsData.TextContent)
-	}
-
 	// Position each item within the line: on the line's baseline (maxAscent
 	// from the line's block-start), moved by its vertical-align shift
 	// (baselineShifts, from computeLineMetricsEx).
@@ -3086,7 +3019,7 @@ func createLineBoxEx(
 			// the native font ascent is used for positioning, matching Blink's
 			// text_fragment_painter.cc paint path which reads metrics.Ascent from
 			// the underlying font data directly.
-			_, ascent, textHeight := textFragmentMetrics(rStyle, fonts, wdm, centralBaseline)
+			ascent, textHeight := textFragmentMetrics(rStyle, fonts, wdm, centralBaseline)
 
 			// The text fragment's baseline sits at the line's maxAscent
 			// (LogicalLineBuilder places it at its box's text_top,
@@ -3105,8 +3038,8 @@ func createLineBoxEx(
 			textRelativeOffset := relativeOffset
 			// A text item of the line is the base of no ruby column with an
 			// annotation (emitRubyColumnFragments emits those).
-			annotationMetrics := textEmphasisAnnotationMetrics(rStyle, wdm, fonts, itemsData.TextContent[r.TextStart:r.TextEnd], nil)
-			tabInterval := tabStopInterval(r, itemsData.ContainerStyle, fonts, wdm)
+			annotationMetrics := textEmphasisAnnotationMetrics(r, wdm, fonts, nil)
+			tabInterval := tabStopInterval(r, itemsData.ContainerStyle, fonts)
 			emitSegment := func(segment orientationSegment, bidiLevel int, tds []css.AppliedTextDecoration, pieceInline, pieceOffset float64) *PhysicalFragment {
 				frag := &PhysicalFragment{
 					Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
@@ -3115,7 +3048,7 @@ func createLineBoxEx(
 					}, wdm.WM)),
 					Type:              FragmentText,
 					TextContent:       segment.text,
-					TextShapeResult:   textShapeResult(segment.text, segment.style, bidiLevel, fonts),
+					TextShapeResult:   segment.shapeResult,
 					TextNode:          r.Item.Node,
 					BidiLevel:         bidiLevel,
 					Node:              parentNode,
@@ -3165,7 +3098,9 @@ func createLineBoxEx(
 					return
 				}
 				tds := r.partDecorations(decorations, rStyle, offset, size)
-				for _, segment := range segmentFontOrientation(r.hyphen.text, size, unspacedStyle(rStyle), wdm, level, fonts) {
+				hyphenStyle := unspacedStyle(rStyle)
+				shapeResult := textShapeResult(r.hyphen.text, hyphenStyle, level, fonts)
+				for _, segment := range segmentFontOrientation(r.hyphen.text, size, hyphenStyle, shapeResult, level, fonts) {
 					frag := emitSegment(segment, level, tds, size, inlinePos+offset)
 					frag.TextNode, frag.HyphenOf, frag.HyphenIsLineLeft = nil, r.Item.Node, r.hyphenLeft()
 				}
@@ -3174,7 +3109,7 @@ func createLineBoxEx(
 			if r.hyphenLeft() {
 				emitHyphen()
 			}
-			for _, piece := range pieces(r) {
+			for _, piece := range r.textPieces(itemsData.TextContent) {
 				// CSS Text 3 §5.2: a soft hyphen (U+00AD) does not show
 				// itself; where the line breaks at it, the hyphen follows.
 				laid := itemsData.TextContent[piece.start:piece.end]
@@ -3187,7 +3122,8 @@ func createLineBoxEx(
 					continue
 				}
 				tds := r.partDecorations(decorations, rStyle, piece.inlineOffset, piece.inlineSize)
-				for _, segment := range segmentFontOrientation(content, piece.inlineSize, rStyle, wdm, r.Item.BidiLevel, fonts) {
+				shapeResult := r.fragmentShapeResult(itemsData.TextContent, piece.start, piece.end, fonts)
+				for _, segment := range segmentFontOrientation(content, piece.inlineSize, rStyle, shapeResult, r.Item.BidiLevel, fonts) {
 					frag := emitSegment(segment, r.Item.BidiLevel, tds, piece.inlineSize, inlinePos+piece.inlineOffset)
 					frag.setTextRange(offsets, laid, segment.start, segment.start+len(segment.text))
 					if piece.end == r.TextEnd && segment.start+len(segment.text) == len(content) {
@@ -3206,7 +3142,7 @@ func createLineBoxEx(
 			// annotation contribution on each side (RubyBlockPositionCalculator
 			// adjusted it above in Step 1). See inline_layout_ruby.go.
 			if r.RubyColumn != nil {
-				r.RubyColumn.BaseLine.cutJustifiedText(pieces)
+				r.RubyColumn.BaseLine.cutJustifiedText(itemsData.TextContent)
 				// The line's annotations of one level are one ruby line and
 				// share one baseline. The first level of a side sits on the
 				// em height of the base items of its ruby columns, measured
@@ -3319,7 +3255,7 @@ func createLineBoxEx(
 			// feb46ee808abee961e9321277b70b55697d3f8ad); that of a <br>
 			// has no text node.
 			if item := r.Item; item.TextType == TextItemForcedLineBreak && item.Node != nil && item.Node.Type == html.TextNode {
-				_, ascent, textHeight := textFragmentMetrics(rStyle, fonts, wdm, centralBaseline)
+				ascent, textHeight := textFragmentMetrics(rStyle, fonts, wdm, centralBaseline)
 				lineBox = append(lineBox, unshownTextItem(PhysicalFragment{
 					TextNode:    item.Node,
 					TextOffset:  textOffsets.of(item, item.StartOffset, item.EndOffset),
@@ -3532,7 +3468,7 @@ func CentralBaselineUnderSide(height float64) float64 {
 // line box before it grew: Blink's line_box_metrics, which ruby lines are
 // placed against and the atomic inlines of a ruby base are aligned in (see
 // rubyLineBoxMetrics).
-func growLineForAnnotations(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, textContent string, baselineShifts lineBaselineShifts, maxAscent, maxDescent *float64) (rbpc RubyBlockPositionCalculator, lineBox rubyLineBoxMetrics) {
+func growLineForAnnotations(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, baselineShifts lineBaselineShifts, maxAscent, maxDescent *float64) (rbpc RubyBlockPositionCalculator, lineBox rubyLineBoxMetrics) {
 	lineBox = rubyLineBoxMetrics{ascent: *maxAscent, descent: *maxDescent}
 
 	// Grow the line to hold its ruby annotations: the over ones are stacked
@@ -3556,7 +3492,6 @@ func growLineForAnnotations(line *LineInfo, wdm WritingDirectionMode, fonts text
 			wdm:             wdm,
 			fonts:           fonts,
 			centralBaseline: centralBaseline,
-			textContent:     textContent,
 		}
 		columnList, unannotated := builder.build(line, baselineShifts)
 		annoAsc, annoDesc := rbpc.GroupLines(columnList).PlaceLines(unannotated, lineBox.lineRelative(wdm)).AnnotationMetrics()
@@ -3590,7 +3525,7 @@ func growLineForAnnotations(line *LineInfo, wdm WritingDirectionMode, fonts text
 	// like ruby annotations — the line grows only by the amount the mark
 	// overflows the existing half-leading, the same rule as the ruby block
 	// above, on the side the marks are on — see emphasisMarkOutsetsFromLine.
-	emphasisOver, emphasisUnder := emphasisMarkOutsetsFromLine(line, wdm, fonts, centralBaseline, &rbpc, textContent)
+	emphasisOver, emphasisUnder := emphasisMarkOutsetsFromLine(line, wdm, fonts, centralBaseline, &rbpc)
 	growLineSides(emphasisOver, emphasisUnder, wdm, maxAscent, maxDescent)
 	return rbpc, lineBox
 }
@@ -3634,8 +3569,8 @@ func annotationBlockStart(maxAscent, start, annotationHeight, lineHeight float64
 	return math.Max(0, maxAscent-start-annotationHeight)
 }
 
-// textFragmentMetrics returns a text fragment's font size, the distance from
-// its block-start edge to the baseline, and its block size. Blink sizes a
+// textFragmentMetrics returns the distance from a text fragment's block-start
+// edge to the baseline, and its block size. Blink sizes a
 // text fragment from the primary font's integer metrics rather than the em
 // box: text_top = -ascent, text_height = ascent + descent
 // (InlineBoxState::ComputeTextMetrics, core/layout/inline/inline_box_state.cc:
@@ -3644,10 +3579,10 @@ func annotationBlockStart(maxAscent, start, annotationHeight, lineHeight float64
 // (ascent + descent around the baseline) is the "font box" that inline
 // background bands also use. The nil registry keeps CSS Fonts 4
 // ascent-override out of per-item placement: it sizes only the strut.
-func textFragmentMetrics(style *css.Style, fonts text.FontConfig, wdm WritingDirectionMode, centralBaseline bool) (fontSize, ascent, height float64) {
-	fontSize, _, _, _, _ = fontPropsFromStyle(style)
+func textFragmentMetrics(style *css.Style, fonts text.FontConfig, wdm WritingDirectionMode, centralBaseline bool) (ascent, height float64) {
+	fontSize, _, _, _, _ := fontPropsFromStyle(style)
 	ascent, descent := blockAscentDescent(fontSize, resolvePrimaryFontPath(style, fonts), nil, wdm, centralBaseline)
-	return fontSize, ascent, ascent + descent
+	return ascent, ascent + descent
 }
 
 // lineBaselineShifts is how far vertical-align moves a line's items in the
@@ -3697,10 +3632,9 @@ func (s lineBaselineShifts) enteringBox(i int) float64 {
 // outermost first. percentageBase resolves an inline box's percentage
 // padding.
 //
-// textContent is InlineItemsData.TextContent: under line-height: normal each
-// InlineItemText run unites the metrics of the fonts its text is set in
-// (usedFontPaths). With an empty string a run has its primary font's alone.
-func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, lineStyle *css.Style, textContent string, enteringSpanStack []*InlineItem, percentageBase float64) (maxAscent, maxDescent float64, shifts lineBaselineShifts) {
+// Under line-height: normal each InlineItemText run unites the metrics of the
+// fonts its text is set in.
+func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, lineStyle *css.Style, enteringSpanStack []*InlineItem, percentageBase float64) (maxAscent, maxDescent float64, shifts lineBaselineShifts) {
 	states := InlineLayoutStateStack{wdm: wdm, fonts: fonts, centralBaseline: centralBaseline, percentageBase: percentageBase}
 	enteringPlaceholders := states.OnBeginPlaceItems(lineStyle, enteringSpanStack)
 	// resultItems[i] is the index in the line's items of line.Results[i],
@@ -3736,7 +3670,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 		// :248-264, called per text item by LogicalLineBuilder,
 		// logical_line_builder.cc:239-240).
 		if rStyle == nil || rStyle.IsLineHeightNormal() {
-			for _, usedPath := range usedFontPaths(rStyle, fonts, textContent, r.TextStart, r.TextEnd) {
+			for _, usedPath := range r.usedFonts() {
 				if usedPath == primaryPath {
 					continue
 				}
@@ -4164,11 +4098,10 @@ type textPiece struct {
 
 // textPieces cuts the text of r, without its hyphen, at the characters
 // justification widens: such a character is a piece, with the space added to
-// it, and so is the text between two of them. positions gives the positions in text of the item
-// (textPositions), from one shape result, as in ShapeResult::
-// ApplySpacingOrExpansion (platform/fonts/shaping/shape_result.cc:992 @
+// it, and so is the text between two of them. The positions are those in the
+// shape result of r, as in ShapeResult::ApplySpacingOrExpansion (platform/fonts/shaping/shape_result.cc:992 @
 // a9f50e52, :1116 @ feb46ee8): the pieces keep the widths they had in the text.
-func (r *InlineItemResult) textPieces(positions func(text string) []float64, textContent string) []textPiece {
+func (r *InlineItemResult) textPieces(textContent string) []textPiece {
 	offset, unexpanded := r.textSpan()
 	if len(r.expansions) == 0 {
 		return []textPiece{{r.TextStart, r.TextEnd, offset, unexpanded}}
@@ -4178,21 +4111,21 @@ func (r *InlineItemResult) textPieces(positions func(text string) []float64, tex
 	}
 	style := r.EffectiveStyle()
 	letterSpacing, wordSpacing := style.GetLetterSpacing(), style.GetWordSpacing()
-	content := textContent[r.TextStart:r.TextEnd]
-	shaped, tabSize := "", 0.0
-	if r.Item.isTab() {
+	var shaped *text.ShapeResult
+	tabSize := 0.0
+	if r.shapeResult == nil {
 		// Tabs are as wide as their place on the line made them, which
-		// positions does not know: they share the width.
-		tabSize = unexpanded / float64(len(content))
+		// r does not know: they share the width.
+		tabSize = unexpanded / float64(r.TextEnd-r.TextStart)
 	} else {
-		shaped = shownText(content)
+		shaped = r.shapeResult.CreateShapeResult()
+		countLineWork(shaped.NumCharacters())
+		shaped.EnsurePositionData()
 	}
-	countLineWork(len(shaped))
-	shapedPositions := positions(shaped)
 	// offsetAt is the advance of the text before offset, with the letter
 	// spacing that follows it. It is asked in text order, and goes on from
 	// the offset before.
-	next, shapedOffset, spacing := r.TextStart, 0, 0.0
+	next, spacing := r.TextStart, 0.0
 	offsetAt := func(offset int) float64 {
 		if offset == r.TextEnd {
 			return unexpanded
@@ -4212,9 +4145,11 @@ func (r *InlineItemResult) textPieces(positions func(text string) []float64, tex
 				spacing += wordSpacing
 			}
 			spacing += letterSpacing
-			shapedOffset += size
 		}
-		return min(shapedPositions[shapedOffset]+spacing, unexpanded)
+		if shaped == nil {
+			return min(spacing, unexpanded)
+		}
+		return min(shaped.CachedWidth(r.TextStart, offset).Float64()+spacing, unexpanded)
 	}
 	var pieces []textPiece
 	start, startOffset, inlineOffset := r.TextStart, 0.0, 0.0
@@ -4247,14 +4182,14 @@ func (r *InlineItemResult) textPieces(positions func(text string) []float64, tex
 }
 
 // cutJustifiedText replaces each text of a ruby base line that justification
-// widened by a result for each of its pieces (pieces is textPieces), in visual
+// widened by a result for each of its pieces (textPieces), in visual
 // order, in the base lines of the line's own ruby columns too.
-func (line *LineInfo) cutJustifiedText(pieces func(r *InlineItemResult) []textPiece) {
+func (line *LineInfo) cutJustifiedText(textContent string) {
 	widened := false
 	for i := range line.Results {
 		r := &line.Results[i]
 		if r.RubyColumn != nil {
-			r.RubyColumn.BaseLine.cutJustifiedText(pieces)
+			r.RubyColumn.BaseLine.cutJustifiedText(textContent)
 		}
 		widened = widened || len(r.expansions) > 0
 	}
@@ -4269,14 +4204,17 @@ func (line *LineInfo) cutJustifiedText(pieces func(r *InlineItemResult) []textPi
 			continue
 		}
 		first := len(results)
-		for _, piece := range pieces(r) {
+		for _, piece := range r.textPieces(textContent) {
 			part := *r
 			part.expansions = nil
 			part.TextStart, part.TextEnd, part.InlineSize = piece.start, piece.end, piece.inlineSize
+			if part.shapeResult != nil {
+				part.shapeResult = subView(part.shapeResult, piece.start, piece.end)
+			}
 			if piece.end == r.TextEnd {
 				part.InlineSize += part.hyphen.inlineSize
 			} else {
-				part.hyphen, part.softHyphenSpacing = hyphenResult{}, 0
+				part.hyphen = hyphenResult{}
 			}
 			results = append(results, part)
 		}

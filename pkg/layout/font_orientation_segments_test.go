@@ -44,12 +44,11 @@ func TestSegmentFontOrientation(t *testing.T) {
 	} {
 		for _, level := range []int{0, 1} {
 			style := orientationTestStyle(tc.writingMode, tc.orientation, "letter-spacing", "3px")
-			wdm := NewWritingDirectionMode(style)
-			fontSize, _, _, _, _ := fontPropsFromStyle(style)
-			size := measureTextContent(content, fontSize, resolveFont(style, fonts), nil, 3, 0, measurementOrientation(style, wdm))
+			result := textShapeResult(content, style, level, fonts)
+			size := result.SnappedWidth().Float64() + textSpacing(style, content)
 			var got []string
 			total := 0.0
-			segments := segmentFontOrientation(content, size, style, wdm, level, fonts)
+			segments := segmentFontOrientation(content, size, style, result, level, fonts)
 			for _, s := range segments {
 				if s.offset != total {
 					t.Errorf("%s %s level %d: %q is at %v, after %v of %v", tc.writingMode, tc.orientation, level, s.text, s.offset, total, size)
@@ -78,16 +77,15 @@ func TestSegmentFontOrientation(t *testing.T) {
 // its upright ones do under text-orientation: upright, and letter-spacing
 // goes between all of them.
 func TestMeasureMixedOrientation(t *testing.T) {
-	style := orientationTestStyle("vertical-rl", "mixed")
-	font := resolveFont(style, text.DefaultFontConfig())
-	measure := func(s string, letterSpacing float64, orientation css.FontOrientation) float64 {
-		return measureTextContent(s, 20, font, nil, letterSpacing, 0, orientation)
+	measure := func(s string, style *css.Style) float64 {
+		return textShapeResult(s, style, 0, text.DefaultFontConfig()).Width + textSpacing(style, s)
 	}
-	want := measure("ab ", 0, css.FontOrientationHorizontal) + measure("あい", 0, css.FontOrientationVerticalUpright) + measure("c", 0, css.FontOrientationHorizontal)
-	if got := measure("ab あいc", 0, css.FontOrientationVerticalMixed); got != want {
+	horizontal := orientationTestStyle("horizontal-tb", "")
+	want := measure("ab ", horizontal) + measure("あい", orientationTestStyle("vertical-rl", "upright")) + measure("c", horizontal)
+	if got := measure("ab あいc", orientationTestStyle("vertical-rl", "mixed")); got != want {
 		t.Errorf("got %v, want %v", got, want)
 	}
-	if got := measure("ab あいc", 10, css.FontOrientationVerticalMixed); got != want+50 {
+	if got := measure("ab あいc", orientationTestStyle("vertical-rl", "mixed", "letter-spacing", "10px")); got != want+50 {
 		t.Errorf("with letter-spacing: got %v, want %v", got, want+50)
 	}
 }
@@ -117,7 +115,8 @@ func TestOrientationSegmentDecorations(t *testing.T) {
 	style := orientationTestStyle("vertical-rl", "mixed")
 	style.AppliedTextDecorations = []css.AppliedTextDecoration{{}}
 	var got []string
-	for _, s := range segmentFontOrientation("a漢b", 40, style, NewWritingDirectionMode(style), 0, text.DefaultFontConfig()) {
+	fonts := text.DefaultFontConfig()
+	for _, s := range segmentFontOrientation("a漢b", 40, style, textShapeResult("a漢b", style, 0, fonts), 0, fonts) {
 		td := s.decorations(nil, 40)[0]
 		if td.DecoratingBoxOffsetX != -s.offset || td.DecoratingBoxWidth != 40 {
 			t.Errorf("%q: the decorating box is at %v, %v long", s.text, td.DecoratingBoxOffsetX, td.DecoratingBoxWidth)

@@ -359,10 +359,10 @@ func TestBalanceProbeLaysAtomicsOutInContentBox(t *testing.T) {
 	cs.Properties["height"] = "10px"
 	rs.Properties["font-size"] = "0"
 	tree := buildTestTree(root, map[*html.Node]*css.Style{root: rs, a: as, c: cs})
-	data := CollectInlines(tree)
 	ctx := testContext()
 	wdm := WritingDirectionMode{WritingModeHorizontalTB, DirectionLTR}
 	fonts := text.DefaultFontConfig()
+	data := collectShapedInlines(tree, fonts)
 	space := NewConstraintSpaceBuilder(wdm, wdm, true).
 		SetAvailableSize(LogicalSize{InlineSize: 400, BlockSize: Indefinite}).
 		SetPercentageResolutionInlineSize(400).Build()

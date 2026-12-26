@@ -4,7 +4,6 @@ import (
 	"slices"
 	"sort"
 
-	"louis14/pkg/geometry"
 	"louis14/pkg/text"
 
 	"github.com/go-text/typesetting/language"
@@ -154,11 +153,4 @@ func (s *InlineItemSegments) ComputeItemIndex(items []*InlineItem) {
 		}
 		s.itemsToSegments[i] = segment
 	}
-}
-
-// ShapeText shapes the characters from start to before end of shaper's text,
-// each segment of them with its script, orientation and choice of fonts, into
-// one result. itemIndex is as for Ranges (:246, :255).
-func (s *InlineItemSegments) ShapeText(shaper *text.HarfBuzzShaper, font *text.Font, description text.FontDescription, direction geometry.Direction, start, end, itemIndex int) *text.ShapeResult {
-	return shaper.ShapeSegments(font, description, direction, start, end, s.Ranges(start, end, itemIndex))
 }

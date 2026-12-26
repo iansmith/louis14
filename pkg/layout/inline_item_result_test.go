@@ -169,12 +169,14 @@ func (c canBreakAfterCase) lineBreaker(t *testing.T, mode LineBreakerMode, bidi 
 	}
 	wdm := WritingDirectionMode{WritingModeHorizontalTB, DirectionLTR}
 	tree := buildTestTree(doc.Root.ElementByID("m"), css.ApplyStylesToDocument(doc, 800, 600))
-	data := CollectInlines(tree)
-	if bidi {
-		data, _ = (&BlockLayoutAlgorithm{node: tree, style: tree.Style()}).collectInlineItems(wdm)
-	}
 	ctx := testContext()
 	ctx.FontConfig = text.DefaultFontConfig()
+	var data *InlineItemsData
+	if bidi {
+		data, _ = prepareInlineLayout(tree, ctx.FontConfig, wdm.Dir)
+	} else {
+		data = collectShapedInlines(tree, ctx.FontConfig)
+	}
 	space := NewConstraintSpaceBuilder(wdm, wdm, false).
 		SetAvailableSize(LogicalSize{InlineSize: c.width, BlockSize: Indefinite}).
 		SetPercentageResolutionInlineSize(c.width).Build()

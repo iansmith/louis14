@@ -96,6 +96,35 @@ func TestGetFontFeatures_FontVariant(t *testing.T) {
 	}
 }
 
+// TestGetFontFeatures_LetterSpacing: letter-spacing other than 0 turns every
+// ligature off, whatever font-variant-ligatures asks for, and
+// font-feature-settings still comes after it (FontFeatureRange::
+// FromFontDescription, platform/fonts/shaping/font_features.cc:52-87 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestGetFontFeatures_LetterSpacing(t *testing.T) {
+	off := []textshape.FontFeature{ff("liga", 0), ff("clig", 0), ff("calt", 0)}
+	for _, tt := range []struct {
+		name  string
+		props []string
+		want  []textshape.FontFeature
+	}{
+		{"wide", []string{"letter-spacing", "3px"}, off},
+		{"narrow", []string{"letter-spacing", "-2px"}, off},
+		{"none", []string{"letter-spacing", "0px"}, nil},
+		{"normal", []string{"letter-spacing", "normal"}, nil},
+		{"with the ligatures on",
+			[]string{"letter-spacing", "3px", "font-variant-ligatures", "common-ligatures discretionary-ligatures historical-ligatures contextual"}, off},
+		{"with the ligatures off", []string{"letter-spacing", "3px", "font-variant-ligatures", "none"}, off},
+		{"with font-feature-settings",
+			[]string{"letter-spacing", "3px", "font-feature-settings", `"liga" 1`}, append(slices.Clone(off), ff("liga", 1))},
+	} {
+		if got := GetFontFeatures(styleWith(tt.props...)); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
 // TestGetFontFeatures_FontVariantCascade: the font-variant-* longhands
 // inherit, font-variant-position included (css_properties.json5:1835-1851 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the font-variant shorthand

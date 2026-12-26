@@ -41,7 +41,7 @@ func TestLeadingSpaceAfterOpenTagFitsMaxContent(t *testing.T) {
 		t.Fatalf("max-content = %v, want > 0", maxContent)
 	}
 
-	data := CollectInlines(tree)
+	data := collectShapedInlines(tree, ctx.FontConfig)
 	lb := NewLineBreaker(data, ctx, space, ctx.FontConfig, LineBreakerContent)
 	lb.availableWidth = maxContent
 	var line LineInfo

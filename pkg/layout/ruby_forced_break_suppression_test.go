@@ -6,6 +6,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
+	"louis14/pkg/text"
 )
 
 // These tests pin the CSS Ruby forced-break-suppression contract exercised
@@ -27,7 +28,7 @@ import (
 func collectForNodes(t *testing.T, root *html.Node, styles map[*html.Node]*css.Style) *InlineItemsData {
 	t.Helper()
 	tree := buildTestTree(root, styles)
-	return CollectInlines(tree)
+	return collectShapedInlines(tree, text.DefaultFontConfig())
 }
 
 func countControlItems(data *InlineItemsData) int {

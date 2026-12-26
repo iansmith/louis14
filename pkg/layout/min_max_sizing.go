@@ -699,13 +699,12 @@ func ComputeSpannersMinMaxSizes(searchParent *LayoutInputNode, ctx *LayoutContex
 // measureInlineMinMax computes min/max content sizes for a node with
 // only inline-level children by running the line breaker in both modes.
 func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space ConstraintSpace) MinMaxSizes {
-	itemsData := CollectInlines(node)
+	fonts := ctx.FontConfig
+	wdm := space.WritingDirection
+	itemsData := prepareInlineSizing(node, fonts, wdm.Dir)
 	if len(itemsData.Items) == 0 {
 		return MinMaxSizes{}
 	}
-
-	fonts := ctx.FontConfig
-	wdm := space.WritingDirection
 
 	availBlock, blockForPct := nodeChildBlockSizes(node, space)
 
@@ -743,6 +742,12 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	minSpace := lineSpace(0)
 	minLB := NewLineBreaker(itemsData, ctx, minSpace, fonts, LineBreakerMinContent)
 	minLB.orthogonalSizes = orthogonal
+	// Every line is measured in the ::first-line style: one LineBreaker
+	// measures them all, and Blink's keeps the items_data_ it is made with
+	// (PrepareNextLine, inline/line_breaker.cc:810-836 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :813-840 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	minLB.useFirstLineStyle = node.FirstLineStyle != nil
 	var minContent float64
 	var line LineInfo
 	// The max-content of each block-in-inline, measured with its min.
@@ -777,6 +782,7 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	maxSpace := lineSpace(1e9)
 	maxLB := NewLineBreaker(itemsData, ctx, maxSpace, fonts, LineBreakerMaxContent)
 	maxLB.orthogonalSizes = orthogonal
+	maxLB.useFirstLineStyle = minLB.useFirstLineStyle
 	var maxContent float64
 	cbDirection := node.Style().GetDirection()
 	maxLB.appliedTextIndent = indent

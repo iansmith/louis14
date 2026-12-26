@@ -5,6 +5,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
+	"louis14/pkg/text"
 )
 
 // TestForcedBreakKeepsBidiContext checks that a bidi override still applies
@@ -50,8 +51,7 @@ func TestForcedBreakKeepsBidiContext(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			root, styles := tt.build()
 			tree := buildTestTree(root, styles)
-			bla := &BlockLayoutAlgorithm{node: tree, style: tree.Style()}
-			data, _ := bla.collectInlineItems(WritingDirectionMode{Dir: DirectionRTL})
+			data, _ := prepareInlineLayout(tree, text.DefaultFontConfig(), DirectionRTL)
 			var checked string
 			for _, item := range data.Items {
 				if item.Type != InlineItemText || item.EndOffset == item.StartOffset {

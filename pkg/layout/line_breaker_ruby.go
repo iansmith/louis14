@@ -32,6 +32,7 @@ func (lb *LineBreaker) CreateSubLineInfo(startIdx, endIdx int, disableTrailingWh
 		Items:           lb.itemsData.Items[startIdx:endIdx],
 		RuneLevels:      lb.itemsData.RuneLevels,
 		ParagraphLevels: lb.itemsData.ParagraphLevels,
+		shaper:          lb.itemsData.shaper,
 	}
 	subLB := NewLineBreaker(subData, lb.ctx, lb.space, lb.fonts, LineBreakerMaxContent)
 	subLB.parent = lb
@@ -39,7 +40,6 @@ func (lb *LineBreaker) CreateSubLineInfo(startIdx, endIdx int, disableTrailingWh
 	// (LineBreaker::PrepareNextLine, core/layout/inline/line_breaker.cc:
 	// 815-822 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	subLB.useFirstLineStyle = lb.useFirstLineStyle
-	subLB.firstLineStyle = lb.firstLineStyle
 	subLB.disableTrailingWhitespaceCollapsing = disableTrailingWhitespaceCollapsing
 	sub := &LineInfo{}
 	subLB.NextLine(sub)
@@ -95,7 +95,7 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	// consulted), and for an annotation line the style of the ruby-text box
 	// (`annotation_object.Style()`), which its placeholder item carries.
 	baseLine := lb.CreateSubLineInfo(idx.ColumnStart+1, idx.BaseEnd, true)
-	rubyStyle := lb.measuringStyle(item)
+	rubyStyle := lb.styleOf(item)
 	baseLine.LineStyle = rubyStyle
 	baseLine.IsRubyBase = true
 	baseLine.TextAlign = baseLine.GetTextAlign()
