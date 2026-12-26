@@ -37,11 +37,10 @@ type paragraphLineBreaker struct {
 // a clamp is only a limit of the block size yet (FlexLayoutAlgorithm.Layout).
 func (p paragraphLineBreaker) attemptParagraphBalancing(availableWidth layoutunit.LayoutUnit) layoutunit.LayoutUnit {
 	maxLines := maxLinesForBalance
-	if p.linesUntilClamp > 0 {
-		maxLines = min(maxLines, p.linesUntilClamp)
-	}
-	// "Because this is an estimate, allow it to be `max_lines * 2`."
-	if p.isLongerThan(maxLinesForBalance*2, availableWidth) {
+	if p.linesUntilClamp > 0 && p.linesUntilClamp <= maxLinesForBalance {
+		maxLines = p.linesUntilClamp
+	} else if p.isLongerThan(maxLinesForBalance*2, availableWidth) {
+		// "Because this is an estimate, allow it to be `max_lines * 2`."
 		return layoutunit.LayoutUnit{}
 	}
 	numLines, widthSum, finished := p.breakLines(availableWidth, maxLines)
