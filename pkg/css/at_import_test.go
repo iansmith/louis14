@@ -142,7 +142,7 @@ func TestResolveAtImport_MediaQueryGates_RuleApplies(t *testing.T) {
 		if len(dst.Rules) != 1 {
 			t.Fatalf("got %d rules, want 1", len(dst.Rules))
 		}
-		if !RuleMediaApplies(&dst.Rules[0], 800, 600) {
+		if !RuleMediaApplies(&dst.Rules[0], NewMediaQueryEvaluator(NewMediaValues(800, 600))) {
 			t.Errorf("rule under @import (min-width: 1px) should apply at vw=800")
 		}
 	}
@@ -154,7 +154,7 @@ func TestResolveAtImport_MediaQueryGates_RuleApplies(t *testing.T) {
 		if len(dst.Rules) != 1 {
 			t.Fatalf("got %d rules, want 1", len(dst.Rules))
 		}
-		if RuleMediaApplies(&dst.Rules[0], 800, 600) {
+		if RuleMediaApplies(&dst.Rules[0], NewMediaQueryEvaluator(NewMediaValues(800, 600))) {
 			t.Errorf("rule under @import (max-width: 1px) should not apply at vw=800")
 		}
 	}
@@ -166,7 +166,7 @@ func TestResolveAtImport_MediaQueryGates_RuleApplies(t *testing.T) {
 		if len(dst.Rules) != 1 {
 			t.Fatalf("got %d rules, want 1", len(dst.Rules))
 		}
-		if !RuleMediaApplies(&dst.Rules[0], 800, 600) {
+		if !RuleMediaApplies(&dst.Rules[0], NewMediaQueryEvaluator(NewMediaValues(800, 600))) {
 			t.Errorf("OR-list with one true branch should apply at vw=800")
 		}
 	}
@@ -178,7 +178,7 @@ func TestResolveAtImport_MediaQueryGates_RuleApplies(t *testing.T) {
 		if len(dst.Rules) != 1 {
 			t.Fatalf("got %d rules, want 1", len(dst.Rules))
 		}
-		if RuleMediaApplies(&dst.Rules[0], 800, 600) {
+		if RuleMediaApplies(&dst.Rules[0], NewMediaQueryEvaluator(NewMediaValues(800, 600))) {
 			t.Errorf("OR-list with all-false branches should not apply at vw=800")
 		}
 	}
@@ -302,7 +302,7 @@ func TestResolveAtImport_SupportsCondition(t *testing.T) {
 		if len(dst.Rules) != 1 {
 			t.Errorf("supports + media both true: got %d rules, want 1", len(dst.Rules))
 		}
-		if !RuleMediaApplies(&dst.Rules[0], 800, 600) {
+		if !RuleMediaApplies(&dst.Rules[0], NewMediaQueryEvaluator(NewMediaValues(800, 600))) {
 			t.Errorf("rule should have media gate for (min-width: 1px)")
 		}
 	})

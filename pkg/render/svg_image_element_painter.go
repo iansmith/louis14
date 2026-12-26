@@ -136,7 +136,7 @@ func paintSVGImageForeground(pctx *svgPaintContext, img *svg.SVGImage) {
 		if !effectBufferUsable(w, h) {
 			return
 		}
-		if bitmap = pctx.Renderer.svgImageForContainer(svgImage, imageViewportSize, w, h); bitmap == nil {
+		if bitmap = pctx.Renderer.svgImageForContainer(svgImage, imageViewportSize, w, h, img.Style.ResolveColorSchemeForEmbedding()); bitmap == nil {
 			return
 		}
 	} else if b := bitmap.Bounds(); !effectBufferUsable(w, h) {

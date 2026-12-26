@@ -1,15 +1,19 @@
 package render
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"math"
+	"strings"
 
+	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/html"
 	"louis14/pkg/images"
 	"louis14/pkg/layout"
 	"louis14/pkg/text"
+	stdnet "louis14/std/net"
 )
 
 // svgImageForContainer draws an SVG image laid out in a container of size
@@ -26,20 +30,29 @@ import (
 // raster under that mapping's scale.
 //
 // The document has no URL (NullUrl) and runs no script: only data: URL
-// resources load inside it (a nil image fetcher serves just those), and
-// Document.Scripts is never executed. Its frame view's base background is
-// transparent (isolated_svg_document_host.cc:148). Returns nil when the
-// data does not parse or a size is empty. Each drawing is kept for the
-// renderer's paint pass.
-func (r *Renderer) svgImageForContainer(svg *images.SVGImage, containerSize geometry.SizeF, w, h int) image.Image {
+// resources load inside it (a nil image fetcher serves just those,
+// fetchDataURLStyleSheet the style sheets), and Document.Scripts is never
+// executed. Its frame view's base background is transparent
+// (isolated_svg_document_host.cc:148).
+//
+// colorScheme is the colour scheme the image's document prefers, which the
+// element that uses the image gives it (Style.ResolveColorSchemeForEmbedding):
+// the preferred_color_scheme of SVGImageForContainer::Create, which its
+// constructor hands to SVGImage::SetPreferredColorScheme (core/svg/graphics/
+// svg_image_for_container.cc:130-138 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+//
+// Returns nil when the data does not parse or a size is empty. Each drawing
+// is kept for the renderer's paint pass.
+func (r *Renderer) svgImageForContainer(svg *images.SVGImage, containerSize geometry.SizeF, w, h int, colorScheme css.PreferredColorScheme) image.Image {
 	if w <= 0 || h <= 0 || containerSize.IsEmpty() {
 		return nil
 	}
-	key := svgImageForContainerKey{svg, containerSize, w, h}
+	key := svgImageForContainerKey{svg, containerSize, w, h, colorScheme}
 	if img, ok := r.svgImagesForContainer[key]; ok {
 		return img
 	}
-	img := drawSVGImageForContainer(svg, containerSize, w, h, r.fonts)
+	img := drawSVGImageForContainer(svg, containerSize, w, h, colorScheme, r.fonts)
 	if r.svgImagesForContainer == nil {
 		r.svgImagesForContainer = make(map[svgImageForContainerKey]image.Image)
 	}
@@ -48,13 +61,14 @@ func (r *Renderer) svgImageForContainer(svg *images.SVGImage, containerSize geom
 }
 
 // svgImageForContainerKey identifies one SVG image drawn for one container
-// into one raster size; Renderer.svgImagesForContainer keeps each such
-// drawing for the paint pass (read-only), as Blink reuses an
+// into one raster size in one colour scheme; Renderer.svgImagesForContainer
+// keeps each such drawing for the paint pass (read-only), as Blink reuses an
 // SVGImageForContainer's paint record while nothing changes.
 type svgImageForContainerKey struct {
 	svg           *images.SVGImage
 	containerSize geometry.SizeF
 	w, h          int
+	colorScheme   css.PreferredColorScheme
 }
 
 // SVGImageForCanvas returns the function that gives a canvas the image to
@@ -67,9 +81,10 @@ type svgImageForContainerKey struct {
 // at SVGImageForContainer::ConcreteObjectSize, whose Size() is that size
 // rounded (core/svg/graphics/svg_image_for_container.cc:67-81 @ a9f50e52).
 // fonts are the fonts of the image's document. The view info of a URL
-// fragment (CreateViewInfo) is not ported. Each drawing is kept, as Blink
-// keeps an SVG image's paint record, and shared by the canvases the
-// function serves: drawImage only reads it.
+// fragment (CreateViewInfo) is not ported, nor is the <img>'s colour scheme
+// (image_element_base.cc:43-49 @ the same): the image is drawn in light.
+// Each drawing is kept, as Blink keeps an SVG image's paint record, and
+// shared by the canvases the function serves: drawImage only reads it.
 func SVGImageForCanvas(fonts text.FontConfig) func(svg *images.SVGImage, defaultObjectSize geometry.SizeF) image.Image {
 	drawn := make(map[svgImageForContainerKey]image.Image)
 	return func(svg *images.SVGImage, defaultObjectSize geometry.SizeF) image.Image {
@@ -78,10 +93,10 @@ func SVGImageForCanvas(fonts text.FontConfig) func(svg *images.SVGImage, default
 		if !effectBufferUsable(w, h) {
 			return nil
 		}
-		key := svgImageForContainerKey{svg, imageSize, w, h}
+		key := svgImageForContainerKey{svg, imageSize, w, h, css.PreferredColorSchemeLight}
 		img, ok := drawn[key]
 		if !ok {
-			img = drawSVGImageForContainer(svg, imageSize, w, h, fonts)
+			img = drawSVGImageForContainer(svg, imageSize, w, h, key.colorScheme, fonts)
 			drawn[key] = img
 		}
 		return img
@@ -90,11 +105,13 @@ func SVGImageForCanvas(fonts text.FontConfig) func(svg *images.SVGImage, default
 
 // drawSVGImageForContainer is svgImageForContainer's drawing, with fonts
 // the fonts of the image's document.
-func drawSVGImageForContainer(svg *images.SVGImage, containerSize geometry.SizeF, w, h int, fonts text.FontConfig) image.Image {
+func drawSVGImageForContainer(svg *images.SVGImage, containerSize geometry.SizeF, w, h int, colorScheme css.PreferredColorScheme, fonts text.FontConfig) image.Image {
 	doc, err := html.ParseSVGDocument(string(svg.Data()))
 	if err != nil {
 		return nil
 	}
+	doc.PrefersDarkColorScheme = colorScheme == css.PreferredColorSchemeDark
+	doc.CSSResourceFetcher = fetchDataURLStyleSheet
 	// The view is resized to the rounded container size and the root laid
 	// out at the floored one (PaintRecordForCurrentFrame, :462-473); the
 	// root painter scales the root onto its pixel-snapped box, which fills
@@ -122,4 +139,25 @@ func drawSVGImageForContainer(svg *images.SVGImage, containerSize geometry.SizeF
 	ir.dc.Scale(float64(w)/viewW, float64(h)/viewH)
 	ir.renderOnBase(boxes, color.RGBA{})
 	return target
+}
+
+// fetchDataURLStyleSheet loads a style sheet of an SVG image's document: a
+// data: URL only, whose data ends before the fragment, and whose media type
+// is one a style sheet may have in a document that is not in quirks mode
+// (CSSStyleSheetResource::CanUseSheet, core/loader/resource/
+// css_style_sheet_resource.cc:219-223 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; a data: URL without a media type
+// is text/plain, net/base/data_url.cc:299-303 @ the same).
+func fetchDataURLStyleSheet(uri string) (string, error) {
+	uri, _ = splitURLFragment(uri)
+	data, mediaType, err := stdnet.DecodeDataURL(uri)
+	if err != nil {
+		return "", err
+	}
+	contentType, _, _ := strings.Cut(mediaType, ";")
+	switch strings.ToLower(strings.TrimSpace(contentType)) {
+	case "text/css", "application/x-unknown-content-type":
+		return string(data), nil
+	}
+	return "", fmt.Errorf("not a style sheet: %s", stdnet.DataURLForDisplay(uri))
 }

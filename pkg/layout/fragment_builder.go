@@ -488,15 +488,21 @@ func (b *BoxFragmentBuilder) InitialFragmentGeometry() *FragmentGeometry {
 }
 
 // BorderScrollbarPadding is the border + scrollbar + padding this fragment
-// carries: a block edge it does not carry has been cleared. Zero when no
-// geometry was set. Mirrors Blink's BoxFragmentBuilder::
-// BorderScrollbarPadding (box_fragment_builder.h:298-301 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// carries: a block edge it does not carry has been cleared. The padding of a
+// fieldset container takes up no layout space, its anonymous content box
+// applies it, so it is left out here; the box's sizes resolve against
+// InitialFragmentGeometry, which has it. Zero when no geometry was set. Mirrors
+// Blink's BoxFragmentBuilder::BorderScrollbarPadding (box_fragment_builder.h:
+// 298-301, set at :80-90 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (b *BoxFragmentBuilder) BorderScrollbarPadding() LogicalEdges {
 	if b.initialFragmentGeometry == nil {
 		return LogicalEdges{}
 	}
-	return b.initialFragmentGeometry.BorderBoxPadding()
+	geom := *b.initialFragmentGeometry
+	if b.layoutNode.IsFieldsetContainer() {
+		geom.Padding = LogicalEdges{}
+	}
+	return geom.BorderBoxPadding()
 }
 
 // ClearBorderScrollbarPaddingBlockStart drops the block-start edge, for a
@@ -1665,17 +1671,20 @@ func (b *BoxFragmentBuilder) Build() *LayoutResult {
 	// borders/padding (line boxes, anonymous boxes), boxData is nil and
 	// physSize is already the content size.
 	//
-	// A block-axis scrollbar thicker than the box is whole (ComputeBlock-
-	// SizeForFragment), so the box inside it has a negative size: a
-	// flipped block-start scrollbar (vertical-rl's right) then starts the
-	// content its whole thickness from the border, outside the box, as
-	// Blink's unclamped BorderScrollbarPadding start edge does.
+	// A fragment smaller than its border, scrollbar and padding (a slice of
+	// a broken box, a block-axis scrollbar thicker than the box) keeps them
+	// whole, so its content box has a negative size: on a flipped axis
+	// (vertical-rl's block axis) the content then starts their whole
+	// thickness from the border edge, outside the box if need be, as in
+	// Blink, which converts with the border-box size and clamps nothing
+	// (physical_box_fragment.cc:387-395 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	convSize := physSize
 	var gutterLeft, gutterTop float64
 	if b.boxData != nil {
 		bd := b.boxData
-		w := max(0, physSize.Width-bd.Border.Left-bd.Border.Right-bd.Padding.Left-bd.Padding.Right) - bd.Scrollbar.Left - bd.Scrollbar.Right
-		h := max(0, physSize.Height-bd.Border.Top-bd.Border.Bottom-bd.Padding.Top-bd.Padding.Bottom) - bd.Scrollbar.Top - bd.Scrollbar.Bottom
+		w := physSize.Width - bd.Border.Left - bd.Border.Right - bd.Padding.Left - bd.Padding.Right - bd.Scrollbar.Left - bd.Scrollbar.Right
+		h := physSize.Height - bd.Border.Top - bd.Border.Bottom - bd.Padding.Top - bd.Padding.Bottom - bd.Scrollbar.Top - bd.Scrollbar.Bottom
 		convSize = PhysicalSize{Width: w, Height: h}
 		gutterLeft, gutterTop = bd.Scrollbar.Left, bd.Scrollbar.Top
 	}

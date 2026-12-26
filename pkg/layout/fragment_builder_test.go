@@ -569,3 +569,47 @@ func TestFragmentainerHelpersReadBuilder(t *testing.T) {
 		t.Errorf("unknown fragmentainer: space left = %v, want Indefinite", got)
 	}
 }
+
+// TestFragmentSmallerThanDecorations pins, against Chrome 159, that a fragment
+// smaller than its border and padding keeps them whole: its content box has a
+// negative size, and in vertical-rl, where the block-start is on the right,
+// the content starts as far to the left as the decorations are thick. Blink
+// converts the children's offsets with the whole border-box size and clamps
+// nothing (PhysicalBoxFragment's constructor, physical_box_fragment.cc:387-395
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFragmentSmallerThanDecorations(t *testing.T) {
+	for _, tc := range []struct {
+		name, src string
+		want      map[string][]fragRect
+	}{
+		{"broken grid, the padding overflows the column",
+			`<div id="s" style="display:grid;padding-block:0 45px;block-size:0">` +
+				`<div id="a" style="inline-size:4px;block-size:40px"></div></div>`,
+			map[string][]fragRect{
+				"s": {{-15, 0, 45, 40}, {30, 40, 0, 40}},
+				"a": {{0, 0, 30, 4}, {20, 40, 10, 4}}}},
+		{"broken grid, the item starts in the second column",
+			`<div id="s" style="display:grid;padding-block:20px 45px;block-size:10px">` +
+				`<div id="a" style="inline-size:4px;block-size:40px;break-inside:avoid"></div></div>`,
+			map[string][]fragRect{
+				"s": {{0, 0, 30, 40}, {-15, 40, 45, 40}, {30, 80, 0, 40}},
+				"a": {{0, 40, 30, 4}, {20, 80, 10, 4}}}},
+		{"broken fieldset, the content starts past its end",
+			`<fieldset id="s" style="margin:0;border:2px solid;padding:0;padding-block:45px 20px;block-size:0">` +
+				`<div id="a" style="inline-size:4px;block-size:4px"></div></fieldset>`,
+			map[string][]fragRect{
+				"s": {{0, 0, 30, 40}, {-9, 40, 39, 40}, {30, 80, 0, 40}},
+				"a": {{26, 82, 4, 4}}}},
+		// The cell's own size is not checked: Chrome's is 15px, ours is
+		// less than the padding (the table takes the negative content size).
+		{"table cell with negative margins inside",
+			`<div style="display:table;border-spacing:0"><div style="display:table-row">` +
+				`<div style="display:table-cell;padding-block:8px 7px">` +
+				`<div id="a" style="inline-size:20px;block-size:4px;margin-block:-6px"></div></div></div></div>`,
+			map[string][]fragRect{"a": {{24, 0, 4, 20}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expectFragmentsFrom(t, inLogicalColumns("vertical-rl", tc.src), tc.want, "Chrome 159")
+		})
+	}
+}

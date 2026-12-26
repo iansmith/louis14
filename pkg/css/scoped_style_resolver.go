@@ -59,7 +59,7 @@ func shadowHostResolverFor(element *html.Node, viewportWidth, viewportHeight flo
 
 // shadowTreeResolver returns the resolver of scope, a shadow tree's.
 func shadowTreeResolver(scope *html.TreeScope, viewportWidth, viewportHeight float64) *scopedStyleResolver {
-	evaluator := NewMediaQueryEvaluator(NewMediaValues(viewportWidth, viewportHeight))
+	evaluator := NewMediaQueryEvaluator(newDocumentMediaValues(scope.GetDocument(), viewportWidth, viewportHeight))
 	return &scopedStyleResolver{scope: scope, activeStyleSheets: parsedStylesheets(TreeScopeStyleSheetContents(scope), evaluator)}
 }
 

@@ -1194,6 +1194,9 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				}
 			}
 
+			// For a child that is not placed because a break comes before it.
+			cursorBeforeChild, strutBeforeChild, offsetWasUnresolved := blockCursor, prevMarginStrut, isBfcBlockOffsetUnresolved()
+
 			// collapsedWithChild is the pending strut collapsed with the
 			// child's block-start margin and childStrut, the margins that
 			// collapse up through its block-start, or through all of a
@@ -1809,7 +1812,34 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 						bla.space.FragmentainerBlockSize != Indefinite {
 						bla.containerBuilder.PropagateSpaceShortage(CalculateSpaceShortage(bla.space, childResult, fragOff, bla.fragmentainerCapacityForChildren()))
 					}
-					// The appeal was set by BreakBeforeChildIfNeeded.
+					// A child that is not placed leaves the position and the
+					// pending margins as they were, its clearance undone (Blink's
+					// previous_inflow_position, only updated past the break,
+					// block_layout_algorithm.cc:2740 @
+					// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+					blockCursor = cursorBeforeChild
+					switch {
+					case isBfcBlockOffsetUnresolved():
+						// The child's margins place this block, below.
+					case offsetWasUnresolved:
+						// Used up: the child's position settled this block's
+						// offset (ResolveBfcBlockOffset,
+						// block_layout_algorithm.cc:3831-3832 @
+						// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+						prevMarginStrut = MarginStrut{}
+					case bla.space.HasKnownFragmentainerBlockSize():
+						// The rest of the fragmentainer is taken up: only a
+						// block that ends before its content has a next sibling
+						// here, and no margin of the content reaches that
+						// (FinishLayout, block_layout_algorithm.cc:1422-1438 @
+						// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+						prevMarginStrut = MarginStrut{}
+					default:
+						prevMarginStrut = strutBeforeChild
+					}
+					// Records the restored position, then moves it to the end of
+					// the fragmentainer. The appeal was set by
+					// BreakBeforeChildIfNeeded.
 					addBreakBeforeChild(child, nil, isForced)
 					break
 				}
@@ -2053,25 +2083,35 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// A fragment interrupted by a spanner keeps its trailing margins and
 	// float clearance, as any finished fragment does (Blink's FinishLayout
 	// adds the end margin strut whether or not the box breaks,
-	// block_layout_algorithm.cc:1298-1349 @ a9f50e522efa).
-	breaksBeforeEnd := bla.containerBuilder.HasInflowChildBreakInside() && !bla.containerBuilder.FoundColumnSpanner()
+	// block_layout_algorithm.cc:1298-1349 @ a9f50e522efa). So does any fragment
+	// in the first balancing pass, where the margin counts toward the column
+	// block-size to be found.
+	breaksBeforeEnd := bla.space.HasKnownFragmentainerBlockSize() && bla.containerBuilder.HasInflowChildBreakInside() && !bla.containerBuilder.FoundColumnSpanner()
 	// While this block's offset is unresolved the strut may still move the
 	// block: whether it does depends on the block-size, below.
 	if !breaksBeforeEnd && !isBfcBlockOffsetUnresolved() {
+		// The margin does not extend the box past the fragmentainer
+		// (block_layout_algorithm.cc:1328-1346 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		endMargin := prevMarginStrut.Resolve()
+		if bla.space.HasKnownFragmentainerBlockSize() {
+			endMargin = AdjustedMarginAfterFinalChildFragment(bla.containerBuilder,
+				bla.containerBuilder.BorderScrollbarPadding().BlockStart+blockCursor, endMargin)
+		}
 		// The strut is reset even when it resolves to nothing: a
 		// discarding strut (DiscardMargins) must not leak out as the end
 		// margin strut, or it would discard the next sibling's margin.
 		if bla.space.IsNewFormattingContext {
 			// BFC roots: trailing margins don't propagate out, and they
 			// extend the auto height (CSS 2.1 §10.6.7).
-			blockCursor += prevMarginStrut.Resolve()
+			blockCursor += endMargin
 			prevMarginStrut = MarginStrut{} // consumed
 		} else if !canPropagateBottom {
 			if !hasExplicitBlock {
 				// Auto block-size with block-end border/padding: the last child's
 				// margin is trapped inside the parent and extends the auto height
 				// (CSS 2.1 §10.6.3). The margin does not propagate out.
-				blockCursor += prevMarginStrut.Resolve()
+				blockCursor += endMargin
 			}
 			// Explicit block-size: margin doesn't propagate and doesn't extend
 			// height (the height is already fixed).

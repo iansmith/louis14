@@ -152,7 +152,7 @@ func (r *Renderer) acquireNinePieceImageSource(layer *PaintLayer, defaultObjectS
 		scale := math.Min(1, maxEffectBufferDimension/math.Max(size.Width, size.Height))
 		w := max(1, int(math.Round(size.Width*scale)))
 		h := max(1, int(math.Round(size.Height*scale)))
-		return ninePieceImageSource{img: r.svgImageForContainer(svgImg, size, w, h), unzoomedSize: size}, true
+		return ninePieceImageSource{img: r.svgImageForContainer(svgImg, size, w, h, layer.Box.Style.ResolveColorSchemeForEmbedding()), unzoomedSize: size}, true
 	}
 	// A raster image, or the raster loader's drawing of an SVG document, is
 	// sliced at its oriented size (image.SizeAsFloat(respect_orientation),

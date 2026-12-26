@@ -254,6 +254,15 @@ type Style struct {
 	// cascade.
 	resolver *styleResolver
 
+	// documentColorSchemes is the page and preferred colour schemes of the
+	// element's document, which its used colour scheme depends on
+	// (UsedColorSchemeDark). Every style of the document's cascade has it, as
+	// every ComputedStyle of a Blink document is built from that document's
+	// initial style (StyleResolver::InitialStyleBuilderForElement,
+	// core/css/resolver/style_resolver.cc:2392 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	documentColorSchemes documentColorSchemes
+
 	// animationTainted holds the custom properties whose computed value an
 	// animation or transition gave, or was substituted from such a value: a
 	// var() of one is invalid in the animation and transition properties
@@ -8093,6 +8102,8 @@ const (
 	DisplayTableHeaderGroup DisplayType = "table-header-group"
 	DisplayTableRowGroup    DisplayType = "table-row-group"
 	DisplayTableFooterGroup DisplayType = "table-footer-group"
+	DisplayTableColumn      DisplayType = "table-column"
+	DisplayTableColumnGroup DisplayType = "table-column-group"
 	DisplayListItem         DisplayType = "list-item" // Phase 23
 	// DisplayInlineListItem is an inline-level box with the list-item inner
 	// display type — CSS Display L3 `display: inline list-item` (and the
@@ -8284,6 +8295,10 @@ func (s *Style) GetDisplay() DisplayType {
 			return DisplayTableRowGroup
 		case "table-footer-group":
 			return DisplayTableFooterGroup
+		case "table-column":
+			return DisplayTableColumn
+		case "table-column-group":
+			return DisplayTableColumnGroup
 		case "list-item":
 			return DisplayListItem
 		case "inline-list-item":
@@ -8372,6 +8387,7 @@ func EquivalentBlockDisplay(d DisplayType) DisplayType {
 		return DisplayListItem
 	case DisplayContents, DisplayInline, DisplayInlineBlock,
 		DisplayTableRowGroup, DisplayTableHeaderGroup, DisplayTableFooterGroup,
+		DisplayTableColumn, DisplayTableColumnGroup,
 		DisplayTableRow, DisplayTableCell, DisplayTableCaption, DisplayRubyText:
 		return DisplayBlock
 	}
@@ -8390,8 +8406,8 @@ func (s *Style) IsListItemDisplay() bool {
 
 // copyStyleResolutionContext copies the non-property resolution context —
 // viewport size, font metrics, root font and font-size, base direction,
-// font-feature rules — from src to dst. Shared by Clone and CreateAnonymousStyleWithDisplay
-// so the field list cannot drift.
+// font-feature rules, the document's colour schemes — from src to dst. Shared
+// by Clone and CreateAnonymousStyleWithDisplay so the field list cannot drift.
 func copyStyleResolutionContext(dst, src *Style) {
 	dst.ViewportWidth = src.ViewportWidth
 	dst.ViewportHeight = src.ViewportHeight
@@ -8410,6 +8426,7 @@ func copyStyleResolutionContext(dst, src *Style) {
 	dst.HasAuthorHighlightColors = src.HasAuthorHighlightColors
 	dst.fontSelector = src.fontSelector
 	dst.resolver = src.resolver
+	dst.documentColorSchemes = src.documentColorSchemes
 	dst.animationTainted = src.animationTainted
 	dst.remFontSize = src.remFontSize
 	dst.rootFont = src.rootFont
@@ -14651,23 +14668,4 @@ func isPropagationBoundary(s *Style, node *html.Node) bool {
 		return true
 	}
 	return s.GetDisplay() == DisplayRubyText
-}
-
-// UsedColorSchemeDark returns true if the element's color-scheme property
-// is "dark", indicating a dark color scheme is in effect.
-// When multiple keywords are specified (e.g., "light dark"), the first keyword
-// is preferred, matching Blink's UsedColorScheme() behavior.
-// Absent, "normal", or "light" returns false (light is the default).
-func (s *Style) UsedColorSchemeDark() bool {
-	scheme, ok := s.Get("color-scheme")
-	if !ok || scheme == "" || strings.EqualFold(scheme, "normal") {
-		return false
-	}
-	// Extract the first keyword (before any space).
-	lower := strings.ToLower(scheme)
-	fields := strings.Fields(lower)
-	if len(fields) == 0 {
-		return false
-	}
-	return fields[0] == "dark"
 }

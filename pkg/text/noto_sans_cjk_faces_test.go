@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"louis14/pkg/css"
 	"louis14/pkg/text/fontselection"
 )
 
@@ -16,13 +17,19 @@ import (
 // an italic request keeps the upright face of its weight.
 func TestNotoSansCJKFaceByWeight(t *testing.T) {
 	fc := DefaultFontConfig()
-	const (
-		regular = "NotoSansCJKsc-Regular.otf"
-		bold    = "NotoSansCJKsc-Bold.otf"
-	)
-	for _, family := range []string{"Noto Sans CJK JP", "Noto Sans CJK KR", "Noto Sans CJK SC", "noto sans cjk tc"} {
-		checkUprightFacesByWeight(t, fc, family, regular, bold)
+	for _, face := range notoSansCJKTestFaces {
+		checkUprightFacesByWeight(t, fc, face.family, face.regular, face.bold)
 	}
+}
+
+// notoSansCJKTestFaces are the four Noto Sans CJK families, their files and
+// a content language of each. Each region has its own glyph shapes and places
+// its punctuation and emphasis marks its own way.
+var notoSansCJKTestFaces = []struct{ family, locale, regular, bold string }{
+	{"Noto Sans CJK JP", "ja", "NotoSansCJKjp-Regular.otf", "NotoSansCJKjp-Bold.otf"},
+	{"Noto Sans CJK KR", "ko", "NotoSansCJKkr-Regular.otf", "NotoSansCJKkr-Bold.otf"},
+	{"Noto Sans CJK SC", "zh-CN", "NotoSansCJKsc-Regular.otf", "NotoSansCJKsc-Bold.otf"},
+	{"noto sans cjk tc", "zh-TW", "NotoSansCJKtc-Regular.otf", "NotoSansCJKtc-Bold.otf"},
 }
 
 // checkUprightFacesByWeight checks the faces of a family that has no italic
@@ -49,19 +56,39 @@ func checkUprightFacesByWeight(t *testing.T, fc FontConfig, family, regular, bol
 	}
 }
 
-// The bold face is one the font provider can open (fonts/fonts.csv lists
-// it), and it is not the regular one: its Latin letters are wider.
-func TestNotoSansCJKBoldFaceOpens(t *testing.T) {
+// Each face is one the font provider can open (fonts/fonts.csv lists it),
+// and the bold one is not the regular one: its Latin letters are wider.
+func TestNotoSansCJKFacesOpen(t *testing.T) {
 	fc := DefaultFontConfig()
-	regular := fc.FontPathForFamily("Noto Sans CJK SC", weightRequest(false), false, false)
-	bold := fc.FontPathForFamily("Noto Sans CJK SC", weightRequest(true), false, false)
-	if id := openFont(bold, 40).FontID; id < 0 {
-		t.Fatalf("%s does not open", filepath.Base(bold))
-	}
 	const latin = "Hamburgefonstiv"
-	regularWidth, _ := MeasureText(latin, 40, regular, nil)
-	boldWidth, _ := MeasureText(latin, 40, bold, nil)
-	if boldWidth.LessEqual(regularWidth) {
-		t.Errorf("%q at 40px: %v in %s, %v in %s; the bold face is wider", latin, boldWidth, filepath.Base(bold), regularWidth, filepath.Base(regular))
+	for _, face := range notoSansCJKTestFaces {
+		regular := fc.FontPathForFamily(face.family, weightRequest(false), false, false)
+		bold := fc.FontPathForFamily(face.family, weightRequest(true), false, false)
+		for _, path := range []string{regular, bold} {
+			if id := openFont(path, 40).FontID; id < 0 {
+				t.Errorf("%s: %s does not open", face.family, filepath.Base(path))
+			}
+		}
+		regularWidth, _ := MeasureText(latin, 40, regular, nil)
+		boldWidth, _ := MeasureText(latin, 40, bold, nil)
+		if boldWidth.LessEqual(regularWidth) {
+			t.Errorf("%q at 40px: %v in %s, %v in %s; the bold face is wider", latin, boldWidth, filepath.Base(bold), regularWidth, filepath.Base(regular))
+		}
+	}
+}
+
+// The standard font and sans-serif of Japanese, Korean and Chinese text are
+// the Noto Sans CJK face of the content language's script, bold included
+// (FontSelector::FamilyNameFromSettings,
+// third_party/blink/renderer/platform/fonts/font_selector.cc:72-82 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestGenericFamilyCJKFaceByContentLanguage(t *testing.T) {
+	for _, face := range notoSansCJKTestFaces {
+		t.Run(face.locale, func(t *testing.T) {
+			fc := DefaultFontConfig().WithLocale(face.locale)
+			for _, family := range []string{css.InitialFontFamily, "sans-serif"} {
+				checkUprightFacesByWeight(t, fc, family, face.regular, face.bold)
+			}
+		})
 	}
 }

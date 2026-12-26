@@ -37,7 +37,9 @@ type ShapeResultGlyph struct {
 	// shape they are minus the glyph's vertical origin
 	// (HarfBuzzGetGlyphVerticalOrigin, shaping/harfbuzz_face.cc:271-291), so
 	// OffsetY is the distance down the line from the top of the glyph's cell
-	// to its baseline.
+	// to its baseline. Where ApplyTextAutoSpacing puts a spacing before the
+	// first character, the offset of its glyphs along the line is that spacing
+	// instead, which mazarin does not know, and the other one is 0.
 	OffsetX, OffsetY float64
 }
 
@@ -370,6 +372,16 @@ type shapeResultCharacterData struct {
 	// safeToBreakBefore is set for a character before which the text can be
 	// broken without shaping it again.
 	safeToBreakBefore bool
+	// hasAutoSpacingAfter is set for the last byte of a character that has an
+	// auto-spacing after it.
+	hasAutoSpacingAfter bool
+}
+
+// setCachedData sets what recalcCharacterPositions computes, which is all but
+// hasAutoSpacingAfter (ShapeResultCharacterData::SetCachedData, shaping/
+// shape_result.h:88 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (d *shapeResultCharacterData) setCachedData(xPosition layoutunit.LayoutUnit, isClusterBase, safeToBreakBefore bool) {
+	d.xPosition, d.isClusterBase, d.safeToBreakBefore = xPosition, isClusterBase, safeToBreakBefore
 }
 
 // StartIndex is the byte offset the result's text starts at.
@@ -726,7 +738,15 @@ func (r *ShapeResult) EnsurePositionData() {
 	if r.characterPosition != nil {
 		return
 	}
-	data := make([]shapeResultCharacterData, r.numCharacters)
+	r.characterPosition = make([]shapeResultCharacterData, r.numCharacters)
+	r.recalcCharacterPositions()
+}
+
+// recalcCharacterPositions computes the position data again
+// (ShapeResult::RecalcCharacterPositions, shaping/shape_result.cc:2528 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (r *ShapeResult) recalcCharacterPositions() {
+	data := r.characterPosition
 	total := 0.0
 	next := 0 // the first visual offset without data
 	var lastX layoutunit.LayoutUnit
@@ -738,7 +758,7 @@ func (r *ShapeResult) EnsurePositionData() {
 			x = layoutunit.FromFloat64Ceil(total)
 		}
 		for ; next < end; next++ {
-			data[next] = shapeResultCharacterData{xPosition: x}
+			data[next].setCachedData(x, false, false)
 		}
 	}
 	for i := range r.Runs {
@@ -746,21 +766,18 @@ func (r *ShapeResult) EnsurePositionData() {
 		for j := range run.Glyphs {
 			g := &run.Glyphs[j]
 			index := g.CharacterIndex - r.startIndex
-			if r.isRTL() {
-				index = r.numCharacters - index - 1
-			}
+			index = r.visualIndex(index)
 			// The glyphs of a cluster after its first change nothing.
 			if next <= index {
 				fillTo(index)
 				lastX = layoutunit.FromFloat64Ceil(total)
-				data[index] = shapeResultCharacterData{xPosition: lastX, isClusterBase: true, safeToBreakBefore: !g.unsafeToBreakBefore}
+				data[index].setCachedData(lastX, true, !g.unsafeToBreakBefore)
 				next = index + 1
 			}
 			total += g.Advance
 		}
 	}
 	fillTo(r.numCharacters)
-	r.characterPosition = data
 	// CachedOffsetForPosition compares positions with the width. That of a run
 	// whose advances add up to less than zero is not their sum.
 	r.Width = total
@@ -808,6 +825,15 @@ func (r *ShapeResult) logicalOffset(visual int) int {
 	return visual
 }
 
+// visualIndex is the index in characterPosition of the byte at an offset from
+// the start of the result.
+func (r *ShapeResult) visualIndex(offset int) int {
+	if r.isRTL() {
+		return r.numCharacters - offset - 1
+	}
+	return offset
+}
+
 // CachedPositionForOffset returns the position of the start of the character
 // at offset from the start of the result: its right edge in a right-to-left
 // result (ShapeResult::CachedPositionForOffset, shaping/
@@ -821,7 +847,7 @@ func (r *ShapeResult) CachedPositionForOffset(offset int) layoutunit.LayoutUnit 
 			return layoutunit.LayoutUnit{}
 		}
 		// The left edge of the character to the right of the cluster.
-		visual = r.numCharacters - offset - 1
+		visual = r.visualIndex(offset)
 		for visual < len(data) && !data[visual].isClusterBase {
 			visual++
 		}

@@ -972,6 +972,8 @@ func TestEquivalentBlockDisplay(t *testing.T) {
 		{DisplayInlineBlock, DisplayBlock},
 		{DisplayTableCell, DisplayBlock},
 		{DisplayTableRow, DisplayBlock},
+		{DisplayTableColumn, DisplayBlock},
+		{DisplayTableColumnGroup, DisplayBlock},
 		{DisplayContents, DisplayBlock},
 		{DisplayMath, DisplayBlockMath},
 		{DisplayInlineFlex, DisplayFlex},

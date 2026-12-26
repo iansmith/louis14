@@ -150,6 +150,19 @@ func TestMaskImage_SVGImage(t *testing.T) {
 	}
 }
 
+// An SVG mask image that draws nothing is a transparent mask, so the box does
+// not show (measured in Chrome 159).
+func TestMaskImage_SVGImageThatDrawsNothing(t *testing.T) {
+	for name, doc := range map[string]string{
+		"no content":   `<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'/>`,
+		"no namespace": `<svg width='50' height='50'><rect width='50' height='50'/></svg>`,
+		"zero width":   `<svg xmlns='http://www.w3.org/2000/svg' width='0' height='50'><rect width='50' height='50'/></svg>`,
+	} {
+		img := render.RenderPage(t, maskPageStyle+`<style>.m{mask-image:url("data:image/svg+xml,`+doc+`")}</style><div class="m"></div>`, 60, 60)
+		wantPixel(t, img, 25, 25, white, name)
+	}
+}
+
 // A <mask> reference is any spelling of a url() with a fragment, which is
 // percent-decoded (CSSImageValue::NormalizedFragmentIdentifier,
 // core/css/css_image_value.cc:269 @ feb46ee808abee961e9321277b70b55697d3f8ad,

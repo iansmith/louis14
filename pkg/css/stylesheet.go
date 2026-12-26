@@ -4784,17 +4784,13 @@ func normalizeAttrName(name string) (matchName, namespacePrefix string) {
 }
 
 // RuleMediaApplies reports whether every media query list gating the rule
-// matches in a viewport of the given size: the lists of the @media rules
-// the rule is in and of the @import rules that brought it in. A list
-// matches when one of its queries is true; unknown is not true
+// matches under evaluator: the lists of the @media rules the rule is in and
+// of the @import rules that brought it in. A list matches when one of its
+// queries is true; unknown is not true
 // (MediaQueryEvaluator::Eval(const MediaQuerySet&),
 // media_query_evaluator.cc:181-197 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func RuleMediaApplies(rule *Rule, viewportWidth, viewportHeight float64) bool {
-	if len(rule.MediaQueries) == 0 {
-		return true
-	}
-	evaluator := NewMediaQueryEvaluator(NewMediaValues(viewportWidth, viewportHeight))
+func RuleMediaApplies(rule *Rule, evaluator *MediaQueryEvaluator) bool {
 	for _, querySet := range rule.MediaQueries {
 		if !evaluator.Eval(querySet) {
 			return false
@@ -5578,6 +5574,11 @@ func validateDeclaredLonghand(prop, value string) (string, bool) {
 		return value, isValidImageValue(value)
 	case prop == "font-family":
 		return normalizeAndValidateFontFamily(value)
+	case prop == "color-scheme":
+		if isDeferredOrCSSWideValue(value) {
+			return value, true
+		}
+		return parseColorSchemeDeclaration(value)
 	case prop == "-webkit-locale":
 		// auto | <string> (WebkitLocale::ParseSingleValue, core/css/
 		// properties/longhands/longhands_custom.cc:11345 @
