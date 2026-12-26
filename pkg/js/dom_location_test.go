@@ -157,6 +157,15 @@ func TestLocationPutForwardsMatchesChrome159(t *testing.T) {
 	runChrome159Scenario(t, "location_put_forwards")
 }
 
+// Setting location.href to the document's URL navigates within the document
+// only when the URL has a fragment (FrameLoader::
+// ShouldPerformFragmentNavigation, core/loader/frame_loader.cc:1645 @
+// feb46ee8, :1593 @ a9f50e52): without one the frame starts a load, and
+// location reads as before.
+func TestLocationSameURLMatchesChrome159(t *testing.T) {
+	runChrome159Scenario(t, "location_same_url")
+}
+
 // TestLocationOfAnEnginesSecondDocument covers the window's location
 // accessor, which script cannot redefine and so is defined once on the
 // global object an engine's documents share: it is the Location of the

@@ -42,6 +42,12 @@ func TestFetchOfARevokedBlobURL(t *testing.T) { runChrome159Scenario(t, "fetch_r
 // any method, a blob: URL with GET alone.
 func TestFetchMethodAndBody(t *testing.T) { runChrome159Scenario(t, "fetch_method_body") }
 
+// A request in no-cors mode whose method is not CORS-safelisted (GET, HEAD or
+// POST) rejects the promise with a TypeError
+// (Request::CreateRequestWithRequestOrString, core/fetch/request.cc:758-766
+// @ feb46ee8, :835-843 @ a9f50e52).
+func TestFetchNoCorsMethod(t *testing.T) { runChrome159Scenario(t, "fetch_no_cors_method") }
+
 // pageFetcher is a page's resource fetcher that keeps the requests it was
 // asked, in order, answers the URLs in data with a response of responseType,
 // and knows the MIME type of each. The type is asked of the fetcher by URL

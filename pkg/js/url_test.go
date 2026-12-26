@@ -115,6 +115,13 @@ func TestURLMatchesChrome159(t *testing.T) {
 // its legacy alias.
 func TestURLInterface(t *testing.T) { runChrome159Scenario(t, "url_statics") }
 
+// A Symbol given for a string argument, attribute or dictionary member of
+// URL, Location, Blob, FileReader and fetch throws a TypeError: the
+// conversion is V8's ToString (NativeValueTraits<IDLStringBase>::NativeValue
+// and <IDLByteStringBase>, bindings/core/v8/native_value_traits_impl.h:392
+// and :325 @ feb46ee8, :411 and :344 @ a9f50e52).
+func TestSymbolIsNoString(t *testing.T) { runChrome159Scenario(t, "symbol_to_string") }
+
 // URL.createObjectURL registers a blob under a new blob: URL of the
 // document's origin, and URL.revokeObjectURL takes it away
 // (URLFileAPI::createObjectURL and revokeObjectURL,
