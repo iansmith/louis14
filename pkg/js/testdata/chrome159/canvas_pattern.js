@@ -21,6 +21,8 @@ log([Object.prototype.toString.call(pattern), pattern instanceof CanvasPattern, 
 log(err(function() { return ctx.createPattern(source); }));
 log(err(function() { return ctx.createPattern(); }));
 log(err(function() { return ctx.createPattern(source, "repeat", "extra"); }));
+log(err(function() { return ctx.createPattern(source, Symbol("repeat")); }));
+log(err(function() { return ctx.createPattern(source, {toString: function() { return "repeat-x"; }}); }));
 
 // The image source.
 [null, undefined, 5, "canvas", {}, document.createElement("div"), document, ctx, pattern].forEach(function(image, i) {

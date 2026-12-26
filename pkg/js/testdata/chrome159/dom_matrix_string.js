@@ -19,6 +19,12 @@ function show(m) {
  "translate(1ch)", "translate(10%)", "translate(10px, 10%)", "translate(calc(10% + 1px))", "translate(calc(1em + 1px))", "translate(10px", "translate(10px) x", "translate(10px) !important", "var(--x)", "rotate(30)", "matrix(1, 2, 3)",
  "translate(10px,)", "translate(10px, 20px, 30px)", "scale()", "rotate(30deg, 40deg)", "matrix(1px, 0, 0, 1, 0, 0)", "translate(10px) , scale(2)", "translate(10px)scale(2)",
  "translateX(10px, 20px)", "translate3d(1px, 2px)", "perspective(-1px)", "skew(1)", "scale(2px)", "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0)",
+ // An argument is a CSS number, with a unit CSS has: not everything a
+ // general float parser reads, and not a word, a string or a block.
+ "matrix(nan, 0, 0, 1, 0, 0)", "matrix(Infinity, 0, 0, 1, 0, 0)", "matrix(inf, 0, 0, 1, 0, 0)", "matrix(-inf, 0, 0, 1, 0, 0)", "matrix(+inf, 0, 0, 1, 0, 0)",
+ "scale(nan)", "scale(NaN)", "rotate3d(nan, 0, 1, 10deg)", "matrix(1., 0, 0, 1, 0, 0)", "matrix(1_0, 0, 0, 1, 0, 0)", "matrix(0x10, 0, 0, 1, 0, 0)", "scale(0x1p3)",
+ "translate(infpx)", "translate(1_0px)", "translate(1px, 1zz)", "translate(calc(1zz + 1px))", "rotate(nandeg)", "scale(none)", "scale('2')", "scale((2))", "scale(2 3)", "scale(2,)",
+ "scale(+2)", "scale(.5)", "scale(1e2)", "translate(1PX)", "translate(1Q)", "SCALE(2)",
 ].forEach(function(text) {
   log(JSON.stringify(text) + "=" + attempt(function() { return show(new DOMMatrix(text)); }));
 });

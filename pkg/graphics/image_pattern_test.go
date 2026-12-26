@@ -1,6 +1,7 @@
 package graphics
 
 import (
+	"bytes"
 	"encoding/hex"
 	"fmt"
 	"image"
@@ -168,6 +169,32 @@ func TestCreateImagePattern_SnapshotsTheSource(t *testing.T) {
 	FillRectPattern(dst, geometry.NewRectF(0, 0, 2, 1), pattern, geometry.Identity())
 	if got, want := dst.NRGBAAt(1, 0), (color.NRGBA{G: 255, A: 255}); got != want {
 		t.Errorf("the pattern paints %v, its source held %v when it was made", got, want)
+	}
+}
+
+// Sources whose colours are not premultiplied give the same tile whatever
+// their type: a decoder gives a PNG with a palette as an image.Paletted and
+// one of 16 bits a channel as an image.NRGBA64.
+func TestCreateImagePattern_SourcesNotPremultiplied(t *testing.T) {
+	colours := color.Palette{
+		color.NRGBA{R: 1, G: 128, B: 255, A: 128}, color.NRGBA{R: 200, G: 100, B: 50, A: 37},
+		color.NRGBA{R: 3, G: 90, B: 201, A: 85}, color.NRGBA{R: 255, G: 254, B: 1, A: 1},
+		color.NRGBA{R: 129, G: 2, B: 77, A: 3}, color.NRGBA{R: 5, G: 7, B: 11, A: 127},
+	}
+	bounds := image.Rect(0, 0, 3, 2)
+	plain, paletted, deep := image.NewNRGBA(bounds), image.NewPaletted(bounds, colours), image.NewNRGBA64(bounds)
+	for i, c := range colours {
+		x, y := i%3, i/3
+		plain.Set(x, y, c)
+		paletted.SetColorIndex(x, y, uint8(i))
+		n := c.(color.NRGBA)
+		deep.SetNRGBA64(x, y, color.NRGBA64{R: uint16(n.R) * 0x101, G: uint16(n.G) * 0x101, B: uint16(n.B) * 0x101, A: uint16(n.A) * 0x101})
+	}
+	want := CreateImagePattern(plain, RepeatModeXY).tile
+	for name, source := range map[string]image.Image{"image.Paletted": paletted, "image.NRGBA64": deep} {
+		if got := CreateImagePattern(source, RepeatModeXY).tile; !bytes.Equal(got.Pix, want.Pix) {
+			t.Errorf("the tile of an %s is %x, of an image.NRGBA with the same colours %x", name, got.Pix, want.Pix)
+		}
 	}
 }
 
