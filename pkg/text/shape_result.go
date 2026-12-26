@@ -37,7 +37,9 @@ type ShapeResultGlyph struct {
 	// shape they are minus the glyph's vertical origin
 	// (HarfBuzzGetGlyphVerticalOrigin, shaping/harfbuzz_face.cc:271-291), so
 	// OffsetY is the distance down the line from the top of the glyph's cell
-	// to its baseline.
+	// to its baseline. Where ApplyTextAutoSpacing puts a spacing before the
+	// first character, the offset of its glyphs along the line is that spacing
+	// instead, which mazarin does not know, and the other one is 0.
 	OffsetX, OffsetY float64
 }
 

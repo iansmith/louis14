@@ -86,9 +86,10 @@ func (r *ShapeResult) HasAutoSpacingBefore(offset int) bool { return r.HasAutoSp
 
 // ApplyTextAutoSpacing adds the spacings, which are in ascending order of
 // their offsets, to the glyphs before them. It changes the result: callers that
-// share theirs pass a copy. Copies of the result have the wider glyphs, and
-// not what HasAutoSpacingAfter reads (ShapeResult::ApplyTextAutoSpacing and
-// ApplyTextAutoSpacingCore, fonts/shaping/shape_result.cc:1266-1407).
+// share theirs pass a copy. Call it after ApplySpacing, which drops the
+// position data, where HasAutoSpacingAfter's flags are. Copies of the result
+// have the wider glyphs, and not the flags (ShapeResult::ApplyTextAutoSpacing
+// and ApplyTextAutoSpacingCore, fonts/shaping/shape_result.cc:1266-1407).
 func (r *ShapeResult) ApplyTextAutoSpacing(offsets []OffsetWithSpacing) {
 	r.EnsurePositionData()
 	if len(offsets) > 0 && offsets[0].Offset == r.StartIndex() {
