@@ -10,6 +10,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
+	"louis14/pkg/layout"
 	"louis14/pkg/text"
 )
 
@@ -208,8 +209,7 @@ func TestDrawTextSegment_VerticalDecorationIsAsLongAsTheFragment(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r, _, target := recordingRenderer(t)
 			layer := verticalTextLayer(r, tt.style, tt.sideways, "x")
-			layer.AppliedTextDecorations = []css.AppliedTextDecoration{{Lines: css.TextDecorationLineUnderline,
-				Color: css.Color{B: 255, A: 1}, HasColor: true, SourceStyle: layer.Box.Style}}
+			layer.AppliedTextDecorations = []css.AppliedTextDecoration{blueUnderline(layer.Box.Style, 1)}
 			// Layout's inline size, not the 10 or 20px of one letter.
 			layer.Box.Y, layer.Box.Height = 8, 60
 			r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
@@ -228,5 +228,101 @@ func TestDrawTextSegment_VerticalDecorationIsAsLongAsTheFragment(t *testing.T) {
 				t.Errorf("the underline is on rows %d to %d, want 8 to 67", first, last)
 			}
 		})
+	}
+}
+
+// blueUnderline is an underline of style's box, blue with the given opacity.
+func blueUnderline(style *css.Style, alpha float64) css.AppliedTextDecoration {
+	return css.AppliedTextDecoration{Lines: css.TextDecorationLineUnderline,
+		Color: css.Color{B: 255, A: alpha}, HasColor: true, SourceStyle: style}
+}
+
+// The underline of sideways text is one box of pixels across the line, and
+// the underlines of two fragments that touch between two pixel rows make one
+// line: neither a seam nor a row painted twice. Where a fragment starts along
+// the line does not move its lines across it: Blink rounds the box's physical
+// top (ComputePhysicalBoxGeometry, core/paint/text_fragment_painter.cc:92-99 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) and its advances are whole, which
+// louis14's are not (LOU-662).
+func TestDrawTextSegment_SidewaysUnderlinesOfTouchingFragments(t *testing.T) {
+	const top, joint, bottom = 8, 30.5, 68
+	for _, style := range []map[string]string{
+		{"writing-mode": "sideways-rl"},
+		{"writing-mode": "sideways-lr"},
+		{"writing-mode": "vertical-lr", "text-orientation": "sideways"},
+	} {
+		t.Run(style["writing-mode"], func(t *testing.T) {
+			r, _, target := recordingRenderer(t)
+			fragments := [][2]float64{{top, joint}, {joint, bottom}}
+			if style["writing-mode"] == "sideways-lr" { // the line starts at the bottom
+				slices.Reverse(fragments)
+			}
+			offset := 0.0
+			for i, f := range fragments {
+				length := f[1] - f[0]
+				layer := verticalTextLayer(r, style, true, " ")
+				layer.Box.X, layer.Box.Y, layer.Box.Height = 40, f[0], length
+				td := blueUnderline(layer.Box.Style, 0.5)
+				td.HasDecoratingBox, td.DecoratingBoxWidth = true, bottom-top
+				td.IsFirstFragment, td.IsLastFragment = i == 0, i == 1
+				td.JoinedAtLeft, td.JoinedAtRight = i == 1, i == 0
+				td.DecoratingBoxOffsetX = -offset
+				offset += length
+				layer.AppliedTextDecorations = []css.AppliedTextDecoration{td}
+				r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
+			}
+			for y := range target.Rect.Dy() {
+				for x := range target.Rect.Dx() {
+					got := target.RGBAAt(x, y).A
+					inLine := target.RGBAAt(x, top).A > 0 && y >= top && y < bottom
+					if inLine && (got < 127 || got > 128) || !inLine && got != 0 {
+						t.Fatalf("opacity %d/255 at (%d, %d), want half in the line and 0 beside it", got, x, y)
+					}
+				}
+			}
+			if !slices.ContainsFunc(target.Pix, func(p uint8) bool { return p != 0 }) {
+				t.Error("no underline is drawn")
+			}
+		})
+	}
+}
+
+// The emphasis marks of sideways text sit on a whole pixel column where the
+// text's box does: Blink offsets their baseline from the text's, a whole
+// distance from the box, by a whole number (TextPainter::SetEmphasisMark,
+// core/paint/text_painter.cc:510-550 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whatever the ascent of the mark.
+func TestDrawTextSegment_SidewaysEmphasisMarkBaseline(t *testing.T) {
+	for _, tt := range []struct {
+		mode string
+		over bool
+	}{{"sideways-rl", true}, {"sideways-rl", false}, {"sideways-lr", true}, {"sideways-lr", false}} {
+		r, rec, _ := recordingRenderer(t)
+		layer := verticalTextLayer(r, map[string]string{"writing-mode": tt.mode, "font-size": "21px"}, true, "a")
+		layer.Box.X = 40
+		layer.TextEmphasisMark, layer.TextEmphasisOver = "x", tt.over
+		ascent, _ := layout.EmphasisMarkAscentAndDescent(r.fontOfLayer(layer), "x", layer.FontSize)
+		if ascent == math.Trunc(ascent) {
+			t.Fatalf("the mark's ascent is %v, want a fraction", ascent)
+		}
+		r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
+		if len(rec.strings) != 1 || len(rec.matrices) != 2 {
+			t.Fatalf("%s: strings %q under %d matrices, want one mark on its own canvas", tt.mode, rec.strings, len(rec.matrices))
+		}
+		if x := mapped(rec.matrices[1:], rec.origins[0]).X; math.Abs(x-math.Round(x)) > 1e-9 {
+			t.Errorf("%s, over %v: the mark's baseline is at x = %v, want a whole pixel", tt.mode, tt.over, x)
+		}
+	}
+}
+
+// A mark is drawn over each character whatever its advance is: that of a
+// combining mark (text-emphasis: "\0301") is 0.
+func TestDrawTextSegment_SidewaysEmphasisMarkWithoutAdvance(t *testing.T) {
+	r, rec, _ := recordingRenderer(t)
+	layer := verticalTextLayer(r, map[string]string{"writing-mode": "vertical-rl"}, true, "ab")
+	layer.TextEmphasisMark, layer.TextEmphasisOver = "\u0301", true
+	r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
+	if want := []string{"\u0301", "\u0301"}; !slices.Equal(rec.strings, want) {
+		t.Errorf("strings drawn: %q, want %q", rec.strings, want)
 	}
 }

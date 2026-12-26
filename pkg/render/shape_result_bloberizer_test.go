@@ -25,11 +25,13 @@ type recordedGlyphs struct {
 }
 
 // recordingDrawContext is a host's draw context that keeps the text calls
-// and the matrices the renderer gives it, and passes them on.
+// and the matrices the renderer gives it, and passes them on. origins has
+// where each of strings is drawn.
 type recordingDrawContext struct {
 	textshape.DrawContext
 	glyphRuns []recordedGlyphs
 	strings   []string
+	origins   []textshape.Point
 	matrices  [][6]float64
 }
 
@@ -38,13 +40,18 @@ func (dc *recordingDrawContext) DrawGlyphs(fontID int32, glyphs []uint32, positi
 	dc.DrawContext.DrawGlyphs(fontID, glyphs, positions)
 }
 
-func (dc *recordingDrawContext) DrawText(s string, fontID int32, x, y float64) {
+func (dc *recordingDrawContext) recordText(s string, x, y float64) {
 	dc.strings = append(dc.strings, s)
+	dc.origins = append(dc.origins, textshape.Point{X: x, Y: y})
+}
+
+func (dc *recordingDrawContext) DrawText(s string, fontID int32, x, y float64) {
+	dc.recordText(s, x, y)
 	dc.DrawContext.DrawText(s, fontID, x, y)
 }
 
 func (dc *recordingDrawContext) DrawTextWithFeatures(s string, fontID int32, x, y float64, features []textshape.FontFeature) {
-	dc.strings = append(dc.strings, s)
+	dc.recordText(s, x, y)
 	dc.DrawContext.DrawTextWithFeatures(s, fontID, x, y, features)
 }
 
