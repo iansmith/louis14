@@ -4022,7 +4022,7 @@ func tabStopInterval(r *InlineItemResult, blockStyle *css.Style, fonts text.Font
 	if !r.Item.isTab() {
 		return 0
 	}
-	return tabStopsOf(r.EffectiveStyle(), blockStyle, resolveFont(blockStyle, fonts), wdm).interval
+	return max(tabStopsOf(r.EffectiveStyle(), blockStyle, resolveFont(blockStyle, fonts), wdm).interval, 0)
 }
 
 // tabsWidth returns the inline size of n tabs that start at start on the line:

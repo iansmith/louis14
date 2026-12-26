@@ -713,11 +713,12 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	orthogonal := newLazyOrthogonalSizes(ctx, node, wdm, space)
 	// CSS Text §7.1: text-indent contributes to the intrinsic inline-size of
 	// the first line. For intrinsic sizing, percentage components resolve to
-	// zero (CSS Values §10.2 / Blink InlineNode::ComputeMinMaxSizes treats
-	// HasPercent() text-indent as 0). Length and calc() length portions
-	// contribute their resolved value. The first line's width starts with it
-	// (LineInfo::ComputeWidth, inline/line_info.cc:418-425 @ a9f50e52,
-	// :418-425 @ feb46ee8), and so do the positions of its tabs.
+	// zero (CSS Values §10.2; LineBreaker::PrepareNextLine, core/layout/inline/
+	// line_breaker.cc:849-856 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+	// :853-860 @ feb46ee808abee961e9321277b70b55697d3f8ad). Length and calc()
+	// length portions contribute their resolved value. The first line's width
+	// starts with it (LineInfo::ComputeWidth, inline/line_info.cc:418-425 @
+	// same SHAs), and so do the positions of its tabs.
 	indent := node.Style().ResolveTextIndentIntrinsic()
 	minSpace := lineSpace(0)
 	minLB := NewLineBreaker(itemsData, ctx, minSpace, fonts, LineBreakerMinContent)
