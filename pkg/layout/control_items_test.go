@@ -196,6 +196,25 @@ func TestTabItemPositions(t *testing.T) {
 		{"200px", "white-space:pre;tab-size:20px;letter-spacing:10px;direction:rtl", `X&#9;<span style="letter-spacing:0">X</span>`, "200x10 |0:@150X@180X"},
 		{"max-content", "white-space:pre;tab-size:20px;letter-spacing:10px", `X&#9;`, "40x10 |0:@0X"},
 		{"200px", "white-space:pre-wrap;tab-size:0;letter-spacing:5px", `X&#9;X`, "200x10 |0:@0X@20X"},
+		// The stops are counted in spaces of the block, whatever the inline box
+		// of the tab has (InlineNode::FontForTab, core/layout/inline/
+		// inline_node.cc:2394-2402 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+		// :2380-2388 @ feb46ee808abee961e9321277b70b55697d3f8ad), but as many
+		// as its own tab-size says.
+		{"300px", "white-space:pre", `<i style="letter-spacing:4px">X&#9;X</i>`, "300x10 |0:@0X@80X"},
+		{"300px", "white-space:pre", `<i style="letter-spacing:4px">X&#9;&#9;X</i>`, "300x10 |0:@0X@160X"},
+		{"300px", "white-space:pre;letter-spacing:5px", `<i style="letter-spacing:0">X&#9;&#9;X</i>`, "300x10 |0:@0X@240X"},
+		{"300px", "white-space:pre;letter-spacing:4px", `<i style="letter-spacing:0">X&#9;X</i>`, "300x10 |0:@0X@112X"},
+		{"300px", "white-space:pre;word-spacing:5px", `<i style="word-spacing:0">X&#9;X</i>`, "300x10 |0:@0X@120X"},
+		{"500px", "white-space:pre", `<i style="font-size:20px">X&#9;X</i>`, "500x20 |0:@0X@80X"},
+		{"500px", "white-space:pre", `<i style="font-size:20px">X&#9;&#9;X</i>`, "500x20 |0:@0X@160X"},
+		{"max-content", "white-space:pre", `<i style="font-size:20px">X&#9;X</i>`, "100x20 |0:@0X@80X"},
+		{"300px", "white-space:pre", `<i style="tab-size:4">X&#9;X</i>`, "300x10 |0:@0X@40X"},
+		{"300px", "white-space:pre", `<i style="tab-size:0;letter-spacing:4px">X&#9;X</i>`, "300x10 |0:@0X@14X"},
+		{"300px", "white-space:pre", `<i style="display:inline-block;letter-spacing:4px">X&#9;X</i>`, "300x10 |0:@0X@112X"},
+		{"300px", "white-space:pre;tab-size:33px", `XXX<i style="font-size:20px">&#9;X</i>`, "300x20 |0:@66X |8:@0XXX"},
+		{"300px", "white-space:pre;tab-size:33px;font-size:20px", `<i style="font-size:10px">XXX&#9;X</i>`, "300x20 |8:@0XXX@66X"},
+		{"300px", "white-space:break-spaces;letter-spacing:10px", `XXXX<wbr><i style="letter-spacing:4px">X&#9;X</i>`, "300x10 |0:@0XXXX@80X@160X"},
 		// Tabs of no width make a line box too.
 		{"200px", "white-space:pre-wrap;tab-size:0", `&#9;`, "200x10"},
 		{"200px", "white-space:break-spaces;tab-size:0", `X<br><b>&#9;</b>`, "200x20 |0:@0X"},

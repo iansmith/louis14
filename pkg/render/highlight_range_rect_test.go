@@ -362,6 +362,10 @@ func TestHighlightRangeRect_SelectedTabs(t *testing.T) {
 		{"tab-size: 4; letter-spacing: 5px; word-spacing: 10px", "p&#9;&#9;p", 2, 3, image.Rect(140, 0, 280, 20)},
 		{"tab-size: 4; padding-left: 30px", "p&#9;&#9;p", 1, 2, image.Rect(50, 0, 110, 20)},
 		{"tab-size: 4; padding-left: 30px", "p&#9;&#9;p", 2, 3, image.Rect(110, 0, 190, 20)},
+		// Those are the block's, also of a tab in an inline box.
+		{"tab-size: 4", `<span style="letter-spacing: 5px">p&#9;&#9;p</span>`, 1, 2, image.Rect(25, 0, 80, 20)},
+		{"tab-size: 4", `<span style="letter-spacing: 5px">p&#9;&#9;p</span>`, 2, 3, image.Rect(80, 0, 160, 20)},
+		{"tab-size: 4; letter-spacing: 5px", `<span style="letter-spacing: 0">p&#9;&#9;p</span>`, 2, 3, image.Rect(100, 0, 200, 20)},
 		// The leftmost tab of right-to-left text is its last.
 		{"tab-size: 100px; direction: rtl; unicode-bidi: bidi-override; width: 400px", "pp&#9;&#9;pp", 2, 3, image.Rect(260, 0, 360, 20)},
 		{"tab-size: 100px; direction: rtl; unicode-bidi: bidi-override; width: 400px", "pp&#9;&#9;pp", 3, 4, image.Rect(200, 0, 260, 20)},
@@ -375,7 +379,11 @@ func TestHighlightRangeRect_SelectedTabs(t *testing.T) {
 	div { font: 20px/20px Ahem; white-space: pre; `+tt.style+` }
 	div::selection { background-color: lime; color: lime }
 </style><div id="d">`+tt.text+`</div>`)
-			highlightRange(doc, "selection", doc.Root.ElementByID("d").Children[0], tt.start, tt.end)
+			textNode := doc.Root.ElementByID("d").Children[0]
+			if len(textNode.Children) > 0 {
+				textNode = textNode.Children[0]
+			}
+			highlightRange(doc, "selection", textNode, tt.start, tt.end)
 			img, _ := render.RenderDocument(t, doc, 500, 500, render.WithEditingState())
 			if got := pixelBounds(img, func(p color.RGBA) bool { return p == inlineLayerLime }); got != tt.want {
 				t.Errorf("the selection is at %v, want %v", got, tt.want)
