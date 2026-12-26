@@ -431,13 +431,14 @@ func toggleEventSource(element, source *html.Node) *html.Node {
 // it was canceled.
 func (ctx *domContext) dispatchToggleEvent(element *html.Node, typ string, cancelable bool, oldState, newState string, source *html.Node) (canceled bool) {
 	event := ctx.newDOMEvent(typ, false, cancelable, ctx.elementProxy(element))
-	_ = event.obj.Set("oldState", oldState)
-	_ = event.obj.Set("newState", newState)
-	_ = event.obj.Set("source", goja.Null())
+	sourceValue := goja.Null()
 	if source != nil {
-		_ = event.obj.Set("composed", true)
-		_ = event.obj.Set("source", ctx.elementProxy(toggleEventSource(element, source)))
+		event.composed = true
+		sourceValue = ctx.elementProxy(toggleEventSource(element, source))
 	}
+	readOnlyAttribute(event.obj, "oldState", ctx.vm.ToValue(oldState))
+	readOnlyAttribute(event.obj, "newState", ctx.vm.ToValue(newState))
+	readOnlyAttribute(event.obj, "source", sourceValue)
 	ctx.dispatchDOMEvent(element, event)
 	return event.defaultPrevented
 }

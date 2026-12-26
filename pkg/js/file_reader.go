@@ -233,7 +233,7 @@ func (r *fileReader) fireEvent(typ string) {
 		// The size of a blob held in memory is always known.
 		lengthComputable, loaded, total = true, r.loader.bytesLoaded, r.loader.totalBytes
 	}
-	r.ctx.dispatchEventWithInit(r.target, typ, false, func(event *goja.Object) {
+	r.ctx.dispatchEventWithInit(r.target, typ, false, false, func(event *goja.Object) {
 		_ = event.Set("lengthComputable", lengthComputable)
 		_ = event.Set("loaded", loaded)
 		_ = event.Set("total", total)

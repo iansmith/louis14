@@ -103,6 +103,10 @@ type domContext struct {
 	// name (html_element_popover.go).
 	popoverOperations map[string]*goja.Object
 
+	// eventType makes the objects of the events the engine dispatches
+	// (event_target.go).
+	eventType *wrapperTypeInfo[domEvent]
+
 	// ranges maps each JS Range proxy (from document.createRange() or `new
 	// Range()`) back to its Go-side *html.Range, the same
 	// proxy-identity-to-Go-state pattern the node cache above uses (and
@@ -149,6 +153,8 @@ func newDOMContext(vm *goja.Runtime, doc *html.Document) *domContext {
 		computedStyleMaps: make(map[*html.Node]*goja.Object),
 
 		popoverOperations: make(map[string]*goja.Object),
+
+		eventType: newEventTypeInfo(vm),
 
 		url:    documentURL(doc),
 		window: &html.Node{TagName: "#window"},
