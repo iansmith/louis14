@@ -27,13 +27,16 @@ func (m *domMatrix) setElement(i int, value float64) {
 	}
 }
 
-// doubleArgument is argument i of call as an optional unrestricted double:
-// fallback when it is missing or undefined.
-func doubleArgument(call goja.FunctionCall, i int, fallback float64) float64 {
-	if v := call.Argument(i); !isUndefined(v) {
-		return v.ToFloat()
+// doubleArguments reads the arguments of call that are unrestricted doubles:
+// argument i, or fallback when it is missing or undefined. context is that of
+// the exceptions converting one throws.
+func doubleArguments(ctx *domContext, context string, call goja.FunctionCall) func(i int, fallback float64) float64 {
+	return func(i int, fallback float64) float64 {
+		if v := call.Argument(i); !isUndefined(v) {
+			return toUnrestrictedDouble(ctx.vm, context, v)
+		}
+		return fallback
 	}
-	return fallback
 }
 
 // passedArgumentCount is the number of arguments the bindings choose an
@@ -86,41 +89,46 @@ func (m *domMatrix) scaleSelf(sx, sy, sz, ox, oy, oz float64) {
 }
 
 // domMatrixTranslate is translateSelf(tx, ty, tz).
-func domMatrixTranslate(m *domMatrix, _ *domContext, _ string, call goja.FunctionCall) {
-	m.translateSelf(doubleArgument(call, 0, 0), doubleArgument(call, 1, 0), doubleArgument(call, 2, 0))
+func domMatrixTranslate(m *domMatrix, ctx *domContext, context string, call goja.FunctionCall) {
+	number := doubleArguments(ctx, context, call)
+	m.translateSelf(number(0, 0), number(1, 0), number(2, 0))
 }
 
 // domMatrixScale is the two overloads of scaleSelf: scaleSelf(scaleX)
 // (dom_matrix.cc:180), which scales y by scaleX too, and scaleSelf(scaleX,
-// scaleY, scaleZ, originX, originY, originZ), whose scaleY has no default.
-func domMatrixScale(m *domMatrix, _ *domContext, _ string, call goja.FunctionCall) {
-	sx := doubleArgument(call, 0, 1)
+// scaleY, scaleZ, originX, originY, originZ), whose scaleY has no default: an
+// undefined one is NaN.
+func domMatrixScale(m *domMatrix, ctx *domContext, context string, call goja.FunctionCall) {
+	number := doubleArguments(ctx, context, call)
+	sx := number(0, 1)
 	if passedArgumentCount(call) <= 1 {
 		m.scaleSelf(sx, sx, 1, 0, 0, 0)
 		return
 	}
-	m.scaleSelf(sx, call.Argument(1).ToFloat(), doubleArgument(call, 2, 1),
-		doubleArgument(call, 3, 0), doubleArgument(call, 4, 0), doubleArgument(call, 5, 0))
+	m.scaleSelf(sx, number(1, math.NaN()), number(2, 1), number(3, 0), number(4, 0), number(5, 0))
 }
 
 // domMatrixScale3d is DOMMatrix::scale3dSelf (dom_matrix.cc:212).
-func domMatrixScale3d(m *domMatrix, _ *domContext, _ string, call goja.FunctionCall) {
-	scale := doubleArgument(call, 0, 1)
-	m.scaleSelf(scale, scale, scale, doubleArgument(call, 1, 0), doubleArgument(call, 2, 0), doubleArgument(call, 3, 0))
+func domMatrixScale3d(m *domMatrix, ctx *domContext, context string, call goja.FunctionCall) {
+	number := doubleArguments(ctx, context, call)
+	scale := number(0, 1)
+	m.scaleSelf(scale, scale, scale, number(1, 0), number(2, 0), number(3, 0))
 }
 
 // domMatrixRotate is the three overloads of rotateSelf (dom_matrix.cc:219,
 // :223, :227): of one angle a rotation about the z axis, of two about x and
-// y, of three about all. rotY and rotZ have no default.
-func domMatrixRotate(m *domMatrix, _ *domContext, _ string, call goja.FunctionCall) {
-	x, y, z := doubleArgument(call, 0, 0), 0.0, 0.0
+// y, of three about all. rotY and rotZ have no default: an undefined one is
+// NaN.
+func domMatrixRotate(m *domMatrix, ctx *domContext, context string, call goja.FunctionCall) {
+	number := doubleArguments(ctx, context, call)
+	x, y, z := number(0, 0), 0.0, 0.0
 	switch passed := passedArgumentCount(call); {
 	case passed <= 1:
 		x, z = 0, x
 	case passed == 2:
-		y = call.Argument(1).ToFloat()
+		y = number(1, math.NaN())
 	default:
-		y, z = call.Argument(1).ToFloat(), call.Argument(2).ToFloat()
+		y, z = number(1, math.NaN()), number(2, math.NaN())
 	}
 	if z != 0 {
 		m.matrix.RotateAboutZAxis(z)
@@ -137,29 +145,33 @@ func domMatrixRotate(m *domMatrix, _ *domContext, _ string, call goja.FunctionCa
 
 // domMatrixRotateFromVector is DOMMatrix::rotateFromVectorSelf
 // (dom_matrix.cc:244).
-func domMatrixRotateFromVector(m *domMatrix, _ *domContext, _ string, call goja.FunctionCall) {
-	x, y := doubleArgument(call, 0, 0), doubleArgument(call, 1, 0)
+func domMatrixRotateFromVector(m *domMatrix, ctx *domContext, context string, call goja.FunctionCall) {
+	number := doubleArguments(ctx, context, call)
+	x, y := number(0, 0), number(1, 0)
 	m.matrix.Rotate(math.Atan2(y, x) * 180 / math.Pi)
 }
 
 // domMatrixRotateAxisAngle is DOMMatrix::rotateAxisAngleSelf
 // (dom_matrix.cc:249).
-func domMatrixRotateAxisAngle(m *domMatrix, _ *domContext, _ string, call goja.FunctionCall) {
-	x, y, z := doubleArgument(call, 0, 0), doubleArgument(call, 1, 0), doubleArgument(call, 2, 0)
-	m.matrix.RotateAbout(x, y, z, doubleArgument(call, 3, 0))
+func domMatrixRotateAxisAngle(m *domMatrix, ctx *domContext, context string, call goja.FunctionCall) {
+	number := doubleArguments(ctx, context, call)
+	x, y, z := number(0, 0), number(1, 0), number(2, 0)
+	m.matrix.RotateAbout(x, y, z, number(3, 0))
 	if x != 0 || y != 0 {
 		m.is2D = false
 	}
 }
 
 // domMatrixSkewX is DOMMatrix::skewXSelf (dom_matrix.cc:261).
-func domMatrixSkewX(m *domMatrix, _ *domContext, _ string, call goja.FunctionCall) {
-	m.matrix.SkewX(doubleArgument(call, 0, 0))
+func domMatrixSkewX(m *domMatrix, ctx *domContext, context string, call goja.FunctionCall) {
+	number := doubleArguments(ctx, context, call)
+	m.matrix.SkewX(number(0, 0))
 }
 
 // domMatrixSkewY is DOMMatrix::skewYSelf (dom_matrix.cc:266).
-func domMatrixSkewY(m *domMatrix, _ *domContext, _ string, call goja.FunctionCall) {
-	m.matrix.SkewY(doubleArgument(call, 0, 0))
+func domMatrixSkewY(m *domMatrix, ctx *domContext, context string, call goja.FunctionCall) {
+	number := doubleArguments(ctx, context, call)
+	m.matrix.SkewY(number(0, 0))
 }
 
 // domMatrixMultiply is DOMMatrix::multiplySelf (dom_matrix.cc:130, :140): the

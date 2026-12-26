@@ -23,6 +23,18 @@ func TestDOMMatrixMethods(t *testing.T) { runChrome159Scenario(t, "dom_matrix_me
 // the ones whose values it cannot resolve at parse time.
 func TestDOMMatrixFromString(t *testing.T) { runChrome159Scenario(t, "dom_matrix_string") }
 
+// A known difference from Chrome: a length divided by a length is a number in
+// Chrome 159, where this matrix is the identity. pkg/css does not port
+// Blink's typed arithmetic (createArithmeticOperation's comment), so the
+// string does not parse. When it does, move the string to the scenario above.
+func TestDOMMatrixFromString_TypedArithmetic(t *testing.T) {
+	got := runMarkupScript(t, New(), "", `
+		try { log(new DOMMatrix("scale(calc(1px / 1px))").toString()); } catch (e) { log(e.name); }`)
+	if want := "SyntaxError;"; got != want {
+		t.Errorf("scale(calc(1px / 1px)) = %q, want %q; Chrome 159 has matrix(1, 0, 0, 1, 0, 0)", got, want)
+	}
+}
+
 // perspective(none) is a value of the transform property and the identity:
 // the one word a transform function takes. Chrome 159 cannot say so, its
 // renderer crashes on new DOMMatrix("perspective(none)")

@@ -324,6 +324,25 @@ func toUSVString(vm *goja.Runtime, context string, v goja.Value) string {
 	return s.String()
 }
 
+// toUnrestrictedDouble converts v to an IDL unrestricted double: ECMAScript's
+// ToNumber, NaN and the infinities included (NativeValueTraits<
+// IDLUnrestrictedDouble>). ToNumber throws for a Symbol and a BigInt, also one
+// an object's valueOf returns, after context; what valueOf itself throws is
+// not changed.
+func toUnrestrictedDouble(vm *goja.Runtime, context string, v goja.Value) float64 {
+	defer func() {
+		// goja panics with this type, which it does not export, for an error of
+		// its own, and with an exception or a value for what script throws.
+		if thrown := recover(); thrown != nil {
+			if fmt.Sprintf("%T", thrown) == "goja.typeError" {
+				throwTypeError(vm, context+fmt.Sprint(thrown))
+			}
+			panic(thrown)
+		}
+	}()
+	return v.ToFloat()
+}
+
 // forEachInSequence converts v to an IDL sequence, calling each for every
 // element in order. A value that is not iterable throws the bindings'
 // TypeError.
@@ -363,6 +382,17 @@ func toDictionary(vm *goja.Runtime, context, name string, v goja.Value) *diction
 		throwTypeError(vm, context+"The provided value is not of type '"+name+"'.")
 	}
 	return &dictionary{vm: vm, context: context, name: name, object: object}
+}
+
+// inherited is d as name, a dictionary its own inherits from, whose members
+// are read, and named in exceptions, as that dictionary's.
+func (d *dictionary) inherited(name string) *dictionary {
+	if d == nil {
+		return nil
+	}
+	parent := *d
+	parent.name = name
+	return &parent
 }
 
 // get returns the value of a member, undefined when it is not set, as every
@@ -433,7 +463,7 @@ func (d *dictionary) unrestrictedDoubleMember(member string) (value float64, isS
 	if isUndefined(v) {
 		return 0, false
 	}
-	return v.ToFloat(), true
+	return toUnrestrictedDouble(d.vm, d.memberContext(member), v), true
 }
 
 // booleanMember reads a member whose type is the IDL boolean: ECMAScript's

@@ -4,6 +4,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/dop251/goja"
@@ -88,7 +89,7 @@ func constructDOMMatrix(ctx *domContext, iface string, arguments []goja.Value) *
 	if object, ok := arguments[0].(*goja.Object); ok && !isUndefinedOrNull(object.GetSymbol(goja.SymIterator)) {
 		var sequence []float64
 		forEachInSequence(vm, context, object, func(element goja.Value) {
-			sequence = append(sequence, element.ToFloat())
+			sequence = append(sequence, toUnrestrictedDouble(vm, context, element))
 		})
 		matrix, ok := domMatrixFromSequence(sequence)
 		if !ok {
@@ -159,7 +160,7 @@ func domMatrixFromMatrix2D(vm *goja.Runtime, context string, v goja.Value) domMa
 // then its own in their order, before any is found wrong.
 func domMatrixFromMatrix(vm *goja.Runtime, context string, v goja.Value) domMatrix {
 	d := toDictionary(vm, context, "DOMMatrixInit", v)
-	elements, valid := readDOMMatrix2DInit(d)
+	elements, valid := readDOMMatrix2DInit(d.inherited("DOMMatrix2DInit"))
 	is2D, hasIs2D := d.booleanMember("is2D")
 	is3D := false
 	for i := range elements {
@@ -241,7 +242,8 @@ func defineDOMMatrixElements(info *wrapperTypeInfo[domMatrix], set func(m *domMa
 	forEachDOMMatrixElementAttribute(func(name string, i int) {
 		var setter func(m *domMatrix, value goja.Value)
 		if set != nil {
-			setter = func(m *domMatrix, value goja.Value) { set(m, i, value.ToFloat()) }
+			context := failedToSet(name, info.name)
+			setter = func(m *domMatrix, value goja.Value) { set(m, i, toUnrestrictedDouble(info.vm, context, value)) }
 		}
 		info.attribute(name, func(m *domMatrix) goja.Value { return info.vm.ToValue(m.element(i)) }, setter)
 	})
@@ -279,8 +281,9 @@ type domMatrixOperation func(m *domMatrix, ctx *domContext, context string, call
 
 // domMatrixScaleNonUniform is DOMMatrixReadOnly::scaleNonUniform
 // (dom_matrix_read_only.cc:253).
-func domMatrixScaleNonUniform(m *domMatrix, _ *domContext, _ string, call goja.FunctionCall) {
-	m.scaleSelf(doubleArgument(call, 0, 1), doubleArgument(call, 1, 1), 1, 0, 0, 0)
+func domMatrixScaleNonUniform(m *domMatrix, ctx *domContext, context string, call goja.FunctionCall) {
+	number := doubleArguments(ctx, context, call)
+	m.scaleSelf(number(0, 1), number(1, 1), 1, 0, 0, 0)
 }
 
 // domMatrixFlip negates the four elements of the column that starts at
@@ -414,102 +417,202 @@ type transformValue struct {
 }
 
 // parseTransformValue parses text as CSSParser::ParseSingleValue does for the
-// transform property: none, or one or more transform functions with nothing
-// but whitespace between them. pkg/css builds the operations and tells a
-// function it knows with arguments it takes from any other; the rest of the
-// grammar is checked here on the tokens, which its builder does not do. That
-// builder reads the text between two commas with a general float parser, and
-// so takes words (nan, inf), spellings ("1.", "1_0", a hex float) and units
-// that CSS does not have.
+// transform property (ConsumeTransformList, core/css/properties/
+// css_parsing_utils.cc:9590 @ feb46ee8): none, or one or more transform
+// functions with nothing but whitespace between them.
+//
+// Blink's style builder starts from the values its parser made. pkg/css's
+// starts from the property's text, which nothing has checked and which it
+// reads more loosely than CSS does, so it is given the list written out again
+// from the values consumed here, each number in its canonical unit.
 func parseTransformValue(text string) (value transformValue, ok bool) {
 	value.isResolvableAtParseTime = true
 	stream := css.NewCSSParserTokenStream(text)
 	stream.ConsumeWhitespace()
-	if stream.Peek().GetType() == css.IdentToken {
-		keyword := stream.ConsumeIncludingWhitespace().Value()
-		return value, strings.EqualFold(keyword, "none") && stream.AtEnd()
+	if css.ConsumeIfIdent(stream, "none") {
+		return value, stream.AtEnd()
 	}
-	functions := 0
+	var functions []string
 	for !stream.AtEnd() {
-		function := stream.Peek()
-		if function.GetType() != css.FunctionToken {
+		function, ok := consumeTransformFunction(stream)
+		if !ok {
 			return value, false
 		}
-		// The scale functions take a percentage as the number it is.
-		arguments := transformArguments{percentageIsNumber: strings.HasPrefix(asciiLower(function.Value()), "scale")}
-		guard := css.NewBlockGuard(stream)
-		arguments.consume(stream, true)
-		guard.Close()
-		if arguments.malformed {
-			return value, false
-		}
-		if arguments.hasRelativeUnit {
-			value.isResolvableAtParseTime = false
-		}
-		functions++
+		value.isResolvableAtParseTime = value.isResolvableAtParseTime && function.isResolvable
+		functions = append(functions, function.text)
 		stream.ConsumeWhitespace()
 	}
-	style := css.NewStyle()
-	// The builder does not know comments, so it is given the text without.
-	style.Set("transform", css.StripComments(text))
-	value.operations = style.Transform()
-	return value, functions > 0 && len(value.operations.Operations) == functions
-}
-
-// transformAbsoluteUnits are the units of the dimensions a transform function
-// takes that CSSPrimitiveValue::IsRelativeUnit is false for.
-var transformAbsoluteUnits = []string{"px", "cm", "mm", "q", "in", "pt", "pc", "deg", "rad", "grad", "turn"}
-
-// transformArguments is what the tokens of one transform function's
-// arguments say that pkg/css's builder does not.
-type transformArguments struct {
-	// percentageIsNumber: the function takes a percentage as a number, but
-	// not one within a math function.
-	percentageIsNumber bool
-
-	// hasRelativeUnit: at any depth (calc() included) there is a dimension
-	// in a relative unit, or a percentage that is not a number.
-	hasRelativeUnit bool
-	// malformed: there is a token no argument is made of, or a dimension in
-	// a unit that is neither a length's nor an angle's.
-	malformed bool
-}
-
-// consume consumes the rest of the block the stream is in. In the function's
-// own block (argument is true) a token is a number, a dimension, a
-// percentage, a comma, a function or the word none, which pkg/css takes
-// where perspective() does. A block within it is a math function's, whose
-// grammar pkg/css checks.
-func (a *transformArguments) consume(stream *css.CSSParserTokenStream, argument bool) {
-	for !stream.AtEnd() {
-		token := stream.Peek()
-		if token.GetBlockType() == css.BlockStart {
-			a.malformed = a.malformed || argument && token.GetType() != css.FunctionToken
-			guard := css.NewBlockGuard(stream)
-			a.consume(stream, false)
-			guard.Close()
-			continue
-		}
-		switch token.GetType() {
-		case css.NumberToken, css.CommaToken, css.WhitespaceToken, css.CommentToken:
-		case css.PercentageToken:
-			a.hasRelativeUnit = a.hasRelativeUnit || !(argument && a.percentageIsNumber)
-		case css.DimensionToken:
-			if slices.Contains(transformAbsoluteUnits, token.Unit()) {
-				break
-			}
-			// Any other unit of a length is a relative one.
-			if css.ConsumeLength(stream, css.ValueRangeAll) == nil {
-				a.malformed = true
-				break
-			}
-			a.hasRelativeUnit = true
-			continue
-		case css.IdentToken:
-			a.malformed = a.malformed || argument && !css.AtIdent(token, "none")
-		default:
-			a.malformed = a.malformed || argument
-		}
-		stream.Consume()
+	if value.isResolvableAtParseTime {
+		style := css.NewStyle()
+		style.Set("transform", strings.Join(functions, " "))
+		value.operations = style.Transform()
 	}
+	return value, len(functions) > 0
+}
+
+// transformText is a transform function, or an argument of one, as
+// pkg/css's builder takes it. text means nothing when the value is not
+// resolvable: it has a length in a relative unit, or a percentage that is not
+// a number.
+type transformText struct {
+	text         string
+	isResolvable bool
+}
+
+// transformArgument consumes an argument of a transform function and the
+// whitespace after it. ok is false when the stream is not at one.
+type transformArgument func(stream *css.CSSParserTokenStream) (argument transformText, ok bool)
+
+// transformFunctions is the arguments each transform function takes
+// (ConsumeTransformValue, css_parsing_utils.cc:9452 @ feb46ee8), by its
+// lower-cased name.
+var transformFunctions = map[string]struct {
+	arguments      []transformArgument
+	lastIsOptional bool
+}{
+	"rotate":      {arguments: []transformArgument{consumeTransformAngle}},
+	"rotatex":     {arguments: []transformArgument{consumeTransformAngle}},
+	"rotatey":     {arguments: []transformArgument{consumeTransformAngle}},
+	"rotatez":     {arguments: []transformArgument{consumeTransformAngle}},
+	"skewx":       {arguments: []transformArgument{consumeTransformAngle}},
+	"skewy":       {arguments: []transformArgument{consumeTransformAngle}},
+	"skew":        {arguments: slices.Repeat([]transformArgument{consumeTransformAngle}, 2), lastIsOptional: true},
+	"scalex":      {arguments: []transformArgument{consumeTransformNumberOrPercent}},
+	"scaley":      {arguments: []transformArgument{consumeTransformNumberOrPercent}},
+	"scalez":      {arguments: []transformArgument{consumeTransformNumberOrPercent}},
+	"scale":       {arguments: slices.Repeat([]transformArgument{consumeTransformNumberOrPercent}, 2), lastIsOptional: true},
+	"perspective": {arguments: []transformArgument{consumeTransformPerspective}},
+	"translatex":  {arguments: []transformArgument{consumeTransformLengthOrPercent}},
+	"translatey":  {arguments: []transformArgument{consumeTransformLengthOrPercent}},
+	"translate":   {arguments: slices.Repeat([]transformArgument{consumeTransformLengthOrPercent}, 2), lastIsOptional: true},
+	"translatez":  {arguments: []transformArgument{consumeTransformLength}},
+	"matrix":      {arguments: slices.Repeat([]transformArgument{consumeTransformNumber}, 6)},
+	"matrix3d":    {arguments: slices.Repeat([]transformArgument{consumeTransformNumber}, 16)},
+	"scale3d":     {arguments: slices.Repeat([]transformArgument{consumeTransformNumberOrPercent}, 3)},
+	"rotate3d": {arguments: []transformArgument{
+		consumeTransformNumber, consumeTransformNumber, consumeTransformNumber, consumeTransformAngle}},
+	"translate3d": {arguments: []transformArgument{
+		consumeTransformLengthOrPercent, consumeTransformLengthOrPercent, consumeTransformLength}},
+}
+
+// consumeTransformFunction is ConsumeTransformValue. When ok is false the
+// value is invalid, and where the stream is left does not matter.
+func consumeTransformFunction(stream *css.CSSParserTokenStream) (function transformText, ok bool) {
+	token := stream.Peek()
+	if token.GetType() != css.FunctionToken {
+		return function, false
+	}
+	name := asciiLower(token.Value())
+	grammar, ok := transformFunctions[name]
+	if !ok {
+		return function, false
+	}
+	guard := css.NewBlockGuard(stream)
+	defer guard.Close()
+	stream.ConsumeWhitespace()
+	function.isResolvable = true
+	var arguments []string
+	for i, consume := range grammar.arguments {
+		if i > 0 && !css.ConsumeCommaIncludingWhitespace(stream) {
+			if grammar.lastIsOptional && i == len(grammar.arguments)-1 {
+				break
+			}
+			return function, false
+		}
+		argument, ok := consume(stream)
+		if !ok {
+			return function, false
+		}
+		function.isResolvable = function.isResolvable && argument.isResolvable
+		arguments = append(arguments, argument.text)
+	}
+	function.text = name + "(" + strings.Join(arguments, ", ") + ")"
+	return function, stream.AtEnd()
+}
+
+// transformNumberText is number as CSS text, in unit.
+func transformNumberText(number float64, unit string) string {
+	return strconv.FormatFloat(number, 'f', -1, 64) + unit
+}
+
+// consumeTransformNumber consumes a number (ConsumeNumber, as ConsumeNumbers,
+// css_parsing_utils.cc:707 @ feb46ee8, calls it).
+func consumeTransformNumber(stream *css.CSSParserTokenStream) (argument transformText, ok bool) {
+	value := css.ConsumeNumber(stream, css.ValueRangeAll)
+	if value == nil {
+		return argument, false
+	}
+	number, isKnown := value.GetValueIfKnown()
+	return transformText{transformNumberText(number, ""), isKnown}, true
+}
+
+// consumeTransformNumberOrPercent is ConsumeNumberOrPercent
+// (css_parsing_utils.cc:1423 @ feb46ee8): a percentage is the number it is a
+// hundred times of, but a math function's stays a percentage.
+func consumeTransformNumberOrPercent(stream *css.CSSParserTokenStream) (argument transformText, ok bool) {
+	if argument, ok = consumeTransformNumber(stream); ok {
+		return argument, true
+	}
+	value := css.ConsumePercent(stream, css.ValueRangeAll)
+	if value == nil {
+		return argument, false
+	}
+	percentage, _ := value.GetValueIfKnown()
+	_, isLiteral := value.(*css.CSSNumericLiteralValue)
+	return transformText{transformNumberText(percentage/100, ""), isLiteral}, true
+}
+
+// absoluteLengthUnits are the units of length CSSPrimitiveValue::
+// IsRelativeUnit is false for.
+var absoluteLengthUnits = []string{"px", "cm", "mm", "q", "in", "pt", "pc"}
+
+// transformLengthOrPercent is the argument value is, the result of consuming
+// a length or a percentage.
+func transformLengthOrPercent(value css.CSSPrimitiveValue) (argument transformText, ok bool) {
+	if value == nil {
+		return argument, false
+	}
+	// A literal's number is known in any unit, a percentage's is not a length.
+	number, isKnown := value.GetValueIfKnown()
+	isResolvable := isKnown && value.IsLength()
+	if literal, isLiteral := value.(*css.CSSNumericLiteralValue); isLiteral {
+		isResolvable = slices.Contains(absoluteLengthUnits, literal.GetType())
+	}
+	return transformText{transformNumberText(number, "px"), isResolvable}, true
+}
+
+func consumeTransformLengthOrPercent(stream *css.CSSParserTokenStream) (argument transformText, ok bool) {
+	return transformLengthOrPercent(css.ConsumeLengthOrPercent(stream, css.ValueRangeAll))
+}
+
+func consumeTransformLength(stream *css.CSSParserTokenStream) (argument transformText, ok bool) {
+	return transformLengthOrPercent(css.ConsumeLength(stream, css.ValueRangeAll))
+}
+
+// consumeTransformPerspective is ConsumePerspective (css_parsing_utils.cc:745
+// @ feb46ee8): a length that is not negative, or none.
+func consumeTransformPerspective(stream *css.CSSParserTokenStream) (argument transformText, ok bool) {
+	if css.ConsumeIfIdent(stream, "none") {
+		return transformText{"none", true}, true
+	}
+	return transformLengthOrPercent(css.ConsumeLength(stream, css.ValueRangeNonNegative))
+}
+
+// consumeTransformAngle consumes an angle, or a 0 without a unit
+// (ConsumeNumericLiteralAngle, css_parsing_utils.cc:1548 @ feb46ee8). pkg/css
+// has no math function of angles.
+func consumeTransformAngle(stream *css.CSSParserTokenStream) (argument transformText, ok bool) {
+	token, unit := stream.Peek(), "deg"
+	switch token.GetType() {
+	case css.NumberToken:
+		ok = token.NumericValue() == 0
+	case css.DimensionToken:
+		unit = token.Unit()
+		ok = slices.Contains([]string{"deg", "rad", "grad", "turn"}, unit)
+	}
+	if !ok {
+		return argument, false
+	}
+	stream.ConsumeIncludingWhitespace()
+	return transformText{transformNumberText(token.NumericValue(), unit), true}, true
 }

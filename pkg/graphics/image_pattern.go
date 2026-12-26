@@ -98,7 +98,7 @@ func skPremultiplyRow(d, s []uint8) {
 
 // hlineStackBuffer is HLINE_STACK_BUFFER (src/core/SkScan_Antihair.cpp:29 @
 // skia 0426edc17189413179d678b2cb18ba27d97a364b): the longest run of
-// partly covered pixels the scan converter hands the blitter at once.
+// pixels do_scanline hands the blitter at once.
 const hlineStackBuffer = 100
 
 // FillRectPattern fills r with the pattern under localMatrix, the pattern's
@@ -113,7 +113,8 @@ const hlineStackBuffer = 100
 // src/core/SkScan_Antihair.cpp:657 and :631 @ skia
 // 0426edc17189413179d678b2cb18ba27d97a364b): a partly covered edge column is
 // a span of one pixel, the columns between them one span, cut every
-// hlineStackBuffer pixels in a partly covered row. Coverage and blending are
+// hlineStackBuffer pixels in a partly covered row and in a rect one row high
+// (:657's "just one scanline high"). Coverage and blending are
 // the canvas bitmap's own, FillRect's (pixelSpan, overlap, blendSourceOver).
 func FillRectPattern(dst *image.NRGBA, r geometry.RectF, p *ImagePattern, localMatrix geometry.AffineTransform) {
 	if p.tile == nil {
@@ -147,7 +148,7 @@ func FillRectPattern(dst *image.NRGBA, r geometry.RectF, p *ImagePattern, localM
 			continue
 		}
 		chunk := inner1 - inner0
-		if cy < 1 {
+		if cy < 1 || y1-y0 == 1 {
 			chunk = hlineStackBuffer
 		}
 		for x := x0; x < inner0; x++ {

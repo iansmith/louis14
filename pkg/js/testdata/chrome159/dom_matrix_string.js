@@ -35,7 +35,7 @@ function show(m) {
  "scale(calc(2%))", "scale(calc(50% + 50%))", "scale(calc(2%), 1)", "translate(calc(10%))", "scale3d(50%, 1, 2)",
  // A math function is a value of its type, of the tokens in it: a comment
  // is neither an operator nor the white space one needs.
- "matrix(calc(1 + 1), 0, 0, 1, 0, 0)", "rotate3d(calc(1), 0, 0, 90deg)", "scale(calc(1 + 1))", "scale(calc(NaN))", "scale(calc(1px / 1px))", "translate(calc(1px * 2 / 4))", "translate(calc(0))",
+ "matrix(calc(1 + 1), 0, 0, 1, 0, 0)", "rotate3d(calc(1), 0, 0, 90deg)", "scale(calc(1 + 1))", "scale(calc(NaN))", "rotate(90DEG)", "translate(calc(1px * 2 / 4))", "translate(calc(0))",
  "translate(-webkit-calc(1px + 2px))", "translate(min(1px, 2px), max(1px, 2px))", "translate(clamp(1px, 5px, 3px))", "translate(min(1em, 2px))", "translate(calc(1em - 1em))",
  "translate(calc(1/**/0px))", "translate(calc(1px/**/+/**/2px))", "translate(calc(1px /**/ + /**/ 2px))", "translate(calc(1px+ 2px))",
  // perspective()'s length is not negative, and a math function is clamped to that.
