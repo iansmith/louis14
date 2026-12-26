@@ -184,6 +184,72 @@ func TestLineBreaker_ItemShapeResults(t *testing.T) {
 	}
 }
 
+// TestLineBreaker_LetterSpacing: letter-spaced text has no ligatures, sizes its
+// block as wide as its lines are, and has the spacing after its last letter if a
+// soft hyphen follows. The widths are Chrome 159's, less the spacing it has
+// after the last letter of the other texts, which louis14 leaves out until S4.
+func TestLineBreaker_LetterSpacing(t *testing.T) {
+	fonts := notoSerifFonts(t)
+	const (
+		wide   = "letter-spacing:30px;"
+		narrow = "letter-spacing:-20px;"
+	)
+	// Whatever the spacing: Chrome has 145, 104, … for wide and 95, 54, … for
+	// narrow.
+	letters := [][]float64{{115}, {74}, {74}, {64}, {98}, {107}}
+	for _, c := range []struct {
+		name, style, content string
+		block                float64
+		lines                [][]float64
+	}{
+		{"ligature", wide, `office`, 712 - 30, [][]float64{{712 - 30}}},
+		{"ligature asked for", wide + "font-variant-ligatures:common-ligatures", `office`, 712 - 30, [][]float64{{712 - 30}}},
+		{"ligature, word-break: break-all", wide + "width:min-content;word-break:break-all", `office`, 115, letters},
+		{"ligature, line-break: anywhere", wide + "width:min-content;line-break:anywhere", `office`, 115, letters},
+		{"ligature, overflow-wrap: anywhere", wide + "width:min-content;overflow-wrap:anywhere", `office`, 115, letters},
+		{"negative spacing, word-break: break-all", narrow + "width:min-content;word-break:break-all", `office`, 115, letters},
+
+		// Text of another spacing is shaped apart.
+		{"kerning over a tag", "letter-spacing:10px", `A<span>V</span>`, 280 - 20, [][]float64{{135 - 10, 145 - 10}}},
+		{"no kerning of different spacing", "", `A<span style="letter-spacing:10px">V</span>`, 286 - 10, [][]float64{{141, 145 - 10}}},
+		{"no kerning of different spacing, both spaced", "letter-spacing:10px", `A<span style="letter-spacing:20px">V</span>`, 306 - 30, [][]float64{{151 - 10, 155 - 20}}},
+
+		{"soft hyphen before a tag", wide, `AV co&shy;<span>i</span>`, 769 - 30, [][]float64{{675, 94 - 30}}},
+		{"soft hyphen in the text", wide, `ab&shy;cd`, 577 - 30, [][]float64{{577 - 30}}},
+		// The text fits, but not with its last hyphen. The first line's hyphen
+		// is a text of its own.
+		{"soft hyphen at the end", wide, `ab&shy;cd&shy;`, 577, [][]float64{{296, 62}, {281}}},
+		{"soft hyphens before tags", wide, `ab&shy;<span>cd&shy;</span>e`, 714 - 30, [][]float64{{296, 281, 137 - 30}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			block, texts := layoutTextBoxes(t, fonts, c.style, c.content)
+			checkTextLines(t, block, texts, c.block, c.lines)
+		})
+	}
+}
+
+// TestLetterSpacing_GeneratedText: the hyphen and the ellipsis of letter-spaced
+// text are not spaced, but have no ligatures either, as the text (HyphenResult::
+// Shape, core/layout/inline/hyphen_result.cc:13-24, and LineTruncator::
+// SetupEllipsis, line_truncator.cc:109-142 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). They are painted as wide as the line
+// has them. The width is Chrome 159's; the ligature is 133 wide.
+func TestLetterSpacing_GeneratedText(t *testing.T) {
+	fonts := notoSerifFonts(t)
+	const style = "letter-spacing:30px;width:500px;hyphenate-character:'fi';"
+	block, texts := layoutTextBoxes(t, fonts, style, `ab&shy;cd`)
+	checkTextLines(t, block, texts, 500, [][]float64{{296, 138}, {281 - 30}})
+	if hyphen := texts[1]; !nearChrome(hyphen.TextShapeResult.Width, hyphen.Width) {
+		t.Errorf("hyphen: painted %.2f wide in a box of %.2f", hyphen.TextShapeResult.Width, hyphen.Width)
+	}
+
+	block, texts = layoutTextBoxes(t, fonts, "letter-spacing:30px;width:400px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis", `abcd`)
+	ellipsis := texts[len(texts)-1]
+	if got, want := text.GetFontFeatures(ellipsis.Style), text.GetFontFeatures(block.Style); !ellipsis.IsEllipsis || !slices.Equal(got, want) {
+		t.Errorf("%q: painted with features %v, measured with %v", ellipsis.Text, got, want)
+	}
+}
+
 // TestFirstLineShapeResults_Boxes: a float, an atomic inline and a positioned
 // box on a first line whose text has another font than the block's are placed,
 // and have a font of their own, as without one: the line only takes the shape
