@@ -19,7 +19,8 @@ import (
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An inline <svg> ignores
 // object-view-box (LayoutSVGRoot::ShouldApplyObjectViewBox,
 // layout_svg_root.h:166-169), and so does a default size: a <textarea> is not
-// a LayoutReplaced (layout_text_control_multi_line.h:13).
+// a LayoutReplaced (layout_text_control_multi_line.h:13 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func GetNaturalSizingInfo(ctx *LayoutContext, node *LayoutInputNode) NaturalSizingInfo {
 	info := getNaturalDimensions(ctx, node)
 	if node.DOMNode == nil || node.DOMNode.TagName == "svg" || info.IsDefaultSize {

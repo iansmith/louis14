@@ -786,6 +786,21 @@ func CalculateInitialFragmentGeometry(
 		// A textarea is a block container in Blink: its scrollbar takes
 		// room from the content box of the border box its size gives it.
 		if !html.NeverScrolls(node.DOMNode) {
+			// louis14's grid stretches an item by fixing its size, which
+			// ComputeReplacedSize takes as given. Blink's grid passes a
+			// stretch auto behavior (grid_layout_algorithm.cc:1396-1397) and
+			// min and max limit the stretched size (length_utils.cc:594-598 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Flex layout has
+			// limited its items already.
+			if !space.IsInsideFlexibleBox && (space.IsFixedInlineSize || space.IsFixedBlockSize) {
+				inline, block := replacedMinMaxSizes(ctx, node, space)
+				if space.IsFixedInlineSize {
+					geom.BorderBoxSize.InlineSize = inline.ClampSizeToMinAndMax(geom.BorderBoxSize.InlineSize)
+				}
+				if space.IsFixedBlockSize && !space.IsFixedBlockSizeIndefinite {
+					geom.BorderBoxSize.BlockSize = block.ClampSizeToMinAndMax(geom.BorderBoxSize.BlockSize)
+				}
+			}
 			geom.Scrollbar = computeScrollbarsForNode(node, style, wdm)
 			fitInlineScrollbar(&geom)
 		}
