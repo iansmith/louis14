@@ -46,7 +46,11 @@ func textHasBidiControls(text string) bool {
 // as a U+FFFC OBJECT REPLACEMENT CHARACTER (a neutral) at its offset and
 // takes that character's level, as Blink's InlineNode::SegmentBidiRuns does
 // (inline_node.cc:1361-1430 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b);
-// RuneLevels stay per TextContent rune.
+// RuneLevels stay per TextContent rune. A text that without them has one
+// direction, its base direction ltr, has no neutrals added and every level 0:
+// SegmentBidiRuns disables bidi for it before it adds them
+// (inline_node.cc:1355-1359 @ a9f50e52, 1345-1349 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func resolveBidiParagraphs(itemsData *InlineItemsData, baseLevelFn func(content []rune) int) {
 	text := itemsData.TextContent
 	runeAtByte := runeIndexByByte(text)
@@ -76,6 +80,10 @@ func resolveBidiParagraphs(itemsData *InlineItemsData, baseLevelFn func(content 
 	}
 	if len(neutrals) > 0 {
 		runes = append(runes, original[next:]...)
+		paras, direction := resolveExplicitLevels(original, bidiClasses(original), baseLevelFn)
+		if direction != bidiMixed && paras[0].level == 0 {
+			runes, neutrals = original, nil
+		}
 	}
 
 	if len(runes) == 0 {
@@ -113,47 +121,36 @@ func resolveBidiParagraphs(itemsData *InlineItemsData, baseLevelFn func(content 
 }
 
 // resolveBidiRunes resolves runes' per-rune levels and paragraph base
-// levels, each paragraph independently (UAX#9 P1).
+// levels, each paragraph independently (UAX#9 P1). In a text of one direction
+// every character, trailing white space and bidi controls included, is at the
+// first paragraph's level: ubidi_setPara's cases UBIDI_LTR and UBIDI_RTL
+// resolve nothing more, L1 included (third_party/icu/source/common/ubidi.cpp:
+// 2686-2693 @ d3c612f4414600bd06a68db89944df130b5bc248), and ICU reports that
+// level for every character, as ICU 74's ubidi_getLogicalRun does.
 func resolveBidiRunes(runes []rune, baseLevelFn func(content []rune) int) (allLevels, paraLevels []int) {
-	nRunes := len(runes)
+	allClasses := bidiClasses(runes)
+	paras, direction := resolveExplicitLevels(runes, allClasses, baseLevelFn)
 
-	// Bidi class for each rune.
-	allClasses := make([]xbidi.Class, nRunes)
-	for i, r := range runes {
-		props, _ := xbidi.LookupRune(r)
-		allClasses[i] = props.Class()
+	paraLevels = make([]int, len(runes))
+	for _, para := range paras {
+		for i := para.start; i < para.limit; i++ {
+			paraLevels[i] = para.level
+		}
 	}
-
-	allLevels = make([]int, nRunes)
-	paraLevels = make([]int, nRunes)
-
-	// Process each paragraph independently (UAX#9 P1). Paragraph boundaries are
-	// at class-B characters; the separator is kept with the preceding paragraph.
-	paraStart := 0
-	for paraStart < nRunes {
-		paraEnd := paraStart
-		for paraEnd < nRunes && allClasses[paraEnd] != xbidi.B {
-			paraEnd++
+	allLevels = make([]int, len(runes))
+	if direction != bidiMixed {
+		for i := range allLevels {
+			allLevels[i] = paras[0].level
 		}
-		if paraEnd < nRunes {
-			paraEnd++ // include the B character in this paragraph
-		}
-
-		// Base level for this paragraph, excluding the separator itself.
-		contentEnd := paraEnd
-		if contentEnd > paraStart && allClasses[contentEnd-1] == xbidi.B {
-			contentEnd--
-		}
-		baseLevel := baseLevelFn(runes[paraStart:contentEnd])
-
-		// Resolve this paragraph. computeEmbeddingLevels (X1-X8, X6 overrides)
-		// mutates classes, so copy first. Then resolve weak/neutral types
-		// (W1-W7, N1-N2) and implicit levels (I1-I2), then L1.
+		return allLevels, paraLevels
+	}
+	for _, para := range paras {
+		paraStart, paraEnd, baseLevel := para.start, para.limit, para.level
+		// Resolve this paragraph: weak and neutral types (W1-W7, N1-N2) and
+		// implicit levels (I1-I2) from what X1-X8 gave, then L1.
 		paraRunes := runes[paraStart:paraEnd]
-		paraClasses := make([]xbidi.Class, len(paraRunes))
-		copy(paraClasses, allClasses[paraStart:paraEnd])
+		paraClasses, embLevels := para.classes, para.levels
 
-		embLevels := computeEmbeddingLevels(paraRunes, baseLevel, paraClasses)
 		// X9: the boundary neutrals and the controls of embeddings and
 		// overrides take no part in the rules after it.
 		ignored := func(i int) bool { return isIgnoredByBidi(allClasses[paraStart+i]) }
@@ -185,13 +182,146 @@ func resolveBidiRunes(runes []rune, baseLevelFn func(content []rune) int) (allLe
 		}
 
 		copy(allLevels[paraStart:paraEnd], levels)
-		for i := paraStart; i < paraEnd; i++ {
-			paraLevels[i] = baseLevel
-		}
-
-		paraStart = paraEnd
 	}
 	return allLevels, paraLevels
+}
+
+// bidiClasses returns each rune's bidi class.
+func bidiClasses(runes []rune) []xbidi.Class {
+	classes := make([]xbidi.Class, len(runes))
+	for i, r := range runes {
+		props, _ := xbidi.LookupRune(r)
+		classes[i] = props.Class()
+	}
+	return classes
+}
+
+// bidiDirection is ICU's UBiDiDirection.
+type bidiDirection int
+
+const (
+	bidiLTR   bidiDirection = iota // UBIDI_LTR
+	bidiRTL                        // UBIDI_RTL
+	bidiMixed                      // UBIDI_MIXED
+)
+
+// dirPropFlags is ICU's Flags: a bit for each bidi class a text holds.
+type dirPropFlags uint32
+
+// dirPropFlag is ICU's DIRPROP_FLAG.
+func dirPropFlag(class xbidi.Class) dirPropFlags { return 1 << class }
+
+// dirPropFlagLR is ICU's DIRPROP_FLAG_LR, the strong class of a level.
+func dirPropFlagLR(level int) dirPropFlags { return dirPropFlag(typeForLvl(level)) }
+
+// dirPropFlagE is ICU's DIRPROP_FLAG_E, the embedding code of a level. Its
+// DIRPROP_FLAG_O, the override code, is in the same masks.
+func dirPropFlagE(level int) dirPropFlags {
+	if level&1 == 1 {
+		return dirPropFlag(xbidi.RLE)
+	}
+	return dirPropFlag(xbidi.LRE)
+}
+
+// ICU's masks over dirPropFlags (third_party/icu/source/common/ubidiimp.h:
+// 78-112 @ d3c612f4414600bd06a68db89944df130b5bc248).
+const (
+	maskLTR dirPropFlags = 1<<xbidi.L | 1<<xbidi.EN | 1<<xbidi.AN |
+		1<<xbidi.LRE | 1<<xbidi.LRO | 1<<xbidi.LRI
+	maskRTL dirPropFlags = 1<<xbidi.R | 1<<xbidi.AL |
+		1<<xbidi.RLE | 1<<xbidi.RLO | 1<<xbidi.RLI
+	maskExplicit dirPropFlags = 1<<xbidi.LRE | 1<<xbidi.LRO |
+		1<<xbidi.RLE | 1<<xbidi.RLO | 1<<xbidi.PDF
+	maskISO dirPropFlags = 1<<xbidi.LRI | 1<<xbidi.RLI |
+		1<<xbidi.FSI | 1<<xbidi.PDI
+	maskPossibleN dirPropFlags = 1<<xbidi.ON | 1<<xbidi.CS | 1<<xbidi.ES |
+		1<<xbidi.ET | 1<<xbidi.B | 1<<xbidi.S | 1<<xbidi.WS | 1<<xbidi.BN |
+		maskExplicit | maskISO
+	maskEmbedding = 1<<xbidi.NSM | maskPossibleN
+)
+
+// directionFromFlags mirrors ICU's (ubidi.cpp:1007-1018 @ d3c612f4). An
+// Arabic number beside a character that may turn neutral counts as
+// right-to-left, as that character may.
+func directionFromFlags(flags dirPropFlags) bidiDirection {
+	switch {
+	case flags&maskRTL == 0 && (flags&dirPropFlag(xbidi.AN) == 0 || flags&maskPossibleN == 0):
+		return bidiLTR
+	case flags&maskLTR == 0:
+		return bidiRTL
+	}
+	return bidiMixed
+}
+
+// bidiPara is a paragraph of a text, as ICU's Para: its runes from start to
+// before limit and its base level, with what X1-X8 give its characters in a
+// text of two directions.
+type bidiPara struct {
+	start, limit, level int
+	classes             []xbidi.Class // after X6
+	levels              []int         // after X1-X8
+}
+
+// resolveExplicitLevels splits runes into paragraphs at class-B characters,
+// each kept with the paragraph it ends, and finds the direction of the whole
+// text: first from the classes of its characters, as ICU's getDirProps does,
+// and then, for a text with embeddings or isolates that looks mixed, from
+// what X1-X8 leave of them, as resolveExplicitLevels does (ubidi.cpp:427-640,
+// 1074-1330 @ d3c612f4).
+func resolveExplicitLevels(runes []rune, classes []xbidi.Class, baseLevelFn func(content []rune) int) ([]bidiPara, bidiDirection) {
+	var paras []bidiPara
+	var flags dirPropFlags
+	// An empty text is one empty paragraph.
+	for start := 0; start < len(runes) || len(paras) == 0; {
+		limit := start
+		for limit < len(runes) && classes[limit] != xbidi.B {
+			limit++
+		}
+		// The base level is that of the content, the separator excluded.
+		para := bidiPara{start: start, level: baseLevelFn(runes[start:limit])}
+		para.limit = min(limit+1, len(runes))
+		paras = append(paras, para)
+
+		flags |= dirPropFlagLR(para.level)
+		for i := start; i < para.limit; i++ {
+			flags |= dirPropFlag(classes[i])
+			if runes[i] > 0xFFFF {
+				// ICU reads UTF-16: the lead surrogate is a BN.
+				flags |= dirPropFlag(xbidi.BN)
+			}
+			if classes[i] == xbidi.FSI {
+				// getDirProps flags an undecided one still open at the
+				// text's end, not one still open at a separator.
+				dir := determineFirstStrongDirection(runes[i+1:para.limit], true)
+				if dir == 1 {
+					flags |= dirPropFlag(xbidi.RLI)
+				} else if dir == 0 || para.limit == len(runes) {
+					flags |= dirPropFlag(xbidi.LRI)
+				}
+			}
+		}
+		start = para.limit
+	}
+
+	direction := directionFromFlags(flags)
+	if direction != bidiMixed {
+		return paras, direction
+	}
+	var explicit dirPropFlags
+	for k := range paras {
+		para := &paras[k]
+		para.classes = slices.Clone(classes[para.start:para.limit])
+		levels, paraFlags := computeEmbeddingLevels(runes[para.start:para.limit], para.level, para.classes)
+		para.levels = levels
+		explicit |= paraFlags
+	}
+	if flags&(maskExplicit|maskISO) != 0 {
+		if explicit&maskEmbedding != 0 {
+			explicit |= dirPropFlagLR(paras[0].level)
+		}
+		direction = directionFromFlags(explicit)
+	}
+	return paras, direction
 }
 
 // isIgnoredByBidi reports whether characters of a class are removed before the
@@ -248,11 +378,16 @@ func ResolveBidiLevels(itemsData *InlineItemsData, baseDir Direction) {
 // SegmentBidiRuns passes a null base direction).
 func ResolveBidiLevelsPlaintext(itemsData *InlineItemsData) {
 	resolveBidiParagraphs(itemsData, func(content []rune) int {
-		if len(content) > 0 && determineFSIDirection(content) == 1 {
+		if determineFirstStrongDirection(content, false) == 1 {
 			return 1
 		}
 		return 0
 	})
+}
+
+// isIsolateInitiator reports whether a class is LRI, RLI or FSI.
+func isIsolateInitiator(class xbidi.Class) bool {
+	return class == xbidi.LRI || class == xbidi.RLI || class == xbidi.FSI
 }
 
 // resolveAllLevels applies W1-W7, N1-N2, and I1-I2 to compute final per-rune
@@ -300,7 +435,7 @@ func resolveAllLevels(classes []xbidi.Class, embLevels []int, paraLevel int) []i
 	var isoStack []int // stack of initiator positions
 	for pos := 0; pos < n; pos++ {
 		cls := classes[pos]
-		if cls == xbidi.LRI || cls == xbidi.RLI || cls == xbidi.FSI {
+		if isIsolateInitiator(cls) {
 			isoStack = append(isoStack, pos)
 		} else if cls == xbidi.PDI && len(isoStack) > 0 {
 			initPos := isoStack[len(isoStack)-1]
@@ -334,8 +469,7 @@ func resolveAllLevels(classes []xbidi.Class, embLevels []int, paraLevel int) []i
 		curRun := r
 		for {
 			lastPos := curRun.end - 1
-			lastCls := classes[lastPos]
-			if lastCls != xbidi.LRI && lastCls != xbidi.RLI && lastCls != xbidi.FSI {
+			if !isIsolateInitiator(classes[lastPos]) {
 				break
 			}
 			pdiRI, ok := matchingPDIRun[lastPos]
@@ -379,8 +513,9 @@ func resolveAllLevels(classes []xbidi.Class, embLevels []int, paraLevel int) []i
 		if firstRun.start > 0 {
 			prevLevel = embLevels[firstRun.start-1]
 		}
+		// X10: an isolate initiator that ends its sequence has no PDI.
 		succLevel := paraLevel
-		if lastRun.end < n {
+		if lastRun.end < n && !isIsolateInitiator(classes[lastRun.end-1]) {
 			succLevel = embLevels[lastRun.end]
 		}
 		sos := typeForLvl(maxInt(prevLevel, lvl))
@@ -647,8 +782,17 @@ func applyL1(levels []int, runes []rune, paraLevel int) {
 // It also applies rule X6: when an override is active, non-control characters
 // have their bidi class forced to L (for LRO) or R (for RLO).
 // The classes array is modified in-place for overridden characters.
-func computeEmbeddingLevels(runes []rune, baseLevel int, classes []xbidi.Class) []int {
-	levels := make([]int, len(runes))
+//
+// flags is what resolveExplicitLevels collects anew from the characters the
+// rules leave: the codes of embeddings and overrides count as BN, an
+// embedding or override only by the characters at its level, and an
+// overridden character by the override's direction, but S, WS and ON by their
+// own class (ubidi.cpp:1145-1322 and bracketProcessChar, :949-956, @
+// d3c612f4).
+func computeEmbeddingLevels(runes []rune, baseLevel int, classes []xbidi.Class) (levels []int, flags dirPropFlags) {
+	levels = make([]int, len(runes))
+	// The level of the last character or isolate code.
+	previousLevel := baseLevel
 
 	const maxDepth = 125
 
@@ -661,9 +805,14 @@ func computeEmbeddingLevels(runes []rune, baseLevel int, classes []xbidi.Class) 
 
 	stack := make([]dirEntry, 1, 64)
 	stack[0] = dirEntry{level: baseLevel}
+	// The isolates on the stack.
+	validIsolateCount := 0
 
 	for i, r := range runes {
 		cur := stack[len(stack)-1]
+		if isIgnoredByBidi(classes[i]) {
+			flags |= dirPropFlag(xbidi.BN)
+		}
 
 		switch r {
 		case '\u202A': // LRE — next even level, neutral override
@@ -700,59 +849,74 @@ func computeEmbeddingLevels(runes []rune, baseLevel int, classes []xbidi.Class) 
 				stack = stack[:len(stack)-1]
 			}
 
-		case leftToRightIsolate: // LRI — next even level, isolate
+		// X5a, X5b, X5c: an isolate's initiator stays at the level before it.
+		case leftToRightIsolate, rightToLeftIsolate, firstStrongIsolate:
+			newLevel, class := (cur.level|1)+1, xbidi.LRI // next even level
+			if r == rightToLeftIsolate || r == firstStrongIsolate && determineFirstStrongDirection(runes[i+1:], true) == 1 {
+				newLevel, class = (cur.level+1)|1, xbidi.RLI // next odd level
+			}
 			levels[i] = cur.level
-			newLevel := (cur.level | 1) + 1
+			flags |= dirPropFlag(xbidi.ON) | dirPropFlagLR(cur.level)
+			previousLevel = cur.level
 			if newLevel <= maxDepth && len(stack) < maxDepth+2 {
+				flags |= dirPropFlag(class)
 				stack = append(stack, dirEntry{level: newLevel, isolate: true})
+				validIsolateCount++
 			}
 
-		case rightToLeftIsolate: // RLI — next odd level, isolate
-			levels[i] = cur.level
-			newLevel := (cur.level + 1) | 1
-			if newLevel <= maxDepth && len(stack) < maxDepth+2 {
-				stack = append(stack, dirEntry{level: newLevel, isolate: true})
-			}
-
-		case firstStrongIsolate:
-			levels[i] = cur.level
-			dir := determineFSIDirection(runes[i+1:])
-			var newLevel int
-			if dir == 1 {
-				newLevel = (cur.level + 1) | 1
-			} else {
-				newLevel = (cur.level | 1) + 1
-			}
-			if newLevel <= maxDepth && len(stack) < maxDepth+2 {
-				stack = append(stack, dirEntry{level: newLevel, isolate: true})
-			}
-
+		// X6a: a PDI that matches no isolate pops nothing.
 		case popDirectionalIsolate:
-			for len(stack) > 1 {
-				top := stack[len(stack)-1]
-				stack = stack[:len(stack)-1]
-				if top.isolate {
-					break
+			if validIsolateCount > 0 {
+				flags |= dirPropFlag(xbidi.PDI)
+				for !stack[len(stack)-1].isolate {
+					stack = stack[:len(stack)-1]
 				}
+				stack = stack[:len(stack)-1]
+				validIsolateCount--
 			}
-			levels[i] = stack[len(stack)-1].level
+			level := stack[len(stack)-1].level
+			levels[i] = level
+			flags |= dirPropFlag(xbidi.ON) | dirPropFlagLR(level)
+			previousLevel = level
 
 		default:
 			levels[i] = cur.level
+			class := classes[i]
 			// X6: apply override if active.
 			if cur.override == 1 {
 				classes[i] = xbidi.L
 			} else if cur.override == 2 {
 				classes[i] = xbidi.R
 			}
+			if r > 0xFFFF {
+				flags |= dirPropFlag(xbidi.BN)
+			}
+			if class != xbidi.B && class != xbidi.BN {
+				if cur.level != previousLevel {
+					flags |= dirPropFlagE(cur.level)
+					previousLevel = cur.level
+				}
+				if class != xbidi.S && class != xbidi.WS && class != xbidi.ON {
+					class = classes[i]
+				}
+			}
+			flags |= dirPropFlag(class)
 		}
 	}
 
-	return levels
+	return levels, flags
 }
 
-// determineFSIDirection implements UAX#9 P2/P3 for FSI.
-func determineFSIDirection(runes []rune) int {
+// determineFirstStrongDirection implements UAX#9 P2/P3: 1 for a first strong
+// character that is right-to-left, 0 for a left-to-right one, -1 when runes
+// end with neither. Characters inside isolates do not count.
+//
+// forFSI means the search is for a first-strong isolate, and runes starts
+// with its content: the isolate's own PDI ends the search, with 0. A
+// paragraph's search ignores a PDI that matches no isolate (getDirProps,
+// third_party/icu/source/common/ubidi.cpp:553-567 @
+// d3c612f4414600bd06a68db89944df130b5bc248).
+func determineFirstStrongDirection(runes []rune, forFSI bool) int {
 	isolateDepth := 0
 	for _, r := range runes {
 		switch r {
@@ -761,7 +925,7 @@ func determineFSIDirection(runes []rune) int {
 		case popDirectionalIsolate:
 			if isolateDepth > 0 {
 				isolateDepth--
-			} else {
+			} else if forFSI {
 				return 0
 			}
 		default:
@@ -777,7 +941,7 @@ func determineFSIDirection(runes []rune) int {
 			}
 		}
 	}
-	return 0
+	return -1
 }
 
 // isBidiControlChar returns true for Unicode bidi formatting characters.
