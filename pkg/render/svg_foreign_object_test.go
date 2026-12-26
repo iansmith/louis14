@@ -2,6 +2,7 @@ package render_test
 
 import (
 	"image/color"
+	"strings"
 	"testing"
 
 	"louis14/pkg/render"
@@ -200,5 +201,48 @@ function div(display) {
 </script>`, 200, 200)
 			wantPixel(t, img, 25, 25, tc.want, "Chrome's color")
 		})
+	}
+}
+
+// A <foreignObject> paints nothing, and nor does a shape, in an element that
+// has no layout object or one that takes no such child, or when it is not
+// displayed itself. The colors are Chrome 159's.
+func TestSVGForeignObject_NotLaidOut(t *testing.T) {
+	const hiddenGradient = `<linearGradient id=t>` + svgBlueStop + `</linearGradient>`
+	for _, content := range []struct{ name, svg string }{{"FO", svgBlueFO}, {"rect", svgBlueRect}} {
+		for _, tc := range []struct{ name, before, after string }{
+			{"marker", `<marker>`, `</marker>`},
+			{"metadata", `<metadata>`, `</metadata>`},
+			{"view", `<view>`, `</view>`},
+			{"animate", `<animate>`, `</animate>`},
+			{"stop", `<stop>`, `</stop>`},
+			{"filter primitive", `<feFlood>`, `</feFlood>`},
+			{"unknown element", `<foo>`, `</foo>`},
+			{"unknown element in an a", `<a><foo>`, `</foo></a>`},
+			{"unknown element in a use", `<defs><g id=t><foo>`, `</foo></g></defs><use href="#t"/>`},
+			{"textPath", `<textPath>`, `</textPath>`},
+			{"textPath in a text", `<path id=t d="M0 90H20"/><text><textPath href="#t">`, `x</textPath></text>`},
+			{"text with a textPath", `<path id=t d="M0 90H20"/><text>`, `<textPath href="#t">x</textPath></text>`},
+			{"text with a filter", `<text filter="blur(0)">`, `</text>`},
+			{"g in a text with a filter", `<text filter="blur(0)"><g>`, `</g></text>`},
+			{"a in an a", `<a><a>`, `</a></a>`},
+			{"a in a contents g in an a", `<a><g style="display:contents"><a>`, `</a></g></a>`},
+			{"g with the attribute display=none", `<g display=none><g display=inline>`, `</g></g>`},
+		} {
+			t.Run(content.name+" in "+tc.name, func(t *testing.T) {
+				checkSVGHalves(t, svgGreenRect+tc.before+content.svg+tc.after, "gg")
+			})
+		}
+	}
+	for _, tc := range []struct{ name, svg, want string }{
+		{"a in a g in an a", `<a><g><a>` + svgBlueFO + `</a></g></a>`, "bb"},
+		{"FO with the attribute display=none", svgGreenRect + strings.Replace(svgBlueFO, " ", " display=none ", 1), "gg"},
+		{"rect with the attribute display=none", svgGreenRect + strings.Replace(svgBlueRect, " ", " display=none ", 1), "gg"},
+		{"rule over the attribute display=none", svgGreenRect + strings.Replace(svgBlueFO, " ", ` display=none style="display:block" `, 1), "bb"},
+		{"gradient in an unknown element", `<foo>` + hiddenGradient + `</foo>` + svgFillOrGreen, "gg"},
+		{"gradient in an a in an a", `<a><a>` + hiddenGradient + `</a></a>` + svgFillOrGreen, "gg"},
+		{"gradient in a marker", `<marker>` + hiddenGradient + `</marker>` + svgFillOrGreen, "bb"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkSVGHalves(t, tc.svg, tc.want) })
 	}
 }

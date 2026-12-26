@@ -56,3 +56,22 @@ func TestSVGForeignObjectGeometryAttributes(t *testing.T) {
 		}
 	}
 }
+
+// The display attribute of an SVG element is the CSS property, over the user
+// agent's value and below any rule; an invalid value is dropped. An HTML
+// element has no such attribute.
+func TestSVGDisplayAttribute(t *testing.T) {
+	styles := cascadeHTML(t, `<style>.show { display: block }</style><span id="html" display="none"></span>
+	<svg><rect id="none" display="none"/><rect id="upper" display=" NONE "/><rect id="rule" display="none" class="show"/>
+	<rect id="bogus" display="bogus"/><rect id="important" display="none !important"/>
+	<foreignObject id="fo" display="none"></foreignObject><g id="contents" display="contents"/>
+	<g display="none"><g id="inherit" display="inherit"/></g></svg>`, nil)
+	for id, want := range map[string]DisplayType{
+		"html": DisplayInline, "none": DisplayNone, "upper": DisplayNone, "rule": DisplayBlock, "bogus": DisplayInline,
+		"important": DisplayInline, "fo": DisplayNone, "contents": DisplayContents, "inherit": DisplayNone,
+	} {
+		if got := styleByID(t, styles, id).GetDisplay(); got != want {
+			t.Errorf("#%s: display = %v, want %v", id, got, want)
+		}
+	}
+}

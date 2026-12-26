@@ -26,18 +26,26 @@ const (
 	svgGreenClipped = `<rect width=20 height=20 fill="green" clip-path="url(#t)"/>`
 )
 
+// checkSVGHalves checks the colors of the left and the right half of a 20x20
+// <svg> with the given content: g green, b blue, . white. In the content, X is
+// a requiredExtensions attribute that fails, and the classes g and b give an
+// HTML element that color.
+func checkSVGHalves(t *testing.T, svg, want string) {
+	t.Helper()
+	colors := map[byte]color.RGBA{'g': canvasGreen, 'b': gutterTestBlue, '.': canvasWhite}
+	svg = strings.ReplaceAll(svg, " X", ` requiredExtensions="x"`)
+	img := render.RenderPage(t, `<!DOCTYPE html><style>body{margin:0}svg{display:block}.g,.b{height:20px;background:green}.b{background:blue}</style><svg width=20 height=20>`+svg+`</svg>`, 20, 20)
+	wantPixel(t, img, 5, 10, colors[want[0]], "left half")
+	wantPixel(t, img, 15, 10, colors[want[1]], "right half")
+}
+
 // A <switch> lays out its first child that passes the conditional processing
 // attributes (LayoutSVGTransformableContainer::IsChildAllowed, core/layout/svg/
 // layout_svg_transformable_container.cc:39-75), and a graphics element that
 // fails them has no layout object anywhere (SVGTests::IsValid, core/svg/
 // svg_tests.cc:107-143 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The colors
 // are Chrome 159's, with its default accepted languages en-US,en.
-//
-// want gives the pixels of the left and the right half of a 20x20 <svg>: g
-// green, b blue, . white. In the content, X is a requiredExtensions
-// attribute that fails.
 func TestSVGConditionalProcessing_Paint(t *testing.T) {
-	colors := map[byte]color.RGBA{'g': canvasGreen, 'b': gutterTestBlue, '.': canvasWhite}
 	lang := func(tags string) string {
 		return `<rect width=20 height=20 fill="green" systemLanguage="` + tags + `"/>`
 	}
@@ -64,6 +72,7 @@ func TestSVGConditionalProcessing_Paint(t *testing.T) {
 		{"display:none first", `<switch><g display="none"/>` + svgBlueRect + `</switch>`, ".."},
 		{"title that fails first", `<switch><title X>t</title>` + svgBlueRect + `</switch>`, ".."},
 		{"mask that fails first", `<switch><mask X></mask>` + svgBlueRect + `</switch>`, ".."},
+		{"unknown element with a rect first", `<switch><foo>` + svgBlueRect + `</foo>` + svgBlueRect + `</switch>`, ".."},
 		{"animate first", `<switch><animate/>` + svgBlueRect + `</switch>`, ".."},
 		{"animate that fails first", `<switch><animate X/>` + svgGreenRect + `</switch>`, "gg"},
 		{"defs that fails first", `<switch><defs X></defs>` + svgGreenRect + `</switch>`, "gg"},
@@ -110,7 +119,9 @@ func TestSVGConditionalProcessing_Paint(t *testing.T) {
 		{"clipPath", `<clipPath id=t X>` + svgHalfRect + `</clipPath>` + svgGreenClipped, "g."},
 		{"mask", `<mask id=t X>` + svgHalfRect + `</mask>` + svgGreenMasked, "g."},
 		{"pattern", `<pattern id=t width=1 height=1 X>` + svgGreenRect + `</pattern>` + svgFillOrBlue, "gg"},
-		{"marker", `<marker id=t X markerWidth=20 markerHeight=20 markerUnits=userSpaceOnUse overflow=visible>` + svgGreenRect + `</marker><path d="M0 0L1 0" marker-start="url(#t)"/>`, "gg"},
+		// louis14 does not paint markers: a gradient in one shows that the
+		// <marker> keeps its layout object.
+		{"gradient in a marker", `<marker X><linearGradient id=t>` + svgGreenStop + `</linearGradient></marker>` + svgFillOrBlue, "gg"},
 		// The content of a resource.
 		{"child of a clipPath", `<clipPath id=t><rect width=20 height=20 X/>` + svgHalfRect + `</clipPath>` + svgGreenClipped, "g."},
 		{"child of a mask", `<mask id=t><rect width=20 height=20 fill="white" X/>` + svgHalfRect + `</mask>` + svgGreenMasked, "g."},
@@ -137,6 +148,12 @@ func TestSVGConditionalProcessing_Paint(t *testing.T) {
 		{"gradient in a contents child after a valid one", `<switch><g/><g style="display:contents"><linearGradient id=t>` + svgGreenStop + `</linearGradient></g></switch>` + svgFillOrBlue, "gg"},
 		{"gradient second in a contents child", `<switch><g style="display:contents"><g/><linearGradient id=t>` + svgBlueStop + `</linearGradient></g></switch>` + svgFillOrGreen, "gg"},
 		{"target of a use in a g that fails", `<g X><g id=t>` + svgGreenRect + `</g></g><use href="#t"/>`, "gg"},
+		// A <use> in a <clipPath> whose target fails adds no geometry.
+		{"clipPath of a use of a rect that fails", `<defs><rect id=r width=10 height=20 X/></defs><clipPath id=t><use href="#r"/></clipPath>` + svgGreenClipped, ".."},
+		{"clipPath of a use of a rect that fails, and a rect", `<defs><rect id=r width=20 height=20 X/></defs><clipPath id=t><use href="#r"/><rect width=10 height=20 /></clipPath>` + svgGreenClipped, "g."},
+		{"clipPath of a use of a display:none rect", `<defs><rect id=r width=10 height=20 style="display:none"/></defs><clipPath id=t><use href="#r"/></clipPath>` + svgGreenClipped, ".."},
+		// An <a> takes no <a>, which still counts as the first valid child.
+		{"a in an a in a switch", `<switch><a><a>` + svgBlueRect + `</a>` + svgBlueRect + `</a></switch>`, ".."},
 		// HTML in what is not laid out.
 		{"absolutely positioned content", `<foreignObject X width=20 height=20><div class=b style="position:absolute;top:0;width:20px"></div></foreignObject>`, ".."},
 		{"fixed positioned content", `<switch><g/><foreignObject width=20 height=20><div class=b style="position:fixed;top:0;width:20px"></div></foreignObject></switch>`, ".."},
@@ -161,12 +178,7 @@ func TestSVGConditionalProcessing_Paint(t *testing.T) {
 		{"extensions with a no-break space between", `<rect width=20 height=20 fill="blue" requiredExtensions="http://www.w3.org/1999/xhtml&nbsp;http://www.w3.org/1999/xhtml"/>`, ".."},
 		{"extension before a no-break space", `<rect width=20 height=20 fill="blue" requiredExtensions="http://www.w3.org/1999/xhtml&nbsp;"/>`, ".."},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			svg := strings.ReplaceAll(tc.svg, " X", ` requiredExtensions="x"`)
-			img := render.RenderPage(t, `<!DOCTYPE html><style>body{margin:0}svg{display:block}.g,.b{height:20px;background:green}.b{background:blue}</style><svg width=20 height=20>`+svg+`</svg>`, 20, 20)
-			wantPixel(t, img, 5, 10, colors[tc.want[0]], "left half")
-			wantPixel(t, img, 15, 10, colors[tc.want[1]], "right half")
-		})
+		t.Run(tc.name, func(t *testing.T) { checkSVGHalves(t, tc.svg, tc.want) })
 	}
 }
 
