@@ -22,10 +22,12 @@ import (
 // feb46ee808abee961e9321277b70b55697d3f8ad):
 // HTMLCanvasElement's width / height / getContext
 // (core/html/canvas/html_canvas_element.cc), and CanvasRenderingContext2D's
-// fillStyle / fillRect / drawImage / createLinearGradient / reset
-// (modules/canvas/canvas2d/canvas_2d_recorder_context.cc). The context draws into the canvas's
-// bitmap (html.Node.CanvasBitmap) through pkg/graphics; HTMLCanvasPainter
-// paints that bitmap (pkg/render).
+// fillStyle / fillRect / drawImage / createLinearGradient / createPattern /
+// reset (modules/canvas/canvas2d/canvas_2d_recorder_context.cc). The context
+// draws into the canvas's bitmap (html.Node.CanvasBitmap) through
+// pkg/graphics; HTMLCanvasPainter paints that bitmap (pkg/render).
+
+const canvasRenderingContext2DInterface = "CanvasRenderingContext2D"
 
 // canvasRenderingContext2D is a <canvas>'s 2D context: the canvas and the
 // drawing state (CanvasRenderingContext2DState) the corpus uses.
@@ -35,11 +37,12 @@ type canvasRenderingContext2D struct {
 	fillStyle canvasStyle
 }
 
-// canvasStyle is Blink's CanvasStyle without patterns: a gradient when one is
+// canvasStyle is Blink's CanvasStyle: a gradient or a pattern when one is
 // set, else a color.
 type canvasStyle struct {
 	color    css.Color
 	gradient *canvasGradient
+	pattern  *canvasPattern
 }
 
 // resetState restores the initial drawing state (Canvas2DRecorderContext::
@@ -129,20 +132,26 @@ func (ctx *domContext) canvasContext2D(canvas *html.Node) *canvasRenderingContex
 	_ = obj.Set("canvas", ctx.elementProxy(canvas))
 	_ = obj.DefineAccessorProperty("fillStyle",
 		vm.ToValue(func(goja.FunctionCall) goja.Value {
-			// A gradient style reads back as the object itself
+			// A gradient or pattern style reads back as the object itself
 			// (CanvasStyleToV8).
 			if g := c.fillStyle.gradient; g != nil {
 				return g.object
+			}
+			if p := c.fillStyle.pattern; p != nil {
+				return p.object
 			}
 			return vm.ToValue(serializeCanvasColor(c.fillStyle.color))
 		}),
 		vm.ToValue(func(call goja.FunctionCall) goja.Value {
 			// setFillStyle (canvas_2d_recorder_context.cc:1066; :1037 at
-			// a9f50e52): a CanvasGradient becomes the style, a string that
-			// parses as a CSS <color> replaces it, anything else is ignored.
+			// a9f50e52): a CanvasGradient or a CanvasPattern becomes the
+			// style, a string that parses as a CSS <color> replaces it,
+			// anything else is ignored.
 			v := call.Argument(0)
 			if g := toCanvasGradient(v); g != nil {
 				c.fillStyle = canvasStyle{gradient: g}
+			} else if p := ctx.canvasPatternType.toImpl(v); p != nil {
+				c.fillStyle = canvasStyle{pattern: p}
 			} else if col, ok := ctx.parseCanvasColor(canvas, v.String()); ok {
 				c.fillStyle = canvasStyle{color: col}
 			}
@@ -158,6 +167,9 @@ func (ctx *domContext) canvasContext2D(canvas *html.Node) *canvasRenderingContex
 		return goja.Undefined()
 	})
 	_ = obj.Set("createLinearGradient", ctx.createLinearGradient)
+	_ = obj.Set("createPattern", newFunction(vm, "createPattern", 2, func(call goja.FunctionCall) goja.Value {
+		return c.createPattern(ctx, call)
+	}))
 	_ = obj.Set("reset", func(goja.FunctionCall) goja.Value {
 		ctx.resetCanvas(canvas)
 		return goja.Undefined()
@@ -212,6 +224,10 @@ func (c *canvasRenderingContext2D) fillRect(x, y, w, h float64) {
 		graphics.FillRectGradient(bm, r, g.gradient)
 		return
 	}
+	if p := c.fillStyle.pattern; p != nil {
+		graphics.FillRectPattern(bm, r, p.pattern, p.transform)
+		return
+	}
 	graphics.FillRect(bm, r, canvasNRGBA(c.fillStyle.color))
 }
 
@@ -232,7 +248,7 @@ func (c *canvasRenderingContext2D) drawImage(ctx *domContext, call goja.Function
 	switch n := len(call.Arguments); n {
 	case 3, 5, 9:
 	default:
-		panic(ctx.vm.NewTypeError(fmt.Sprintf("Failed to execute 'drawImage' on 'CanvasRenderingContext2D': Valid arities are: [3, 5, 9], but %d arguments provided.", n)))
+		throwTypeError(ctx.vm, failedToExecute("drawImage", canvasRenderingContext2DInterface)+fmt.Sprintf("Valid arities are: [3, 5, 9], but %d arguments provided.", n))
 	}
 	bm := c.bitmap()
 	if bm == nil {
@@ -241,7 +257,7 @@ func (c *canvasRenderingContext2D) drawImage(ctx *domContext, call goja.Function
 	// The default object size of an image with no natural size is the
 	// canvas's (Canvas2DRecorderContext::drawImage passes
 	// gfx::SizeF(Width(), Height())).
-	src := canvasImageSource(ctx, c.canvas, ctx.unwrapNode(call.Argument(0)), geometry.SizeF{Width: float64(bm.Rect.Dx()), Height: float64(bm.Rect.Dy())})
+	src, _ := canvasImageSource(ctx, c.canvas, ctx.unwrapNode(call.Argument(0)), geometry.SizeF{Width: float64(bm.Rect.Dx()), Height: float64(bm.Rect.Dy())})
 	if src == nil {
 		return
 	}
@@ -271,16 +287,38 @@ func (c *canvasRenderingContext2D) drawImage(ctx *domContext, call goja.Function
 	graphics.DrawImageRect(bm, src, srcRect, dstRect, true)
 }
 
+// sourceImageStatus is Blink's SourceImageStatus (core/html/canvas/
+// canvas_image_source.h:41 @ feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), what
+// CanvasImageSource::GetSourceImageForCanvas reports beside the image,
+// without the states louis14 has no source for.
+type sourceImageStatus uint8
+
+const (
+	normalSourceImageStatus sourceImageStatus = iota
+	// undecodableSourceImageStatus: an image element with a broken image.
+	undecodableSourceImageStatus
+	// zeroSizeImageSourceStatus: an image element of no width or height.
+	zeroSizeImageSourceStatus
+	// incompleteSourceImageStatus: an image element with no source media.
+	incompleteSourceImageStatus
+	invalidSourceImageStatus
+)
+
 // canvasImageSource returns the pixels of a CanvasImageSource drawn into
-// canvas: the image of an <img> or an SVG <image> (isImageElement), once its
-// request has ended with one (ImageLoader::ImageComplete and an image
-// without error), or another <canvas>'s bitmap. Nil when there is nothing
-// to draw: not an image source, not loaded, or an empty canvas. An element
+// canvas and the source's status: the image of an <img> or an SVG <image>
+// (isImageElement), once its request has ended with one
+// (ImageLoader::ImageComplete and an image without error), or another
+// <canvas>'s bitmap. The image is nil when there is nothing to draw: a
+// status that is not normal, a canvas nothing was drawn on, or an SVG image
+// in an engine with no painter. An element
 // whose image is an SVG document is that document drawn at its concrete
 // object size under defaultObjectSize
 // (ImageElementBase::GetSourceImageForCanvas, core/html/canvas/
 // image_element_base.cc:51 @ feb46ee808abee961e9321277b70b55697d3f8ad, :55 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; Engine.SetSVGImageForCanvas).
+// In louis14 a request that failed leaves no content, so a broken image is
+// a complete loader without content for a source that is not empty.
 //
 // A bitmap is drawn as the image-orientation of the canvas element says,
 // "because the alternative would result in complex rules depending on the
@@ -290,37 +328,47 @@ func (c *canvasRenderingContext2D) drawImage(ctx *domContext, call goja.Function
 // (RespectImageOrientationInternal, :880 @ feb46ee8, :856 @ a9f50e52, over
 // ImageElementBase::WouldTaintOrigin), which imageContent.unoriented
 // already holds.
-func canvasImageSource(ctx *domContext, canvas, node *html.Node, defaultObjectSize geometry.SizeF) image.Image {
+func canvasImageSource(ctx *domContext, canvas, node *html.Node, defaultObjectSize geometry.SizeF) (image.Image, sourceImageStatus) {
 	if node == nil || node.Type != html.ElementNode {
-		return nil
+		return nil, invalidSourceImageStatus
 	}
 	switch {
 	case node.HasHTMLTagName("canvas"):
 		if node.CanvasBitmap == nil {
-			return nil
+			return nil, normalSourceImageStatus
 		}
-		return node.CanvasBitmap
+		return node.CanvasBitmap, normalSourceImageStatus
 	case isImageElement(node):
 		if ctx.engine == nil {
-			return nil
+			return nil, incompleteSourceImageStatus
 		}
 		loader := ctx.engine.startedImageLoader(ctx, node)
-		if loader == nil || !loader.imageComplete || loader.content == nil {
-			return nil
+		if loader == nil || !loader.imageComplete {
+			return nil, incompleteSourceImageStatus
+		}
+		if loader.content == nil {
+			if src, _ := imageSourceURL(ctx, node); src != "" {
+				return nil, undecodableSourceImageStatus
+			}
+			return nil, incompleteSourceImageStatus
 		}
 		if svg := loader.content.svg; svg != nil {
-			// An engine with no painter draws no SVG image.
-			if draw := ctx.engine.svgImageForCanvas; draw != nil {
-				return draw(svg, defaultObjectSize)
+			draw := ctx.engine.svgImageForCanvas
+			if draw == nil {
+				// An engine with no painter draws no SVG image.
+				return nil, normalSourceImageStatus
 			}
-			return nil
+			if drawn := draw(svg, defaultObjectSize); drawn != nil {
+				return drawn, normalSourceImageStatus
+			}
+			return nil, zeroSizeImageSourceStatus
 		}
 		if canvasRespectImageOrientation(ctx, canvas) == graphics.RespectImageOrientation {
-			return loader.content.oriented
+			return loader.content.oriented, normalSourceImageStatus
 		}
-		return loader.content.unoriented
+		return loader.content.unoriented, normalSourceImageStatus
 	}
-	return nil
+	return nil, invalidSourceImageStatus
 }
 
 // canvasRespectImageOrientation mirrors HTMLCanvasElement::
