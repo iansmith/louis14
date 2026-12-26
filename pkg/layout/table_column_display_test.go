@@ -13,7 +13,8 @@ const tableColumnCSS = `<!DOCTYPE html><style>body { margin: 0; line-height: 20p
 .col { display: table-column } .grp { display: table-column-group }
 .tbl { display: table } .row { display: table-row } .cell { display: table-cell } td { padding: 0 }
 table { border-spacing: 0 } button { margin: 0; padding: 0; border: 0; vertical-align: top; width: 30px; height: 20px }
-b { display: block; width: 16px; height: 20px }</style><body><div style="width: 400px">`
+b { display: block; width: 16px; height: 20px }
+i { display: inline-block; width: 9px; height: 7px; vertical-align: top }</style><body><div style="width: 400px">`
 
 // tableColumnMarkup expands an image URL, the cells #a and #b (CELLS1 has #a
 // only) of a <tr>, and a row of such cells made of <div>s.
@@ -39,6 +40,16 @@ func checkTableColumnCases(t *testing.T, cases []tableColumnCase) {
 				t.Errorf("boxes\n got %s\nwant %s", got, c.want)
 			}
 		})
+	}
+}
+
+// checkPseudoTexts checks the texts of the page's pseudo-elements of one
+// kind, in order.
+func checkPseudoTexts(t *testing.T, src, pseudo, want string) {
+	t.Helper()
+	root := layoutRootTestHTML(t, tableColumnCSS+src)
+	if got := strings.Join(pseudoTexts(root, pseudo), " "); got != want {
+		t.Errorf("%s texts %q, want %q", pseudo, got, want)
 	}
 }
 
@@ -127,6 +138,54 @@ func TestTableColumnGroupWithColumns(t *testing.T) {
 	})
 }
 
+// A column element past the last cell adds a column when it has a width or a
+// percentage, or when the table has a fixed layout
+// (ApplyCellConstraintsToColumnConstraints, core/layout/table/
+// table_layout_utils.cc:90-118; ComputeMaximumNonMergeableColumnCount,
+// :1428-1448, both @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestTableColumnsPastTheLastCell(t *testing.T) {
+	checkTableColumnCases(t, []tableColumnCase{
+		{"width past cells", `<div class="tbl" id="t"><div class="col"></div><div class="col" style="width:30px"></div>ROW1</div>`,
+			"t=0,0 46x20; a=0,0 16x20"},
+		{"percent past cells", `<div class="tbl" id="t"><div class="col"></div><div class="col" style="width:50%"></div>ROW1</div>`,
+			"t=0,0 32x20; a=0,0 16x20"},
+		{"no width past cells", `<div class="tbl" id="t" style="border-spacing:5px"><div class="col"></div><div class="col"></div>ROW1</div>`,
+			"t=0,0 26x30; a=5,5 16x20"},
+		{"min-width only past cells", `<div class="tbl" id="t" style="border-spacing:5px"><div class="col"></div><div class="col" style="min-width:30px"></div>ROW1</div>`,
+			"t=0,0 26x30; a=5,5 16x20"},
+		{"zero width past cells", `<div class="tbl" id="t" style="border-spacing:5px"><div class="col"></div><div class="col" style="width:0"></div>ROW1</div>`,
+			"t=0,0 26x30; a=5,5 16x20"},
+		{"width past, spacing", `<div class="tbl" id="t" style="border-spacing:5px"><div class="col"></div><div class="col" style="width:30px"></div>ROW1</div>`,
+			"t=0,0 61x30; a=5,5 16x20"},
+		{"trailing after width", `<div class="tbl" id="t" style="border-spacing:5px"><div class="col"></div><div class="col" style="width:30px"></div><div class="col"></div>ROW1</div>`,
+			"t=0,0 61x30; a=5,5 16x20"},
+		{"fixed no width past", `<div class="tbl" id="t" style="table-layout:fixed;width:100px"><div class="col"></div><div class="col"></div>ROW1</div>`,
+			"t=0,0 100x20; a=0,0 50x20"},
+		{"fixed width past, spacing", `<div class="tbl" id="t" style="table-layout:fixed;width:100px;border-spacing:5px"><div class="col"></div><div class="col" style="width:30px"></div>ROW1</div>`,
+			"t=0,0 100x30; a=5,5 55x20"},
+		{"only col", `<div class="tbl" id="t"><div class="col" style="width:30px"></div></div>`,
+			"t=0,0 30x0"},
+		{"only col spacing", `<div class="tbl" id="t" style="border-spacing:5px"><div class="col" style="width:30px"></div></div>`,
+			"t=0,0 40x0"},
+		{"only col collapsed", `<div class="tbl" id="t" style="border-collapse:collapse"><div class="col" style="width:30px;border:4px solid"></div></div>`,
+			"t=0,0 30x0"},
+		{"group width past", `<div class="tbl" id="t"><div class="col"></div><div class="grp" style="width:30px"></div>ROW1</div>`,
+			"t=0,0 46x20; a=0,0 16x20"},
+		{"group child past", `<div class="tbl" id="t"><div class="col"></div><div class="grp" style="width:30px"><div class="col"></div><div class="col"></div></div>ROW1</div>`,
+			"t=0,0 76x20; a=0,0 16x20"},
+		{"collapsed past, col border", `<div class="tbl" id="t" style="border-collapse:collapse"><div class="col"></div><div class="col" style="width:30px;border:4px solid"></div>ROW1</div>`,
+			"t=0,0 50x24; a=0,2 18x20"},
+		{"vertical past", `<div class="tbl" id="t" style="writing-mode:vertical-lr"><div class="col"></div><div class="col" style="height:30px"></div>ROW1</div>`,
+			"t=0,0 16x50; a=0,0 16x20"},
+		{"vertical collapsed past", `<div class="tbl" id="t" style="writing-mode:vertical-lr;border-collapse:collapse"><div class="col"></div><div class="col" style="height:30px;border:4px solid"></div>ROW1</div>`,
+			"t=0,0 20x54; a=2,0 16x22"},
+		{"wide table", `<div class="tbl" id="t" style="width:100px"><div class="col"></div><div class="col" style="width:30px"></div>ROW1</div>`,
+			"t=0,0 100x20; a=0,0 70x20"},
+		{"real col span", `<table id="t" style="border-spacing:0"><col><col span="2" width="30"><tr><td id="a"><b></b></table>`,
+			"t=0,0 76x20; a=0,0 16x20"},
+	})
+}
+
 // A column has no children and a column group only columns: anything else
 // inside them makes no box (LayoutTableColumn::IsChildAllowed and
 // CanHaveChildren, core/layout/table/layout_table_column.cc:118-129 @
@@ -149,6 +208,10 @@ func TestTableColumnHasNoOtherChildren(t *testing.T) {
 			"t=0,0 86x20; a=0,0 70x20; b=70,0 16x20"},
 		{"before in col", `<style>#g::before{content:"xx"}</style><div class="tbl" id="t"><div class="col" id="g"></div>ROW2</div>`,
 			"t=0,0 32x20; a=0,0 16x20; b=16,0 16x20"},
+		{"content of a column pseudo-element", `<style>#t::before{content:"a" url(PNG) "b";display:table-column;width:70px}</style><div class="tbl" id="t">ROW2</div>`,
+			"t=0,0 86x20; a=0,0 70x20; b=70,0 16x20"},
+		{"content of a group pseudo-element", `<style>#t::after{content:"zz" url(PNG);display:table-column-group;width:70px}</style><div class="tbl" id="t">ROW2</div>`,
+			"t=0,0 86x20; a=0,0 70x20; b=70,0 16x20"},
 		{"abs in col", `<div id="p" style="position:relative"><div class="tbl"><div class="col"><div id="x" style="position:absolute;width:9px;height:9px"></div></div></div></div>`,
 			"p=0,0 400x0; x=none"},
 		{"col ws pre", `<div class="tbl" id="t" style="white-space:pre"><div class="grp"> <div class="col" style="width:70px"></div> </div>ROW1</div>`,
@@ -171,10 +234,20 @@ func TestTableColumnOutsideATable(t *testing.T) {
 			"p=0,0 400x20; a=0,0 70x20"},
 		{"grp outside with col", `<div id="p"><div class="grp"><div class="col" style="width:70px"></div></div><div class="cell" id="a"><b></b></div></div>`,
 			"p=0,0 400x20; a=0,0 70x20"},
-		{"col in row", `<div class="tbl" id="t"><div class="row"><div class="cell" id="a"><b></b></div><div class="col" style="width:70px"></div><div class="cell" id="b"><b></b></div></div></div>`,
+		{"col in row", `<div class="tbl" id="t"><div class="row"><div class="cell" id="a"><b></b></div><div class="col" style="width:70px;height:50px"></div><div class="cell" id="b"><b></b></div></div></div>`,
 			"t=0,0 102x20; a=0,0 16x20; b=86,0 16x20"},
-		{"col in section", `<div class="tbl" id="t"><div style="display:table-row-group"><div class="col" style="width:70px"></div>ROW1</div></div>`,
+		{"col in section", `<div class="tbl" id="t"><div style="display:table-row-group"><div class="col" style="width:70px;height:50px"></div>ROW1</div></div>`,
 			"t=0,0 70x20; a=0,0 70x20"},
+		{"grp in row", `<div class="tbl" id="t"><div class="row"><div class="cell" id="a"><b></b></div><div class="grp" style="width:70px;height:50px"></div><div class="cell" id="b"><b></b></div></div></div>`,
+			"t=0,0 102x20; a=0,0 16x20; b=86,0 16x20"},
+		{"two cols in row", `<div class="tbl" id="t"><div class="row"><div class="cell" id="a"><b></b></div><div class="col" style="width:70px"></div> <div class="col" style="width:70px"></div><div class="cell" id="b"><b></b></div></div></div>`,
+			"t=0,0 172x20; a=0,0 16x20; b=156,0 16x20"},
+		{"col between texts in row", `<div class="tbl" id="t"><div class="row"><i id="p"></i><div class="col" style="width:70px;height:50px"></div><i id="q"></i><div class="cell" id="b" style="vertical-align:top"><b></b></div></div></div>`,
+			"t=0,0 86x40; p=0,0 9x7; q=0,20 9x7; b=70,0 16x40"},
+		{"block in inline in row", `<div class="tbl" id="t"><div class="row"><span>x<div id="p" style="height:7px;width:30px"></div>y</span><div class="cell" id="b" style="vertical-align:top"><b></b></div></div></div>`,
+			"t=0,0 46x47; p=0,20 30x7; b=30,0 16x47"},
+		{"column pseudo-element of a row", `<style>.row::after{content:"zz";display:table-column}</style><div class="tbl" id="t">ROW2</div>`,
+			"t=0,0 32x20; a=0,0 16x20; b=16,0 16x20"},
 		{"inline parent", `<div id="p"><span><span class="col" style="width:70px"></span><span class="row"><span class="cell" id="a"><b></b></span></span></span></div>`,
 			"a=0,0 70x20"},
 		{"col float", `<div id="p"><div class="col" id="x" style="float:left;width:70px;height:20px">x</div></div>`,
@@ -230,11 +303,8 @@ func TestCountersInsideTableColumns(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			root := layoutRootTestHTML(t, tableColumnCSS+`<style>i, .p::before { counter-increment: c; content: "x" } .read::after { content: counter(c) }</style>`+
-				`<div class="tbl" style="counter-reset: c">`+tc.src+`<div class="row"><div class="cell read"></div></div></div>`)
-			if got := strings.Join(pseudoTexts(root, "::after"), " "); got != tc.want {
-				t.Errorf("counter %q, want %q", got, tc.want)
-			}
+			checkPseudoTexts(t, `<style>i, .p::before { counter-increment: c; content: "x" } .read::after { content: counter(c) }</style>`+
+				`<div class="tbl" style="counter-reset: c">`+tc.src+`<div class="row"><div class="cell read"></div></div></div>`, "::after", tc.want)
 		})
 	}
 }
@@ -253,10 +323,50 @@ func TestReversedListDoesNotCountItemsInTableColumns(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			root := layoutRootTestHTML(t, tableColumnCSS+`<ol reversed style="`+tc.list+`">`+tc.src+`<li>b</li></ol>`)
-			if got := strings.Join(pseudoTexts(root, "::marker"), " "); got != tc.want {
-				t.Errorf("markers %q, want %q", got, tc.want)
-			}
+			checkPseudoTexts(t, `<ol reversed style="`+tc.list+`">`+tc.src+`<li>b</li></ol>`, "::marker", tc.want)
+		})
+	}
+}
+
+// The content of a column's pseudo-element makes no layout object, so its
+// quotes do not nest the ones after it (PseudoElement::AttachLayoutTree,
+// core/dom/pseudo_element.cc:652-684 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestQuotesInsideTableColumns(t *testing.T) {
+	cases := []struct{ name, style, want string }{
+		{"column pseudo-element", `.p::before { display: table-column }`, "A"},
+		{"group pseudo-element", `.p::before { display: table-column-group }`, "A"},
+		{"pseudo-element of a column", `.p { display: table-column }`, "A"},
+		{"block pseudo-element", `.p::before { display: block }`, "C"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checkPseudoTexts(t, `<style>.p::before, .read::after { content: open-quote }`+tc.style+`</style>`+
+				`<div style='quotes: "A" "B" "C" "D"'><div class="tbl p"></div><div class="read"></div></div>`, "::after", tc.want)
+		})
+	}
+}
+
+// A reversed() counter starts from the increments that happen, so not from
+// those of elements that make no layout object. Chrome does not ship
+// reversed(); the values are those of CSS Lists 3, "Instantiating Counters".
+func TestReversedCounterDoesNotCountInsideTableColumns(t *testing.T) {
+	cases := []struct{ name, src string }{
+		{"children of a column", `<div class="col"><u></u><u></u></div>`},
+		{"children of a group", `<div class="grp"><u></u></div>`},
+		{"through display: contents", `<div class="grp"><div style="display: contents"><u></u></div></div>`},
+		{"pseudo-element of a column", `<div class="col p"></div>`},
+		{"pseudo-element of a group", `<div class="grp p"></div>`},
+		{"column pseudo-element of a group", `<style>.p::before { display: table-column }</style><div class="grp p"></div>`},
+		{"the column itself", `<div class="col" style="counter-increment: c -1"></div>`},
+		{"a button, which is never a column", `<button class="col"><u></u></button>`},
+		{"a column of a group", `<div class="grp"><div class="col" style="counter-increment: c -1"></div></div>`},
+		{"a column of a group through display: contents", `<div class="grp"><div style="display: contents"><div class="col" style="counter-increment: c -1"></div></div></div>`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checkPseudoTexts(t, `<style>u, .p::before, .read { counter-increment: c -1; content: "x" } .read::after { content: counter(c) }</style>`+
+				`<div style="counter-reset: reversed(c)">`+tc.src+`<div class="read"></div><div class="read"></div></div>`, "::after", "2 1")
 		})
 	}
 }
