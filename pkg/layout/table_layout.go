@@ -1145,9 +1145,9 @@ func resolveCollapsedCellBorders(rows []tableRow, colStyleSpecs []tableColStyle,
 // 701-732), ComputeCaptionConstraint (:38-58) and
 // ComputeUndistributableTableSpace (:173-189), all @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b. Blink's sizes include the
-// table's border and padding; louis14's callers add those. louis14 has no
-// mergeable columns among those computeColumnCount counts, so the spacing
-// counts every column, as Layout does.
+// table's border and padding; louis14's callers add those. The spacing
+// counts every column, as Layout does; Blink's skips the mergeable ones (see
+// tableColStyle.isNonMergeable) in which no cell starts.
 func (tla *TableLayoutAlgorithm) ComputeMinMaxSizes() MinMaxSizes {
 	wdm := tla.space.WritingDirection
 	rows, captions, colWidthSpecs, colStyleSpecs := tla.collectRowsAndCaptions()
