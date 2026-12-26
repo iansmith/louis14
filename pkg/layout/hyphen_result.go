@@ -75,14 +75,12 @@ func (r *InlineItemResult) textSpan() (offset, size float64) {
 // leftOutSpacing returns the letter-spacing after the text of r, a text item
 // result, that r.InlineSize does not have: none before a hyphen, a tab or a
 // break opportunity, where the line breaker added it, and none of a tab,
-// whose size is that of its tab stop. What InlineSize has for soft hyphens
-// counts against it.
+// whose size is that of its tab stop.
 func (r *InlineItemResult) leftOutSpacing(textContent string) float64 {
-	spacing := 0.0
-	if !r.justified && !r.hyphen.added && !r.Item.isTab() && !endsBeforeControl(textContent, r.Item, r.TextEnd) {
-		spacing = leftOutLetterSpacing(r.EffectiveStyle(), textContent[r.TextStart:r.TextEnd])
+	if r.justified || r.hyphen.added || r.Item.isTab() || endsBeforeControl(textContent, r.Item, r.TextEnd) {
+		return 0
 	}
-	return spacing
+	return leftOutLetterSpacing(r.EffectiveStyle(), textContent[r.TextStart:r.TextEnd])
 }
 
 // hyphenOffset is where the hyphen of r is in the result, from its line-left

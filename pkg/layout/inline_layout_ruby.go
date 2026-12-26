@@ -496,7 +496,7 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 	// The item's style on this line: its ::first-line style on the first
 	// (applyFirstLineStyles).
 	style := r.EffectiveStyle()
-	_, ascent, textHeight := textFragmentMetrics(style, e.fonts, e.wdm, e.centralBaseline)
+	ascent, textHeight := textFragmentMetrics(style, e.fonts, e.wdm, e.centralBaseline)
 	blockPos := e.blockBaseline - ascent
 
 	parentNode := textFragmentNode(r.Item.Node)
@@ -640,7 +640,7 @@ func (e subLineEmitter) emitInlineBox(boxStack []openSubLineBox, inlinePos float
 	// inline/inline_box_state.cc:503-544 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the band reaches into the
 	// annotation lines, which its layer would paint over.
-	_, boxAscent, boxTextHeight := textFragmentMetrics(ob.style, e.fonts, e.wdm, e.centralBaseline)
+	boxAscent, boxTextHeight := textFragmentMetrics(ob.style, e.fonts, e.wdm, e.centralBaseline)
 	boxTop, boxBlockSize := e.blockBaseline-boxAscent, boxTextHeight
 	if !selfPainting && e.boxBandHeight > 0 && boxTextHeight < e.boxBandHeight {
 		boxTop, boxBlockSize = e.boxBandTop, e.boxBandHeight

@@ -7,19 +7,10 @@ import (
 	"louis14/pkg/text"
 )
 
-// glyphOrientation is the orientation the glyphs of a run of mixed text
-// stand in: a rotated run is horizontal typography.
-func glyphOrientation(o text.RenderOrientation) css.FontOrientation {
-	if o == text.OrientationKeep {
-		return css.FontOrientationVerticalUpright
-	}
-	return css.FontOrientationVerticalRotated
-}
-
 // orientationSegment is a part of a text fragment's content whose
 // characters stand one way: its text and that text's shape result, its place
-// in the fragment, and the style it is painted in. first and last tell whether it holds the content's
-// logical start and end.
+// in the fragment, and the style it is painted in. first and last tell whether
+// it holds the content's logical start and end.
 type orientationSegment struct {
 	text         string
 	start        int // of text in the content
@@ -57,8 +48,8 @@ func (s orientationSegment) decorations(tds []css.AppliedTextDecoration, size fl
 }
 
 // segmentFontOrientation cuts content, a text fragment's of the inline size
-// size and the shape result result, into upright and rotated segments under text-orientation: mixed.
-// Blink keeps one fragment and records the segments beside the item
+// size and the shape result result, into upright and rotated segments under
+// text-orientation: mixed. Blink keeps one fragment and records the segments beside the item
 // (InlineNode::SegmentFontOrientation, core/layout/inline/inline_node.cc:
 // 1289-1329 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the shape
 // result holds glyphs of both kinds. louis14 paints a fragment's text one

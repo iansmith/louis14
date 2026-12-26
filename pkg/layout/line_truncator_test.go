@@ -177,6 +177,34 @@ func TestLineTruncator_TruncateLine(t *testing.T) {
 	}
 }
 
+// TestLineTruncator_InsideShapedText checks which characters stay before the
+// ellipsis where it cuts a ligature, kerned letters, or text shaped together
+// over a tag. The texts are Chrome 159's, read from a screenshot.
+func TestLineTruncator_InsideShapedText(t *testing.T) {
+	widths := []int{150, 190, 200, 215, 230, 250, 270, 290}
+	for _, tc := range []struct {
+		body string
+		want []string // at each of widths
+	}{
+		{"office", []string{"o…", "of…", "of…", "off…", "off…", "office", "office", "office"}},
+		{"ofi<span>fi</span>x", []string{"o…", "of…", "of…", "ofi…", "ofifix", "ofifix", "ofifix", "ofifix"}},
+		{"AVAVAV", []string{"A…", "A…", "A…", "A…", "AV…", "AV…", "AV…", "AVA…"}},
+		{"AV<span>AVAV</span>", []string{"A…", "A…", "A…", "A…", "AV…", "AV…", "AV…", "AVA…"}},
+	} {
+		for i, width := range widths {
+			src := fmt.Sprintf(`<!doctype html><style>body{margin:0}#t{font:100px/1 "Liberation Serif";width:%dpx;`+
+				`white-space:nowrap;overflow:hidden;text-overflow:ellipsis}</style><div id=t>%s</div>`, width, tc.body)
+			var got strings.Builder
+			for _, box := range paintedTextBoxes(findBoxByID(layoutRootTestHTML(t, src), "t")) {
+				got.WriteString(box.Text)
+			}
+			if got.String() != tc.want[i] {
+				t.Errorf("%s in %dpx: %q, want %q", tc.body, width, got.String(), tc.want[i])
+			}
+		}
+	}
+}
+
 // TestLineTruncator_EllipsisBidiRuns checks that the ellipsis text is split
 // into visual bidi runs, each a box of its own with its run's level, ordered
 // by the line's base direction, as LineTruncator::SetupEllipsis and
@@ -350,9 +378,11 @@ func TestTruncateChild_FirstChildOfOneCluster(t *testing.T) {
 	style.Set("font-family", "Ahem")
 	for _, dir := range []Direction{DirectionLTR, DirectionRTL} {
 		for _, content := range []string{"X", ""} {
-			truncator := NewLineTruncator(style, 20, dir, text.FontConfig{})
+			fonts := text.DefaultFontConfig()
+			truncator := NewLineTruncator(style, 20, dir, fonts)
 			child := LogicalLineItem{
-				Fragment:   &PhysicalFragment{Style: style, TextContent: content, Size: oldSizeToGeom(PhysicalSize{Width: 30, Height: 10})},
+				Fragment: &PhysicalFragment{Style: style, TextContent: content, TextShapeResult: textShapeResult(content, style, 0, fonts),
+					Size: oldSizeToGeom(PhysicalSize{Width: 30, Height: 10})},
 				InlineItem: &InlineItem{Type: InlineItemText, Style: style},
 				InlineSize: 30,
 			}

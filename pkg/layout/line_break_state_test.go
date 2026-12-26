@@ -211,7 +211,7 @@ func TestHandleTrailingSpaces(t *testing.T) {
 		item := lb.itemsData.Items[lb.currentItemIndex]
 		var line LineInfo
 		if c.before {
-			lb.addText(item, &line, item.StartOffset, c.offset, lb.measureItemText(item, lb.itemsData.TextContent[item.StartOffset:c.offset]))
+			lb.addText(item, &line, item.StartOffset, c.offset, lb.shapedTextOf(item, item.StartOffset, c.offset))
 		}
 		lb.currentTextOffset = c.offset
 		lb.state = lineBreakTrailing
@@ -237,8 +237,7 @@ func TestHandleTrailingSpaces(t *testing.T) {
 // hanging-whitespace-005, which Chrome passes: the space and the tab that end
 // a line of pre-wrap hang, in two items, so the block's min-content size is
 // that of the box before them. The spaces have no size on the line that sizes
-// the block, and measuring them together again (applyCrossSpanKerning) must
-// not give it back.
+// the block, though their shape results are as long as anywhere.
 func TestHangingSpacesInMinContent(t *testing.T) {
 	checkLinePositions(t, []linePositionCase{
 		{"min-content", preWrapStyle, "<ib 60></> <span>\t</>", "60x12"},

@@ -50,15 +50,17 @@ func collectShapedItems(t testing.TB, fonts text.FontConfig, style, content stri
 	if err != nil {
 		t.Fatalf("parse %q: %v", page, err)
 	}
-	ctx := testContext()
-	ctx.FontConfig = fonts
 	tree := layoutTreeOf(doc, doc.Root.ElementByID("m"), fonts)
-	wdm := NewWritingDirectionMode(tree.Style())
-	space := NewConstraintSpaceBuilder(wdm, wdm, true).
-		SetAvailableSize(LogicalSize{InlineSize: 800, BlockSize: 600}).Build()
-	bla := NewBlockLayoutAlgorithm(ctx, tree, space)
-	data, _ := bla.collectInlineItems(wdm)
-	bla.ensureItemsShaped(data)
+	data, _ := prepareInlineLayout(tree, fonts, NewWritingDirectionMode(tree.Style()).Dir)
+	return data
+}
+
+// collectShapedInlines returns the inline items of node with their shape
+// results, as prepareInlineLayout does, but with no bidi levels.
+func collectShapedInlines(node *LayoutInputNode, fonts text.FontConfig) *InlineItemsData {
+	data := CollectInlines(node)
+	data.segmentText()
+	data.shapeTextIncludingFirstLine(node, fonts)
 	return data
 }
 
@@ -354,7 +356,7 @@ func TestShapeText_RunSegment(t *testing.T) {
 		data := collectShapedItems(t, fonts, "", `ff<span>i</span>`)
 		items := textItems(data)
 		items[1].segmentData.script = c.second
-		data.shapeText(fonts)
+		data.shapeText(data.shaper)
 		checkItemResults(t, data)
 		if got := glyphCounts(data); got != c.want {
 			t.Errorf("Latin and %v: the text items have %s glyphs, want %s", c.second, got, c.want)

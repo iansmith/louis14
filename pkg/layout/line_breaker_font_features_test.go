@@ -19,7 +19,7 @@ func lineWidthForTest(t *testing.T, parent *html.Node, styles map[*html.Node]*cs
 // fonts of fonts.
 func lineWidthIn(t *testing.T, parent *html.Node, styles map[*html.Node]*css.Style, wdm WritingDirectionMode, fonts text.FontConfig) float64 {
 	t.Helper()
-	data := CollectInlines(buildTestTree(parent, styles))
+	data := collectShapedInlines(buildTestTree(parent, styles), fonts)
 	space := ConstraintSpace{
 		AvailableSize:    oldLogicalToGeom(LogicalSize{InlineSize: 800, BlockSize: Indefinite}),
 		WritingDirection: wdm,
@@ -87,17 +87,17 @@ func TestLineBreaker_ShapingHonoursFontKerningNone(t *testing.T) {
 	}
 }
 
-// TestCanMergeShapingContext_FontFeatures: two text items whose fonts
+// TestEqualFont_FontFeatures: two text items whose fonts
 // differ only in their feature list are different Fonts in Blink — Font::
 // operator== compares the FontDescription, which carries kerning and the
 // font-variant-* / font-feature-settings state — so ShouldBreakShapingBefore
 // Text breaks the shape between them (core/layout/inline/inline_node.cc:
 // 470-491 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). They must not merge
 // into one shaping context.
-func TestCanMergeShapingContext_FontFeatures(t *testing.T) {
-	base := &InlineItem{Type: InlineItemText, Style: makeStyle("font-size", "16px")}
-	same := &InlineItem{Type: InlineItemText, Style: makeStyle("font-size", "16px")}
-	if !canMergeShapingContext(base, same) {
+func TestEqualFont_FontFeatures(t *testing.T) {
+	base := makeStyle("font-size", "16px")
+	same := makeStyle("font-size", "16px")
+	if !equalFont(base, same) {
 		t.Fatal("precondition: identical styles must merge")
 	}
 	for _, decl := range [][2]string{
@@ -108,8 +108,8 @@ func TestCanMergeShapingContext_FontFeatures(t *testing.T) {
 		{"font-variant-caps", "small-caps"},
 		{"font-variant-emoji", "emoji"}, // font_description.h:598 @ feb46ee808abee961e9321277b70b55697d3f8ad
 	} {
-		other := &InlineItem{Type: InlineItemText, Style: makeStyle("font-size", "16px", decl[0], decl[1])}
-		if canMergeShapingContext(base, other) {
+		other := makeStyle("font-size", "16px", decl[0], decl[1])
+		if equalFont(base, other) {
 			t.Errorf("items differing only in %s: %s merged; want a shaping break", decl[0], decl[1])
 		}
 	}

@@ -30,13 +30,13 @@ func inlineLayoutForTest(
 	layoutParent := buildTestTree(parent, styles)
 
 	// Phase 1: Collect inline items.
-	itemsData := CollectInlines(layoutParent)
+	fonts := text.DefaultFontConfig()
+	itemsData := collectShapedInlines(layoutParent, fonts)
 	if len(itemsData.Items) == 0 {
 		return nil, 0
 	}
 
 	// Phase 2: Create line breaker.
-	fonts := text.DefaultFontConfig()
 	lineSpace := ConstraintSpace{
 		AvailableSize:    oldLogicalToGeom(LogicalSize{InlineSize: contentInlineSize, BlockSize: Indefinite}),
 		WritingDirection: wdm,
@@ -579,8 +579,8 @@ func TestInlineLayout_LineBreaker(t *testing.T) {
 	styles := map[*html.Node]*css.Style{parent: parentStyle}
 
 	layoutParent := buildTestTree(parent, styles)
-	data := CollectInlines(layoutParent)
 	fonts := text.DefaultFontConfig()
+	data := collectShapedInlines(layoutParent, fonts)
 	wdm := WritingDirectionMode{WritingModeHorizontalTB, DirectionLTR}
 	ctx := testContext()
 

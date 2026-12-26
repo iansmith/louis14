@@ -335,6 +335,10 @@ type InlineItemsData struct {
 	// that is not safe to break at. nil before shapeText.
 	shaper *itemShaper
 
+	// strippedControls is the text with the bidi controls that
+	// StripBidiControls removed, nil if there were none.
+	strippedControls *strippedBidiControls
+
 	// segments is where script, orientation or the choice of fonts change in
 	// TextContent. nil when they do not: InlineItem.segmentData has them then
 	// (InlineItemsData::segments, inline/inline_items_data.h:40 @

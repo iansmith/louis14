@@ -276,7 +276,7 @@ func (t *LineTruncator) PlaceEllipsisNextTo(lineBox *LogicalLineItems, ellipsize
 	if !t.isLtr() {
 		offset = child.Offset.InlineOffset - t.ellipsisWidth
 	}
-	_, ascent, textHeight := textFragmentMetrics(t.lineStyle, t.fonts, p.WritingDirection, p.CentralBaseline)
+	ascent, textHeight := textFragmentMetrics(t.lineStyle, t.fonts, p.WritingDirection, p.CentralBaseline)
 	node := child.Fragment.Node
 	if child.LayoutResult != nil && node != nil {
 		// The ellipsis is associated with the atomic inline, but it is text
@@ -450,18 +450,16 @@ func (t *LineTruncator) keptRange(child *LogicalLineItem, clusters []int, n int)
 }
 
 // keptInlineSize is the inline size of the text truncating child to n clusters
-// keeps, in the shape result of child. Tabs keep the widths their place on the line gave them: only
-// the leftmost of them, in either direction of the text, can have another width
-// than the tab stops are apart (see LineBreaker.tabsSize), and a left-to-right
-// line keeps the left end of child.
+// keeps, in the shape result of child. Tabs keep the widths their place on the
+// line gave them: only the leftmost of them, in either direction of the text,
+// can have another width than the tab stops are apart (see
+// LineBreaker.tabsSize), and a left-to-right line keeps the left end of child.
 func (t *LineTruncator) keptInlineSize(child *LogicalLineItem, clusters []int, n int) float64 {
 	interval := child.Fragment.TabStopInterval
 	switch {
 	case !child.InlineItem.isTab():
 		from, to := t.keptRange(child, clusters, n)
-		result := child.Fragment.TextShapeResult
-		result.EnsurePositionData()
-		return result.CachedWidth(from, to).Float64() + textSpacing(child.Fragment.Style, child.Fragment.TextContent[from:to])
+		return widthInResult(child.Fragment.TextShapeResult, child.Fragment.TextContent, from, to, child.Fragment.Style)
 	case n == 0:
 		return 0
 	case t.lineDirection == DirectionLTR || n == len(clusters):

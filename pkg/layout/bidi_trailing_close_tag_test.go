@@ -5,6 +5,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
+	"louis14/pkg/text"
 )
 
 // TestTrailingCloseTagBidiLevel checks that a close tag at the very end of
@@ -39,8 +40,7 @@ func TestTrailingCloseTagBidiLevel(t *testing.T) {
 			tree := buildTestTree(div, map[*html.Node]*css.Style{
 				div: makeStyle("display", "block"), span: inline, b: inline,
 			})
-			bla := &BlockLayoutAlgorithm{node: tree, style: tree.Style()}
-			data, _ := bla.collectInlineItems(WritingDirectionMode{})
+			data, _ := prepareInlineLayout(tree, text.DefaultFontConfig(), DirectionLTR)
 			closeTags := 0
 			for _, item := range data.Items {
 				if item.Type != InlineItemCloseTag {

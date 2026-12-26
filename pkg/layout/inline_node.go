@@ -31,28 +31,47 @@ const zeroWidthNonJoiner = "\u200C"
 // broken from (InlineNode::PrepareLayout, :648/:663). It returns the items
 // and the base direction of the text.
 func prepareInlineLayout(node *LayoutInputNode, fonts text.FontConfig, dir Direction) (*InlineItemsData, Direction) {
+	return collectAndShapeInlines(node, fonts, dir, false)
+}
+
+// prepareInlineSizing is prepareInlineLayout for the min-content and
+// max-content sizes of node. No Blink analog: its one text keeps the bidi
+// controls. Here only this one does, because HandleTextForFastMinContent asks
+// for a break before the controls that follow a text item (core/layout/inline/
+// line_breaker.cc:1924-1949 @ a9f50e52, :1965-1990 @ feb46ee8).
+func prepareInlineSizing(node *LayoutInputNode, fonts text.FontConfig, dir Direction) *InlineItemsData {
+	data, _ := collectAndShapeInlines(node, fonts, dir, true)
+	return data
+}
+
+// collectAndShapeInlines is prepareInlineLayout, with the bidi controls left in
+// the text if keepBidiControls.
+func collectAndShapeInlines(node *LayoutInputNode, fonts text.FontConfig, dir Direction, keepBidiControls bool) (*InlineItemsData, Direction) {
 	// The marker of a list item inside its box is a layout child of the list
 	// item, so its text is among the items.
 	data := CollectInlines(node)
 	if len(data.Items) == 0 {
 		return data, dir
 	}
-	dir = data.segmentBidiRuns(node.Style(), dir)
+	dir = data.resolveBidiLevels(node.Style(), dir)
+	if !keepBidiControls {
+		StripBidiControls(data)
+	}
+	SplitItemsAtLevelBoundaries(data)
 	data.segmentText()
 	data.shapeTextIncludingFirstLine(node, fonts)
 	return data, dir
 }
 
-// segmentBidiRuns resolves the bidi levels of data, the items of a block of
-// the given style and direction, takes the bidi controls out of the text and
-// cuts the items where the level changes. It returns the base direction
-// (InlineNode::SegmentBidiRuns, :1323/:1333).
+// resolveBidiLevels resolves the bidi levels of data, the items of a block of
+// the given style and direction, and returns the base direction (the part of
+// InlineNode::SegmentBidiRuns, :1323/:1333, before it cuts the items).
 //
 // Per CSS Writing Modes §2.2, when the block container has unicode-bidi:
 // plaintext, each bidi paragraph (separated by forced breaks) determines its
 // base direction from its first strong character (UAX#9 P2/P3), as Blink's
 // BidiParagraph does with UBIDI_DEFAULT_LTR.
-func (data *InlineItemsData) segmentBidiRuns(blockStyle *css.Style, dir Direction) Direction {
+func (data *InlineItemsData) resolveBidiLevels(blockStyle *css.Style, dir Direction) Direction {
 	bidi := ""
 	if blockStyle != nil {
 		bidi, _ = blockStyle.Get("unicode-bidi")
@@ -68,8 +87,6 @@ func (data *InlineItemsData) segmentBidiRuns(blockStyle *css.Style, dir Directio
 	} else {
 		ResolveBidiLevels(data, dir)
 	}
-	StripBidiControls(data)
-	SplitItemsAtLevelBoundaries(data)
 	return dir
 }
 
@@ -174,7 +191,11 @@ func (data *InlineItemsData) shapeTextIncludingFirstLine(node *LayoutInputNode, 
 // of Blink's ReusingTextShaper (:205/:205) that shapes; results of an earlier
 // layout are not reused, and there is no NGShapeCache.
 type itemShaper struct {
+	// shaper is of the text with the bidi controls, which are part of the
+	// context of the characters beside them: letters do not join over the start
+	// of an isolate.
 	shaper   *text.HarfBuzzShaper
+	controls *strippedBidiControls
 	segments *InlineItemSegments
 	fonts    text.FontConfig
 	// styleFonts is the Font of each style, which a ComputedStyle holds.
@@ -182,8 +203,12 @@ type itemShaper struct {
 }
 
 func (data *InlineItemsData) newItemShaper(fonts text.FontConfig) *itemShaper {
+	content := data.TextContent
+	if data.strippedControls != nil {
+		content = data.strippedControls.text
+	}
 	return &itemShaper{
-		shaper: text.NewHarfBuzzShaper(data.TextContent), segments: data.segments, fonts: fonts,
+		shaper: text.NewHarfBuzzShaper(content), controls: data.strippedControls, segments: data.segments, fonts: fonts,
 		styleFonts: map[*css.Style]styleFont{},
 	}
 }
@@ -195,6 +220,8 @@ type styleFont struct {
 	description text.FontDescription
 }
 
+// newStyleFont is the font of style, and the features, size and orientation
+// it shapes text with.
 func newStyleFont(style *css.Style, fonts text.FontConfig) styleFont {
 	f := styleFont{font: resolveFont(style, fonts)}
 	f.description.Size, _, _, _, _ = fontPropsFromStyle(style)
@@ -210,6 +237,7 @@ func (f styleFont) shape(content string, bidiLevel int) *text.ShapeResult {
 	return text.NewHarfBuzzShaper(content).Shape(f.font, f.description, geometry.Direction(DirectionFromLevel(bidiLevel)), 0, len(content))
 }
 
+// fontOf is newStyleFont of style, made once.
 func (s *itemShaper) fontOf(style *css.Style) styleFont {
 	f, ok := s.styleFonts[style]
 	if !ok {
@@ -224,13 +252,38 @@ func (s *itemShaper) fontOf(style *css.Style) styleFont {
 // of the whole text (ReusingTextShaper::Reshape, :298/:298). itemIndex is the
 // index of item or of one before it.
 func (s *itemShaper) shape(item *InlineItem, itemIndex, start, end int) *text.ShapeResult {
-	f := s.fontOf(item.Style)
-	direction := geometry.Direction(item.Direction())
-	if s.segments != nil {
-		return s.segments.ShapeText(s.shaper, f.font, f.description, direction, start, end, itemIndex)
+	if s.controls == nil {
+		return s.shapeRange(item, itemIndex, start, end, 0)
 	}
-	return s.shaper.ShapeSegments(f.font, f.description, direction, start, end,
-		[]text.RunSegmenterRange{item.segmentData.toRunSegmenterRange(start, end)})
+	rangeEnd, delta := s.controls.nextRange(start, end)
+	result := s.shapeRange(item, itemIndex, start, rangeEnd, delta)
+	for rangeEnd < end {
+		// Controls in the text of an item. Each is an item in Blink, and the
+		// text on its sides is shaped apart.
+		rangeStart := rangeEnd
+		rangeEnd, delta = s.controls.nextRange(rangeStart, end)
+		s.shapeRange(item, itemIndex, rangeStart, rangeEnd, delta).CopyRange(rangeStart+delta, rangeEnd+delta, result)
+	}
+	return result.CopyAdjustedOffset(start)
+}
+
+// shapeRange shapes the characters from start to before end, which are delta
+// further on in the shaper's text and have there no bidi control between them,
+// each segment of them with its script, orientation and choice of fonts, into
+// one result (InlineItemSegments::ShapeText, inline_item_segment.cc:246/:255).
+func (s *itemShaper) shapeRange(item *InlineItem, itemIndex, start, end, delta int) *text.ShapeResult {
+	var segments []text.RunSegmenterRange
+	if s.segments != nil {
+		segments = s.segments.Ranges(start, end, itemIndex)
+	} else {
+		segments = []text.RunSegmenterRange{item.segmentData.toRunSegmenterRange(start, end)}
+	}
+	for i := range segments {
+		segments[i].Start += delta
+		segments[i].End += delta
+	}
+	f := s.fontOf(item.Style)
+	return s.shaper.ShapeSegments(f.font, f.description, geometry.Direction(item.Direction()), start+delta, end+delta, segments)
 }
 
 // shapeText sets the TextShapeResult of each text item, nil where it has no
@@ -288,7 +341,7 @@ func (data *InlineItemsData) endOfTextShapedWith(index int) (endIndex, endOffset
 		// that is no text or tag does (:1657-1659/:1669-1671). The tags of a
 		// box with a unicode-bidi have one beside them, so they stop it even
 		// where the text on their sides has one direction.
-		if data.Items[endIndex-1].bidiControlAfter {
+		if data.hasBidiControlAfter(endIndex - 1) {
 			return endIndex, endOffset
 		}
 		item := data.Items[endIndex]

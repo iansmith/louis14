@@ -45,7 +45,6 @@ func baseEmHeightFromSubLine(
 	wdm WritingDirectionMode,
 	fonts text.FontConfig,
 	centralBaseline bool,
-	textContent string,
 ) (emHeight rubyBaseEmHeight) {
 	if line == nil {
 		return emHeight
@@ -58,7 +57,7 @@ func baseEmHeightFromSubLine(
 			// (LogicalLineBuilder::PlaceRubyColumn hands the line box to
 			// HandleItemResults for the base, logical_line_builder.cc:598-600
 			// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			emHeight.unite(baseEmHeightFromSubLine(r.RubyColumn.BaseLine, lineBox, wdm, fonts, centralBaseline, textContent))
+			emHeight.unite(baseEmHeightFromSubLine(r.RubyColumn.BaseLine, lineBox, wdm, fonts, centralBaseline))
 			continue
 		}
 		if r.Item != nil && r.Item.Type == InlineItemAtomicInline {
@@ -170,7 +169,6 @@ func annotationEmHeightFromSubLine(
 	wdm WritingDirectionMode,
 	fonts text.FontConfig,
 	centralBaseline bool,
-	textContent string,
 ) (emHeight text.FontHeight) {
 	if line == nil {
 		return emHeight
@@ -183,7 +181,7 @@ func annotationEmHeightFromSubLine(
 			// CreateLine, whose PlaceRubyColumn adds the base to it
 			// (logical_line_builder.cc:598-600, :665-666 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			emHeight.Unite(annotationEmHeightFromSubLine(r.RubyColumn.BaseLine, wdm, fonts, centralBaseline, textContent))
+			emHeight.Unite(annotationEmHeightFromSubLine(r.RubyColumn.BaseLine, wdm, fonts, centralBaseline))
 			continue
 		}
 		if r.Item != nil && r.Item.Type == InlineItemAtomicInline {
@@ -267,7 +265,7 @@ func annotationBoxBlockAxisMetrics(line *LineInfo, wdm WritingDirectionMode, fon
 	// The box is its font box around the baseline, grown by its borders
 	// and padding (InlineLayoutStateStack::AddBoxFragmentPlaceholder,
 	// inline_box_state.cc:503-543, same SHA).
-	_, ascent, height := textFragmentMetrics(style, fonts, wdm, centralBaseline)
+	ascent, height := textFragmentMetrics(style, fonts, wdm, centralBaseline)
 	return ascent + borderPaddingStart + r.Margins.BlockStart, height - ascent + borderPaddingEnd + r.Margins.BlockEnd, true
 }
 
@@ -441,7 +439,6 @@ func emphasisMarkOutsetsFromLine(
 	fonts text.FontConfig,
 	centralBaseline bool,
 	rbpc *RubyBlockPositionCalculator,
-	textContent string,
 ) (over, under float64) {
 	if line == nil {
 		return 0, 0
@@ -546,10 +543,8 @@ func (rbpc *RubyBlockPositionCalculator) matchedColumn(outer *LogicalRubyColumn,
 // The baseline is the item's own (style->GetFontBaseline(), :920), which
 // is the alphabetic one for sideways text in a line on the central
 // baseline; paint asks the same of the fragment's style. wdm is the line's,
-// which says whether the style has a mark. content is the item's text, whose
-// fonts the edges are adjusted for (:51-72). Text on both sides of a
-// preserved tab or line break is one item here and two in Blink, each
-// adjusted for its own fonts.
+// which says whether the style has a mark. The
+// edges are adjusted for the fonts of the item's shape result (:51-72).
 func textEmphasisAnnotationMetrics(r *InlineItemResult, wdm WritingDirectionMode, fonts text.FontConfig, matchedColumn *LogicalRubyColumn) text.FontHeight {
 	style := r.EffectiveStyle()
 	if style == nil || style.GetTextEmphasisMark(!wdm.IsVertical()) == "" {
@@ -865,7 +860,6 @@ type logicalRubyColumnBuilder struct {
 	wdm             WritingDirectionMode
 	fonts           text.FontConfig
 	centralBaseline bool
-	textContent     string
 }
 
 // rubyLineItems stands for a LogicalLineItems that HandleItemResults fills
@@ -1007,7 +1001,7 @@ func (b *logicalRubyColumnBuilder) placeRubyAnnotation(annotationLine *LineInfo,
 	if annotationLine == nil {
 		return
 	}
-	logicalColumn.annotationEmHeight = annotationEmHeightFromSubLine(annotationLine, b.wdm, b.fonts, b.centralBaseline, b.textContent)
+	logicalColumn.annotationEmHeight = annotationEmHeightFromSubLine(annotationLine, b.wdm, b.fonts, b.centralBaseline)
 	if blockStart, blockEnd, isBox := annotationBoxBlockAxisMetrics(annotationLine, b.wdm, b.fonts, b.centralBaseline); isBox {
 		box := lineRelativeFontHeight(b.wdm, blockStart, blockEnd)
 		logicalColumn.annotationBox = &box
@@ -1021,7 +1015,7 @@ func (b *logicalRubyColumnBuilder) placeRubyAnnotation(annotationLine *LineInfo,
 // of the line box that vertical-align has moved by baselineShift toward the
 // line-under side.
 func (b *logicalRubyColumnBuilder) baseEmHeight(rubyColumn *InlineItemResultRubyColumn, baselineShift float64) rubyBaseEmHeight {
-	emHeight := baseEmHeightFromSubLine(rubyColumn.BaseLine, b.lineBoxMetrics, b.wdm, b.fonts, b.centralBaseline, b.textContent)
+	emHeight := baseEmHeightFromSubLine(rubyColumn.BaseLine, b.lineBoxMetrics, b.wdm, b.fonts, b.centralBaseline)
 	emHeight.Move(baselineShift)
 	return emHeight
 }

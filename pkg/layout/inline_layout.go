@@ -1140,7 +1140,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 				// "Also include the ruby annotations so that they don't
 				// intersect with any floats" (:1399-1420 @ a9f50e52,
 				// :1412-1433 @ feb46ee8).
-				growLineForAnnotations(&line, wdm, fonts, centralBaseline, itemsData.TextContent, baselineShifts, &ascent, &descent)
+				growLineForAnnotations(&line, wdm, fonts, centralBaseline, baselineShifts, &ascent, &descent)
 				if layoutunit.FromFloat64Round(ascent+descent).Float64() > layoutunit.FromFloat64Round(current.blockEnd-current.blockStart).Float64() {
 					if o, ok := next(); ok {
 						retry(o)
@@ -1783,8 +1783,8 @@ type pendingFloat struct {
 	isInitialLetter     bool
 }
 
-// prepareInlineItems collects this block's inline items and resolves their
-// bidi levels, once per layout.
+// prepareInlineItems collects this block's inline items, resolves their bidi
+// levels and shapes their text, once per layout.
 func (bla *BlockLayoutAlgorithm) prepareInlineItems(wdm WritingDirectionMode) (*InlineItemsData, Direction) {
 	if c := bla.inlineItemsCache; c != nil {
 		return c.data, c.baseDir
@@ -2538,7 +2538,7 @@ func createLineBoxEx(
 	maxAscent, maxDescent, baselineShifts := computeLineMetricsEx(line, wdm, fonts, centralBaseline, lineStyle, enteringSpanStack, relativeAvailableSize.InlineSize)
 	var lineOOFCandidates []OutOfFlowCandidate
 
-	rbpc, rubyLineBox := growLineForAnnotations(line, wdm, fonts, centralBaseline, itemsData.TextContent, baselineShifts, &maxAscent, &maxDescent)
+	rbpc, rubyLineBox := growLineForAnnotations(line, wdm, fonts, centralBaseline, baselineShifts, &maxAscent, &maxDescent)
 
 	lineHeight := maxAscent + maxDescent
 	if isEmptyLine {
@@ -2657,7 +2657,7 @@ func createLineBoxEx(
 	if firstLineStyle != nil && hasVisibleInlinePaint(firstLineStyle) {
 		// Same band geometry as an inline span background (see the Step 3a
 		// pre-pass below): max(font box, line box), font box baseline-anchored.
-		_, flAscent, flTextHeight := textFragmentMetrics(firstLineStyle, fonts, wdm, centralBaseline)
+		flAscent, flTextHeight := textFragmentMetrics(firstLineStyle, fonts, wdm, centralBaseline)
 		flBlockSize, flBlockOffset := lineHeight, 0.0
 		if flTextHeight >= lineHeight {
 			flBlockSize, flBlockOffset = flTextHeight, maxAscent-flAscent
@@ -2808,7 +2808,7 @@ func createLineBoxEx(
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a band the height of
 			// the line has no baseline to be aligned by. That holds when the
 			// shift comes out as zero too.
-			_, spanAscent, spanTextHeight := textFragmentMetrics(span.style, fonts, wdm, centralBaseline)
+			spanAscent, spanTextHeight := textFragmentMetrics(span.style, fonts, wdm, centralBaseline)
 			spanFontBox := spanTextHeight >= lineHeight || span.baselineShift != 0 ||
 				span.style.GetVerticalAlign() != css.VerticalAlignBaseline
 			spanContentBlock := lineHeight
@@ -3019,7 +3019,7 @@ func createLineBoxEx(
 			// the native font ascent is used for positioning, matching Blink's
 			// text_fragment_painter.cc paint path which reads metrics.Ascent from
 			// the underlying font data directly.
-			_, ascent, textHeight := textFragmentMetrics(rStyle, fonts, wdm, centralBaseline)
+			ascent, textHeight := textFragmentMetrics(rStyle, fonts, wdm, centralBaseline)
 
 			// The text fragment's baseline sits at the line's maxAscent
 			// (LogicalLineBuilder places it at its box's text_top,
@@ -3255,7 +3255,7 @@ func createLineBoxEx(
 			// feb46ee808abee961e9321277b70b55697d3f8ad); that of a <br>
 			// has no text node.
 			if item := r.Item; item.TextType == TextItemForcedLineBreak && item.Node != nil && item.Node.Type == html.TextNode {
-				_, ascent, textHeight := textFragmentMetrics(rStyle, fonts, wdm, centralBaseline)
+				ascent, textHeight := textFragmentMetrics(rStyle, fonts, wdm, centralBaseline)
 				lineBox = append(lineBox, unshownTextItem(PhysicalFragment{
 					TextNode:    item.Node,
 					TextOffset:  textOffsets.of(item, item.StartOffset, item.EndOffset),
@@ -3468,7 +3468,7 @@ func CentralBaselineUnderSide(height float64) float64 {
 // line box before it grew: Blink's line_box_metrics, which ruby lines are
 // placed against and the atomic inlines of a ruby base are aligned in (see
 // rubyLineBoxMetrics).
-func growLineForAnnotations(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, textContent string, baselineShifts lineBaselineShifts, maxAscent, maxDescent *float64) (rbpc RubyBlockPositionCalculator, lineBox rubyLineBoxMetrics) {
+func growLineForAnnotations(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, baselineShifts lineBaselineShifts, maxAscent, maxDescent *float64) (rbpc RubyBlockPositionCalculator, lineBox rubyLineBoxMetrics) {
 	lineBox = rubyLineBoxMetrics{ascent: *maxAscent, descent: *maxDescent}
 
 	// Grow the line to hold its ruby annotations: the over ones are stacked
@@ -3492,7 +3492,6 @@ func growLineForAnnotations(line *LineInfo, wdm WritingDirectionMode, fonts text
 			wdm:             wdm,
 			fonts:           fonts,
 			centralBaseline: centralBaseline,
-			textContent:     textContent,
 		}
 		columnList, unannotated := builder.build(line, baselineShifts)
 		annoAsc, annoDesc := rbpc.GroupLines(columnList).PlaceLines(unannotated, lineBox.lineRelative(wdm)).AnnotationMetrics()
@@ -3526,7 +3525,7 @@ func growLineForAnnotations(line *LineInfo, wdm WritingDirectionMode, fonts text
 	// like ruby annotations — the line grows only by the amount the mark
 	// overflows the existing half-leading, the same rule as the ruby block
 	// above, on the side the marks are on — see emphasisMarkOutsetsFromLine.
-	emphasisOver, emphasisUnder := emphasisMarkOutsetsFromLine(line, wdm, fonts, centralBaseline, &rbpc, textContent)
+	emphasisOver, emphasisUnder := emphasisMarkOutsetsFromLine(line, wdm, fonts, centralBaseline, &rbpc)
 	growLineSides(emphasisOver, emphasisUnder, wdm, maxAscent, maxDescent)
 	return rbpc, lineBox
 }
@@ -3570,8 +3569,8 @@ func annotationBlockStart(maxAscent, start, annotationHeight, lineHeight float64
 	return math.Max(0, maxAscent-start-annotationHeight)
 }
 
-// textFragmentMetrics returns a text fragment's font size, the distance from
-// its block-start edge to the baseline, and its block size. Blink sizes a
+// textFragmentMetrics returns the distance from a text fragment's block-start
+// edge to the baseline, and its block size. Blink sizes a
 // text fragment from the primary font's integer metrics rather than the em
 // box: text_top = -ascent, text_height = ascent + descent
 // (InlineBoxState::ComputeTextMetrics, core/layout/inline/inline_box_state.cc:
@@ -3580,10 +3579,10 @@ func annotationBlockStart(maxAscent, start, annotationHeight, lineHeight float64
 // (ascent + descent around the baseline) is the "font box" that inline
 // background bands also use. The nil registry keeps CSS Fonts 4
 // ascent-override out of per-item placement: it sizes only the strut.
-func textFragmentMetrics(style *css.Style, fonts text.FontConfig, wdm WritingDirectionMode, centralBaseline bool) (fontSize, ascent, height float64) {
-	fontSize, _, _, _, _ = fontPropsFromStyle(style)
+func textFragmentMetrics(style *css.Style, fonts text.FontConfig, wdm WritingDirectionMode, centralBaseline bool) (ascent, height float64) {
+	fontSize, _, _, _, _ := fontPropsFromStyle(style)
 	ascent, descent := blockAscentDescent(fontSize, resolvePrimaryFontPath(style, fonts), nil, wdm, centralBaseline)
-	return fontSize, ascent, ascent + descent
+	return ascent, ascent + descent
 }
 
 // lineBaselineShifts is how far vertical-align moves a line's items in the

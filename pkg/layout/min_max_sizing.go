@@ -701,7 +701,7 @@ func ComputeSpannersMinMaxSizes(searchParent *LayoutInputNode, ctx *LayoutContex
 func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space ConstraintSpace) MinMaxSizes {
 	fonts := ctx.FontConfig
 	wdm := space.WritingDirection
-	itemsData, _ := prepareInlineLayout(node, fonts, wdm.Dir)
+	itemsData := prepareInlineSizing(node, fonts, wdm.Dir)
 	if len(itemsData.Items) == 0 {
 		return MinMaxSizes{}
 	}
@@ -746,6 +746,9 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	var line LineInfo
 	// The max-content of each block-in-inline, measured with its min.
 	blockInInlineMax := map[*InlineItem]float64{}
+	// The first line has the ::first-line style when it is measured too
+	// (inline/line_breaker.cc:481-485 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+	// :487-491 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 	minLB.appliedTextIndent, minLB.useFirstLineStyle = indent, node.FirstLineStyle != nil
 	minLB.availableWidth -= indent
 	for minLB.NextLine(&line) {

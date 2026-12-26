@@ -193,10 +193,8 @@ func shapeResultPart(result *text.ShapeResult, content string, start int, style 
 	if result == nil || start == 0 && len(content) == result.NumCharacters() {
 		return result
 	}
-	part := text.NewShapeResultView(
-		text.ShapeResultViewSegment{Result: text.CreateEmptyShapeResult(result)},
-		text.ShapeResultViewSegment{Result: result, StartIndex: start, EndIndex: start + len(content)})
-	return coverText(part.CreateShapeResult(), content, style, fonts)
+	part := result.SubRange(start, start+len(content)).CopyAdjustedOffset(0)
+	return coverText(part, content, style, fonts)
 }
 
 // coverText makes the runs of result, the shape result of content cut out of
@@ -240,6 +238,12 @@ func coverText(result *text.ShapeResult, content string, style *css.Style, fonts
 // starts in the text, whose shape result is result: the positions of the
 // result, the spacing of the text before k and the letter-spacing after it.
 func advanceBefore(result *text.ShapeResult, content string, k int, style *css.Style) float64 {
+	return widthInResult(result, content, 0, k, style) + style.GetLetterSpacing()
+}
+
+// widthInResult is the inline size of content, whose shape result is result,
+// from offset start to end: the positions of the result and the spacing.
+func widthInResult(result *text.ShapeResult, content string, start, end int, style *css.Style) float64 {
 	result.EnsurePositionData()
-	return result.CachedWidth(0, k).Float64() + textSpacing(style, content[:k]) + style.GetLetterSpacing()
+	return result.CachedWidth(start, end).Float64() + textSpacing(style, content[start:end])
 }

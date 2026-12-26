@@ -210,6 +210,27 @@ func TestShapeResultCopyRanges(t *testing.T) {
 	}
 }
 
+// CopyAdjustedOffset gives the result of the same characters at another place
+// in the text, and leaves the result it copies as it was.
+func TestShapeResultCopyAdjustedOffset(t *testing.T) {
+	arab := arabicFont(t)
+	for _, tc := range copyRangeTexts {
+		whole := shapeText(arab, tc.text, tc.direction, 0, -1)
+		for _, start := range []int{0, 3, 7} {
+			moved := whole.CopyAdjustedOffset(start)
+			if moved.StartIndex() != start || moved.EndIndex() != start+len(tc.text) {
+				t.Errorf("%q moved to %d: characters %d to %d", tc.text, start, moved.StartIndex(), moved.EndIndex())
+			}
+			if len(moved.Runs) == 0 || moved.Runs[0].StartIndex != start || !reflect.DeepEqual(moved.Runs[0].Glyphs, copyGlyphs(whole.Runs[0].Glyphs, start)) {
+				t.Errorf("%q moved to %d: runs %+v", tc.text, start, moved.Runs)
+			}
+			if back := moved.CopyAdjustedOffset(0); !reflect.DeepEqual(back, whole) {
+				t.Errorf("%q moved to %d and back: %+v, want %+v", tc.text, start, back, whole)
+			}
+		}
+	}
+}
+
 // copyRangeTexts are ShapeResultCopyRangeTest's texts, with the number of
 // runs of each.
 var copyRangeTexts = []struct {

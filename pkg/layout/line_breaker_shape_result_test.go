@@ -28,7 +28,7 @@ func shapeResultFonts(t testing.TB) text.FontConfig {
 // layoutTextBoxes lays out a block of 200px notoSerifFamily text that shrinks
 // to fit, with style and content, in a wide viewport. style may close the
 // block's rule and open another: see firstLine. It returns the block's box and
-// the boxes of its text, in the order of the text.
+// the boxes of its text, line by line, each from left to right.
 func layoutTextBoxes(t testing.TB, fonts text.FontConfig, style, content string) (block *Box, texts []*Box) {
 	t.Helper()
 	page := `<!DOCTYPE html><html lang="en"><style>body { margin:0 } #m { float:left; font:200px/1 ` + notoSerifFamily + `;` + style +
@@ -120,10 +120,22 @@ func TestLineBreaker_ItemShapeResults(t *testing.T) {
 		{"ligature over tags", "", `<span>of</span><span>f</span><span>ice</span>`, 520, [][]float64{{315, 0, 205}}},
 		{"ligature over a soft hyphen", "", `of&shy;fice`, 520, [][]float64{{520}}},
 
-		// Letters join over a tag also at a bidi level other than 0.
-		{"Arabic over tags", kufi, arabic, 345, [][]float64{{103, 119, 123}}},
-		{"Arabic over tags, right to left", kufi + "direction:rtl", arabic, 345, [][]float64{{103, 119, 123}}},
-		{"Arabic over tags, two lines", kufi + "direction:rtl;width:0", `<span>ع</span><span>ع</span> <span>ع</span>`, 0, [][]float64{{103, 123}, {107}}},
+		// Letters join over a tag also at a bidi level other than 0. The first
+		// letter, 103px wide, is the rightmost.
+		{"Arabic over tags", kufi, arabic, 345, [][]float64{{123, 119, 103}}},
+		{"Arabic over tags, right to left", kufi + "direction:rtl", arabic, 345, [][]float64{{123, 119, 103}}},
+		{"Arabic over tags, two lines", kufi + "direction:rtl;width:0", `<span>ع</span><span>ع</span> <span>ع</span>`, 0, [][]float64{{123, 103}, {107}}},
+
+		// Letters do not join over a bidi control that starts or ends an
+		// isolate, and do over one of an embedding: HarfBuzz has the text
+		// beside an item as its context, with the controls.
+		{"Arabic beside an isolate", kufi, `ع<bdi>ع</bdi>`, 214, [][]float64{{107, 107}}},
+		{"Arabic on both sides of an isolate", kufi, `ع<bdi>عع</bdi>ع`, 440, [][]float64{{107, 226, 107}}},
+		{"Arabic beside a ruby", kufi, `ع<ruby>ع</ruby>`, 214, [][]float64{{107, 107}}},
+		{"Arabic beside an isolate in the text", kufi, `ع&#x2067;ع&#x2069;`, 214, [][]float64{{214}}},
+		{"lines beside an isolate in the text", kufi + breakAll, `ع&#x2067;عع&#x2069;ع`, 0, [][]float64{{107}, {103}, {123}, {107}}},
+		{"Arabic beside an embedding", kufi, `ع<span style="direction:rtl;unicode-bidi:embed">ع</span>`, 226, [][]float64{{123, 103}}},
+		{"Arabic beside an override", kufi, `ع<span style="direction:rtl;unicode-bidi:bidi-override">ع</span>`, 226, [][]float64{{123, 103}}},
 
 		// Only the direction of the embedding counts, and where it changes.
 		{"direction without an embedding", "", `A<span style="direction:rtl;unicode-bidi:normal">V</span>`, 260, [][]float64{{125, 135}}},
