@@ -457,8 +457,7 @@ func (t *LineTruncator) keptInlineSize(child *LogicalLineItem, clusters []int, n
 	case n == len(clusters):
 		return child.InlineSize
 	}
-	fontSize, _, _, _, _ := fontPropsFromStyle(style)
-	stops := tabStopsOf(style, fontSize, resolveFont(style, t.fonts), text.GetFontFeatures(style), measurementOrientation(style, wdm))
+	stops := tabStopsOf(style, resolveFont(style, t.fonts), measurementOrientation(style, wdm))
 	start := 0.0
 	if t.lineDirection == DirectionLTR {
 		start = float64(len(clusters))*stops.interval - child.InlineSize

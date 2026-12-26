@@ -152,10 +152,10 @@ func (c *lineCursor) addLeaf(r *InlineItemResult, list int) {
 	if len(placed) == 0 {
 		// A text item with nothing to draw is a leaf all the same: a <wbr>'s
 		// zero width space, a soft hyphen the line does not break at. Of the
-		// other controls, a tab and a newline are skip spaces, and a
-		// generated break opportunity is no item (PlaceControlItem,
+		// other controls, a newline is a skip space, and a generated break
+		// opportunity is no item (PlaceControlItem,
 		// logical_line_builder.cc:404-445, same SHA).
-		isWbr := r.Item.Type == InlineItemControl && r.Item.Node != nil && r.Item.Node.TagName == "wbr"
+		isWbr := r.Item.isBreakOpportunity() && !r.Item.isGeneratedForLineBreak
 		if (isText || isWbr) && !isAllDecorationSkipSpaces(source) {
 			c.leaves = append(c.leaves, leaf)
 		}

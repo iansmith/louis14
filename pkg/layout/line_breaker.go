@@ -3421,11 +3421,10 @@ func (lb *LineBreaker) measureItemText(item *InlineItem, content string) float64
 // 1897-1943, :2093-2139 @ same SHAs).
 func (lb *LineBreaker) measureItemTextAt(item *InlineItem, position float64, start, end int) float64 {
 	if !item.isTab() {
-		return lb.measureItemText(item, lb.itemsData.TextContent[start:end])
+		return lb.measureItemText(item, lb.itemsData.TextContent[start:end]) + lb.letterSpacingBeforeControl(item, start, end)
 	}
 	measureStyle := lb.measuringStyle(item)
-	fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
-	stops := tabStopsOf(measureStyle, fontSize, lb.fontFor(measureStyle), text.GetFontFeatures(measureStyle), lb.measurementOrientation(item.Style))
+	stops := tabStopsOf(measureStyle, lb.fontFor(measureStyle), lb.measurementOrientation(item.Style))
 	direction := lb.baseDirection
 	if len(lb.itemsData.ParagraphLevels) > 0 {
 		direction = DirectionFromLevel(item.BidiLevel)
@@ -3438,6 +3437,27 @@ func (lb *LineBreaker) measureItemTextAt(item *InlineItem, position float64, sta
 		position += lb.floatContext.floatOffset()
 	}
 	return stops.tabsWidth(position, end-start)
+}
+
+// letterSpacingBeforeControl returns the letter-spacing after the last
+// character of the text of item from offset start to end where a tab or a break
+// opportunity follows it, and 0 elsewhere. Blink spaces every character,
+// whatever follows it (ShapeResultSpacing::ComputeSpacing, platform/fonts/
+// shaping/shape_result_spacing.cc:103-139 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :104-140 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). measureTextContent leaves the
+// last character's out, which is still wrong where an element ends the item.
+func (lb *LineBreaker) letterSpacingBeforeControl(item *InlineItem, start, end int) float64 {
+	content := lb.itemsData.TextContent
+	next, _ := utf8.DecodeRuneInString(content[end:])
+	if end != item.EndOffset || next != '\t' && next != zeroWidthSpace {
+		return 0
+	}
+	style := lb.measuringStyle(item)
+	if style == nil || strings.Trim(content[start:end], string(text.SoftHyphen)) == "" {
+		return 0
+	}
+	return style.GetLetterSpacing()
 }
 
 // rewindTrailingOpenTags removes the open tags at the end of line, moving
@@ -3657,6 +3677,8 @@ func (lb *LineBreaker) applyCrossSpanKerning(line *LineInfo) {
 			if wordSpacing != 0 {
 				segmentWidth += wordSpacing * float64(strings.Count(content, " "))
 			}
+
+			segmentWidth += lb.letterSpacingBeforeControl(r.Item, r.TextStart, r.TextEnd)
 
 			segmentWidth += r.hyphenInlineSize
 
@@ -3960,14 +3982,15 @@ type tabStops struct{ interval, spaceWidth float64 }
 // flag TabSizeWithSpacing at the first). Where that is 0 they are the letter
 // spacing apart (Font::TabWidthInternal, platform/fonts/font.cc:303-317,
 // :365-379 @ same SHAs).
-func tabStopsOf(style *css.Style, fontSize float64, font *text.Font, features []textshape.FontFeature, orientation css.FontOrientation) tabStops {
+func tabStopsOf(style *css.Style, font *text.Font, orientation css.FontOrientation) tabStops {
 	interval, isLength := 8.0, false
 	letterSpacing, wordSpacing := 0.0, 0.0
 	if style != nil {
 		interval, isLength = style.GetTabSize()
 		letterSpacing, wordSpacing = style.GetLetterSpacing(), style.GetWordSpacing()
 	}
-	spaceWidth := measureRun(font, " ", fontSize, features, orientation)
+	fontSize, _, _, _, _ := fontPropsFromStyle(style)
+	spaceWidth := measureRun(font, " ", fontSize, text.GetFontFeatures(style), orientation)
 	if spaceWidth <= 0 {
 		spaceWidth = fontSize
 	}
@@ -3978,6 +4001,17 @@ func tabStopsOf(style *css.Style, fontSize float64, font *text.Font, features []
 		interval = letterSpacing
 	}
 	return tabStops{interval: interval, spaceWidth: spaceWidth}
+}
+
+// TabStopInterval returns how far apart the stops are that the tabs of box, a
+// text fragment, go to, which every tab of it but the leftmost is wide
+// (tabStops.tabsWidth).
+func TabStopInterval(box *Box, fonts text.FontConfig) float64 {
+	orientation := css.FontOrientationHorizontal
+	if box.IsVerticalText && !box.IsSidewaysRL && !box.IsSidewaysLR {
+		orientation = css.FontOrientationVerticalUpright
+	}
+	return tabStopsOf(box.Style, resolveFont(box.Style, fonts), orientation).interval
 }
 
 // tabsWidth returns the inline size of n tabs that start at start on the line:

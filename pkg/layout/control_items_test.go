@@ -186,7 +186,7 @@ func TestTabItemPositions(t *testing.T) {
 		{"200px", "white-space:pre-wrap;tab-size:20px;letter-spacing:10px", `X&#9;X`, "200x10 |0:@0X@40X"},
 		{"200px", "white-space:pre-wrap;tab-size:40px;letter-spacing:10px", `X &#9;X`, "200x10 |0:@0X@80X"},
 		{"200px", "white-space:pre;tab-size:20px;letter-spacing:10px", `X&shy;&#9;X`, "200x10 |0:@0X@40X"},
-		{"200px", "white-space:pre;tab-size:20px;letter-spacing:10px;direction:rtl", `X&#9;X`, "200x10 |0:@140X@180X"},
+		{"200px", "white-space:pre;tab-size:20px;letter-spacing:10px;direction:rtl", `X&#9;<span style="letter-spacing:0">X</span>`, "200x10 |0:@150X@180X"},
 		{"max-content", "white-space:pre;tab-size:20px;letter-spacing:10px", `X&#9;`, "40x10 |0:@0X"},
 		{"200px", "white-space:pre-wrap;tab-size:0;letter-spacing:5px", `X&#9;X`, "200x10 |0:@0X@20X"},
 		// Tabs of no width make a line box too.

@@ -285,11 +285,7 @@ func TestCaretBlockExtent_NilBox(t *testing.T) {
 // measured from the line's start, i.e. the containing block's content
 // edge): lineStartX walks up from a text fragment box to the nearest
 // ancestor carrying a Style and returns its content-box left edge
-// (X + Padding.Left + Border.Left). measureSegmentVisualWidthWithTabs
-// (LOU-344's active-selection-063.html fix) relies on this returning the
-// SAME line start drawTextWithTabs would use, or the ::selection
-// highlight rect's tab-stop phase would disagree with where the glyphs
-// actually land.
+// (X + Padding.Left + Border.Left).
 func TestLineStartX_FindsNearestAncestorWithStyle(t *testing.T) {
 	lineBox := &layout.Box{X: 8, Style: css.NewStyle()}
 	anonBlock := &layout.Box{X: 0, Parent: lineBox} // no Style — must be skipped

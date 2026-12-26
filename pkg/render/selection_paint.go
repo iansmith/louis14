@@ -545,6 +545,11 @@ type selectionSegment struct {
 // highlighted reports whether a highlight layer is active over the segment.
 func (seg selectionSegment) highlighted() bool { return len(seg.layers) > 0 }
 
+// selected reports whether the selection is over the segment.
+func (seg selectionSegment) selected() bool {
+	return slices.ContainsFunc(seg.layers, func(pl highlightPartLayer) bool { return pl.id.kind == "selection" })
+}
+
 // highlightPartLayer is one highlight layer active over a part: its
 // HighlightBackground and HighlightTextShadow (core/paint/
 // highlight_overlay.h, same SHA), with the colors already resolved against
@@ -796,8 +801,9 @@ type highlightPainter struct {
 // louis14 paints each part as a text of its own, shaped apart from its
 // neighbours, so an edge is where the parts before it end: the sum of their
 // advances from the line-left edge, the last edge being the fragment's own
-// inline size. A tab's advance depends on where it sits, so a stretch
-// holding one is measured as the whole text up to its end.
+// inline size. In a run of tabs only the leftmost can have another width than
+// the tab stops are apart (layout.TabStopInterval), so its edges are counted
+// from the line-right one.
 func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []selectionSegment) *highlightPainter {
 	box := layer.Box
 	p := &highlightPainter{
@@ -840,8 +846,9 @@ func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []s
 		switch {
 		case i == len(offsets)-1:
 			edge.x = layer.decorationInlineSize()
-		case strings.Contains(box.Text[before.visual:edge.visual], "\t"):
-			edge.x = r.measureSegmentAdvanceWithTabs(box.Text[:edge.visual], box, fontID, layer)
+		case isFlowControl(box):
+			tabsAfter := len(box.Text) - edge.visual
+			edge.x = layer.decorationInlineSize() - float64(tabsAfter)*layout.TabStopInterval(box, r.fonts)
 		default:
 			edge.x = before.x + r.measureSegmentAdvance(box.Text[before.visual:edge.visual], fontID, layer)
 		}
