@@ -1,22 +1,28 @@
 package css
 
-import (
-	"strconv"
-	"strings"
-)
+import "strings"
 
 // NamedGridLinesMap maps a line name to the 0-based indices of its lines, in
 // ascending order. Mirrors Blink's NamedGridLinesMap (core/style/
 // named_grid_lines_map.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type NamedGridLinesMap map[string][]int
 
-// add names the line at index with the names of a <line-names> block
-// (StyleBuilderConverter::ConvertGridLineNamesList, core/css/resolver/
-// style_builder_converter.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (m NamedGridLinesMap) add(block string, index int) {
-	for _, name := range strings.Fields(block[1 : len(block)-1]) {
+// add names the line at index (StyleBuilderConverter::ConvertGridLineNamesList,
+// core/css/resolver/style_builder_converter.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (m NamedGridLinesMap) add(names []string, index int) {
+	for _, name := range names {
 		m[name] = append(m[name], index)
 	}
+}
+
+// gridLineNames is the names of token when it is a <line-names> block, and
+// not a track size.
+func gridLineNames(token string) (names []string, isNames bool) {
+	if !isGridLineNames(token) {
+		return nil, false
+	}
+	return strings.Fields(token[1 : len(token)-1]), true
 }
 
 // ComputedGridTrackList is the line names of a grid-template-columns or
@@ -68,12 +74,12 @@ func (s *Style) GetGridTemplateLineNames(columns bool) *ComputedGridTrackList {
 	}
 
 	line := 0
-	convert := func(token string) {
-		if !isGridLineNames(token) {
+	convert := func(names []string, isNames bool) {
+		if !isNames {
 			line++
 			return
 		}
-		list.NamedGridLines.add(token, line)
+		list.NamedGridLines.add(names, line)
 		if list.IsSubgriddedAxis {
 			line++
 			list.NonAutoRepeatLineCount++
@@ -82,29 +88,46 @@ func (s *Style) GetGridTemplateLineNames(columns bool) *ComputedGridTrackList {
 	for _, token := range tokens {
 		count, repeated, isRepeat := splitGridRepeat(token)
 		if !isRepeat {
-			convert(token)
+			convert(gridLineNames(token))
 			continue
 		}
-		if strings.EqualFold(count, "auto-fill") || strings.EqualFold(count, "auto-fit") {
-			index := 0
-			for _, token := range repeated {
-				isNames := isGridLineNames(token)
-				if isNames {
-					list.AutoRepeatNamedGridLines.add(token, index)
-				}
-				if isNames == list.IsSubgriddedAxis {
-					index++
-				}
+		// The names of one repetition, split once for all of them, and the
+		// lines it adds.
+		type component struct {
+			names   []string
+			isNames bool
+		}
+		components := make([]component, len(repeated))
+		isAutoRepeat := strings.EqualFold(count, "auto-fill") || strings.EqualFold(count, "auto-fit")
+		lines := 0
+		for i, token := range repeated {
+			names, isNames := gridLineNames(token)
+			components[i] = component{names, isNames}
+			if isAutoRepeat {
+				list.AutoRepeatNamedGridLines.add(names, lines)
 			}
-			list.AutoRepeatTrackCount = index
+			if isNames == list.IsSubgriddedAxis {
+				lines++
+			}
+		}
+		if isAutoRepeat {
+			list.AutoRepeatTrackCount = lines
 			list.AutoRepeatInsertionPoint = line
 			line++
 			continue
 		}
-		repetitions, _ := strconv.Atoi(count)
-		for range repetitions {
-			for _, token := range repeated {
-				convert(token)
+		if lines == 0 {
+			continue
+		}
+		// The repetitions stay below the largest grid
+		// (ConsumeGridTrackRepeatFunction's extra_clamp, core/css/properties/
+		// css_parsing_utils.cc:7181-7183, and ClampRepetitions,
+		// core/css/css_grid_integer_repeat_value.cc:43-50 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		repetitions, _ := consumeInteger(count, 1)
+		for range min(repetitions, GridMaxTracks/lines) {
+			for _, c := range components {
+				convert(c.names, c.isNames)
 			}
 		}
 	}

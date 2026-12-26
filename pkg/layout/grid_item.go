@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"slices"
 	"strings"
 
 	"louis14/pkg/css"
@@ -46,7 +47,9 @@ type gridItemAxisData struct {
 	fallback    AxisEdge
 	hasFallback bool
 	// isSubgridded: the item is a subgrid that takes its tracks from the grid
-	// in this axis (has_subgridded_columns / has_subgridded_rows).
+	// in this axis (has_subgridded_columns / has_subgridded_rows,
+	// grid_item.h:270-271 @ feb46ee808abee961e9321277b70b55697d3f8ad, like
+	// the fields below, :273-283).
 	isSubgridded bool
 	// isOppositeDirection: the item's own axis runs against the grid's here
 	// (is_opposite_direction_in_root_grid_columns / _rows).
@@ -103,7 +106,8 @@ func (gla *GridLayoutAlgorithm) newGridItem(node *LayoutInputNode, style *css.St
 }
 
 // isGrid reports whether the node is laid out by GridLayoutAlgorithm
-// (LayoutInputNode::IsGrid).
+// (LayoutInputNode::IsGrid, core/layout/layout_input_node.h:89 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (n *LayoutInputNode) isGrid() bool {
 	if display := n.Style().GetDisplay(); display != css.DisplayGrid && display != css.DisplayInlineGrid {
 		return false
@@ -112,14 +116,20 @@ func (n *LayoutInputNode) isGrid() bool {
 }
 
 // isContainerForSizeContainerQueries mirrors
-// ComputedStyle::IsContainerForSizeContainerQueries.
+// ComputedStyle::IsContainerForSizeContainerQueries
+// (core/style/computed_style.h:1741 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The value may combine a size
+// container with scroll-state.
 func isContainerForSizeContainerQueries(style *css.Style) bool {
-	containerType, _ := style.Get("container-type")
-	return containerType == "inline-size" || containerType == "size"
+	value, _ := style.Get("container-type")
+	return slices.ContainsFunc(strings.Fields(value), func(containerType string) bool {
+		return strings.EqualFold(containerType, "inline-size") || strings.EqualFold(containerType, "size")
+	})
 }
 
 // isParallelWithGrid reports whether the item's inline axis is the grid's
-// (is_parallel_with_root_grid).
+// (is_parallel_with_root_grid, grid/grid_item.h:279 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (item *gridItem) isParallelWithGrid() bool {
 	return !item.itemWDM.IsOrthogonalTo(item.wdm)
 }
@@ -381,7 +391,10 @@ func (d *gridItemAxisData) fallBack() {
 
 // setTrackSpanProperties records, for each item, whether it spans an
 // intrinsic or flexible track of sets in this axis. Mirrors
-// GridItemData::SetTrackSpanProperties' use in the sizing collections.
+// GridTrackSizingAlgorithm::CacheGridItemsProperties
+// (grid_track_sizing_algorithm.cc:25 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). As there, the sizing functions
+// are the ones the sets were initialized with (gridSet.initialTrackSize).
 func setTrackSpanProperties(items []*gridItem, sets []gridSet, forColumns bool) {
 	a := &gridTrackSizingAlgorithm{sets: sets}
 	for _, item := range items {

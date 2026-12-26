@@ -1529,3 +1529,27 @@ func TestSubgridItemWithoutSharedBaseline(t *testing.T) {
 		}
 	}
 }
+
+// A nested subgrid is measured for the baselines of each grid around it, but
+// the layouts do not double at every level: 16 levels take at most 8 times
+// those of 8 (cubic in the depth), not 256 times. Blink has the measure cache
+// of the box for this.
+func TestSubgrid_NestedBaselineSubgridsDoNotDouble(t *testing.T) {
+	const columns = "display:grid;grid-template-columns:subgrid;align-self:baseline;align-items:baseline;"
+	for _, tt := range []struct{ name, style string }{
+		{"rows of its own", columns + "grid-column:1/3;grid-template-rows:20px 20px"},
+		{"auto rows", columns + "grid-column:1/3"},
+		{"one column", columns + "grid-column:1/2;grid-template-rows:20px"},
+		{"orthogonal", columns + "grid-column:1/3;writing-mode:vertical-lr"},
+		{"both axes", columns + "grid-column:1/3;grid-template-rows:subgrid"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			open := func(int) string { return `<div style="` + tt.style + `">` }
+			const container = "display:grid;grid-template-columns:50px 50px;align-items:baseline"
+			r8, r16 := nestedLayoutRuns(t, container, open, 8), nestedLayoutRuns(t, container, open, 16)
+			if r16 > 8*r8 {
+				t.Errorf("layout runs at depths 8, 16 = %d, %d; want at most 8 times as many", r8, r16)
+			}
+		})
+	}
+}

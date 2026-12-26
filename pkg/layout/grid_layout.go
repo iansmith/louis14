@@ -27,16 +27,26 @@ type GridLayoutAlgorithm struct {
 	// and ComputeMinMaxSizes.
 	gridAvailableSize         LogicalSize
 	gridMinAvailableBlockSize float64
+
+	// subgridMeasures are the subgrids measured so far while the shared
+	// baselines are computed for sizing (completeTrackSizes); for a subgrid
+	// measured as a grid of its own, those of the grid that measures it, for
+	// all of its layout (layoutSubgridForBaseline).
+	subgridMeasures subgridMeasureCache
 }
 
 // NewGridLayoutAlgorithm creates a grid layout algorithm for the given node.
 func NewGridLayoutAlgorithm(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace) *GridLayoutAlgorithm {
-	return &GridLayoutAlgorithm{
+	gla := &GridLayoutAlgorithm{
 		ctx:   ctx,
 		node:  node,
 		style: node.Style(),
 		space: space,
 	}
+	if subtree := space.GridLayoutSubtree; subtree != nil && subtree.node == nil {
+		gla.subgridMeasures, gla.space.GridLayoutSubtree = subtree.measures, nil
+	}
+	return gla
 }
 
 // gridItem represents a grid item with its placement info and layout result.
@@ -59,9 +69,9 @@ type gridItem struct {
 	// block size, or Indefinite); an item laid out in its grid area
 	// (itemAreaSpaceBuilder) does not read it.
 	availableBlockSize float64
-	// measuredInlineSize is the size of the columns result was laid out at, for
-	// an item of a grid with subgrids or of a subgrid; NaN when that was not
-	// known.
+	// measuredInlineSize is the size of the columns result was laid out at
+	// (the item's max-content size while a subgrid's columns are not known);
+	// NaN for a layout that was not at a size of its columns.
 	measuredInlineSize float64
 	wdm                WritingDirectionMode
 	margins            LogicalEdges
@@ -492,10 +502,7 @@ func (gla *GridLayoutAlgorithm) resolveBlockSizes(rows *gridLayoutTrackCollectio
 
 // availableSize is the size the grid's tracks are sized in, in one axis.
 func (gla *GridLayoutAlgorithm) availableSize(forColumns bool) float64 {
-	if forColumns {
-		return gla.gridAvailableSize.InlineSize
-	}
-	return gla.gridAvailableSize.BlockSize
+	return *gla.gridAvailableSize.axis(forColumns)
 }
 
 // gapProperty is the property that sets the gutter of the columns (forColumns)
@@ -538,6 +545,23 @@ func (gla *GridLayoutAlgorithm) setMinAvailableBlockSize(geom FragmentGeometry) 
 // (grid_layout_algorithm.cc:532 @ feb46ee808abee961e9321277b70b55697d3f8ad;
 // :508-530 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (gla *GridLayoutAlgorithm) computeIntrinsicBlockSizeIgnoringChildren(node *gridSizingNode) float64 {
+	if node.parent != nil {
+		// Only a subgrid takes its contain-intrinsic size here; other grids are
+		// LOU-641's.
+		size, ok := gla.style.ContainIntrinsicHeight()
+		if gla.space.WritingDirection.IsVertical() {
+			size, ok = gla.style.ContainIntrinsicWidth()
+		}
+		if ok {
+			return truncateLength(size)
+		}
+	}
+	if node.isSubgridded(false) {
+		// The tree Blink builds for this has the grid alone, and Chrome 159
+		// measures no rows in it: neither the inherited ones nor those of the
+		// grid's template areas.
+		return 0
+	}
 	explicitRows := node.rowTracks[:min(len(node.rowTracks), node.layoutData.lines.explicitRows)]
 	explicitRows = collapseAutoFitEmptyTracks(slices.Clone(explicitRows), nil, false)
 	rowGap := resolveGap(gla.style, "row-gap", gla.gridAvailableSize.BlockSize)
@@ -1981,27 +2005,20 @@ func (gla *GridLayoutAlgorithm) rowsDependOnAvailableSize(tracks []css.GridTrack
 // size, its first pass (item.result, item.margins), whose block sizes the
 // rows size from.
 func (gla *GridLayoutAlgorithm) layoutItemsAtColumns(node *gridSizingNode) {
-	blockSize := node.layoutData.explicitBlockSize
 	for _, item := range node.items {
-		item.result, item.margins = gla.layoutItemAtColumns(item, &node.layoutData.columns, blockSize)
-		item.availableBlockSize = blockSize
+		gla.layoutItemAtColumns(item, node.layoutData.columns.calculateSetSpanSize(item.colStart, item.colEnd), node.layoutData.explicitBlockSize)
 	}
 }
 
-// layoutItemAtColumns lays an in-flow item out at its columns' size, with
-// blockSize (the grid's definite content block size, or Indefinite) as its
-// available and percentage block size, and returns the result and its
-// margins. The first pass and the row contributions' measures share it.
-func (gla *GridLayoutAlgorithm) layoutItemAtColumns(item *gridItem, columns *gridLayoutTrackCollection, blockSize float64) (*LayoutResult, LogicalEdges) {
-	return gla.layoutItemAtInlineSize(item, columns.calculateSetSpanSize(item.colStart, item.colEnd), blockSize)
-}
-
-// layoutItemAtInlineSize is layoutItemAtColumns for a grid area itemInline
-// long.
-func (gla *GridLayoutAlgorithm) layoutItemAtInlineSize(item *gridItem, itemInline, blockSize float64) (*LayoutResult, LogicalEdges) {
+// layoutItemAtColumns gives an in-flow item its layout in columns itemInline
+// long, with blockSize (the grid's definite content block size, or Indefinite)
+// as its available and percentage block size. The first pass and the row
+// contributions share it.
+func (gla *GridLayoutAlgorithm) layoutItemAtColumns(item *gridItem, itemInline, blockSize float64) {
 	size := LogicalSize{InlineSize: itemInline, BlockSize: blockSize}
-	return layoutElement(gla.ctx, item.node, gla.itemSpaceBuilder(item, size, size).Build()),
-		ResolveMargins(item.style, gla.space.WritingDirection, itemInline)
+	item.measuredInlineSize, item.availableBlockSize = itemInline, blockSize
+	item.result = layoutElement(gla.ctx, item.node, gla.itemSpaceBuilder(item, size, size).Build())
+	item.margins = ResolveMargins(item.style, gla.space.WritingDirection, itemInline)
 }
 
 // itemSpaceBuilder starts an in-flow item's constraint space: its grid
@@ -2060,7 +2077,13 @@ func (gla *GridLayoutAlgorithm) itemAreaSpaceBuilder(item *gridItem, layoutData 
 	// The item needs its full block size when that is a percentage or it
 	// stretches.
 	stretchBlock := gla.shouldStretchBlock(item)
-	if !(stretchBlock || propertyHasPercent(item.style, logicalBlockSizeProperty(wdm))) || itemBlock <= 0 {
+	if !(stretchBlock || propertyHasPercent(item.style, logicalBlockSizeProperty(wdm))) {
+		return nil
+	}
+	// An area of no block size is as definite as any other. Only the items of
+	// a subgrid are laid out in one: those of other grids keep the layout they
+	// had before subgrids.
+	if itemBlock < 0 || itemBlock == 0 && gla.space.GridLayoutSubtree == nil {
 		return nil
 	}
 	itemInline := layoutData.columns.calculateSetSpanSize(item.colStart, item.colEnd)

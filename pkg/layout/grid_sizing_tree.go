@@ -32,7 +32,9 @@ type gridSizingNode struct {
 	colTracks, rowTracks []css.GridTrack
 	// setsAvailableSize is, in a tree with subgrids, the available size that
 	// the sets of each axis were last built with (buildSets).
-	setsAvailableSize LogicalSize
+	// initialSetsAvailableSize is the one that the tracks were initialized with
+	// (initializeTracks).
+	setsAvailableSize, initialSetsAvailableSize LogicalSize
 	// colSets and colSizing are the columns' initialized sets and the items
 	// measured for them (initializeTrackSizes). A column pass sizes a copy
 	// of the sets, so that every pass and constraint starts from the same
@@ -42,14 +44,16 @@ type gridSizingNode struct {
 	// colFragments are the fragments that the columns' shared baselines were
 	// last read from while a tree with subgrids is sized.
 	colFragments map[*gridItem]gridBaselineFragment
-	// hasBlockSizeDependentItem and hasIndefiniteStandaloneAxis are of the
-	// root, for its whole tree, and stay set once they are: an item's
-	// contribution to columns depended on the size of its rows, and a subgrid
-	// had a track of its own of no fixed size
-	// (has_block_size_dependent_grid_item_ and
-	// has_subgrid_with_indefinite_standalone_axis_, grid_sizing_tree.h:182-199
-	// @ feb46ee808abee961e9321277b70b55697d3f8ad).
-	hasBlockSizeDependentItem, hasIndefiniteStandaloneAxis bool
+	// hasBlockSizeDependentItem, hasIndefiniteStandaloneAxis and
+	// hasDeferredSubgridBaseline are of the root, for its whole tree, and stay
+	// set once they are: an item's contribution to columns depended on the size
+	// of its rows, a subgrid had a track of its own of no fixed size, and a
+	// subgrid's baseline was left out of its parent's while tracks were sized
+	// (has_block_size_dependent_grid_item_,
+	// has_subgrid_with_indefinite_standalone_axis_ and
+	// has_deferred_subgrid_baseline_, grid_sizing_tree.h:182-208 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	hasBlockSizeDependentItem, hasIndefiniteStandaloneAxis, hasDeferredSubgridBaseline bool
 	// minMaxCache is a subgrid's intrinsic size in the axis that has tracks of
 	// its own, nil when it must be computed.
 	minMaxCache *subgridMinMaxSizesCache

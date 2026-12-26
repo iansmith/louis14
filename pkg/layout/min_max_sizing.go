@@ -503,9 +503,12 @@ func measureNodeContentMinMax(node *LayoutInputNode, ctx *LayoutContext, style *
 	// ComputeMinMaxSizes, column_layout_algorithm.cc:433-441 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Without one the algorithm
 	// ignores the children (length_utils.cc:1929-1934), except where it
-	// handles containment itself (handlesSizeContainmentItself).
+	// handles containment itself (handlesSizeContainmentItself). A subgrid whose
+	// grid is being sized is measured by its columns even so
+	// (ComputeSubgridMinMaxSizes, grid_layout_algorithm.cc:337-345 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad, reads no override).
 	override, hasLength, contained := overrideIntrinsicContentInlineSize(style, wdm)
-	if hasLength {
+	if hasLength && !space.GridLayoutSubtree.isBeingSized() {
 		return MinMaxSizes{MinContent: override, MaxContent: override}
 	}
 	if contained && !handlesSizeContainmentItself(node, style) {

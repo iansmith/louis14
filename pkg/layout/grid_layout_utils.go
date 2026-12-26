@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"cmp"
 	"math"
 	"strings"
 
@@ -54,6 +55,19 @@ func (b *gridTrackBaselines) setTrackBaseline(item *gridItem, forColumns bool, b
 	} else {
 		b.minor[end-1] = math.Max(b.minor[end-1], baseline)
 	}
+}
+
+// raisedTo is, per track, the greater of the baselines of b and of other;
+// either may be nil.
+func (b *gridTrackBaselines) raisedTo(other *gridTrackBaselines) *gridTrackBaselines {
+	if b == nil || other == nil {
+		return cmp.Or(b, other)
+	}
+	raised := newGridTrackBaselines(len(b.major))
+	for i := range raised.major {
+		raised.major[i], raised.minor[i] = max(b.major[i], other.major[i]), max(b.minor[i], other.minor[i])
+	}
+	return raised
 }
 
 // gridBaselineFragment is a grid item's fragment read in its baseline

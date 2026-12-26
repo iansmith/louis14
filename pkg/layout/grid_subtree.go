@@ -17,6 +17,9 @@ import (
 type gridLayoutSubtree struct {
 	node  *gridSizingNode
 	stage gridSubtreeStage
+	// measures is, without a node, all that a subgrid gets that is measured as
+	// a grid of its own (NewGridLayoutAlgorithm takes it off the space).
+	measures subgridMeasureCache
 	// needsMinMaxSizes is set when the subgrid's intrinsic inline size was
 	// asked for when it has none (minMaxSizes)
 	// (needs_to_compute_min_max_sizes in
@@ -33,11 +36,30 @@ const (
 	// reset, so the subgrid has no intrinsic sizes.
 	gridSubtreeBuilding gridSubtreeStage = iota
 	gridSubtreeSizing
-	// gridSubtreeMeasure: the subgrid is laid out for its baselines before
-	// its tree is sized, at tracks that are all known.
-	gridSubtreeMeasure
 	gridSubtreeFinal
 )
+
+// isBeingSized reports whether subtree is a subgrid's whose tree has no final
+// tracks yet.
+func (subtree *gridLayoutSubtree) isBeingSized() bool {
+	return subtree != nil && subtree.node != nil && subtree.stage != gridSubtreeFinal
+}
+
+// subgridMeasureCache holds the layouts of subgrids as grids of their own for
+// one computation of baselines (layoutSubgridForBaseline), by the space each
+// has. A subgrid in such a subgrid is measured for each of the grids around it,
+// mostly in the same space, which without the cache doubles the layouts at
+// every level. It stands in for Blink's measure cache on the box
+// (LayoutBox::CachedLayoutResult, layout_box.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which louis14 does not have.
+// Unlike that, it goes from a grid to its subgrids only, so where grids that are
+// not subgrids lie between them the layouts still double.
+type subgridMeasureCache map[subgridMeasure]*LayoutResult
+
+type subgridMeasure struct {
+	node  *LayoutInputNode
+	space ConstraintSpace
+}
 
 // subgriddedAreaInParent is the area of its parent grid whose tracks and
 // lines the subgrid takes, in the subgrid's own columns and rows; an axis with
@@ -252,11 +274,7 @@ func (node *gridSizingNode) initializeTrackCollection(forColumns bool, knownSize
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (node *gridSizingNode) buildSets(forColumns bool) {
 	gla, collection := node.algorithm, node.tracks(forColumns)
-	if forColumns {
-		node.setsAvailableSize.InlineSize = gla.gridAvailableSize.InlineSize
-	} else {
-		node.setsAvailableSize.BlockSize = gla.gridAvailableSize.BlockSize
-	}
+	*node.setsAvailableSize.axis(forColumns) = gla.availableSize(forColumns)
 	templates, available := node.setTemplates(forColumns)
 	collection.gap = resolveGap(gla.style, gapProperty(forColumns), available)
 	if !forColumns && node.isInBlockFragmentation() {
@@ -379,10 +397,16 @@ func (node *gridSizingNode) updateGeometryInArea(area LogicalSize, stage gridSub
 	gla := node.algorithm
 	gla.space = node.parent.algorithm.subgridSpaceBuilder(node.item, area, 0, stage).Build()
 	geom := gla.calculateInitialFragmentGeometry()
+	isIndefiniteLength := gla.isInlineSizeIndefiniteLength()
+	if isIndefiniteLength {
+		gla.space.GridLayoutSubtree.needsMinMaxSizes = false
+		geom.BorderBoxSize.InlineSize = gla.minInlineSize(geom) + geom.InlineBorderPadding()
+	}
 	// An intrinsic geometry, without an inline size, when the size depends on
 	// tracks that are not known yet.
 	inlineSize := max(0, geom.BorderBoxSize.InlineSize-geom.InlineBorderPadding())
-	if gla.space.GridLayoutSubtree.needsMinMaxSizes || gla.space.AvailableSize.InlineSize.Float64() == Indefinite && !gla.hasDefiniteInlineSize(geom) {
+	if gla.space.GridLayoutSubtree.needsMinMaxSizes || gla.space.AvailableSize.InlineSize.Float64() == Indefinite &&
+		!isIndefiniteLength && !gla.hasDefiniteInlineSize(geom) {
 		inlineSize = Indefinite
 	}
 	node.geometry = geom
@@ -393,6 +417,26 @@ func (node *gridSizingNode) updateGeometryInArea(area LogicalSize, stage gridSub
 		}
 		node.layoutData.explicitBlockSize = gla.gridAvailableSize.BlockSize
 	}
+}
+
+// isInlineSizeIndefiniteLength reports whether the subgrid's inline size is a
+// percentage, or `stretch`, of a size that is not known. Blink takes that for a
+// size of -1, which its min size raises, and not for one that depends on the
+// tracks (ResolveInlineLengthInternal and
+// ComputeInlineSizeForFragmentInternal, length_utils.cc:47-76, :520-600 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (gla *GridLayoutAlgorithm) isInlineSizeIndefiniteLength() bool {
+	// `stretch` is stored as 100%.
+	value, _ := gla.style.Get(logicalInlineSizeProperty(gla.space.WritingDirection))
+	return !gla.space.IsFixedInlineSize && isIndefinitePercentageInlineLength(value, gla.space)
+}
+
+// minInlineSize is the subgrid's min inline size, content-box.
+func (gla *GridLayoutAlgorithm) minInlineSize(geom FragmentGeometry) float64 {
+	wdm := gla.space.WritingDirection
+	prop := logicalInlineSizeProperty(wdm)
+	return max(0, computeMinMaxInlineSizes(gla.style, wdm, gla.space, geom, "min-"+prop, "max-"+prop,
+		gla.space.GridLayoutSubtree.minMaxSizes, fitContentModeNormal, Indefinite, false).MinContent)
 }
 
 // hasDefiniteInlineSize reports whether the grid's inline size is a length
@@ -437,6 +481,7 @@ func (gla *GridLayoutAlgorithm) calculateInitialFragmentGeometry() FragmentGeome
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (node *gridSizingNode) initializeTracks(forColumns bool) {
 	node.initializeTrackCollection(forColumns, gridTrackSize.initialGrowthLimit)
+	*node.initialSetsAvailableSize.axis(forColumns) = *node.setsAvailableSize.axis(forColumns)
 	if !node.isSubgridded(forColumns) {
 		if !node.hasNonDefiniteTrack(forColumns) {
 			node.finalizeTracks(forColumns)
@@ -465,10 +510,37 @@ func (node *gridSizingNode) hasNonDefiniteTrack(forColumns bool) bool {
 // setTemplates is node's own tracks in one axis and the available size that
 // their sets were last built with (buildSets).
 func (node *gridSizingNode) setTemplates(forColumns bool) ([]css.GridTrack, float64) {
+	available := *node.setsAvailableSize.axis(forColumns)
 	if forColumns {
-		return node.colTracks, node.setsAvailableSize.InlineSize
+		return node.colTracks, available
 	}
-	return node.rowTracks, node.setsAvailableSize.BlockSize
+	return node.rowTracks, available
+}
+
+// newSets is newGridSets for node's own tracks in one axis, which remember the
+// sizing functions and gutter they were initialized with when those are others:
+// a percentage track is auto, and a percentage gutter 0, until the available
+// size is known.
+func (node *gridSizingNode) newSets(forColumns bool) []gridSet {
+	templates, available := node.setTemplates(forColumns)
+	sets := newGridSets(templates, available)
+	if initial := *node.initialSetsAvailableSize.axis(forColumns); initial != available {
+		gutter := resolveGap(node.algorithm.style, gapProperty(forColumns), initial)
+		initialSets := make([]initialGridSet, len(sets))
+		for i, trackSize := range newGridTrackSizes(templates, initial) {
+			initialSets[i] = initialGridSet{trackSize, gutter}
+			sets[i].initial = &initialSets[i]
+		}
+	}
+	return sets
+}
+
+// axis is the size along the columns (forColumns) or rows.
+func (s *LogicalSize) axis(forColumns bool) *float64 {
+	if forColumns {
+		return &s.InlineSize
+	}
+	return &s.BlockSize
 }
 
 // finalizeTracks computes the offsets of node's own tracks in one axis from
@@ -543,7 +615,7 @@ func (node *gridSizingNode) computeUsedTrackSizes(forColumns bool, constraint gr
 		minAvailable = 0
 	}
 	node.buildSets(forColumns)
-	sets := newGridSets(node.setTemplates(forColumns))
+	sets := node.newSets(forColumns)
 	node.accommodateSubgridExtraMargins(sets, forColumns)
 	items := node.measureSizingItems(sets, forColumns, constraint)
 	if !forColumns {
@@ -688,15 +760,10 @@ func (item *gridItem) hasUntranslatedAutoBehaviors() bool {
 // The layout is only the sizing item's, not the item's own.
 func (node *gridSizingNode) measureInSizedGrid(item *gridItem, forColumns bool) *LayoutResult {
 	area := node.sizedArea(item)
-	across := area.InlineSize
-	if forColumns {
-		across, area.InlineSize = area.BlockSize, Indefinite
-	} else {
-		area.BlockSize = Indefinite
-	}
-	if across == Indefinite {
+	if *area.axis(!forColumns) == Indefinite {
 		return nil
 	}
+	*area.axis(forColumns) = Indefinite
 	node.layoutInSizedGrid(item, area)
 	return item.result
 }
@@ -734,11 +801,7 @@ func (node *gridSizingNode) layoutInSizedGrid(item *gridItem, area LogicalSize) 
 // CreateConstraintSpaceForMeasure (:1507-1547).
 func (node *gridSizingNode) subgridBlockSize(constraint gridSizingConstraint) float64 {
 	area := node.parent.layoutData.subgridArea(node.item)
-	if node.item.isParallelWithGrid() {
-		area.BlockSize = Indefinite
-	} else {
-		area.InlineSize = Indefinite
-	}
+	*area.axis(!node.item.isParallelWithGrid()) = Indefinite
 	defer node.updateGeometry(gridSubtreeSizing)
 	node.updateGeometryInArea(area, gridSubtreeSizing)
 
@@ -763,8 +826,7 @@ func (node *gridSizingNode) layoutAtColumns(item *gridItem) {
 	if item.result != nil && item.measuredInlineSize == inlineSize && item.availableBlockSize == blockSize {
 		return
 	}
-	item.measuredInlineSize, item.availableBlockSize = inlineSize, blockSize
-	item.result, item.margins = gla.layoutItemAtInlineSize(item, inlineSize, blockSize)
+	gla.layoutItemAtColumns(item, inlineSize, blockSize)
 }
 
 // layoutItems lays the items of node out that are not subgrids: at the size of
@@ -781,9 +843,9 @@ func (node *gridSizingNode) layoutItems() {
 }
 
 // layoutSubgrids lays the subgrids of node out in its tracks, which are final.
-func (node *gridSizingNode) layoutSubgrids(gla *GridLayoutAlgorithm, stage gridSubtreeStage) {
+func (node *gridSizingNode) layoutSubgrids(gla *GridLayoutAlgorithm) {
 	node.forEachSubgrid(func(item *gridItem, _ *gridSizingNode) {
-		item.result = layoutElement(gla.ctx, item.node, gla.subgridSpaceBuilder(item, node.layoutData.subgridArea(item), 0, stage).Build())
+		item.result = layoutElement(gla.ctx, item.node, gla.itemSpaceBuilderForLayout(item, node.layoutData, 0).Build())
 	})
 }
 
@@ -797,7 +859,12 @@ func (node *gridSizingNode) computeBaselines(forColumns bool) {
 		node.inheritBaselines(forColumns)
 		return
 	}
-	items := node.itemsForSizing(forColumns)
+	*node.baselines(forColumns) = node.finalItemBaselines(node.itemsForSizing(forColumns), forColumns)
+}
+
+// finalItemBaselines is the shared baselines of sizing items of node in one
+// axis, from their final layouts.
+func (node *gridSizingNode) finalItemBaselines(items []*gridItem, forColumns bool) *gridTrackBaselines {
 	for _, item := range items {
 		if item.axis(forColumns).isBaselineSpecified() && item.hasUntranslatedAutoBehaviors() {
 			node.layoutInSizedGrid(item, node.sizedArea(item))
@@ -805,7 +872,35 @@ func (node *gridSizingNode) computeBaselines(forColumns bool) {
 			item.takeOwnLayout()
 		}
 	}
-	*node.baselines(forColumns) = computeLaidOutItemBaselines(items, forColumns, len(node.tracks(forColumns).sizes))
+	return computeLaidOutItemBaselines(items, forColumns, len(node.tracks(forColumns).sizes))
+}
+
+// resolveBaselinesInStandaloneAxes raises the shared baselines that node has
+// from the sizing of its tracks, in the axes that are its own, to those of its
+// subgrids, whose own are resolved and which are laid out with them. Mirrors the grid's part of
+// ResolveBaselinesInStandaloneAxes (grid_layout_algorithm.cc:1345-1379 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (node *gridSizingNode) resolveBaselinesInStandaloneAxes() {
+	for _, forColumns := range []bool{true, false} {
+		if node.isSubgridded(forColumns) {
+			continue
+		}
+		var subgrids []*gridItem
+		for _, item := range node.itemsForSizing(forColumns) {
+			if item.subgrid != nil && item.axis(forColumns).isBaselineSpecified() {
+				subgrids = append(subgrids, item)
+			}
+		}
+		baselines := node.baselines(forColumns)
+		*baselines = (*baselines).raisedTo(node.finalItemBaselines(subgrids, forColumns))
+	}
+}
+
+// layoutInFinalArea gives the item of the subgrid node its layout in its area,
+// at what the shared baselines of the tree are so far.
+func (node *gridSizingNode) layoutInFinalArea() {
+	gla := node.parent.algorithm
+	node.item.result = gla.layoutForMeasure(node.item.node, gla.itemSpaceBuilderForLayout(node.item, node.parent.layoutData, 0).Build())
 }
 
 // baselines is where node's shared baselines in one axis are.
@@ -836,7 +931,8 @@ func (node *gridSizingNode) computeSizingBaselines(forColumns bool, constraint g
 	if node.isSubgridded(forColumns) {
 		node.inheritBaselines(forColumns)
 	} else if items := node.itemsForSizing(forColumns); slices.ContainsFunc(items, func(item *gridItem) bool { return item.axis(forColumns).isBaselineSpecified() }) {
-		gla, sets := node.algorithm, newGridSets(node.setTemplates(forColumns))
+		templates, _ := node.setTemplates(forColumns)
+		gla, sets := node.algorithm, newGridSets(templates, *node.initialSetsAvailableSize.axis(forColumns))
 		setTrackSpanProperties(items, sets, forColumns)
 		if forColumns {
 			node.layoutData.colBaselines, node.colFragments = gla.columnBaselines(items, len(sets), node.columnMeasureFragment)
@@ -898,24 +994,31 @@ func (node *gridSizingNode) measureRowBaseline(item *gridItem, constraint gridSi
 // layoutSubgridForBaseline lays the subgrid that a sizing item of node stands
 // for out in what is known of its area across the axis that is sized (the
 // columns of node, forColumns, or its rows), and returns its margins in node's
-// writing direction. The layout is nil when not all tracks of the subgrid, or
-// of a subgrid in it, are known: it can't resolve its intrinsic sizes then
-// (HasUnresolvedGeometry in ComputeGridItemBaselines,
-// grid_layout_algorithm.cc:958-1052, with CreateConstraintSpaceForMeasure,
-// :1507-1547 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// writing direction. Like Blink's, the space has no subgrid's subtree, so the
+// subgrid is laid out as a grid of its own, with implicit tracks for the ones it
+// takes from its parent; the space only hands the measures on
+// (NewGridLayoutAlgorithm). The layout is nil when not all tracks of the subgrid, or of
+// a subgrid in it, are known (HasUnresolvedGeometry in
+// ComputeGridItemBaselines, grid_layout_algorithm.cc:958-1052, with
+// CreateConstraintSpaceForMeasure, :1507-1547 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (node *gridSizingNode) layoutSubgridForBaseline(item *gridItem, forColumns bool) (*LayoutResult, LogicalEdges) {
 	owner, own, ownColumns := node.ownerOf(item, forColumns)
 	if own.subgrid.hasUnresolvedGeometry() {
+		node.root().hasDeferredSubgridBaseline = true
 		return nil, LogicalEdges{}
 	}
 	area := owner.layoutData.subgridArea(own)
-	if ownColumns {
-		area.InlineSize = Indefinite
-	} else {
-		area.BlockSize = Indefinite
+	*area.axis(ownColumns) = Indefinite
+	gla, measures := owner.algorithm, node.root().algorithm.subgridMeasures
+	space := gla.subgridSpaceBuilder(own, area, 0, gridSubtreeSizing).SetGridLayoutSubtree(nil).Build()
+	key := subgridMeasure{own.node, space}
+	result, cached := measures[key]
+	if !cached {
+		space.GridLayoutSubtree = &gridLayoutSubtree{measures: measures}
+		result = gla.layoutForMeasure(own.node, space)
+		measures[key] = result
 	}
-	gla := owner.algorithm
-	result := gla.layoutForMeasure(own.node, gla.subgridSpaceBuilder(own, area, 0, gridSubtreeMeasure).Build())
 	return result, LogicalToLogical(own.margins, own.wdm, item.wdm)
 }
 
@@ -948,7 +1051,13 @@ func (t *gridSizingTree) completeTrackSizes(forColumns bool, constraint gridSizi
 	root := t.at(0)
 	root.validateMinMaxSizesCache(forColumns)
 	if t.hasBaselines() {
+		gla := root.algorithm
+		given := gla.subgridMeasures
+		if given == nil {
+			gla.subgridMeasures = subgridMeasureCache{}
+		}
 		root.computeSizingBaselines(forColumns, constraint)
+		gla.subgridMeasures = given
 	}
 	root.completeTrackSizes(forColumns, constraint, needsAdditionalPass)
 }
@@ -970,36 +1079,25 @@ func (t *gridSizingTree) columnSubtreeNeedsAdditionalPass() bool {
 }
 
 // completeFinalBaselineAlignment computes the shared baselines of every grid
-// of the tree from the final layouts, a grid before its subgrids. A subgrid
-// that is aligned by its own baseline has one only once its own baselines are
-// known, so those are resolved first, from the innermost subgrid outwards.
-// Mirrors CompleteFinalBaselineAlignment and ResolveBaselinesInStandaloneAxes
-// (grid_layout_algorithm.cc:1381, :1345-1379 @
+// of the tree from the final layouts, a grid before its subgrids. A subgrid is
+// read as it is with the baselines from sizing, its own final ones not being
+// known yet. Where sizing had to leave a subgrid's baseline out, those are
+// completed first, from the innermost subgrid outwards. Mirrors
+// CompleteFinalBaselineAlignment and the condition for
+// ResolveBaselinesInStandaloneAxes (grid_layout_algorithm.cc:1381, :508-522 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (t *gridSizingTree) completeFinalBaselineAlignment() {
-	compute := func() {
-		for _, node := range t.nodes {
-			node.computeBaselines(true)
-			node.computeBaselines(false)
+	for _, node := range slices.Backward(t.nodes) {
+		if t.at(0).hasDeferredSubgridBaseline {
+			node.resolveBaselinesInStandaloneAxes()
+		}
+		if node.parent != nil && node.item.isBaselineSpecified() {
+			node.layoutInFinalArea()
 		}
 	}
-	compute()
-	resolved := false
-	for _, node := range slices.Backward(t.nodes[1:]) {
-		if !node.item.isBaselineSpecified() {
-			continue
-		}
-		for _, forColumns := range []bool{true, false} {
-			if !node.isSubgridded(forColumns) {
-				node.computeBaselines(forColumns)
-			}
-		}
-		gla, area := node.parent.algorithm, node.parent.layoutData.subgridArea(node.item)
-		node.item.result = gla.layoutForMeasure(node.item.node, gla.subgridSpaceBuilder(node.item, area, 0, gridSubtreeFinal).Build())
-		resolved = true
-	}
-	if resolved {
-		compute()
+	for _, node := range t.nodes {
+		node.computeBaselines(true)
+		node.computeBaselines(false)
 	}
 }
 
@@ -1037,7 +1135,7 @@ func (gla *GridLayoutAlgorithm) computeGridGeometryWithSubgrids(tree *gridSizing
 		node.layoutItems()
 	}
 	tree.completeFinalBaselineAlignment()
-	root.layoutSubgrids(gla, gridSubtreeFinal)
+	root.layoutSubgrids(gla)
 	return &GridBreakTokenData{
 		GridItems:          root.items,
 		GridLayoutSubtree:  root.layoutData,
@@ -1063,10 +1161,7 @@ func (subtree *gridLayoutSubtree) gridGeometry(gla *GridLayoutAlgorithm) *GridBr
 		clone.resolveFinalFallback(false, layoutData.rowBaselines)
 		node.items[i] = &clone
 	}
-	if subtree.stage == gridSubtreeMeasure {
-		node.layoutItems()
-	}
-	node.layoutSubgrids(gla, subtree.stage)
+	node.layoutSubgrids(gla)
 	intrinsicBlockSize := layoutData.rows.calculateSetSpanSize(0, len(layoutData.rows.sizes))
 	if gla.style.ShouldApplySizeContainment() {
 		intrinsicBlockSize = node.algorithm.computeIntrinsicBlockSizeIgnoringChildren(&node)
@@ -1103,7 +1198,7 @@ func (item *gridItem) resolveFinalFallback(forColumns bool, baselines *gridTrack
 func (subtree *gridLayoutSubtree) minMaxSizes() MinMaxSizes {
 	node := subtree.node
 	switch {
-	case subtree.stage == gridSubtreeMeasure || subtree.stage == gridSubtreeFinal:
+	case subtree.stage == gridSubtreeFinal:
 		columns := &node.layoutData.columns
 		size := columns.calculateSetSpanSize(0, len(columns.sizes))
 		return MinMaxSizes{MinContent: size, MaxContent: size}

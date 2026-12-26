@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"louis14/pkg/css"
+	"louis14/pkg/geometry/layoutunit"
 )
 
 // Port of Blink's grid track sizing algorithm, for the column axis:
@@ -156,13 +157,24 @@ func newGridTrackSize(t css.GridTrack, available float64) gridTrackSize {
 // functions, base size and growth limit (gridIndefinite while infinite),
 // and the scratch state of the distribution steps.
 type gridSet struct {
-	trackSize            gridTrackSize
+	trackSize gridTrackSize
+	// initial is the set as it was first initialized, when a subgrid's sets
+	// were built again for another available size; nil if they were not
+	// (initialTrackSize).
+	initial              *initialGridSet
 	baseSize             float64
 	growthLimit          float64
 	fitContentLimit      float64 // gridIndefinite unless fit-content
 	plannedIncrease      float64 // gridIndefinite: accommodated no item
 	itemIncurredIncrease float64
 	isInfinitelyGrowable bool
+}
+
+// initialGridSet is what a set was first initialized with: its sizing functions
+// and the gutter after it.
+type initialGridSet struct {
+	trackSize gridTrackSize
+	gutter    float64
 }
 
 // newGridSets builds and initializes the sets for tracks:
@@ -193,6 +205,17 @@ func newGridSets(tracks []css.GridTrack, available float64) []gridSet {
 		sets[i] = s
 	}
 	return sets
+}
+
+// initialTrackSize is the set's sizing functions as they were when the tracks
+// were initialized. What an item spans is read from these: Blink caches it only
+// there (CacheGridItemsProperties in InitializeTrackSizes,
+// grid_layout_algorithm.cc:1079 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (s *gridSet) initialTrackSize() *gridTrackSize {
+	if s.initial != nil {
+		return &s.initial.trackSize
+	}
+	return &s.trackSize
 }
 
 // definiteGrowthLimit is the growth limit, or the base size while the
@@ -283,7 +306,7 @@ type gridTrackSizingAlgorithm struct {
 
 func (a *gridTrackSizingAlgorithm) spansAny(it *gridSizingItem, pred func(gridTrackSize) bool) bool {
 	for i := it.start; i < it.end; i++ {
-		if pred(a.sets[i].trackSize) {
+		if pred(*a.sets[i].initialTrackSize()) {
 			return true
 		}
 	}
@@ -353,21 +376,27 @@ func clampIntrinsicMinSize(minContentContribution, minClamp, spannedDefiniteMax 
 }
 
 // spannedDefiniteMaxSize is the item's spanned tracks' size while they are
-// sized: their initial growth limits plus the gutters between them, or not
-// ok when any is indefinite. Mirrors GridLayoutTrackCollection::
+// sized: the growth limits they were initialized with plus the gutters between
+// them, or not ok when any is indefinite. When a percentage gutter has changed
+// since then, the limits are apart by the old one and the new one is taken off
+// the end, as in Blink. Mirrors GridLayoutTrackCollection::
 // CalculateSetSpanSize over the initialized sets' geometry
 // (CacheInitializedSetsGeometry; grid/grid_track_collection.cc:577-596,
 // :1037-1055 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *gridTrackSizingAlgorithm) spannedDefiniteMaxSize(it *gridSizingItem) (float64, bool) {
-	size := a.gutter * float64(it.span()-1)
+	size := -a.gutter
 	for i := it.start; i < it.end; i++ {
-		limit, ok := a.sets[i].trackSize.initialGrowthLimit()
+		limit, ok := a.sets[i].initialTrackSize().initialGrowthLimit()
 		if !ok {
 			return 0, false
 		}
-		size += limit
+		gutter := a.gutter
+		if initial := a.sets[i].initial; initial != nil {
+			gutter = initial.gutter
+		}
+		size += limit + gutter
 	}
-	return size, true
+	return max(0, size), true
 }
 
 // initialGrowthLimit is a set's growth limit once initialized: its fixed
@@ -905,21 +934,19 @@ func (gla *GridLayoutAlgorithm) stretchesAutoTracks(prop string) bool {
 // An item with a percentage block size of its own is then only measured: it
 // keeps its first-pass layout here, and computeGridGeometry's final loop
 // lays it out against its row (itemAreaSpaceBuilder) only for a plain
-// percentage or a stretched item. An item
-// without one is laid out again and keeps that layout, in which nothing is
-// sized to the whole grid: the baselines read it, and it is final for a
-// non-stretched item and for a row of size 0. An item spanning no intrinsic
-// or flexible row is not measured, and keeps its first-pass layout.
+// percentage or a stretched item. An item without one is laid out again and
+// keeps that layout, in which nothing is sized to the whole grid: the baselines
+// read it, and it is final for a non-stretched item, and in a row of size 0
+// unless the grid is a subgrid. An item spanning no intrinsic or flexible row is
+// not measured, and keeps its first-pass layout.
 func (gla *GridLayoutAlgorithm) layoutRowContribution(layoutData *gridTrackGeometry) rowContributionFunc {
 	wdm := gla.space.WritingDirection
-	columns := &layoutData.columns
 	return func(item *gridItem) (float64, LogicalEdges) {
 		if layoutData.explicitBlockSize != Indefinite && gridItemDependsOnPercentageBlockSize(item.node, wdm) {
 			if gridItemHasPercentageSize(item.style, logicalBlockSizeProperty(wdm)) {
-				return gla.measureItemAtColumns(item, columns), item.margins
+				return gla.measureItemAtInlineSize(item, item.measuredInlineSize), item.margins
 			}
-			item.result, _ = gla.layoutItemAtColumns(item, columns, Indefinite)
-			item.availableBlockSize = Indefinite
+			gla.layoutItemAtColumns(item, item.measuredInlineSize, Indefinite)
 		}
 		return NewLogicalFragment(wdm, item.result.Fragment).BlockSize(), item.margins
 	}
@@ -962,13 +989,12 @@ func gridItemDependsOnPercentageBlockSize(node *LayoutInputNode, wdm WritingDire
 			gridItemHasDescendantThatDependsOnPercentageBlockSize(node, wdm))
 }
 
-// measureItemAtColumns is a parallel item's block size laid out at its
-// columns, as the first pass lays it out (layoutItemAtColumns), with its
-// grid area's block size indefinite, storing nothing on the box.
-func (gla *GridLayoutAlgorithm) measureItemAtColumns(item *gridItem, columns *gridLayoutTrackCollection) float64 {
-	enableSideEffects := gla.ctx.DisableLayoutSideEffects()
-	result, _ := gla.layoutItemAtColumns(item, columns, Indefinite)
-	enableSideEffects()
+// measureItemAtInlineSize is a parallel item's block size laid out in columns
+// inlineSize long, as the first pass lays it out (layoutItemAtColumns), with
+// its grid area's block size indefinite, storing nothing on the box.
+func (gla *GridLayoutAlgorithm) measureItemAtInlineSize(item *gridItem, inlineSize float64) float64 {
+	size := LogicalSize{InlineSize: inlineSize, BlockSize: Indefinite}
+	result := gla.layoutForMeasure(item.node, gla.itemSpaceBuilder(item, size, size).Build())
 	return NewLogicalFragment(gla.space.WritingDirection, result.Fragment).BlockSize()
 }
 
@@ -1106,6 +1132,11 @@ func (gla *GridLayoutAlgorithm) ownInlineContribution(item *gridItem, subtree *g
 		SetOrthogonalFallbackBlockSize(gla.space.OrthogonalFallbackBlockSize).
 		SetGridLayoutSubtree(subtree).
 		Build()
+	if subtree != nil {
+		// A percentage max size is none here. It is 0 for other items, whose
+		// geometry this keeps as it was.
+		space.PercentageResolutionSize.InlineSize = layoutunit.IndefiniteSize
+	}
 	return gridInlineContribution{
 		content:       ComputeMinMaxSizes(gla.ctx, item.node, space),
 		borderPadding: geom.InlineBorderPadding(), margins: margins,
@@ -1186,7 +1217,7 @@ func (gla *GridLayoutAlgorithm) measureBlockSizeDependentColumns(node *gridSizin
 		key := gridItemMeasure{item, columns.calculateSetSpanSize(item.colStart, item.colEnd)}
 		b, ok := measured[key]
 		if !ok {
-			b = gla.measureItemAtColumns(item, columns)
+			b = gla.measureItemAtInlineSize(item, key.inline)
 			measured[key] = b
 		}
 		return b, ResolveMargins(item.style, wdm, 0)

@@ -31,16 +31,19 @@ type gridLineResolver struct {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	subCols, subRows *subgridLines
 	// mergedAreas are a subgrid's named areas and its parent's, nil when
-	// neither has any (subgrid_merged_named_areas_).
+	// neither has any (subgrid_merged_named_areas_, grid_line_resolver.h:158 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	mergedAreas map[string]css.GridAreaInfo
 }
 
 // subgridLines is a subgridded axis of a gridLineResolver: the lines within
 // the subgrid's span of its parent, named by both. explicit and implicit are
 // the merged line names (subgridded_columns_merged_explicit_grid_line_names_
-// and subgridded_columns_merged_implicit_grid_line_names_, with the rows'),
-// tracks the subgrid's own <line-name-list>, and autoRepeatTracks the lines
-// its repeat(auto-fill) expands to.
+// and subgridded_columns_merged_implicit_grid_line_names_, with the rows',
+// grid_line_resolver.h:148-156 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), tracks the subgrid's own
+// <line-name-list>, and autoRepeatTracks the lines its repeat(auto-fill)
+// expands to.
 type subgridLines struct {
 	explicit, implicit css.NamedGridLinesMap
 	tracks             *css.ComputedGridTrackList
@@ -115,7 +118,8 @@ func (a subgridArea) span(columns bool) gridSpan {
 // span, none when the other names already do. Mirrors
 // ComputeAutomaticRepetitionsForSubgrid (grid_layout_algorithm.cc:922-956 @
 // feb46ee808abee961e9321277b70b55697d3f8ad; :915-949 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and AutoRepeatTrackCount.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and AutoRepeatTrackCount
+// (grid_line_resolver.cc:574 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func subgridAutoRepeatTracks(tracks *css.ComputedGridTrackList, spanSize int) int {
 	perRepeat := tracks.AutoRepeatTrackCount
 	if perRepeat == 0 || tracks.NonAutoRepeatLineCount > spanSize || perRepeat > spanSize {
@@ -127,7 +131,8 @@ func subgridAutoRepeatTracks(tracks *css.ComputedGridTrackList, spanSize int) in
 
 // explicitNamedLines is the explicit named lines of an axis with all the
 // lines of a name, a subgrid's merged with its parent's
-// (ExplicitNamedLinesMap).
+// (ExplicitNamedLinesMap, :662 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *gridLineResolver) explicitNamedLines(columns bool) css.NamedGridLinesMap {
 	if lines := r.subgridLines(columns); lines != nil {
 		return lines.explicit
@@ -210,7 +215,8 @@ func (r *gridLineResolver) expandAutoRepeatLines(names css.NamedGridLinesMap, co
 
 // autoRepeatTracks is the number of tracks (lines, in a subgridded axis) that
 // the auto repeat of an axis, if it has one, expanded to
-// (AutoRepeatTrackCount).
+// (AutoRepeatTrackCount, :574 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r gridLineResolver) autoRepeatTracks(columns bool) int {
 	switch lines := r.subgridLines(columns); {
 	case lines != nil:
