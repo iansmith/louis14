@@ -180,7 +180,6 @@ func skUnpremultiply(c color.RGBA) color.NRGBA {
 	if c.A == 255 {
 		return color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
 	}
-	const inv255 = float32(1 / 255.0)
 	reciprocalA := 1 / float32(float32(c.A)*inv255)
 	channel := func(v uint8) uint8 {
 		normalized := float32(float32(v) * inv255)

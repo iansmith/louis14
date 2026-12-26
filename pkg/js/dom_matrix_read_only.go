@@ -81,12 +81,13 @@ const (
 func constructDOMMatrix(ctx *domContext, iface string, arguments []goja.Value) *domMatrix {
 	vm, context := ctx.vm, failedToConstruct(iface)
 	m := &domMatrix{is2D: true}
-	if len(arguments) == 0 || isUndefined(arguments[0]) {
+	if passedArgumentCount(arguments) == 0 {
 		return m
 	}
-	// The union (DOMString or sequence<unrestricted double>): an object with
-	// an @@iterator is the sequence.
-	if object, ok := arguments[0].(*goja.Object); ok && !isUndefinedOrNull(object.GetSymbol(goja.SymIterator)) {
+	// The union (DOMString or sequence<unrestricted double>): an array, and
+	// an object with an @@iterator, is the sequence.
+	if object, ok := arguments[0].(*goja.Object); ok &&
+		(isArray(object) || !isUndefinedOrNull(object.GetSymbol(goja.SymIterator))) {
 		var sequence []float64
 		forEachInSequence(vm, context, object, func(element goja.Value) {
 			sequence = append(sequence, toUnrestrictedDouble(vm, context, element))
@@ -221,10 +222,6 @@ func defineDOMMatrixStatics(ctx *domContext, info *wrapperTypeInfo[domMatrix], f
 		}
 		return info.wrap(&m)
 	}
-	info.staticMethod("fromMatrix", 0, func(call goja.FunctionCall) goja.Value {
-		m := domMatrixFromMatrix(vm, failedToExecute("fromMatrix", info.name), call.Argument(0))
-		return info.wrap(&m)
-	})
 	info.staticMethod("fromFloat32Array", 1, func(call goja.FunctionCall) goja.Value {
 		context := failedToExecute("fromFloat32Array", info.name)
 		return fromSequence(context, typedArrayArgument[float32](vm, context, "Float32Array", call.Arguments), float32ArrayLength)
@@ -232,6 +229,10 @@ func defineDOMMatrixStatics(ctx *domContext, info *wrapperTypeInfo[domMatrix], f
 	info.staticMethod("fromFloat64Array", 1, func(call goja.FunctionCall) goja.Value {
 		context := failedToExecute("fromFloat64Array", info.name)
 		return fromSequence(context, typedArrayArgument[float64](vm, context, "Float64Array", call.Arguments), domMatrixSequenceLength)
+	})
+	info.staticMethod("fromMatrix", 0, func(call goja.FunctionCall) goja.Value {
+		m := domMatrixFromMatrix(vm, failedToExecute("fromMatrix", info.name), call.Argument(0))
+		return info.wrap(&m)
 	})
 }
 
@@ -299,7 +300,9 @@ func domMatrixFlip(first int) domMatrixOperation {
 }
 
 // registerDOMMatrixReadOnly defines the DOMMatrixReadOnly interface, its
-// members in the order of dom_matrix_read_only.idl.
+// members in the order Chrome 159's bindings do: the attributes as
+// dom_matrix_read_only.idl has them, the methods in alphabetical order, the
+// stringifier last.
 func registerDOMMatrixReadOnly(ctx *domContext) {
 	vm := ctx.vm
 	info := newWrapperTypeInfo(vm, domMatrixReadOnlyInterface, 0, func(arguments []goja.Value) *domMatrix {
@@ -324,19 +327,18 @@ func registerDOMMatrixReadOnly(ctx *domContext) {
 			return ctx.domMatrixType.wrap(&result)
 		})
 	}
-	immutable("translate", domMatrixTranslate)
-	immutable("scale", domMatrixScale)
-	immutable("scaleNonUniform", domMatrixScaleNonUniform)
-	immutable("scale3d", domMatrixScale3d)
-	immutable("rotate", domMatrixRotate)
-	immutable("rotateFromVector", domMatrixRotateFromVector)
-	immutable("rotateAxisAngle", domMatrixRotateAxisAngle)
-	immutable("skewX", domMatrixSkewX)
-	immutable("skewY", domMatrixSkewY)
-	immutable("multiply", domMatrixMultiply)
 	immutable("flipX", domMatrixFlip(0))
 	immutable("flipY", domMatrixFlip(4))
 	immutable("inverse", domMatrixInvert)
+	immutable("multiply", domMatrixMultiply)
+	immutable("rotate", domMatrixRotate)
+	immutable("rotateAxisAngle", domMatrixRotateAxisAngle)
+	immutable("rotateFromVector", domMatrixRotateFromVector)
+	immutable("scale", domMatrixScale)
+	immutable("scale3d", domMatrixScale3d)
+	immutable("scaleNonUniform", domMatrixScaleNonUniform)
+	immutable("skewX", domMatrixSkewX)
+	immutable("skewY", domMatrixSkewY)
 
 	// toFloat32Array and toFloat64Array (dom_matrix_read_only.cc:331, :337).
 	float32Array, float64Array := vm.Get("Float32Array").ToObject(vm), vm.Get("Float64Array").ToObject(vm)
@@ -346,6 +348,16 @@ func registerDOMMatrixReadOnly(ctx *domContext) {
 	info.method("toFloat64Array", 0, func(m *domMatrix, _ goja.FunctionCall) goja.Value {
 		return domMatrixToTypedArray[float64](vm, float64Array, m)
 	})
+
+	// DOMMatrixReadOnly::toJSONForBinding (dom_matrix_read_only.cc:422).
+	info.method("toJSON", 0, func(m *domMatrix, _ goja.FunctionCall) goja.Value {
+		object := vm.NewObject()
+		forEachDOMMatrixElementAttribute(func(name string, i int) { _ = object.Set(name, m.element(i)) })
+		_ = object.Set("is2D", m.is2D)
+		_ = object.Set("isIdentity", m.matrix.IsIdentity())
+		return object
+	})
+	immutable("translate", domMatrixTranslate)
 
 	// The stringifier (DOMMatrixReadOnly::toString, dom_matrix_read_only.cc:343):
 	// matrix() of a 2D matrix, matrix3d() of any other, each number as
@@ -368,15 +380,6 @@ func registerDOMMatrixReadOnly(ctx *domContext) {
 			numbers[k] = vm.ToValue(number).String()
 		}
 		return vm.ToValue(function + "(" + strings.Join(numbers, ", ") + ")")
-	})
-
-	// DOMMatrixReadOnly::toJSONForBinding (dom_matrix_read_only.cc:422).
-	info.method("toJSON", 0, func(m *domMatrix, _ goja.FunctionCall) goja.Value {
-		object := vm.NewObject()
-		forEachDOMMatrixElementAttribute(func(name string, i int) { _ = object.Set(name, m.element(i)) })
-		_ = object.Set("is2D", m.is2D)
-		_ = object.Set("isIdentity", m.matrix.IsIdentity())
-		return object
 	})
 }
 

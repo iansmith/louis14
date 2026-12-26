@@ -3,7 +3,6 @@ package js
 import (
 	"louis14/pkg/geometry"
 	"louis14/pkg/graphics"
-	"louis14/pkg/html"
 
 	"github.com/dop251/goja"
 )
@@ -81,8 +80,8 @@ func (c *canvasRenderingContext2D) createPattern(ctx *domContext, call goja.Func
 	context := failedToExecute("createPattern", canvasRenderingContext2DInterface)
 	requireArgumentCount(vm, context, call.Arguments, 2)
 	source := ctx.unwrapNode(call.Argument(0))
-	isCanvas := source != nil && source.Type == html.ElementNode && source.HasHTMLTagName("canvas")
-	if !isCanvas && (source == nil || !isImageElement(source)) {
+	isCanvas := source.HasHTMLTagName("canvas")
+	if !isCanvas && !isImageElement(source) && !source.HasHTMLTagName("video") {
 		throwTypeError(vm, context+"The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.")
 	}
 	repetition := ""
@@ -101,7 +100,11 @@ func (c *canvasRenderingContext2D) createPattern(ctx *domContext, call goja.Func
 	w, h := c.canvas.CanvasSize()
 	tile, status := canvasImageSource(ctx, c.canvas, source, geometry.SizeF{Width: float64(w), Height: float64(h)})
 	switch status {
-	case normalSourceImageStatus:
+	case normalSourceImageStatus, invalidSourceImageStatus:
+		// Invalid is a <video>, which has no frame in louis14
+		// (HTMLVideoElement::GetSourceImageForCanvas, core/html/media/
+		// html_video_element.cc:1004): Blink makes a pattern of an empty
+		// image, which draws nothing.
 	case undecodableSourceImageStatus:
 		ctx.throwNamedError("InvalidStateError", context+"Source image is in the 'broken' state.")
 	default:

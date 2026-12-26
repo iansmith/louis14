@@ -96,6 +96,10 @@ func newSkImageShader(tile *image.RGBA, repeatX, repeatY bool, local skMatrix) *
 	return s
 }
 
+// inv255 is the float32 reciprocal by which Skia makes an 8-bit channel a
+// fraction.
+const inv255 = float32(1 / 255.0)
+
 // skTileMode is SkTileMode without kMirror, which no pattern asks for.
 type skTileMode uint8
 
@@ -290,7 +294,6 @@ func (s *skImageShader) gather(x, y float32) [4]float32 {
 	ix, iy := gatherIndex(x, w, s.nearest), gatherIndex(y, h, s.nearest)
 	c := s.tile.RGBAAt(b.Min.X+ix, b.Min.Y+iy)
 	// from_8888 (opts:2128).
-	const inv255 = float32(1 / 255.0)
 	return [4]float32{float32(c.R) * inv255, float32(c.G) * inv255, float32(c.B) * inv255, float32(c.A) * inv255}
 }
 

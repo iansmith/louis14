@@ -40,12 +40,12 @@ func doubleArguments(ctx *domContext, context string, call goja.FunctionCall) fu
 }
 
 // passedArgumentCount is the number of arguments the bindings choose an
-// overload by: those of call but the trailing undefined ones (measured in
-// Chrome 159: rotate(30, undefined) is rotate(30), a rotation about the z
-// axis, and scale(2, undefined, 1) scales y by NaN).
-func passedArgumentCount(call goja.FunctionCall) int {
-	n := len(call.Arguments)
-	for n > 0 && isUndefined(call.Arguments[n-1]) {
+// overload by: all but the trailing undefined ones (measured in Chrome 159:
+// rotate(30, undefined) is rotate(30), a rotation about the z axis, and
+// scale(2, undefined, 1) scales y by NaN).
+func passedArgumentCount(arguments []goja.Value) int {
+	n := len(arguments)
+	for n > 0 && isUndefined(arguments[n-1]) {
 		n--
 	}
 	return n
@@ -101,7 +101,7 @@ func domMatrixTranslate(m *domMatrix, ctx *domContext, context string, call goja
 func domMatrixScale(m *domMatrix, ctx *domContext, context string, call goja.FunctionCall) {
 	number := doubleArguments(ctx, context, call)
 	sx := number(0, 1)
-	if passedArgumentCount(call) <= 1 {
+	if passedArgumentCount(call.Arguments) <= 1 {
 		m.scaleSelf(sx, sx, 1, 0, 0, 0)
 		return
 	}
@@ -122,7 +122,7 @@ func domMatrixScale3d(m *domMatrix, ctx *domContext, context string, call goja.F
 func domMatrixRotate(m *domMatrix, ctx *domContext, context string, call goja.FunctionCall) {
 	number := doubleArguments(ctx, context, call)
 	x, y, z := number(0, 0), 0.0, 0.0
-	switch passed := passedArgumentCount(call); {
+	switch passed := passedArgumentCount(call.Arguments); {
 	case passed <= 1:
 		x, z = 0, x
 	case passed == 2:
@@ -213,7 +213,8 @@ func domMatrixSetMatrixValue(m *domMatrix, ctx *domContext, context string, call
 
 // registerDOMMatrix defines the DOMMatrix interface, which inherits from
 // DOMMatrixReadOnly, and its other name WebKitCSSMatrix; its members are in
-// the order of dom_matrix.idl.
+// the order Chrome 159's bindings define them: the attributes, the methods in
+// alphabetical order, and setMatrixValue, which only a window has.
 func registerDOMMatrix(ctx *domContext) {
 	info := newWrapperTypeInfo(ctx.vm, domMatrixInterface, 0, func(arguments []goja.Value) *domMatrix {
 		return constructDOMMatrix(ctx, domMatrixInterface, arguments)
@@ -232,16 +233,16 @@ func registerDOMMatrix(ctx *domContext) {
 			return call.This
 		})
 	}
+	self("invertSelf", 0, domMatrixInvert)
 	self("multiplySelf", 0, domMatrixMultiply)
 	self("preMultiplySelf", 0, domMatrixPreMultiply)
-	self("translateSelf", 0, domMatrixTranslate)
-	self("scaleSelf", 0, domMatrixScale)
-	self("scale3dSelf", 0, domMatrixScale3d)
-	self("rotateSelf", 0, domMatrixRotate)
-	self("rotateFromVectorSelf", 0, domMatrixRotateFromVector)
 	self("rotateAxisAngleSelf", 0, domMatrixRotateAxisAngle)
+	self("rotateFromVectorSelf", 0, domMatrixRotateFromVector)
+	self("rotateSelf", 0, domMatrixRotate)
+	self("scale3dSelf", 0, domMatrixScale3d)
+	self("scaleSelf", 0, domMatrixScale)
 	self("skewXSelf", 0, domMatrixSkewX)
 	self("skewYSelf", 0, domMatrixSkewY)
-	self("invertSelf", 0, domMatrixInvert)
+	self("translateSelf", 0, domMatrixTranslate)
 	self("setMatrixValue", 1, domMatrixSetMatrixValue)
 }

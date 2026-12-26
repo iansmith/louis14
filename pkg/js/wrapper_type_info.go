@@ -3,6 +3,7 @@ package js
 import (
 	"fmt"
 	"slices"
+	"strconv"
 
 	"github.com/dop251/goja"
 )
@@ -343,11 +344,27 @@ func toUnrestrictedDouble(vm *goja.Runtime, context string, v goja.Value) float6
 	return v.ToFloat()
 }
 
+// isArray is v8::Value::IsArray: a proxy of an array is not one.
+func isArray(object *goja.Object) bool { return object.ClassName() == "Array" }
+
 // forEachInSequence converts v to an IDL sequence, calling each for every
-// element in order. A value that is not iterable throws the bindings'
-// TypeError.
+// element in order: an array's by index, whatever its @@iterator is, and
+// another object's by its @@iterator (NativeValueTraits<IDLSequence<T>>::
+// NativeValue, bindings/core/v8/native_value_traits_impl.h:1023 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A value that is not iterable
+// throws the bindings' TypeError.
 func forEachInSequence(vm *goja.Runtime, context string, v goja.Value, each func(element goja.Value)) {
 	object, ok := v.(*goja.Object)
+	if ok && isArray(object) {
+		for i := int64(0); i < object.Get("length").ToInteger(); i++ {
+			element := object.Get(strconv.FormatInt(i, 10))
+			if element == nil {
+				element = goja.Undefined()
+			}
+			each(element)
+		}
+		return
+	}
 	if ok {
 		_, ok = goja.AssertFunction(object.GetSymbol(goja.SymIterator))
 	}
