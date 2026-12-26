@@ -663,8 +663,9 @@ func propertiesKeptFromPopover(node *html.Node) []string {
 
 // applyPopoverUserAgentStyles applies the rules of the UA sheet for an
 // element with a popover attribute. Their specificity is above that of every
-// rule for a tag name alone, but for display:none of a closed popover, which
-// a <dialog open> is not given (core/html/resources/html.css:1984-2011 @
+// rule for a tag name alone. The display:none of a closed popover, (0,1,0),
+// loses to the rules of <dialog open> and of the summary of a <details>
+// (core/html/resources/html.css:1984-2011 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func applyPopoverUserAgentStyles(node *html.Node, style *Style) {
 	if _, isPopover := node.GetAttribute("popover"); !isPopover {
@@ -683,14 +684,33 @@ func applyPopoverUserAgentStyles(node *html.Node, style *Style) {
 		expandShorthand(style, declaration.property, declaration.value)
 	}
 
-	_, hasOpen := node.GetAttribute("open")
+	isMainSummary := applyDetailsSummaryUserAgentStyles(node, style)
 	switch {
 	case node.TagName == "input" && html.InputTypeName(node) == "hidden": // display: none !important, :1075
-	case node.IsPopoverOpen, node.TagName == "dialog" && hasOpen:
+	case node.IsPopoverOpen, node.TagName == "dialog" && hasAttribute(node, "open"):
 		style.Set("display", "block")
+	case isMainSummary: // (0,1,2)
 	default:
 		style.Set("display", "none")
 	}
+}
+
+// applyDetailsSummaryUserAgentStyles applies the rules of the UA sheet for
+// details > summary:first-of-type, if they match node, and returns whether
+// they do (core/html/resources/html.css:1925-1933 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Only popovers have them yet.
+func applyDetailsSummaryUserAgentStyles(node *html.Node, style *Style) bool {
+	if !node.HasHTMLTagName("summary") || !node.Parent.HasHTMLTagName("details") || nthOfTypeIndex(node) != 1 {
+		return false
+	}
+	style.Set("display", "list-item")
+	style.Set("counter-increment", "list-item 0")
+	marker := ListStyleTypeDisclosureClosed
+	if hasAttribute(node.Parent, "open") {
+		marker = ListStyleTypeDisclosureOpen
+	}
+	expandShorthand(style, "list-style", string(marker)+" inside")
+	return true
 }
 
 // buildLayerOrder builds a combined layer order from all stylesheets.

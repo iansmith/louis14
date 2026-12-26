@@ -9,20 +9,21 @@ import (
 )
 
 // registeredEventListener is one addEventListener registration on a node:
-// its callback, and the capture and once options. Mirrors Blink's
+// its callback, and the capture, once and passive options. Mirrors Blink's
 // RegisteredEventListener (core/dom/events/registered_event_listener.h @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); passive and signal are not
-// ported. raw is kept so removeEventListener can match by JS identity.
-// attribute marks the entry of an event handler IDL attribute (onload),
-// which Blink also keeps in the listener list. uncompiled is the handler of
-// an event handler content attribute before its first use: body is its
-// source, and fn is nil until compileContentAttributeHandler gives it a
-// function (JSEventHandlerForContentAttribute).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); signal is not ported. raw is
+// kept so removeEventListener can match by JS identity. attribute marks the
+// entry of an event handler IDL attribute (onload), which Blink also keeps in
+// the listener list. uncompiled is the handler of an event handler content
+// attribute before its first use: body is its source, and fn is nil until
+// compileContentAttributeHandler gives it a function
+// (JSEventHandlerForContentAttribute).
 type registeredEventListener struct {
 	raw        goja.Value
 	fn         goja.Callable
 	capture    bool
 	once       bool
+	passive    bool
 	removed    bool
 	attribute  bool
 	uncompiled bool
@@ -36,24 +37,22 @@ const (
 	eventPhaseBubbling  = 3
 )
 
-// eventListenerOptions reads addEventListener / removeEventListener's
-// third argument: an object is an options dictionary giving `capture` and
-// `once` (a Boolean wrapper object too, as WebIDL converts any object in
-// the union to the dictionary); anything else converts to the boolean
-// `capture` (EventTarget::addEventListener overloads,
-// core/dom/events/event_target.cc:528-583).
-func eventListenerOptions(v goja.Value) (capture, once bool) {
-	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
-		return false, false
+// eventListenerOption reads an option of addEventListener /
+// removeEventListener's third argument: an object is an options dictionary
+// (a Boolean wrapper object too, as WebIDL converts any object in the union
+// to the dictionary); anything else converts to the boolean `capture`
+// (EventTarget::addEventListener overloads, core/dom/events/event_target.cc:
+// 528-583). A `passive` left out is false: the default that is true for the
+// touch and wheel events of the window, the document and <body>
+// (SetDefaultAddEventListenerOptions, :471-524 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) is not ported.
+func eventListenerOption(options goja.Value, name string) bool {
+	if dictionary, ok := options.(*goja.Object); ok {
+		options = dictionary.Get(name)
+	} else if name != "capture" {
+		return false
 	}
-	if obj, ok := v.(*goja.Object); ok {
-		get := func(name string) bool {
-			m := obj.Get(name)
-			return m != nil && m.ToBoolean()
-		}
-		return get("capture"), get("once")
-	}
-	return v.ToBoolean(), false
+	return options != nil && options.ToBoolean()
 }
 
 // addEventListener registers call's (type, callback, options) on target,
@@ -70,13 +69,20 @@ func (ctx *domContext) addEventListener(target *html.Node, call goja.FunctionCal
 		return
 	}
 	typ := call.Arguments[0].String()
-	capture, once := eventListenerOptions(call.Argument(2))
+	options := call.Argument(2)
+	listener := &registeredEventListener{
+		raw:     raw,
+		fn:      fn,
+		capture: eventListenerOption(options, "capture"),
+		once:    eventListenerOption(options, "once"),
+		passive: eventListenerOption(options, "passive"),
+	}
 	for _, l := range ctx.eventListeners[target][typ] {
-		if !l.attribute && l.capture == capture && l.raw.StrictEquals(raw) {
+		if !l.attribute && l.capture == listener.capture && l.raw.StrictEquals(raw) {
 			return
 		}
 	}
-	ctx.appendListener(target, typ, &registeredEventListener{raw: raw, fn: fn, capture: capture, once: once})
+	ctx.appendListener(target, typ, listener)
 }
 
 // appendListener adds l to target's typ listeners, recording target's
@@ -322,7 +328,7 @@ func (ctx *domContext) removeEventListener(target *html.Node, call goja.Function
 	}
 	typ := call.Arguments[0].String()
 	raw := call.Arguments[1]
-	capture, _ := eventListenerOptions(call.Argument(2))
+	capture := eventListenerOption(call.Argument(2), "capture")
 	ctx.removeRegisteredListener(target, typ, func(l *registeredEventListener) bool {
 		return !l.attribute && l.capture == capture && l.raw.StrictEquals(raw)
 	})
@@ -365,6 +371,8 @@ type domEvent struct {
 	bubbles, cancelable bool
 	stopped, stoppedNow bool
 	defaultPrevented    bool
+	// handlingPassive is whether a passive listener is running.
+	handlingPassive bool
 }
 
 // newDOMEvent creates an event of type typ to dispatch at target.
@@ -392,11 +400,12 @@ func (ctx *domContext) newDOMEvent(typ string, bubbles, cancelable bool, target 
 	return ev
 }
 
-// preventDefault cancels the event if it can be canceled. Mirrors Event::preventDefault
+// preventDefault cancels the event if it can be canceled and no passive
+// listener is running. Mirrors Event::preventDefault
 // (core/dom/events/event.cc:243-260 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (ev *domEvent) preventDefault() {
-	if ev.cancelable {
+	if ev.cancelable && !ev.handlingPassive {
 		ev.defaultPrevented = true
 	}
 }
@@ -489,7 +498,14 @@ func (ctx *domContext) dispatchDOMEvent(target *html.Node, ev *domEvent) {
 // listener removed while the event is dispatched does not run; a once
 // listener is removed before it runs; an exception in one listener is
 // reported and does not stop the others. Mirrors
-// EventTarget::FireEventListeners (event_target.cc:1002-1080).
+// EventTarget::FireEventListeners (event_target.cc:1002-1080, :1091 and :1110
+// @ feb46ee808abee961e9321277b70b55697d3f8ad for passive listeners).
+//
+// An event handler, unlike a listener, cancels the event by returning false
+// (JSEventHandler::InvokeInternal, bindings/core/v8/js_event_handler.cc:
+// 54-209 @ feb46ee808abee961e9321277b70b55697d3f8ad). Its special cases are
+// for events louis14 does not dispatch: true cancels an ErrorEvent at the
+// window, and any string a beforeunload event.
 func (ctx *domContext) fireEventListeners(node *html.Node, ev *domEvent, phase int, capture bool) {
 	listeners := ctx.eventListeners[node][ev.typ]
 	// Setting currentTarget and eventPhase runs setters an earlier listener
@@ -517,7 +533,12 @@ func (ctx *domContext) fireEventListeners(node *html.Node, ev *domEvent, phase i
 			// A content attribute whose body did not compile.
 			continue
 		}
-		_, _ = l.fn(current, ev.obj)
+		ev.handlingPassive = l.passive
+		result, err := l.fn(current, ev.obj)
+		if err == nil && l.attribute && result.StrictEquals(ctx.vm.ToValue(false)) {
+			ev.preventDefault()
+		}
+		ev.handlingPassive = false
 	}
 }
 
