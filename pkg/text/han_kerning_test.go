@@ -306,6 +306,7 @@ func TestHanKerningFontData(t *testing.T) {
 // hint. That shows in vertical text only, up to 11px. FreeType 2.13.2 gives
 // Chrome's types at every size with its light hinting, and louis14's without.
 func TestHanKerningFontData_Sizes(t *testing.T) {
+	useOwnFontSlots(t)
 	fontPath := notoCJKData(t, "halt", testFontSize).platformData.fontPath
 	letters := map[HanKerningCharType]string{HanKerningOther: "O", HanKerningOpen: "?", HanKerningClose: "C", HanKerningMiddle: "M"}
 	for _, tc := range []struct {
@@ -360,6 +361,7 @@ func checkTypeForDot(t *testing.T, fontPath string, size float64, want HanKernin
 // below 13.5 pixels, by FreeType's scale, and is 13 pixels, not 14. It is so up
 // to the next size in 1/64 of a pixel, between 18.01 and 18.02.
 func TestHanKerningFontData_NarrowDots(t *testing.T) {
+	useOwnFontSlots(t)
 	fontPath := narrowDotsFontPath(t)
 	// Where the type changes from HanKerningOther, that of 4px, to
 	// HanKerningClose and back.
@@ -441,6 +443,12 @@ func TestHanKerningCharTypeFromBounds(t *testing.T) {
 	}
 }
 
+// forgetHanKerningData takes the key's data out of the cache at the end of a test
+// that needs it not to be there at the start (go test -count=2).
+func forgetHanKerningData(t *testing.T, key hanKerningDataKey) {
+	t.Cleanup(func() { hanKerningDataByFont.Delete(key) })
+}
+
 func TestHanKerningData_Cache(t *testing.T) {
 	font := notoCJKData(t, "halt", testFontSize)
 	// Every key from several goroutines at once, at sizes no other test uses.
@@ -476,6 +484,7 @@ func TestHanKerningData_Cache(t *testing.T) {
 // and that its glyphs are empty.
 func TestHanKerningData_LayoutChanges(t *testing.T) {
 	font := notoCJKData(t, "halt", 74)
+	forgetHanKerningData(t, hanKerningDataKey{font.platformData.fontPath, 74, "zh-hant", true})
 	want := hanKerningFontData{hasAlternateSpacing: true, isQuoteFullwidth: true, typeForDot: HanKerningMiddle, typeForColon: HanKerningMiddle, typeForSemicolon: HanKerningMiddle}
 	check := func(when string) {
 		t.Helper()
@@ -500,6 +509,7 @@ func TestHanKerningData_LayoutChanges(t *testing.T) {
 
 	// The layout is changed between two glyphs.
 	font.platformData.size = 75
+	forgetHanKerningData(t, hanKerningDataKey{font.platformData.fontPath, 75, "zh-hant", true})
 	layout := SharedTextLayout()
 	defer SetTextLayout(layout)
 	SetTextLayout(&layoutReplacedAtBounds{textshape.NewTextLayoutWithProvider(CurrentProvider()), layout})
@@ -544,8 +554,10 @@ func TestHanKerningFontData_NoSize(t *testing.T) {
 // (HanKerning::AppendFontFeatures, fonts/shaping/han_kerning.cc:237-241).
 func TestHanKerningData_NotMadeWithoutCandidate(t *testing.T) {
 	font := notoCJKData(t, "halt", 73)
+	key := hanKerningDataKey{font.platformData.fontPath, 73, "ja", true}
+	forgetHanKerningData(t, key)
 	made := func() bool {
-		_, ok := hanKerningDataByFont.Load(hanKerningDataKey{font.platformData.fontPath, 73, "ja", true})
+		_, ok := hanKerningDataByFont.Load(key)
 		return ok
 	}
 	const text = "国国）"

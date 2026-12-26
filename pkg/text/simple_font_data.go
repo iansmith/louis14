@@ -248,6 +248,45 @@ func (d simpleFontData) openedScale() float64 {
 	return effectiveSize / openedSize
 }
 
+// widthForUnits returns a horizontal advance of units, of the font's upem to the
+// em, in pixels: SkFont's width of the glyph. Skia cuts the size to 1/64 of a
+// pixel (SkScalerContext_FreeType, src/ports/SkFontHost_FreeType.cpp:1038) and
+// takes FreeType's linearHoriAdvance (:1384, Skia @
+// c0c46ee9f938fa32c086bea666199686ad7cf26e). FreeType rounds the scale from units
+// to 1/64 of a pixel to 16.16 bits (FT_Request_Metrics, src/base/ftobjs.c:3351)
+// and the advance too (FT_Load_Glyph, :1137, FreeType @
+// a5877f48fff8dd6cf8d53c505ce055499376aee2). The roundings matter where the
+// width is half a pixel: an em of 1000 units at 4.5px is just under 4.5 pixels
+// wide, so that Chrome rounds it to 4 pixels, not to 5.
+func (d simpleFontData) widthForUnits(units, upem float64) float64 {
+	size := math.Trunc(EffectiveFontSize(d.platformData.fontPath, d.platformData.size) * 64)
+	unitScale := math.Round(size * (1 << 16) / upem)
+	return math.Round(units*unitScale/64) / (1 << 16)
+}
+
+// horizontalAdvance returns the advance of g, which horizontalGlyphShaper gave,
+// as HarfBuzz has it in Blink. The glyph's own advance is rounded to whole pixels
+// in a font without subpixel positioning, as BoundsForGlyph's box is
+// (SkFontGetGlyphWidthForHarfBuzz, platform/fonts/skia/skia_text_metrics.cc:32 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The kerning, which HarfBuzz adds to
+// it, is not. The shaper rounds neither and gives the sum, in which the glyph's
+// own advance is the one at the opened size, to 1/64 of a pixel: what is left
+// without it is the kerning. Once the shaper rounds the glyph's own advance
+// itself, this is not needed.
+func (d simpleFontData) horizontalAdvance(g ShapeResultGlyph) float64 {
+	face := d.platformData.GetHarfBuzzFace()
+	vertical := face.VerticalData()
+	if !vertical.IsOpenType() {
+		// No hmtx was read, so the glyph's own advance is not known.
+		return math.Round(g.Advance * d.openedScale())
+	}
+	widths := vertical.advanceWidths
+	units, upem := float64(widths[min(int(g.Glyph), len(widths)-1)]), float64(face.UnitsPerEmFromHeadTable())
+	openedSize := math.Round(EffectiveFontSize(d.platformData.fontPath, d.platformData.size))
+	kerning := g.Advance - math.Round(units*openedSize*64/upem)/64
+	return math.Round(d.widthForUnits(units, upem)) + kerning*d.openedScale()
+}
+
 // hanKerningDataKey is what a hanKerningFontData depends on
 // (SimpleFontData::HanKerningCacheEntry, platform/fonts/simple_font_data.h:214
 // @ feb46ee808abee961e9321277b70b55697d3f8ad). size is the one asked for, not

@@ -1,7 +1,6 @@
 package text
 
 import (
-	"math"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -172,10 +171,7 @@ func (k *HanKerning) AppendFontFeatures(start, end int, font simpleFontData, loc
 	k.isStartPrevUsed, k.isEndNextUsed = false, false
 	k.lastFontData = data
 
-	tag := [4]byte{'v', 'h', 'a', 'l'}
-	if options.IsHorizontal {
-		tag = [4]byte{'h', 'a', 'l', 't'}
-	}
+	tag := alternateSpacingFeature(options.IsHorizontal)
 	var features []FontFeatureRange
 	halve := func(offset int) {
 		features = append(features, FontFeatureRange{Tag: tag, Value: 1, Start: offset, End: k.next(offset)})
@@ -360,6 +356,15 @@ var hanScripts = map[string]language.Script{
 	ScriptTraditionalHan:     language.Han,
 }
 
+// alternateSpacingFeature is the feature that sets a full-width glyph at half
+// its width.
+func alternateSpacingFeature(isHorizontal bool) [4]byte {
+	if isHorizontal {
+		return [4]byte{'h', 'a', 'l', 't'}
+	}
+	return [4]byte{'v', 'h', 'a', 'l'}
+}
+
 // newHanKerningFontData reads the data from the font: false if it is not open
 // in the layout. The characters are shaped, as their glyphs depend on the
 // language and the direction (HanKerning::FontData::FontData, fonts/shaping/
@@ -371,11 +376,9 @@ func newHanKerningFontData(font simpleFontData, locale string, isHorizontal bool
 	if m.FontID < 0 || getLayout().CachedFontMetrics(m.FontID) != m {
 		return data, false
 	}
-	alternate, contextual := [4]byte{'v', 'h', 'a', 'l'}, [4]byte{'v', 'c', 'h', 'w'}
-	shaper := uprightVerticalGlyphShaper
+	contextual, shaper := [4]byte{'v', 'c', 'h', 'w'}, uprightVerticalGlyphShaper
 	if isHorizontal {
-		alternate, contextual = [4]byte{'h', 'a', 'l', 't'}, [4]byte{'c', 'h', 'w', 's'}
-		shaper = horizontalGlyphShaper
+		contextual, shaper = [4]byte{'c', 'h', 'w', 's'}, horizontalGlyphShaper
 	}
 	// Whether the table has the feature, for any script
 	// (OpenTypeFeatures::OpenTypeFeatures, fonts/opentype/
@@ -383,7 +386,7 @@ func newHanKerningFontData(font simpleFontData, locale string, isHorizontal bool
 	hasFeature := func(tag [4]byte) bool {
 		return getLayout().HasFeature(m.FontID, textshape.GPOS, tag, 0, [4]byte{})
 	}
-	if !hasFeature(alternate) {
+	if !hasFeature(alternateSpacingFeature(isHorizontal)) {
 		return data, true
 	}
 	data.hasContextualSpacing = hasFeature(contextual)
@@ -409,12 +412,7 @@ func newHanKerningFontData(font simpleFontData, locale string, isHorizontal bool
 		start, length, advance := bounds.Y+g.OffsetY, bounds.Height, g.Advance
 		if isHorizontal {
 			start, length = bounds.X+g.OffsetX*scale, bounds.Width
-			// A whole number of pixels, as the box is
-			// (SkFontGetGlyphWidthForHarfBuzz, fonts/skia/
-			// skia_text_metrics.cc:32 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			// horizontalGlyphShaper does not round it.
-			advance = math.Round(g.Advance * scale)
+			advance = font.horizontalAdvance(g)
 		}
 		glyphs[i] = hanKerningGlyph{glyph: Glyph(g.Glyph), advance: advance, start: start, end: start + length}
 	}
