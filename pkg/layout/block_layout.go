@@ -274,6 +274,23 @@ type replacedChildPercentage struct {
 	ok        bool
 }
 
+// percentageBlockSizeForChild is the block size child, an in-flow child or
+// a float, resolves its percentages against: the replaced percentage size
+// for a replaced child, where this block has one of its own
+// (replacedChildPercentageBlockSize), else childPercentageBlockSize, the
+// one of its other children (childPercResolutionBlockSize). Mirrors
+// BlockLayoutAlgorithm::PercentageSizeForChild
+// (core/layout/block_layout_algorithm.h:217-220 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (bla *BlockLayoutAlgorithm) percentageBlockSizeForChild(child *LayoutInputNode, childPercentageBlockSize float64) float64 {
+	if child.IsReplaced() {
+		if replacedBlock, ok := bla.replacedChildPercentageBlockSize(); ok {
+			return replacedBlock
+		}
+	}
+	return childPercentageBlockSize
+}
+
 func computeReplacedChildPercentageBlockSize(bla *BlockLayoutAlgorithm) (float64, bool) {
 	if bla.space.IsAnonymous || (bla.node != nil && bla.node.isAnonymous) {
 		return bla.space.ReplacedChildPercentageResolutionBlockSize, bla.space.HasReplacedChildPercentageResolutionBlockSize
@@ -1101,8 +1118,8 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			if childStyle.IsFloating() {
 				floatOrigin := nextBorderEdge(prevMarginStrut)
 				bla.handleFloat(child, entry.BlockToken(), incomingBreakToken, bfcBlockOrigin+floatOrigin,
-					contentInlineSize, childAvailableBlock, bfcBlockOrigin, bfcInlineOrigin,
-					bfcContainerInlineSize)
+					contentInlineSize, childAvailableBlock, bla.percentageBlockSizeForChild(child, childPercentageBlockSize()),
+					bfcBlockOrigin, bfcInlineOrigin, bfcContainerInlineSize)
 				continue
 			}
 
@@ -1436,19 +1453,16 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 					}).
 					SetPercentageResolutionSize(LogicalSize{
 						InlineSize: contentInlineSize,
-						BlockSize:  childPercentageBlockSize(),
+						BlockSize:  bla.percentageBlockSizeForChild(child, childPercentageBlockSize()),
 					}).
 					SetPercentageResolutionInlineSize(contentInlineSize).
 					SetExclusionSpace(exclusionSpaceForChild())
-				// A replaced child resolves against the replaced percentage
-				// size; an anonymous block carries it to its inline content
-				// (CreateConstraintSpaceForChild, block_layout_algorithm.cc:
-				// 3458-3463; PercentageSizeForChild @
+				// An anonymous block carries the replaced percentage size to
+				// its inline content (CreateConstraintSpaceForChild,
+				// block_layout_algorithm.cc:3458-3463 @
 				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-				if replacedBlock, ok := bla.replacedChildPercentageBlockSize(); ok {
-					if child.IsReplaced() {
-						b.SetPercentageResolutionSize(LogicalSize{InlineSize: contentInlineSize, BlockSize: replacedBlock})
-					} else if child.IsAnonymous() {
+				if child.IsAnonymous() {
+					if replacedBlock, ok := bla.replacedChildPercentageBlockSize(); ok {
 						b.SetReplacedChildPercentageResolutionBlockSize(replacedBlock)
 					}
 				}
@@ -2023,7 +2037,12 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// line is: it resolves this block's BFC block-offset and ends the
 	// margins before it, as the lines of the inline path do, and size
 	// containment and the end margin strut rule below see its block size.
-	if !hasBlockLevelChild && bla.positionListMarkerWithoutLineBoxes(&blockCursor) {
+	// Not where in-flow content broke inside, as at the later call: a line
+	// that holds a block-in-inline can break before this block has a
+	// block-level child (FinishLayout, block_layout_algorithm.cc:1461-1471
+	// @ feb46ee808abee961e9321277b70b55697d3f8ad, :1440-1450 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if !hasBlockLevelChild && !bla.containerBuilder.HasInflowChildBreakInside() && bla.positionListMarkerWithoutLineBoxes(&blockCursor) {
 		resolveBfcBlockOffset(prevMarginStrut)
 		prevMarginStrut = MarginStrut{}
 	}
@@ -2565,7 +2584,12 @@ func (bla *BlockLayoutAlgorithm) adoptBlockInInlineResult(wdm WritingDirectionMo
 // before or inside continues in the next fragmentainer in a parallel flow:
 // its token joins the builder's child break tokens, and the walk goes on.
 // originBfcBlockOffset is the next border edge after the preceding in-flow
-// content. Mirrors Blink's BlockLayoutAlgorithm::HandleFloat
+// content. availableBlock and percentageBlock are the block sizes this block
+// gives its in-flow children (childAvailableBlockSize,
+// percentageBlockSizeForChild), where Blink passes ChildAvailableSize() and
+// PercentageSizeForChild(child) (:1779-1783 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1761-1765 @ a9f50e52). Mirrors
+// Blink's BlockLayoutAlgorithm::HandleFloat
 // (block_layout_algorithm.cc:1722-1822 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (bla *BlockLayoutAlgorithm) handleFloat(
@@ -2575,6 +2599,7 @@ func (bla *BlockLayoutAlgorithm) handleFloat(
 	originBfcBlockOffset float64,
 	contentInlineSize float64,
 	availableBlock float64,
+	percentageBlock float64,
 	bfcBlockOrigin float64,
 	bfcInlineOrigin float64,
 	bfcContainerInlineSize float64,
@@ -2599,9 +2624,10 @@ func (bla *BlockLayoutAlgorithm) handleFloat(
 		}
 	}
 
-	childSize := LogicalSize{InlineSize: contentInlineSize, BlockSize: availableBlock}
-	uf := bla.newUnpositionedFloat(child, childBreakToken, childSize, childSize, bfcInlineOrigin,
-		originBfcBlockOffset, bfcBlockOrigin, bfcContainerInlineSize)
+	uf := bla.newUnpositionedFloat(child, childBreakToken,
+		LogicalSize{InlineSize: contentInlineSize, BlockSize: availableBlock},
+		LogicalSize{InlineSize: contentInlineSize, BlockSize: percentageBlock},
+		bfcInlineOrigin, originBfcBlockOffset, bfcBlockOrigin, bfcContainerInlineSize)
 	es, breakToken := bla.addPositionedFloat(uf, bla.containerBuilder.GetExclusionSpace(), bfcBlockOrigin, bfcInlineOrigin)
 	bla.containerBuilder.SetExclusionSpace(es)
 	// A break before the float (:1792-1800), or inside it (AddResult →
