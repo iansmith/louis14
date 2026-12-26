@@ -67,6 +67,10 @@ func TestResolveBidiLevels_Unidirectional(t *testing.T) {
 		// ICU sees the surrogates of a supplementary character as BN, a
 		// possible neutral next to an Arabic number.
 		{"Arabic digit after a supplementary letter", ltr, "\U00010000\u0661", "02"},
+		// X6a: a PDI that matches no isolate pops nothing, so the override
+		// stays on for what follows and counts towards the direction.
+		{"stray PDI in an rtl override", ltr, rlo + pdi + "abc", "11111"},
+		{"stray PDI after an isolate", ltr, lri + "a" + pdi + rlo + pdi, "02000"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
