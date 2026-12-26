@@ -573,25 +573,41 @@ func (bla *BlockLayoutAlgorithm) balancedLineWidth(lb *LineBreaker, space *Exclu
 }
 
 // linesUntilClamp returns the number of lines the -webkit-line-clamp of the
-// block's container leaves, 0 for no clamp. The container is a vertical
-// -webkit-box, which computes to a flex container here, and the block its item:
-// a child, or the anonymous one of its text, which has no parent, but whose
-// content still has the container as its (buildFlexChildren). Blink reads it
-// from the block's space (ConstraintSpace::GetLineClampData), which has no such
-// data here yet.
+// block's container leaves, 0 for no clamp. The anonymous item of a text has no
+// parent, but its children have the container as theirs (buildFlexChildren). A
+// block that creates a formatting context gets no clamp
+// (core/layout/block_layout_algorithm.cc:3564-3572 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3619-3627 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+//
+// Blink reads it from the block's space (ConstraintSpace::GetLineClampData),
+// which has no such data here yet (LOU-837). Until then a block deeper in the
+// container has no clamp, and the lines of the siblings before are not counted.
 func (bla *BlockLayoutAlgorithm) linesUntilClamp() int {
 	container := bla.node.Parent()
 	if children := bla.node.Children(); container == nil && len(children) > 0 {
 		container = children[0].Parent()
 	}
-	if container == nil || container.Style() == nil {
+	if container == nil || !hasLineClamp(container.Style()) ||
+		createsFormattingContext(bla.style, bla.node) ||
+		NewWritingDirectionMode(container.Style()).WM != bla.space.WritingDirection.WM {
 		return 0
 	}
-	style := container.Style()
-	if d := style.GetDisplay(); d != css.DisplayFlex && d != css.DisplayInlineFlex || style.GetBoxOrient() != "vertical" {
-		return 0
+	return container.Style().GetLineClamp()
+}
+
+// hasLineClamp reports whether the -webkit-line-clamp of style applies: only to
+// a vertical -webkit-box, which GetDisplay makes a flex container of. Mirrors
+// ComputedStyle::HasLineClamp (core/style/computed_style.h:689-694 and
+// core/css/resolver/style_adjuster.cc:850-862 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func hasLineClamp(style *css.Style) bool {
+	if style == nil || style.GetLineClamp() == 0 || style.GetBoxOrient() != "vertical" {
+		return false
 	}
-	return style.GetLineClamp()
+	display, _ := style.Get("display")
+	display = strings.ToLower(strings.TrimSpace(display))
+	return display == "-webkit-box" || display == "-webkit-inline-box"
 }
 
 // layoutInlineChildren handles inline formatting context for a block container.
