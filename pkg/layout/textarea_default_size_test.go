@@ -41,6 +41,9 @@ func textareaInParentSize(t *testing.T, parent, style string) (width, height flo
 
 const verticalRL = "writing-mode:vertical-rl;"
 
+// grid200x200 is a grid of one column and one row, both 200px.
+const grid200x200 = "display:grid;grid-template-columns:200px;grid-template-rows:200px"
+
 // TestTextareaDefaultSizeHoldsItsScrollbar: the default size adds the
 // scrollbar thickness, on top of an overflow:hidden textarea's, to the inline
 // size for block-direction overflow scroll or auto, and to the block size for
@@ -136,7 +139,35 @@ func TestTextareaStretchedInGridKeepsItsLimits(t *testing.T) {
 			{verticalRL + "max-height:30px", 200, 36},
 		} {
 			style := overflow + ";" + tc.style
-			if w, h := textareaInParentSize(t, "display:grid;grid-template-columns:200px;grid-template-rows:200px", style); w != tc.width || h != tc.height {
+			if w, h := textareaInParentSize(t, grid200x200, style); w != tc.width || h != tc.height {
+				t.Errorf("%s: %gx%g, want %gx%g", style, w, h, tc.width, tc.height)
+			}
+		}
+	}
+}
+
+// TestTextareaRatioFollowsItsStretchedLimits: where a grid stretches one side
+// of a textarea with an aspect-ratio and a min or max size limits that side,
+// the other side follows the limited one.
+func TestTextareaRatioFollowsItsStretchedLimits(t *testing.T) {
+	const autoRows = "display:grid;grid-template-columns:200px"
+	const stretchBlock = "align-self:stretch;justify-self:start;"
+	for _, overflow := range []string{"overflow:hidden", "overflow:auto", "overflow:scroll"} {
+		for _, tc := range []struct {
+			parent, style string
+			width, height float64
+		}{
+			{autoRows, "max-width:100px", 106, 56},
+			{autoRows, "align-self:stretch;max-width:100px", 106, 56},
+			{autoRows, "justify-self:stretch;max-width:100px", 106, 56},
+			{autoRows, "align-self:stretch;min-width:300px", 306, 156},
+			{autoRows, "justify-self:stretch;min-width:300px", 306, 156},
+			{grid200x200, stretchBlock + "max-height:30px", 66, 36},
+			{grid200x200, stretchBlock + "min-height:250px", 506, 256},
+			{grid200x200, stretchBlock + verticalRL + "max-height:30px", 66, 36},
+		} {
+			style := "aspect-ratio:2/1;" + overflow + ";" + tc.style
+			if w, h := textareaInParentSize(t, tc.parent, style); w != tc.width || h != tc.height {
 				t.Errorf("%s: %gx%g, want %gx%g", style, w, h, tc.width, tc.height)
 			}
 		}
