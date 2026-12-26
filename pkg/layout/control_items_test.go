@@ -127,6 +127,13 @@ func TestGeneratedBreakOpportunityPositions(t *testing.T) {
 		// The spaces before it keep the letter spacing after the last of them.
 		{"200px", "white-space:pre-wrap;letter-spacing:10px", `  X`, "200x10 |0:@40X"},
 		{"200px", "white-space:pre-wrap;letter-spacing:10px", `X<br>  X`, "200x20 |0:@0X |10:@40X"},
+
+		// Letter spacing before an opportunity follows no zero-width
+		// character, no combining mark and no letter of a cursive script.
+		{"200px", "letter-spacing:2px", `&#x200B;X <wbr>X`, "200x10 |0:@0\u200bX@24X"},
+		{"200px", "letter-spacing:2px", `X&#x2060;<wbr><b>X</b>`, "200x10 |0:@0X\u2060@12X"},
+		{"200px", "letter-spacing:2px", `Xe&#x301;<wbr>X`, "200x10 |0:@0Xe\u0301@24X"},
+		{"200px", "letter-spacing:2px", `ا<wbr>X`, "200x10 |0:@0اX"},
 	})
 }
 
