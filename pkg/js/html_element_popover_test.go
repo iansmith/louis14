@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"strings"
 	"testing"
+
+	"louis14/pkg/html"
 )
 
 // The popover attribute, showPopover(), hidePopover(), togglePopover() and the
@@ -95,6 +97,17 @@ func TestTopLayer(t *testing.T) {
 	)
 }
 
+// topLayerNames is the top layer of doc: the ids of its elements, or their tag
+// names.
+func topLayerNames(doc *html.Document) string {
+	var names []string
+	for _, element := range doc.TopLayerElements() {
+		name, _ := element.GetAttribute("id")
+		names = append(names, cmp.Or(name, element.TagName))
+	}
+	return strings.Join(names, " ")
+}
+
 // A hidden popover leaves the top layer at the next style update, not in
 // hidePopover(), and stays when it is shown again before that, on top
 // (Document::ScheduleForTopLayerRemoval, AddToTopLayer and
@@ -123,14 +136,6 @@ func TestTopLayer_Removal(t *testing.T) {
 			doc := parseHTML(t, `<!DOCTYPE html><body><div popover="manual" id="a"></div><div popover="manual" id="b"></div>`)
 			engine := New()
 			layoutPass := setTestLayout(engine, doc)
-			topLayer := func() string {
-				var names []string
-				for _, element := range doc.TopLayerElements() {
-					name, _ := element.GetAttribute("id")
-					names = append(names, cmp.Or(name, element.TagName))
-				}
-				return strings.Join(names, " ")
-			}
 			doc.Scripts = append(doc.Scripts, `
 var a = document.getElementById("a"), b = document.getElementById("b");
 a.showPopover(); b.showPopover(); a.offsetWidth;
@@ -138,13 +143,28 @@ a.showPopover(); b.showPopover(); a.offsetWidth;
 			if err := engine.Execute(doc); err != nil {
 				t.Fatal(err)
 			}
-			if got := topLayer(); got != test.before {
+			if got := topLayerNames(doc); got != test.before {
 				t.Errorf("before the style update: %q, want %q", got, test.before)
 			}
 			layoutPass()
-			if got := topLayer(); got != test.after {
+			if got := topLayerNames(doc); got != test.after {
 				t.Errorf("after the style update: %q, want %q", got, test.after)
 			}
 		})
+	}
+}
+
+// The document of a frame ends its style updates as the page's does: a hidden
+// popover leaves its top layer (PostStyleUpdateScope::Apply,
+// core/css/post_style_update_scope.cc:55 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, of each Document).
+func TestTopLayer_RemovalInFrame(t *testing.T) {
+	doc, _ := runPageWithFrames(t, `<!DOCTYPE html><body><iframe id="frame" src="child.html"></iframe>`, map[string]string{
+		"child.html": `<!DOCTYPE html><body><div popover="manual" id="a"></div><div popover="manual" id="b"></div><script>
+var a = document.getElementById("a"), b = document.getElementById("b");
+a.showPopover(); b.showPopover(); a.offsetWidth; a.hidePopover();
+</script>`})
+	if got := topLayerNames(frameDocument(t, doc, "frame")); got != "::backdrop b" {
+		t.Errorf("the top layer of the frame is %q, want %q", got, "::backdrop b")
 	}
 }

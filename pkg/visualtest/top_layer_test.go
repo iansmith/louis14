@@ -29,6 +29,19 @@ type topLayerCase struct {
 
 const topLayerPopover = `<div id="p" popover="manual"></div>`
 
+// topLayerFrame is a frame of 400x300 at the start of the page, whose document
+// has style on <html> and body in <body>.
+func topLayerFrame(style, body string) string {
+	return `<iframe style="border:0;position:absolute;left:0;top:0;width:400px;height:300px" srcdoc="<!DOCTYPE html><style>html{` + style + `;scrollbar-width:none}body{margin:0}</style>` + body + `"></iframe>`
+}
+
+const (
+	// topLayerMovedHTML is a style of a topLayerFrame's <html>.
+	topLayerMovedHTML = `position:relative;left:30px;top:40px`
+	// topLayerScrolledFrame scrolls a topLayerFrame.
+	topLayerScrolledFrame = `<div style='width:50px;height:2000px;background:#00f'></div><script>scrollTo(0,500)</script>`
+)
+
 func runTopLayerCases(t *testing.T, cases []topLayerCase) {
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -139,6 +152,16 @@ func TestTopLayer_PaintOrder(t *testing.T) {
 // the main document's blends with the canvas.
 func TestTopLayer_PropertyTrees(t *testing.T) {
 	yellow := color.RGBA{255, 255, 0, 255}
+	const (
+		framePopover = `<style>[popover]{width:100px;height:100px;border:0;padding:0;margin:0;background:#f00}#p::backdrop{background:#0f0}</style><div id=p popover=manual></div><script>p.showPopover()</script>`
+		scrolledPage = `body { height: 3000px; margin: 0 } #p { margin: 0 } #q { position: absolute; margin: 0; inset: 600px auto auto 200px; background: #00f }`
+		twoPopovers  = topLayerPopover + `<div id="q" popover="manual"></div>`
+		scrollPage   = `p.showPopover(); q.showPopover(); scrollTo(0, 500);`
+	)
+	var (
+		inFrame      = []topLayerPixel{{5, 5, topLayerRed}, {95, 95, topLayerRed}, {105, 95, topLayerGreen}, {40, 105, topLayerGreen}, {395, 295, topLayerGreen}, {405, 295, topLayerWhite}}
+		inScrollPage = []topLayerPixel{{50, 50, topLayerRed}, {250, 95, topLayerWhite}, {250, 105, topLayerBlue}, {250, 195, topLayerBlue}, {250, 205, topLayerWhite}}
+	)
 	const nested = `<div id="p" popover="manual"><div style="position:fixed;left:0;top:0;width:50px;height:50px;background:#00f"></div><div style="position:absolute;left:0;top:0;width:50px;height:50px;background:#00f"></div></div>`
 	runTopLayerCases(t, []topLayerCase{
 		{"a fixed box in a popover, transform on html",
@@ -160,19 +183,62 @@ func TestTopLayer_PropertyTrees(t *testing.T) {
 		{"blending with the canvas", `#p { margin: 0; background: #00f; mix-blend-mode: difference }`, ``, ``,
 			[]topLayerPixel{{50, 50, yellow}, {300, 300, topLayerWhite}}},
 		{"blending in a frame", ``,
-			`<iframe style="border:0;position:absolute;left:0;top:0;width:400px;height:300px" srcdoc="<!DOCTYPE html><style>[popover]{width:100px;height:100px;border:0;padding:0;margin:0;background:#00f;mix-blend-mode:difference}</style><div id=p popover=manual></div><script>p.showPopover()</script>"></iframe>`,
+			topLayerFrame(``, framePopover+`<style>#p{background:#00f;mix-blend-mode:difference}#p::backdrop{background:none}</style>`),
 			`;`,
 			[]topLayerPixel{{50, 50, topLayerBlue}, {150, 150, topLayerWhite}}},
 		{"in a transformed frame with a group on html", ``,
 			`<iframe style="border:0;position:absolute;left:0;top:0;margin:100px;width:400px;height:300px;padding:10px;transform:translate(10px,0)" srcdoc="<!DOCTYPE html><style>html{overflow:hidden;opacity:.5;background:#ff0}[popover]{width:100px;height:100px;border:0;padding:0;margin:0;inset:auto 0 0 auto;background:#00f}#p::backdrop{background:#0f0}</style><div id=p popover=manual></div><script>p.showPopover()</script>"></iframe>`,
 			`;`,
 			[]topLayerPixel{{100, 100, topLayerWhite}, {125, 115, topLayerGreen}, {410, 300, topLayerGreen}, {425, 315, topLayerBlue}, {515, 405, topLayerBlue}, {525, 405, topLayerWhite}, {515, 415, topLayerWhite}}},
+		{"in a frame with position: relative on html", ``,
+			topLayerFrame(topLayerMovedHTML, framePopover), `;`, inFrame},
+		{"in a scrolled frame with position: relative on html", ``,
+			topLayerFrame(topLayerMovedHTML, framePopover+topLayerScrolledFrame), `;`, inFrame},
+		{"in a scrolled frame with transform on html", ``,
+			topLayerFrame(`transform:translate(30px,40px)`, framePopover+topLayerScrolledFrame), `;`, inFrame},
 		// Checked against the boxes Chrome 159 reports: its screenshot of a
 		// scrolled page is blank.
-		{"a scrolled page", `body { height: 3000px; margin: 0 } #p { margin: 0 } #q { position: absolute; margin: 0; inset: 600px auto auto 200px; background: #00f }`,
-			topLayerPopover + `<div id="q" popover="manual"></div>`,
-			`p.showPopover(); q.showPopover(); scrollTo(0, 500);`,
-			[]topLayerPixel{{50, 50, topLayerRed}, {250, 95, topLayerWhite}, {250, 105, topLayerBlue}, {250, 195, topLayerBlue}, {250, 205, topLayerWhite}}},
+		{"a scrolled page", scrolledPage, twoPopovers, scrollPage, inScrollPage},
+		{"a scrolled page with transform on html", `html { transform: translate(20px, 20px) } ` + scrolledPage, twoPopovers, scrollPage, inScrollPage},
+	})
+}
+
+// TestFixedBox_InFrameWithMovedHTML — a fixed box the LayoutView contains does
+// not move with <html>, nor scroll, in a frame as in the page: the view is the
+// container of the fixed positioned boxes of a document
+// (LayoutObject::ContainerForFixedPosition, core/layout/layout_object.cc:1760 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFixedBox_InFrameWithMovedHTML(t *testing.T) {
+	const fixed = `<div style='position:fixed;left:0;top:0;width:100px;height:100px;background:#f00'></div>`
+	atStart := []topLayerPixel{{5, 5, topLayerRed}, {95, 95, topLayerRed}, {105, 95, topLayerWhite}, {40, 105, topLayerBlue}, {25, 150, topLayerWhite}}
+	runTopLayerCases(t, []topLayerCase{
+		{"not scrolled", ``, topLayerFrame(topLayerMovedHTML, fixed+`<div style='width:50px;height:150px;background:#00f'></div>`), `;`, atStart},
+		{"scrolled", ``, topLayerFrame(topLayerMovedHTML, fixed+topLayerScrolledFrame), `;`, atStart},
+	})
+}
+
+// TestTopLayer_BodyPropagatesToViewport — a <body> in the top layer is still the
+// one whose background and overflow are the viewport's (Document::
+// FirstBodyElement, core/dom/document.cc:4061 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestTopLayer_BodyPropagatesToViewport(t *testing.T) {
+	const showBody = `document.body.popover = "manual"; document.body.showPopover();`
+	runTopLayerCases(t, []topLayerCase{
+		{"the background of the body", `body::backdrop { background: #0f0; bottom: 300px }`, `<div></div>`, showBody,
+			[]topLayerPixel{{5, 5, topLayerGreen}, {400, 260, topLayerGreen}, {400, 305, topLayerRed}, {5, 305, topLayerRed}, {795, 595, topLayerRed}}},
+		{"the overflow of the body", `body { overflow: hidden; margin: 0 }`, `<div style="width:300px;height:300px;background:#00f"></div>`, showBody,
+			[]topLayerPixel{{5, 5, topLayerBlue}, {295, 295, topLayerBlue}, {305, 295, topLayerRed}, {295, 305, topLayerRed}}},
+	})
+}
+
+// TestTopLayer_Focus — what is painted for the focus asks the view of the
+// element in the top layer (LayoutObject::View, core/layout/
+// layout_object.h:1693 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestTopLayer_Focus(t *testing.T) {
+	runTopLayerCases(t, []topLayerCase{
+		{"an input in a popover", `input { appearance: none; border: 0; outline: 0; background: #00f; display: block; width: 50px; height: 50px; caret-color: transparent }`,
+			`<div id="p" popover="manual"><input id="q"></div>`, `p.showPopover(); q.focus();`,
+			[]topLayerPixel{{360, 260, topLayerBlue}, {440, 340, topLayerRed}, {5, 5, topLayerWhite}}},
 	})
 }
 
