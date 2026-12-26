@@ -296,11 +296,10 @@ div { white-space: pre; text-decoration: none; padding-top: 20px }</style><div>`
 	}
 }
 
-// A highlight cuts the fragment into parts painted one by one; the trim is
-// the whole fragment's. The text is in a <pre>, whose DOM text keeps the
-// spaces the selection offsets count.
 // renderSelectedPre renders "   XXX   ", preformatted in a div, with the
-// characters start to end selected. A vertical line's page is 400 tall.
+// characters start to end selected. The text is in a <pre>, whose DOM text
+// keeps the spaces the selection offsets count. A vertical line's page is 400
+// tall.
 func renderSelectedPre(t *testing.T, divStyle, selectionStyle string, start, end int, vertical bool, w int) *image.RGBA {
 	t.Helper()
 	h, page := 40, ""
@@ -316,6 +315,8 @@ pre::selection { color: red; `+selectionStyle+` }
 	return img
 }
 
+// A highlight cuts the fragment into parts painted one by one; the trim is
+// the whole fragment's.
 func TestTextDecorationSkipSpaces_HighlightedParts(t *testing.T) {
 	tests := []struct {
 		name       string

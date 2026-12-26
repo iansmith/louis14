@@ -139,8 +139,8 @@ func (c *lineCursor) addResults(results []InlineItemResult, list int) {
 
 // addLeaf appends the inline leaf r makes, if it makes one
 // (InlineCursorPosition::IsInlineLeaf, core/layout/inline/
-// inline_cursor.cc:303-314, same SHA; LogicalLineBuilder::HandleItemResults,
-// logical_line_builder.cc:200-353).
+// inline_cursor.cc:303-314; LogicalLineBuilder::HandleItemResults,
+// logical_line_builder.cc:200-353; same SHA).
 func (c *lineCursor) addLeaf(r *InlineItemResult, list int) {
 	leaf := inlineLeaf{node: r.Item.Node, list: list}
 	isText := r.Item.Type == InlineItemText
@@ -154,7 +154,7 @@ func (c *lineCursor) addLeaf(r *InlineItemResult, list int) {
 		// zero width space, a soft hyphen the line does not break at. Of the
 		// other controls, a tab and a newline are skip spaces, and a
 		// generated break opportunity is no item (PlaceControlItem,
-		// logical_line_builder.cc:404-445).
+		// logical_line_builder.cc:404-445, same SHA).
 		isWbr := r.Item.Type == InlineItemControl && r.Item.Node != nil && r.Item.Node.TagName == "wbr"
 		if (isText || isWbr) && !isAllDecorationSkipSpaces(source) {
 			c.leaves = append(c.leaves, leaf)
@@ -223,8 +223,8 @@ func (c *lineCursor) walkEnds(i, step int) bool {
 
 // outOfScope reports whether the cursor over leaf i never gets to leaf j.
 // Inside an inline box fragment it holds that box's items alone
-// (InlineCursor::CursorForDescendants, inline_cursor.cc:256), so it does not
-// get past the innermost box around leaf i with a fragment.
+// (InlineCursor::CursorForDescendants, inline_cursor.cc:256, same SHA), so it
+// does not get past the innermost box around leaf i with a fragment.
 //
 // Only a box that leaves out a leaf from i to j is asked for its fragment:
 // boxHasFragment reads all that the box holds, and a box running through many
@@ -343,7 +343,8 @@ func hasMargin(style *css.Style) bool {
 		style.GetAllMarginsForWidth(100) != (css.BoxEdge{})
 }
 
-// hasPadding is hasMargin for padding (MayHavePadding, :3423-3453).
+// hasPadding is hasMargin for padding (MayHavePadding,
+// core/style/computed_style.h:3423-3453, same SHA).
 func hasPadding(style *css.Style) bool {
 	return style.GetPaddingForWidth(100) != (css.BoxEdge{})
 }
