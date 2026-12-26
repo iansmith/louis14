@@ -115,6 +115,9 @@ type tableColStyle struct {
 	colIndex int
 	span     int
 	style    *css.Style
+	// isNonMergeable: the columns are there without a cell too. It is not
+	// set for a group with columns of its own.
+	isNonMergeable bool
 }
 
 // isGroup reports whether it is a column group, of lower priority than a
@@ -133,13 +136,7 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 	// Collect rows, captions, col/colgroup widths, and col/colgroup border styles.
 	rows, captions, colWidthSpecs, colStyleSpecs := tla.collectRowsAndCaptions()
 
-	// Assign final cell colIndex using a slot grid that honors rowspan
-	// reservations from prior rows. Returns the grid's max column count.
-	// Mirrors Blink's LayoutTableSection slot tracking.
-	numCols := assignColumnIndices(rows)
-	if numCols == 0 {
-		numCols = 1
-	}
+	numCols := max(computeColumnCount(rows, colStyleSpecs), 1)
 
 	borderCollapse := tla.style.GetBorderCollapse() == css.BorderCollapseCollapse
 
@@ -1148,11 +1145,12 @@ func resolveCollapsedCellBorders(rows []tableRow, colStyleSpecs []tableColStyle,
 // ComputeUndistributableTableSpace (:173-189), all @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b. Blink's sizes include the
 // table's border and padding; louis14's callers add those. louis14 has no
-// mergeable columns, so the spacing counts every column, as Layout does.
+// mergeable columns among those computeColumnCount counts, so the spacing
+// counts every column, as Layout does.
 func (tla *TableLayoutAlgorithm) ComputeMinMaxSizes() MinMaxSizes {
 	wdm := tla.space.WritingDirection
 	rows, captions, colWidthSpecs, colStyleSpecs := tla.collectRowsAndCaptions()
-	numCols := assignColumnIndices(rows)
+	numCols := computeColumnCount(rows, colStyleSpecs)
 	borderCollapse := tla.style.GetBorderCollapse() == css.BorderCollapseCollapse
 	if borderCollapse {
 		resolveCollapsedCellBorders(rows, colStyleSpecs, tla.style, wdm, numCols)
@@ -1384,9 +1382,10 @@ func (tla *TableLayoutAlgorithm) collectRowsAndCaptions() ([]tableRow, []tableCa
 // 34-79) with ColumnConstraintsBuilder (core/layout/table/
 // table_layout_utils.cc:336-393), both @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b. Columns past the table's last
-// one are left to the callers to trim.
+// one (computeColumnCount) are left to the callers to trim.
 func (tla *TableLayoutAlgorithm) collectColumns(columns []*LayoutInputNode) (widths []tableColWidth, styles []tableColStyle) {
 	wdm := tla.space.WritingDirection
+	isFixedLayout := tla.isFixedTableLayout()
 	columnIndex := 0
 	// visitColumn adds a column or a childless group. A column with no width
 	// of its own has that of group, the group it is in.
@@ -1400,7 +1399,12 @@ func (tla *TableLayoutAlgorithm) collectColumns(columns []*LayoutInputNode) (wid
 		if spec.hasWidth || spec.hasMin || spec.hasMax || spec.hasPercent {
 			widths = append(widths, spec)
 		}
-		styles = append(styles, tableColStyle{colIndex: columnIndex, span: span, style: column.Style()})
+		styles = append(styles, tableColStyle{
+			colIndex: columnIndex, span: span, style: column.Style(),
+			// !Column::is_mergeable (TableTypes::CreateColumn, core/layout/
+			// table/table_layout_algorithm_types.cc:105-111 @ same SHA).
+			isNonMergeable: isFixedLayout || spec.hasPercent || spec.hasWidth && spec.constrainedWidth() != 0,
+		})
 		columnIndex += span
 	}
 	for _, column := range columns {
@@ -1409,7 +1413,7 @@ func (tla *TableLayoutAlgorithm) collectColumns(columns []*LayoutInputNode) (wid
 			continue
 		}
 		var group tableColWidth
-		if !tla.isFixedTableLayout() {
+		if !isFixedLayout {
 			group = extractColWidthSpec(column.Style(), wdm)
 		}
 		start := columnIndex
@@ -1419,6 +1423,22 @@ func (tla *TableLayoutAlgorithm) collectColumns(columns []*LayoutInputNode) (wid
 		styles = append(styles, tableColStyle{colIndex: start, span: columnIndex - start, style: column.Style()})
 	}
 	return widths, styles
+}
+
+// computeColumnCount assigns the cells their column indices and returns the
+// table's number of columns: those the cells take, or more when a later
+// column element is not mergeable. Mirrors
+// ApplyCellConstraintsToColumnConstraints (core/layout/table/
+// table_layout_utils.cc:90-118) and ComputeMaximumNonMergeableColumnCount
+// (:1428-1448), both @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+func computeColumnCount(rows []tableRow, colStyles []tableColStyle) int {
+	count := assignColumnIndices(rows)
+	for _, column := range colStyles {
+		if column.isNonMergeable {
+			count = max(count, column.colIndex+column.span)
+		}
+	}
+	return count
 }
 
 // tableColumnSpan returns how many columns a column or column group covers:
@@ -1784,7 +1804,8 @@ func cellFixedLength(style *css.Style, prop string) (float64, bool) {
 // ApplyCellConstraintsToColumnConstraints's total-percentage clamp
 // (:144-160) and Column::Encompass's percentage rule
 // (table/table_layout_algorithm_types.cc:290-293), all @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. Not ported: mergeable columns.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. Not ported: mergeable columns,
+// but for those past the last cell (computeColumnCount).
 // availableInline is the cells' available
 // inline-size (Indefinite while sizing the table intrinsically);
 // inlineSpacing is the table's inline border spacing (0 when collapsed).

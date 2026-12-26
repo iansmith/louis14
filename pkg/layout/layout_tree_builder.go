@@ -233,6 +233,17 @@ func layoutObjectDisplay(node *html.Node, style *css.Style) css.DisplayType {
 	return display
 }
 
+// layoutObjectStyle returns style with node's layoutObjectDisplay.
+func layoutObjectStyle(node *html.Node, style *css.Style) *css.Style {
+	display := layoutObjectDisplay(node, style)
+	if display == style.GetDisplay() {
+		return style
+	}
+	style = style.Clone()
+	style.Set("display", string(display))
+	return style
+}
+
 // isThemedFormControl reports whether node is a form control that the theme
 // draws: one of the elements whose `appearance: auto` has an effect, but for
 // an image or file <input>, and whose appearance is not none.
@@ -267,6 +278,22 @@ func isChildAllowed(parentStyle *css.Style, childDisplay css.DisplayType) bool {
 		return false
 	case css.DisplayTableColumnGroup:
 		return childDisplay == css.DisplayTableColumn
+	}
+	return true
+}
+
+// isChildAllowedIn is isChildAllowed for a child of element parent, whose
+// layout object may not be built yet. A display: contents parent has none:
+// the child's is in that of the nearest ancestor with another display.
+func (b *LayoutTreeBuilder) isChildAllowedIn(parent *html.Node, childDisplay css.DisplayType) bool {
+	for ; parent != nil; parent = html.LayoutTreeBuilderTraversalParent(parent) {
+		style := b.styles[parent]
+		if style == nil {
+			break
+		}
+		if style.GetDisplay() != css.DisplayContents {
+			return isChildAllowed(layoutObjectStyle(parent, style), childDisplay)
+		}
 	}
 	return true
 }
@@ -382,10 +409,7 @@ func assignDOMIndices(root *LayoutInputNode) {
 func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 	style := b.styles[node]
 	if style != nil {
-		if display := layoutObjectDisplay(node, style); display != style.GetDisplay() {
-			style = style.Clone()
-			style.Set("display", string(display))
-		}
+		style = layoutObjectStyle(node, style)
 	}
 
 	lin := &LayoutInputNode{
@@ -928,8 +952,16 @@ func (b *LayoutTreeBuilder) wrapAnonymousTableBoxes(
 			return
 		}
 		wrapperStyle := css.CreateAnonymousStyleWithDisplay(parentStyle, string(wrapperDisplay))
-		// Recurse so the wrapper's own level is normalized too.
+		// Recurse so the wrapper's own level is normalized too. A cell is no
+		// table level but a block container, whose children are normalized
+		// as in buildNode: table parts get a table of their own
+		// (LayoutTableRow::AddChild adds the child to the cell through
+		// LayoutObject::AddChild, core/layout/table/layout_table_row.cc:
+		// 108-111 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		wrapperChildren := b.wrapAnonymousTableBoxes(stray, wrapperStyle)
+		wrapperChildren = b.generateMissingTableParents(wrapperChildren, wrapperStyle)
+		b.wrapBlockInInlineChildren(wrapperChildren, wrapperStyle)
+		wrapperChildren = b.maybeWrapAnonymousBlocks(wrapperChildren, wrapperStyle)
 		result = append(result, &LayoutInputNode{
 			style:       wrapperStyle,
 			children:    wrapperChildren,
@@ -1371,6 +1403,12 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 	css.AdjustComputedStyle(nil, pseudoStyle, layoutParentStyle)
 	if !isChildAllowed(layoutParentStyle, pseudoStyle.GetDisplay()) {
 		return nil
+	}
+	if !isChildAllowed(pseudoStyle, css.DisplayInline) {
+		// The content's objects are not added and do nothing
+		// (PseudoElement::AttachLayoutTree, core/dom/pseudo_element.cc:
+		// 652-684 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		contentValues = nil
 	}
 
 	// Create a synthetic DOM node for the pseudo-element.
@@ -1945,6 +1983,13 @@ func (b *LayoutTreeBuilder) computeReversedCounterInitial(resetNode *html.Node, 
 			return false
 		}
 
+		// Nor do elements their layout parent allows no layout object.
+		// display: contents makes none itself: its children are checked.
+		if st != nil && st.GetDisplay() != css.DisplayContents &&
+			!b.isChildAllowedIn(html.LayoutTreeBuilderTraversalParent(n), layoutObjectDisplay(n, st)) {
+			return false
+		}
+
 		// A nested counter-reset of the same name terminates this branch
 		// (Blink: NextSkippingChildren on IsReset where parent differs).
 		if hasCounterReset(st, name) {
@@ -2142,7 +2187,8 @@ func tokenizeCounterSet(raw string) []counterNameValue {
 }
 
 // computePseudoStyleForScan returns the computed pseudo-element style for
-// n::pseudo if CSS rules match, or nil if no matching rules exist.
+// n::pseudo if CSS rules match, or nil if no matching rules exist or n's
+// layout parent allows it no layout object.
 // Used by computeReversedCounterInitial to inspect pseudo-element
 // directives during the reversed-counter scope scan.
 func (b *LayoutTreeBuilder) computePseudoStyleForScan(n *html.Node, parentSt *css.Style, pseudo string) *css.Style {
@@ -2152,7 +2198,11 @@ func (b *LayoutTreeBuilder) computePseudoStyleForScan(n *html.Node, parentSt *cs
 	if !css.HasPseudoElementRules(n, pseudo, b.stylesheets, b.viewportWidth, b.viewportHeight) {
 		return nil
 	}
-	return css.ComputePseudoElementStyle(n, pseudo, b.stylesheets, b.viewportWidth, b.viewportHeight, parentSt)
+	style := css.ComputePseudoElementStyle(n, pseudo, b.stylesheets, b.viewportWidth, b.viewportHeight, parentSt)
+	if style != nil && !b.isChildAllowedIn(n, style.GetDisplay()) {
+		return nil
+	}
+	return style
 }
 
 // counterIncrementValue returns the increment value for counter name
