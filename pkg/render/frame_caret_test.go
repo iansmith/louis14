@@ -32,6 +32,14 @@ func RenderWithCaret(t *testing.T, src string, focus bool, collapseAt func(t *ht
 	return img
 }
 
+// CaretTextNode returns the first text node under n, or the last.
+func CaretTextNode(n *html.Node, last bool) *html.Node {
+	if last {
+		return lastTextNode(n)
+	}
+	return firstTextNode(n)
+}
+
 // TestFrameCaret_Paint checks the caret a focused contenteditable element
 // paints at its collapsed selection, as Blink's FrameCaret /
 // CaretDisplayItemClient::PaintCaret does (core/editing/
