@@ -1,6 +1,8 @@
 package layout
 
 import (
+	"slices"
+
 	"louis14/pkg/css"
 	"louis14/pkg/html"
 	"louis14/pkg/layout/svg"
@@ -208,6 +210,14 @@ type LayoutInputNode struct {
 	// Blink's TreeScope::getElementById, with the resource each first
 	// element provides.
 	TreeScopeSVGResources *svg.SVGResourceRegistry
+
+	// topLayerChildren, on a document element's node, is the boxes of the
+	// document's top layer, in its order: children of the LayoutView in Blink
+	// (LayoutTreeBuilderForElement::ParentLayoutObject,
+	// core/dom/layout_tree_builder.cc:85-88 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which the document element's
+	// node stands in for. They have no Parent.
+	topLayerChildren []*LayoutInputNode
 }
 
 // Style returns the computed style for this node.
@@ -402,6 +412,20 @@ func (n *LayoutInputNode) IsSemiReplaced() bool {
 // LayoutObject tree does (LayoutObject::Parent).
 func (n *LayoutInputNode) Parent() *LayoutInputNode {
 	return n.parent
+}
+
+// HoldsForLayoutView reports whether child, whose fragment is in n's, is a
+// child of the LayoutView and not contained by n: a box of the top layer, or a
+// fixed-position one inside it. n is the document element, whose fragment
+// stands in for the view's (topLayerChildren).
+func (n *LayoutInputNode) HoldsForLayoutView(child *LayoutInputNode) bool {
+	if n == nil || child == nil || len(n.topLayerChildren) == 0 {
+		return false
+	}
+	for child.parent != nil {
+		child = child.parent
+	}
+	return slices.Contains(n.topLayerChildren, child)
 }
 
 // IsTable reports whether the node is a table box (display: table or

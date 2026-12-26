@@ -1,6 +1,10 @@
 package js
 
-import "testing"
+import (
+	"cmp"
+	"strings"
+	"testing"
+)
 
 // The popover attribute, showPopover(), hidePopover(), togglePopover() and the
 // style of a popover (HTMLElement, core/html/html_element.cc:1290-2660, and
@@ -89,4 +93,58 @@ func TestTopLayer(t *testing.T) {
 		// getComputedStyle has nothing for the initial position.
 		"position static", "position ",
 	)
+}
+
+// A hidden popover leaves the top layer at the next style update, not in
+// hidePopover(), and stays when it is shown again before that, on top
+// (Document::ScheduleForTopLayerRemoval, AddToTopLayer and
+// RemoveFinishedTopLayerElements, core/dom/document.cc:8749-8841 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). One that is removed from the
+// document leaves at once (Element::RemovedFrom, core/dom/element.cc:4781-4784
+// @ the same SHA). An element that is not in the top layer has no ::backdrop,
+// box or not (Element::ShouldUpdateBackdropPseudoElement,
+// core/dom/element.cc:10496-10507 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestTopLayer_Removal(t *testing.T) {
+	for _, test := range []struct {
+		name, script string
+		// before and after are the top layer before and after the style update
+		// that follows script.
+		before, after string
+	}{
+		{"hidden", `a.hidePopover();`, "::backdrop a ::backdrop b", "::backdrop b"},
+		{"hidden and shown again", `a.hidePopover(); a.showPopover();`, "::backdrop b ::backdrop a", "::backdrop b ::backdrop a"},
+		{"hidden, shown and hidden again", `a.hidePopover(); a.showPopover(); a.hidePopover();`, "::backdrop b ::backdrop a", "::backdrop b"},
+		{"removed", `a.remove();`, "::backdrop b", "::backdrop b"},
+		{"hidden and removed", `a.hidePopover(); a.remove();`, "::backdrop b", "::backdrop b"},
+		{"hidden with a box, and shown again", `a.style.display = "block"; a.hidePopover(); a.offsetWidth; a.showPopover();`, "::backdrop b a", "::backdrop b ::backdrop a"},
+		{"hidden and its style read", `a.hidePopover(); getComputedStyle(a).overlay;`, "::backdrop b", "::backdrop b"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc := parseHTML(t, `<!DOCTYPE html><body><div popover="manual" id="a"></div><div popover="manual" id="b"></div>`)
+			engine := New()
+			layoutPass := setTestLayout(engine, doc)
+			topLayer := func() string {
+				var names []string
+				for _, element := range doc.TopLayerElements() {
+					name, _ := element.GetAttribute("id")
+					names = append(names, cmp.Or(name, element.TagName))
+				}
+				return strings.Join(names, " ")
+			}
+			doc.Scripts = append(doc.Scripts, `
+var a = document.getElementById("a"), b = document.getElementById("b");
+a.showPopover(); b.showPopover(); a.offsetWidth;
+`+test.script)
+			if err := engine.Execute(doc); err != nil {
+				t.Fatal(err)
+			}
+			if got := topLayer(); got != test.before {
+				t.Errorf("before the style update: %q, want %q", got, test.before)
+			}
+			layoutPass()
+			if got := topLayer(); got != test.after {
+				t.Errorf("after the style update: %q, want %q", got, test.after)
+			}
+		})
+	}
 }

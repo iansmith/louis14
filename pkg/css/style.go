@@ -327,6 +327,13 @@ type Style struct {
 	// the layout parent's style, not its element.
 	isFieldSetOrMediaElement bool
 
+	// topLayerElement is the element rendered in the top layer whose style,
+	// or whose ::backdrop's style, this is; nil for every other style.
+	// adjustStyleForTopLayer sets it for the element,
+	// computePseudoElementStyle for the ::backdrop. Read through
+	// IsRenderedInTopLayer.
+	topLayerElement *html.Node
+
 	// originalDisplay is ComputedStyle::OriginalDisplay: the display value
 	// before StyleAdjuster's adjustments, recorded by AdjustComputedStyle.
 	// Empty for styles that never went through it (anonymous boxes); read
@@ -492,6 +499,7 @@ func (s *Style) Clone() *Style {
 	dst.isInBlockifyingDisplay = s.isInBlockifyingDisplay
 	dst.isInInlinifyingDisplay = s.isInInlinifyingDisplay
 	dst.isFieldSetOrMediaElement = s.isFieldSetOrMediaElement
+	dst.topLayerElement = s.topLayerElement
 	dst.originalDisplay = s.originalDisplay
 	dst.transform = s.transform
 	dst.transformOrigin = s.transformOrigin

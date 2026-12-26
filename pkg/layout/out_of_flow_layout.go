@@ -99,6 +99,13 @@ type OutOfFlowLayoutPart struct {
 	// isRootElement is set for the root element's part, which stands in
 	// for the LayoutView.
 	isRootElement bool
+	// isLayoutView is set for the copy of the root element's part that lays
+	// out the top layer, whose boxes only the LayoutView contains.
+	isLayoutView bool
+	// fixedShift is added to the offset of a fixed-position box when it goes in
+	// the builder, for what is taken back from it later: the relative offset
+	// of the root element, for the view's (shiftViewFixedBoxes).
+	fixedShift LogicalOffset
 
 	// shouldAddOuterFragmentainerChildren defers the candidates the
 	// container contains to the fragmentation context root, because the
@@ -208,12 +215,65 @@ func NewOutOfFlowLayoutPart(ctx *LayoutContext, builder *BoxFragmentBuilder, spa
 func (p *OutOfFlowLayoutPart) Run() []OutOfFlowCandidate {
 	var candidates []OutOfFlowCandidate
 	candidates, p.containerBuilder.outOfFlowCandidates = p.containerBuilder.outOfFlowCandidates, nil
+	var propagated []OutOfFlowCandidate
 	if len(candidates) > 0 {
-		return p.LayoutCandidates(candidates)
+		propagated = p.LayoutCandidates(candidates)
+	} else {
+		p.containerBuilder.AdjustFixedposContainingBlockForFragmentainerDescendants(p.previousConsumedContentBlockSize)
+		p.containerBuilder.AdjustFixedposContainingBlockForInnerMulticols(p.previousConsumedContentBlockSize)
 	}
-	p.containerBuilder.AdjustFixedposContainingBlockForFragmentainerDescendants(p.previousConsumedContentBlockSize)
-	p.containerBuilder.AdjustFixedposContainingBlockForInnerMulticols(p.previousConsumedContentBlockSize)
-	return nil
+	if p.isRootElement {
+		p.layoutTopLayer()
+	}
+	return propagated
+}
+
+// layoutTopLayer lays out the boxes of the top layer, each with what it
+// surfaces before the next, after all others. The view contains them, whatever
+// containing block the root element is, and their static position is the view's
+// start corner. The last step of Blink's OutOfFlowLayoutPart::Run for the
+// LayoutView (out_of_flow_layout_part.cc:640-675 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (p *OutOfFlowLayoutPart) layoutTopLayer() {
+	root := p.containerBuilder.layoutNode
+	if root == nil || len(root.topLayerChildren) == 0 {
+		return
+	}
+	view := *p
+	view.isLayoutView = true
+	view.gridAreaContainingBlock = nil
+	relative := ComputeRelativeOffset(root.Style(), p.containingBlockWDM, p.containingBlockSize)
+	if !root.IsFixedContainer() {
+		view.fixedShift = relative
+	}
+	inView := p.positionedRootOffsetInView().Add(relative)
+	view.cbOriginInBuilder.InlineOffset -= inView.InlineOffset
+	view.cbOriginInBuilder.BlockOffset -= inView.BlockOffset
+	for _, child := range root.topLayerChildren {
+		view.LayoutCandidates([]OutOfFlowCandidate{{
+			Node:            child,
+			IsFixedPosition: child.Style().GetPosition() == css.PositionFixed,
+			StaticPosition:  LogicalStaticPosition{Offset: view.cbOriginInBuilder},
+		}})
+	}
+}
+
+// positionedRootOffsetInView returns where the view is about to place the root
+// element, whose part p is, when it is out of flow (placeRootInView), which
+// cbOriginInBuilder does not count; zero for one in flow, which it does.
+func (p *OutOfFlowLayoutPart) positionedRootOffsetInView() LogicalOffset {
+	style, wdm := p.containerBuilder.layoutNode.Style(), p.containingBlockWDM
+	if !rootIsOutOfFlow(style) {
+		return LogicalOffset{}
+	}
+	edges := p.containerBuilder.BorderScrollbarPadding()
+	rootSize := ToPhysicalSize(LogicalSize{
+		InlineSize: p.contentSize.InlineSize + edges.InlineSum(),
+		BlockSize:  p.contentSize.BlockSize + edges.BlockSum(),
+	}, wdm.WM)
+	viewSize := ToPhysicalSize(p.containingBlockSize, wdm.WM)
+	offset := placeRootInView(style, wdm, viewSize.Width, viewSize.Height, &PhysicalFragment{Size: oldSizeToGeom(rootSize)})
+	return NewConverter(wdm, viewSize).ToLogicalOffset(offset, rootSize)
 }
 
 // IsContainingBlockForCandidate reports whether the container contains
@@ -294,6 +354,9 @@ func (p *OutOfFlowLayoutPart) LayoutCandidates(candidates []OutOfFlowCandidate) 
 // LayoutView and contains every candidate — nil (the initial containing
 // block) unless the root element is itself a containing block for it.
 func (p *OutOfFlowLayoutPart) containingNode(candidate OutOfFlowCandidate) *html.Node {
+	if p.isLayoutView {
+		return nil
+	}
 	if p.isRootElement {
 		n := p.containerBuilder.layoutNode
 		if n == nil || (candidate.IsFixedPosition && !n.IsFixedContainer()) || (!candidate.IsFixedPosition && !n.IsAbsoluteContainer()) {
@@ -343,7 +406,11 @@ func (p *OutOfFlowLayoutPart) layoutCandidate(candidate OutOfFlowCandidate) []Ou
 	// 1239-1247 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1301-1308 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	setFragmentMargins(info.result.Fragment, info.margins, p.containingBlockWDM)
-	p.containerBuilder.AddChild(info.result.Fragment, offset)
+	builderOffset := offset
+	if candidate.IsFixedPosition {
+		builderOffset = offset.Add(p.fixedShift)
+	}
+	p.containerBuilder.AddChild(info.result.Fragment, builderOffset)
 	if p.isInitialColumnBalancingPass {
 		p.containerBuilder.PropagateTallestUnbreakableBlockSize(info.result.TallestUnbreakableBlockSize)
 	}

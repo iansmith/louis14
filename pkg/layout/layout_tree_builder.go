@@ -59,6 +59,11 @@ type LayoutTreeBuilder struct {
 	// Set by BuildLayoutTree.
 	hasScrollButtonRules bool
 
+	// topLayer holds the boxes of the elements rendered in the top layer and
+	// of their ::backdrop pseudo-elements, which are the LayoutView's children
+	// and not their DOM parent's, until the tree is built.
+	topLayer map[*html.Node]*LayoutInputNode
+
 	quoteDepth int // nesting depth for open-quote/close-quote
 
 	// quoteDepthSaved is the stack of saved depths used to implement
@@ -83,13 +88,35 @@ func (b *LayoutTreeBuilder) BuildLayoutTree(root *html.Node) *LayoutInputNode {
 	if scope := root.TreeScope(); scope != nil && !b.hasScrollButtonRules {
 		b.hasScrollButtonRules = css.HasScrollButtonRules(css.ShadowTreeStylesheets(scope.GetDocument()))
 	}
+	b.topLayer = make(map[*html.Node]*LayoutInputNode)
 	tree := b.buildNode(root)
-	b.normalizeTableSubtrees(tree)
-	b.normalizeRubySubtrees(tree)
-	b.wrapCombinedText(tree)
+	tree.topLayerChildren = b.topLayerInOrder(root)
+	for _, subtree := range append([]*LayoutInputNode{tree}, tree.topLayerChildren...) {
+		b.normalizeTableSubtrees(subtree)
+		b.normalizeRubySubtrees(subtree)
+		b.wrapCombinedText(subtree)
+		linkLayoutParents(subtree)
+	}
 	assignDOMIndices(tree)
-	linkLayoutParents(tree)
 	return tree
+}
+
+// topLayerInOrder returns the boxes built for the top layer in the order of
+// the document's list, which is their order in the LayoutView: a box goes in
+// before that of the next element in the list that has one
+// (LayoutTreeBuilderForElement::NextLayoutObject, core/dom/
+// layout_tree_builder.cc:70-81, and LayoutTreeBuilderTraversal::
+// NextInTopLayer, core/dom/layout_tree_builder_traversal.cc:672-694 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (b *LayoutTreeBuilder) topLayerInOrder(root *html.Node) []*LayoutInputNode {
+	if len(b.topLayer) == 0 {
+		return nil
+	}
+	var boxes []*LayoutInputNode
+	for _, element := range root.GetDocument().TopLayerElements() {
+		boxes = appendNode(boxes, b.topLayer[element])
+	}
+	return boxes
 }
 
 // wrapCombinedText puts each run of text-combine-upright: all text in the
@@ -286,6 +313,12 @@ func isThemedFormControl(node *html.Node, style *css.Style) bool {
 	return hasToggleThemePart(style)
 }
 
+// canHaveChildren reports whether a layout object with parentStyle can have any
+// child (LayoutObject::CanHaveChildren): a table column cannot.
+func canHaveChildren(parentStyle *css.Style) bool {
+	return parentStyle == nil || parentStyle.GetDisplay() != css.DisplayTableColumn
+}
+
 // isChildAllowed reports whether a layout object with display childDisplay
 // can be a child of one with parentStyle: a table column has no children and
 // a column group only columns. A child that is not allowed makes no layout
@@ -293,16 +326,10 @@ func isThemedFormControl(node *html.Node, style *css.Style) bool {
 // CanHaveChildren and IsChildAllowed (core/layout/table/
 // layout_table_column.cc:118-129 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func isChildAllowed(parentStyle *css.Style, childDisplay css.DisplayType) bool {
-	if parentStyle == nil {
-		return true
-	}
-	switch parentStyle.GetDisplay() {
-	case css.DisplayTableColumn:
-		return false
-	case css.DisplayTableColumnGroup:
+	if parentStyle != nil && parentStyle.GetDisplay() == css.DisplayTableColumnGroup {
 		return childDisplay == css.DisplayTableColumn
 	}
-	return true
+	return canHaveChildren(parentStyle)
 }
 
 // adjustPseudoElementStyle runs StyleAdjuster on a pseudo-element's style and
@@ -431,6 +458,9 @@ func assignDOMIndices(root *LayoutInputNode) {
 		n.DOMIndex = index
 		index++
 		for _, child := range n.children {
+			walk(child)
+		}
+		for _, child := range n.topLayerChildren {
 			walk(child)
 		}
 	}
@@ -1350,8 +1380,19 @@ func (b *LayoutTreeBuilder) maybeWrapAnonymousBlocks(children []*LayoutInputNode
 // children instead and are not built (LOU-1116), nor are those of a
 // display: contents element. layoutParentStyle is the style of the box they
 // go in; a child that box does not allow adds nothing.
+// The box of an element rendered in the top layer goes there instead
+// (LayoutTreeBuilderForElement::ParentLayoutObject, core/dom/
+// layout_tree_builder.cc:85-88 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// and into any place that could hold some box.
 func (b *LayoutTreeBuilder) appendElementWithSiblingPseudoElements(nodes []*LayoutInputNode, child *html.Node, childStyle, layoutParentStyle *css.Style) []*LayoutInputNode {
-	if !isChildAllowed(layoutParentStyle, layoutObjectDisplay(child, childStyle)) {
+	inTopLayer := childStyle.IsRenderedInTopLayer()
+	if inTopLayer {
+		// csswg-drafts#6939 (LayoutTreeBuilderForElement::CreateLayoutObject,
+		// :115-119).
+		if !canHaveChildren(layoutParentStyle) {
+			return nodes
+		}
+	} else if !isChildAllowed(layoutParentStyle, layoutObjectDisplay(child, childStyle)) {
 		return nodes
 	}
 	// A group needs a scroll container (ComputedStyle::
@@ -1363,7 +1404,13 @@ func (b *LayoutTreeBuilder) appendElementWithSiblingPseudoElements(nodes []*Layo
 	if groupPosition == "before" {
 		nodes = appendNode(nodes, b.createScrollMarkerGroup(child, childStyle, layoutParentStyle))
 	}
-	nodes = append(nodes, b.buildNode(child))
+	if box := b.buildNode(child); inTopLayer {
+		b.topLayer[child] = box
+		b.createBackdrop(child, childStyle, layoutParentStyle)
+	} else {
+		child.ClearPseudoElement(html.PseudoIDBackdrop)
+		nodes = append(nodes, box)
+	}
 	if b.hasScrollButtonRules && css.HasScrollButtonStyle(child, b.stylesheets, b.viewportWidth, b.viewportHeight) {
 		for _, button := range css.ScrollButtonPseudoElements {
 			nodes = append(nodes, unboxPseudoIfContents(b.createPseudoElement(child, childStyle, layoutParentStyle, button))...)
@@ -1381,6 +1428,42 @@ func appendNode(nodes []*LayoutInputNode, node *LayoutInputNode) []*LayoutInputN
 		return nodes
 	}
 	return append(nodes, node)
+}
+
+// createBackdrop creates the box of the ::backdrop of node, an element rendered
+// in the top layer, puts it there too and its pseudo-element in the document's
+// list right before node, unless it is display: none
+// (Element::AttachSucceedingPseudoElements, core/dom/element.cc:4899-4909,
+// Element::SetAssociatedPseudoElement, :11413-11428 @
+// feb46ee808abee961e9321277b70b55697d3f8ad;
+// PseudoElementLayoutObjectIsNeeded, core/dom/pseudo_element.cc:826-866 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The box is empty: `content` makes
+// none, and a list item has no ::marker (LayoutObject::
+// CreateBlockFlowOrListItem, core/layout/layout_object.cc:446-459 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (b *LayoutTreeBuilder) createBackdrop(node *html.Node, style, layoutParentStyle *css.Style) {
+	pseudoStyle := css.ComputePseudoElementStyle(
+		node, html.PseudoIDBackdrop, b.stylesheets,
+		b.viewportWidth, b.viewportHeight, style,
+	)
+	if pseudoStyle.GetDisplay() == css.DisplayNone {
+		node.ClearPseudoElement(html.PseudoIDBackdrop)
+		return
+	}
+	backdrop := node.EnsurePseudoElement(html.PseudoIDBackdrop)
+	node.GetDocument().AddToTopLayer(backdrop, node)
+	pseudoStyle = css.ApplyPseudoElementTransitions(node, html.PseudoIDBackdrop, pseudoStyle, style)
+	css.AdjustComputedStyle(nil, pseudoStyle, layoutParentStyle)
+	pseudoNode := b.newPseudoNode(html.PseudoIDBackdrop, node, pseudoStyle)
+	b.topLayer[backdrop] = &LayoutInputNode{DOMNode: pseudoNode, style: pseudoStyle}
+}
+
+// newPseudoNode returns a DOM node for the box of a pseudo-element pseudoID,
+// below parent, with its style in the styles map.
+func (b *LayoutTreeBuilder) newPseudoNode(pseudoID string, parent *html.Node, style *css.Style) *html.Node {
+	node := &html.Node{Type: html.ElementNode, TagName: "::" + pseudoID, Parent: parent}
+	b.styles[node] = style
+	return node
 }
 
 // createScrollMarkerGroup creates the layout node of node's
@@ -1403,12 +1486,7 @@ func (b *LayoutTreeBuilder) createScrollMarkerGroup(node *html.Node, style, layo
 	css.AdjustStyleForScrollMarkerGroup(pseudoStyle)
 	// Its node's parent is its box's, as for a ::scroll-button()
 	// (createPseudoElement).
-	pseudoNode := &html.Node{
-		Type:    html.ElementNode,
-		TagName: "::" + css.PseudoElementScrollMarkerGroup,
-		Parent:  html.LayoutTreeBuilderTraversalParent(node),
-	}
-	b.styles[pseudoNode] = pseudoStyle
+	pseudoNode := b.newPseudoNode(css.PseudoElementScrollMarkerGroup, html.LayoutTreeBuilderTraversalParent(node), pseudoStyle)
 	return &LayoutInputNode{DOMNode: pseudoNode, style: pseudoStyle}
 }
 
@@ -1480,22 +1558,15 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 		contentValues = nil
 	}
 
-	// Create a synthetic DOM node for the pseudo-element.
-	pseudoNode := &html.Node{
-		Type:    html.ElementNode,
-		TagName: "::" + pseudoType,
-		Parent:  node,
-	}
+	pseudoNodeParent := node
 	if css.IsScrollButtonPseudoElement(pseudoType) {
 		// A ::scroll-button()'s box is a sibling of its originating
 		// element's, and so is its node, which stands for its box's place
 		// in the tree (the counter scopes, and the stacking context and
 		// perspective it paints in).
-		pseudoNode.Parent = html.LayoutTreeBuilderTraversalParent(node)
+		pseudoNodeParent = html.LayoutTreeBuilderTraversalParent(node)
 	}
-
-	// Store the pseudo style in the styles map so it's accessible.
-	b.styles[pseudoNode] = pseudoStyle
+	pseudoNode := b.newPseudoNode(pseudoType, pseudoNodeParent, pseudoStyle)
 
 	// Enter the pseudo-element's counter scope. The pseudo is treated
 	// as a child of `node` in document order, so its counter-reset /
@@ -2405,12 +2476,7 @@ func (b *LayoutTreeBuilder) createMarkerPseudoElement(node *html.Node, style *cs
 	// pseudo-element ordering the ::marker comes before ::before / children /
 	// ::after; Blink runs EnterObject for the marker as part of that traversal.
 	// Paired with LeaveObject on return.
-	markerNode := &html.Node{
-		Type:    html.ElementNode,
-		TagName: "::marker",
-		Parent:  node,
-	}
-	b.styles[markerNode] = markerStyle
+	markerNode := b.newPseudoNode("marker", node, markerStyle)
 	b.counterCtx.EnterObject(markerNode, markerStyle, nil)
 	defer b.counterCtx.LeaveObject(markerNode, markerStyle)
 
@@ -3716,9 +3782,7 @@ func (b *LayoutTreeBuilder) wrapFirstLetterInChildren(
 	}
 
 	letterDOMNode := newTextDOMNode(letter)
-	flSpanDOM := &html.Node{Type: html.ElementNode, TagName: "::first-letter"}
-	flSpanDOM.Parent = parentNode
-	b.styles[flSpanDOM] = flStyle
+	flSpanDOM := b.newPseudoNode("first-letter", parentNode, flStyle)
 
 	flSpan := &LayoutInputNode{
 		DOMNode: flSpanDOM,

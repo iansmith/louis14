@@ -165,8 +165,8 @@ func newTransformTreeBuilder(perspective perspectiveLookup, layoutParent func(*l
 // nil past a block-in-inline wrapper (its layout parent is an inline, which
 // is not transformable, so the context does not reach past it).
 func (b *transformTreeBuilder) transformContextParent(box *layout.Box) *layout.Box {
-	start := box.Parent
-	if b.layoutParent != nil && (box.Position == css.PositionAbsolute || box.Position == css.PositionFixed) {
+	start := containerBox(box)
+	if start == box.Parent && b.layoutParent != nil && (box.Position == css.PositionAbsolute || box.Position == css.PositionFixed) {
 		if p := b.layoutParent(box); p != nil {
 			start = p
 		}
@@ -254,7 +254,8 @@ func (b *transformTreeBuilder) node(box *layout.Box) *TransformPaintPropertyNode
 			n.RenderingContextRoot = box
 		}
 		n.Matrix = localTransformMatrix(box)
-		if b.perspective != nil {
+		// The view, the layout parent of a top layer box, has no perspective.
+		if b.perspective != nil && !isInTopLayer(box) {
 			if p, ok := b.perspective(box); ok {
 				n.Matrix = p.Mul(n.Matrix)
 			}
@@ -302,7 +303,7 @@ func (b *transformTreeBuilder) localBorderBoxTransform(box *layout.Box) *Transfo
 // found through layoutParent; box.Parent otherwise.
 func (b *transformTreeBuilder) paintParent(box *layout.Box) *layout.Box {
 	if b.layoutParent == nil || box.Position == css.PositionAbsolute || box.Position == css.PositionFixed {
-		return box.Parent
+		return containerBox(box)
 	}
 	p := b.layoutParent(box)
 	if p == nil || p.Style == nil || layout.IsTransformableBox(p.Style, p.Node) {

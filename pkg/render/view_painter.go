@@ -57,7 +57,9 @@ type ViewPainter struct {
 // StyleResolver::PropagateStyleToViewport (style_resolver.cc:3416-3499 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Returns nil when the root box
 // has no layout object (an empty document).
+// rootLayer may be the layer of the LayoutView, which holds the element's.
 func newViewPainter(r *Renderer, rootBox *layout.Box, rootLayer *PaintLayer) *ViewPainter {
+	rootLayer = rootLayer.rootElementLayer()
 	root := rootBox.LayoutNode
 	if root == nil || !root.IsDocumentElement() {
 		return nil
@@ -197,23 +199,32 @@ func (r *Renderer) backgroundTransfersToView(layer *PaintLayer) bool {
 }
 
 // enterFrameView makes the view of a nested document current when layer
-// is that document's root layer: the embedding frame paints the child
+// is that document's top one: the embedding frame paints the child
 // frame's LayoutView (FramePainter::Paint, paint/frame_painter.cc:24-82 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, from EmbeddedContentPainter),
 // so the nested root and its body leave their backgrounds to that view.
 // Returns the view to restore when the layer is done, and whether it
 // switched.
 func (r *Renderer) enterFrameView(layer *PaintLayer) (outer *ViewPainter, entered bool) {
-	box := layer.Box
-	if !isFrameDocumentRoot(box) {
+	root := layer.rootElementLayer()
+	if !isFrameDocumentRoot(root.Box) {
 		return nil, false
 	}
-	if r.view != nil && layer == r.view.rootLayer {
+	if r.view != nil && root == r.view.rootLayer {
 		return nil, false
 	}
 	outer = r.view
-	r.view = newViewPainter(r, box, layer)
+	r.view = newViewPainter(r, root.Box, root)
 	return outer, true
+}
+
+// rootElementLayer returns the layer of the document element when layer is the
+// one of its LayoutView, else layer.
+func (layer *PaintLayer) rootElementLayer() *PaintLayer {
+	if layer.documentElementLayer != nil {
+		return layer.documentElementLayer
+	}
+	return layer
 }
 
 // isFrameDocumentRoot reports whether box is the root of a frame's

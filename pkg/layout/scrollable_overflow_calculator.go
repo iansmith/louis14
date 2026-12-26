@@ -333,23 +333,21 @@ func (f *PhysicalFragment) updateScrollableOverflow() {
 	if f.Type != FragmentBox || f.LayoutNode == nil || (f.Node != nil && html.NeverScrolls(f.Node)) {
 		return
 	}
-	var borders, padding, scrollbar PhysicalEdges
+	var borders, scrollbar PhysicalEdges
 	if bd := f.BoxData; bd != nil {
-		borders, padding, scrollbar = bd.Border, bd.Padding, bd.Scrollbar
+		borders, scrollbar = bd.Border, bd.Scrollbar
 	}
 	calculator := NewScrollableOverflowCalculator(f.LayoutNode, !f.IsFragmentainerBox(), borders, scrollbar, f.Size, f.WritingDirection)
-	contentOrigin := geometry.PhysicalOffsetFromF64Round(borders.Left+padding.Left, borders.Top+padding.Top)
-	// The fixed-position boxes the LayoutView contains are its children in
-	// Blink, and the view's calculator leaves them out: they do not scroll
-	// with the document (is_view_, set at scrollable_overflow_calculator.cc:
-	// 83 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b and tested in AddChild,
-	// scrollable_overflow_calculator.h — the header is not in the local
-	// Blink copy, so the line is not cited). louis14 keeps them in the
-	// document element's fragment, unless that element contains them
-	// itself.
+	contentOrigin := f.contentOrigin()
+	// The document element's fragment holds the LayoutView's children too: the
+	// boxes of the top layer (HoldsForLayoutView), which
+	// layoutViewScrollableOverflow adds to the view, and, unless the element
+	// is a fixed container, the fixed-position ones, which do not scroll with
+	// the document (is_view_, core/layout/scrollable_overflow_calculator.cc:83
+	// and AddChild, .h:44-51 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	skipFixed := f.LayoutNode.IsDocumentElement() && !f.LayoutNode.IsFixedContainer()
 	for _, child := range f.Children {
-		if child.Fragment == nil {
+		if child.Fragment == nil || f.LayoutNode.HoldsForLayoutView(child.Fragment.LayoutNode) {
 			continue
 		}
 		if skipFixed && child.Fragment.Style != nil && child.Fragment.Style.GetPosition() == css.PositionFixed {
@@ -358,4 +356,14 @@ func (f *PhysicalFragment) updateScrollableOverflow() {
 		calculator.AddChild(child.Fragment, contentOrigin.Add(child.Offset))
 	}
 	f.setScrollableOverflow(calculator.Result())
+}
+
+// contentOrigin returns the origin of f's content box in its border box, which
+// the offsets of its children are relative to.
+func (f *PhysicalFragment) contentOrigin() geometry.PhysicalOffset {
+	if f.BoxData == nil {
+		return geometry.PhysicalOffset{}
+	}
+	border, padding := f.BoxData.Border, f.BoxData.Padding
+	return geometry.PhysicalOffsetFromF64Round(border.Left+padding.Left, border.Top+padding.Top)
 }

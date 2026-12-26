@@ -17,7 +17,8 @@ import (
 // :62-65 @ the same SHA) skip display:contents ancestors, which takes a
 // computed style, so they live in pkg/css (css.LayoutParentStyle);
 // ParentLayoutObject, NextSiblingLayoutObject, NextLayoutSibling,
-// FirstLayoutChild and NextInTopLayer take a layout tree; and
+// FirstLayoutChild and NextInTopLayer take a layout tree (the last is
+// LayoutTreeBuilder.topLayerInOrder of pkg/layout); and
 // ComparePreorderTreePosition has no caller yet.
 
 // pseudoIDNone stands in elementChildPseudoOrder for an element's ordinary
