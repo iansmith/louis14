@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe srcdoc='<!DOCTYPE html><script>
+function log(s) { parent.document.getElementById("log").textContent += s + ";"; }
+setTimeout(() => { log("frame 40, throws"); throw new Error("thrown on purpose"); }, 40);
+setTimeout(() => log("frame 80"), 80);
+setTimeout(() => log("frame 60"), 60);
+var cleared = setTimeout(() => log("NO, cleared"), 70);
+clearTimeout(cleared);
+var runs = 0, interval = setInterval(() => { log("frame interval " + ++runs); if (runs == 2) clearInterval(interval); }, 15);
+</script>'></iframe>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+setTimeout(() => log("page 35"), 35);
+setTimeout(() => log("page 50"), 50);
+setTimeout(() => log("page 70"), 70);
+setTimeout(() => document.documentElement.classList.remove("reftest-wait"), 200);
+</script>

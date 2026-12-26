@@ -1,7 +1,6 @@
 package js
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 
@@ -16,16 +15,17 @@ import (
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Here a frame's document gets an
 // Engine of its own, so a goja runtime of its own: its scripts see their own
 // globals, document and named elements, and nothing of the embedding page's.
-// Nothing crosses the two scopes but the DOM itself — the page reaches the
-// frame's document through contentDocument and contentWindow (windowProxy).
+// Its tasks, timers and animation frames run on the page's event loop
+// (eventLoop), until the frame is gone (isContextDestroyed).
+//
+// A value belongs to the runtime that made it, so nothing crosses the two
+// scopes but the DOM itself, which a scope reaches through contentDocument,
+// contentWindow, parent and the like (windowProxy), and messages, which are
+// cloned (postMessage).
 //
 // Not ported:
-//   - window.parent, top, frames and frameElement, and postMessage between
-//     frames.
-//   - The frame's place in the page's event loop: a child frame runs its
-//     scripts, its timers that are due at once and its load event, and the
-//     timers and animation frames it leaves waiting never run. Blink's
-//     frames of one agent share an event loop.
+//   - The globals of another window: parent.someFunction and
+//     contentWindow.someVariable are undefined.
 //   - Events across the scopes: each engine keeps the listeners its own
 //     scripts registered (domContext.eventListeners), so an event the page
 //     dispatches at a node of the frame's document does not reach the
@@ -38,33 +38,60 @@ import (
 //     the last layout pass that reached its owner loaded. The scripts of a
 //     frame never laid out (display: none), of one script inserted or
 //     pointed elsewhere with no layout since, and of one that gets its
-//     document after the embedding document's load event do not run.
+//     document after the embedding document's load event do not run, so
+//     the window of a frame navigated by then receives no message. A frame
+//     whose source is taken away, or cannot be fetched, keeps the document
+//     it had, where Blink shows an empty one or an error page.
 //   - Geometry in the frame's own coordinates: getClientRects, offsetTop
 //     and the like measure a frame's elements in the page's coordinates,
 //     for the frame's scripts and the page's alike.
 
-// childFrameDocuments returns the documents the frame owners of doc embed,
-// in tree order: the content documents the layout passes so far loaded,
-// less those an owner's source no longer names
-// (layout.CurrentContentDocument). A frame owner that was never laid out
-// has none.
-func childFrameDocuments(doc *html.Document) []*html.Document {
-	var docs []*html.Document
-	var walk func(*html.Node)
-	walk = func(n *html.Node) {
-		if child := layout.CurrentContentDocument(n, doc.BaseDir); child != nil {
-			docs = append(docs, child)
+// childFrame is a child frame of a document: the element that embeds it, and
+// the document in it.
+type childFrame struct {
+	owner *html.Node
+	doc   *html.Document
+}
+
+// childFrames returns the child frames of doc in tree order, shadow trees
+// included: those with a content document the layout passes so far loaded and
+// the owner's source still names (layout.CurrentContentDocument). A frame
+// owner that was never laid out has none.
+func childFrames(doc *html.Document) []childFrame {
+	var frames []childFrame
+	walkFrameOwners(doc.Root, func(owner *html.Node) {
+		if child := layout.CurrentContentDocument(owner, doc.BaseDir); child != nil {
+			frames = append(frames, childFrame{owner: owner, doc: child})
 		}
-		n.ForEachShadowIncludingChild(walk)
+	})
+	return frames
+}
+
+// walkFrameOwners calls visit for n and the nodes under it, shadow trees
+// included, that a layout pass loaded a content document into, in tree
+// order.
+func walkFrameOwners(n *html.Node, visit func(owner *html.Node)) {
+	if n.NestedDocument != nil {
+		visit(n)
 	}
-	walk(doc.Root)
-	return docs
+	n.ForEachShadowIncludingChild(func(child *html.Node) { walkFrameOwners(child, visit) })
+}
+
+// noteFrames records the owner of each frame in doc and in the frames under
+// it (frameOwners). A layout pass is what loads a document into a frame, so
+// this follows each (updateStyleAndLayout), and Execute's caller made the
+// first.
+func (l *eventLoop) noteFrames(doc *html.Document) {
+	walkFrameOwners(doc.Root, func(owner *html.Node) {
+		l.frameOwners[owner.NestedDocument] = owner
+		l.noteFrames(owner.NestedDocument)
+	})
 }
 
 // hasScriptsInFrameTree reports whether doc or a document in a frame under
 // it has script to run (hasScripts).
 func hasScriptsInFrameTree(doc *html.Document) bool {
-	return hasScripts(doc) || slices.ContainsFunc(childFrameDocuments(doc), hasScriptsInFrameTree)
+	return hasScripts(doc) || slices.ContainsFunc(childFrames(doc), func(frame childFrame) bool { return hasScriptsInFrameTree(frame.doc) })
 }
 
 // loadChildFrames loads the child frames of doc, a document of this
@@ -73,64 +100,140 @@ func hasScriptsInFrameTree(doc *html.Document) bool {
 // document completes, and dispatches its window's load event, only once no
 // frame under it is loading (Document::ShouldComplete →
 // AllDescendantsAreComplete, core/dom/document.cc:4313-4333 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so Execute calls this before
-// its document's load event. A frame document with no script has nothing
-// to run, and its child frames are loaded from here.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so load calls this before its
+// document's load event. A frame document with no script has nothing to run,
+// and its child frames are loaded from here. A frame that the script of an
+// earlier one removed, or pointed elsewhere, does not load.
 //
 // Divergence: a child frame's load event is followed in Blink by the load
 // event of its owner element (LocalDOMWindow::DispatchLoadEvent →
 // FrameOwner::DispatchLoad, core/frame/local_dom_window.cc:2308-2332, same
-// SHA), before the embedding document's; Execute dispatches the owner
-// elements' after its document's.
-//
-// It reports whether a frame ran script.
-func (e *Engine) loadChildFrames(doc *html.Document) (ranScript bool) {
-	for _, child := range childFrameDocuments(doc) {
-		if e.givenUp() {
-			break
-		}
-		if hasScripts(child) {
+// SHA), before the embedding document's; load dispatches the owner elements'
+// after its document's.
+func (e *Engine) loadChildFrames(doc *html.Document) {
+	for _, frame := range childFrames(doc) {
+		child := frame.doc
+		switch {
+		case !e.canEnterScript():
+			return
+		case !e.isCurrent(child):
+		case hasScripts(child):
 			e.loadChildFrame(child)
-			ranScript = true
-		} else if e.loadChildFrames(child) {
-			ranScript = true
+		default:
+			e.loadChildFrames(child)
 		}
 	}
-	return ranScript
 }
 
 // loadChildFrame runs the scripts of doc, the document of a child frame of
 // this engine's page, in a script context of its own (see the top of this
 // file), up to and including its window's load event. Its style and layout
-// reads and writes go through this engine's layout passes, which lay the
-// frame out in the page: the frame's view is the box of doc's Document node
+// reads and writes go through the page's layout passes, which lay the frame
+// out in the page: the frame's view is the box of doc's Document node
 // (window.scrollTo, innerWidth). getComputedStyle has no styles there: a
 // layout pass hands over the top-level document's only.
-//
-// An uncaught exception of the frame is reported as the page's, and a frame
-// task that does not return gives the page up.
 func (e *Engine) loadChildFrame(doc *html.Document) {
 	child := New()
 	child.isChildFrame = true
 	child.imageFetcher = e.imageFetcher
-	child.taskBudget = e.taskBudget
-	if page := e.ctx; page.updateLayout != nil {
-		child.SetLayoutSnapshot(page.layoutStyles, page.layoutBoxes)
-		child.SetLayoutUpdater(func() map[*html.Node]*layout.Box {
-			boxes := page.updateLayout()
-			child.SetLayoutSnapshot(page.layoutStyles, boxes)
-			return boxes
-		})
+	child.eventLoop = e.eventLoop
+	child.SetLayoutSnapshot(e.ctx.layoutStyles, e.ctx.layoutBoxes)
+	doc.TimeOrigin = e.timeOrigin
+	child.load(doc)
+}
+
+// nameFrame returns err, an error of the engine's document, with the frame
+// named when that is a frame's.
+func (e *Engine) nameFrame(err error) error {
+	if !e.isChildFrame {
+		return err
 	}
-	err := child.Execute(doc)
-	if err == nil {
-		return
+	return fmt.Errorf("frame %q: %w", e.doc.Source.URL, err)
+}
+
+// frameOwner returns the element that embeds doc as its content document,
+// while it is in a document. nil is the answer for a top-level document, for
+// one that another has replaced in its frame, and for the document of a frame
+// that is gone. Mirrors Document::LocalOwner → Frame::DeprecatedLocalOwner,
+// which a frame detached from its owner no longer has (Frame::Detach,
+// core/frame/frame.cc:112 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (l *eventLoop) frameOwner(doc *html.Document) *html.Node {
+	owner := l.frameOwners[doc]
+	if owner == nil || owner.NestedDocument != doc {
+		return nil
 	}
-	err = fmt.Errorf("frame %q: %w", doc.Source.URL, err)
-	if errors.Is(err, ErrTaskDidNotReturn) {
-		e.watchdog.expired.Store(true)
-		e.reportGivenUp(err)
-		return
+	if container := owner.GetDocument(); container == nil || !isInDocument(owner, container) {
+		return nil
 	}
-	e.reportException(err)
+	return owner
+}
+
+// currentDocument returns the document now in the frame doc was loaded into:
+// doc itself until a layout pass loads another there, and for the page's.
+// What script holds of the frame, its window, goes with the frame.
+func (l *eventLoop) currentDocument(doc *html.Document) *html.Document {
+	if owner := l.frameOwners[doc]; owner != nil {
+		return owner.NestedDocument
+	}
+	return doc
+}
+
+// parentDocument returns the document that embeds doc, or nil when doc is
+// the page's top-level document or its frame is gone.
+func (l *eventLoop) parentDocument(doc *html.Document) *html.Document {
+	if owner := l.frameOwner(doc); owner != nil {
+		return owner.GetDocument()
+	}
+	return nil
+}
+
+// isAttached reports whether doc is shown in a frame of the page: whether it
+// is the page's top-level document, or the frames around it are all still
+// there. A frame pointed at another source shows the document it has until
+// the next one is loaded.
+func (l *eventLoop) isAttached(doc *html.Document) bool {
+	for doc != nil && doc != l.page.doc {
+		doc = l.parentDocument(doc)
+	}
+	return doc != nil
+}
+
+// isCurrent reports whether doc is attached and no frame around it has been
+// pointed at another source (layout.FrameOwnerAttributeSet).
+func (l *eventLoop) isCurrent(doc *html.Document) bool {
+	for doc != nil && doc != l.page.doc {
+		if doc.Source.Container == nil {
+			return false
+		}
+		doc = l.parentDocument(doc)
+	}
+	return doc != nil
+}
+
+// isContextDestroyed reports whether the engine's document is a frame's that
+// is gone, or about to be (isCurrent): removed from its page, pointed at
+// another source, or in a frame that is. The first call to find that ends the
+// script context (contextDestroyed) and takes the engine from the event loop,
+// for good. Mirrors ContextLifecycleNotifier::IsContextDestroyed
+// (platform/context_lifecycle_notifier.h:26), which is true from
+// LocalDOMWindow::FrameDestroyed on (core/frame/local_dom_window.cc:1116-1148
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, :1114-1147 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// Divergence: Blink destroys the document at the removal, and loads another,
+// into another frame with another window, when the frame owner is inserted
+// again. louis14 has a hook at neither: a frame removed and inserted again in
+// one task, before anything asks, stays what it was, and one inserted again
+// later keeps its old document, whose scripts no longer run, and its window.
+// A navigated frame's document lives on in Blink until the next one is ready;
+// here its scripts stop at once.
+func (e *Engine) isContextDestroyed() bool {
+	if e.destroyed || !e.isChildFrame || e.isCurrent(e.doc) {
+		return e.destroyed
+	}
+	e.destroyed = true
+	// A new slice: the loop may be going over the old one.
+	e.engines = slices.DeleteFunc(slices.Clone(e.engines), func(engine *Engine) bool { return engine == e })
+	e.contextDestroyed()
+	return true
 }

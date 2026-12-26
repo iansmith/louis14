@@ -546,22 +546,25 @@ func (ctx *domContext) documentProxy(doc *html.Document) goja.Value {
 	return docObj
 }
 
-// windowProxy builds the window-like object HTMLFrameOwnerElement::
-// contentWindow returns for a nested document: its document, window/self
-// referring back to itself, and the scrolling of the frame's view
-// (registerWindowScroll). It is an object of the embedding page's scope
-// over the frame's document: the globals of the frame's own scripts
-// (Engine.loadChildFrame) are not on it.
+// windowProxy returns the window of doc: the global object for the document
+// script runs in, and for any other of the page (a frame's contentWindow,
+// parent, top) a window-like object (registerWindowProxy). That is an object
+// of this script context over the other document: the globals of the other
+// document's own scripts (Engine.loadChildFrame) are not on it. A frame has
+// one window, whichever document it shows: that of a document another has
+// replaced is the window of the other.
 func (ctx *domContext) windowProxy(doc *html.Document) goja.Value {
+	if ctx.engine != nil {
+		doc = ctx.engine.currentDocument(doc)
+	}
+	if doc == ctx.doc {
+		return ctx.vm.GlobalObject()
+	}
 	if v, ok := ctx.windowProxies[doc]; ok {
 		return v
 	}
 	win := ctx.vm.NewObject()
-	_ = win.Set("document", ctx.documentProxy(doc))
-	_ = win.Set("window", win)
-	_ = win.Set("self", win)
-	registerWindowScroll(ctx, win, doc)
-	ctx.windowProxies[doc] = win
+	registerWindowProxy(ctx, win, doc)
 	return win
 }
 

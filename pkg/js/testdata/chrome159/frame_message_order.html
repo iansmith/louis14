@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+addEventListener("message", e => log("page got " + e.data + " from " + (e.source === window ? "itself" : e.source === window[0] ? "the frame" : e.source) + ", origin " + e.origin + ", trusted " + e.isTrusted));
+setTimeout(() => log("page timer 0"), 0);
+postMessage("a", "*");
+Promise.resolve().then(() => log("microtask"));
+postMessage("b");
+setTimeout(() => log("page timer 0 after b"), 0);
+log("script");
+</script>
+<iframe id="frame" srcdoc='<!DOCTYPE html><script>
+function log(s) { parent.document.getElementById("log").textContent += s + ";"; }
+log("frame script");
+addEventListener("message", e => {
+  log("frame got " + JSON.stringify(e.data) + ", source===parent " + (e.source === parent) + ", origin " + e.origin + ", trusted " + e.isTrusted + ", own prototypes " +
+    (Object.getPrototypeOf(e.data) === Object.prototype) + " " + (e.data.map instanceof Map));
+  e.source.postMessage("reply to " + e.data.n, "*");
+});
+onmessage = function (e) { log("frame onmessage " + e.data.n); };
+onload = function () { log("frame load"); };
+setTimeout(() => log("frame timer 0"), 0);
+parent.postMessage("frame 1", "*");
+parent.postMessage("frame 2", "*");
+setTimeout(() => parent.postMessage("frame late", "*"), 50);
+</script>'></iframe>
+<script>
+onload = function () {
+  var w = document.getElementById("frame").contentWindow;
+  log("page load");
+  w.postMessage({n: 1, map: new Map}, "*");
+  w.postMessage({n: 2, map: new Map}, "/");
+  w.postMessage({n: 3, map: new Map}, "http://example.com");
+  postMessage("self", "*");
+  setTimeout(() => document.documentElement.classList.remove("reftest-wait"), 100);
+};
+</script>

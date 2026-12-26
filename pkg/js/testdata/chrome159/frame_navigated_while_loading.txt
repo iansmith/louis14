@@ -1,0 +1,1 @@
+second: parent[0] is window true;load: contentWindow is w true, title second, closed false, parent true, length 0;second got message, source is parent true;page got answer, source is w true;

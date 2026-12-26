@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<div id="log"></div>
+<iframe id="frame" name="named" srcdoc='<!DOCTYPE html><body><script>
+function log(s) { parent.document.getElementById("log").textContent += s + ";"; }
+log("frame: parent===top " + (parent === top) + ", parent===window " + (parent === window) + ", self " + (self === window) +
+  ", frames===window " + (frames === window) + ", frameElement " + frameElement.id + ", origin " + origin + ", closed " + closed);
+log("frame: parent.parent===parent " + (parent.parent === parent) + ", parent[0]===window " + (parent[0] === window) + ", parent.named===window " + (parent.named === window));
+onload = () => log("frame load: length " + length);
+</script>
+<iframe srcdoc="<!DOCTYPE html><script>
+top.document.getElementById(&apos;log&apos;).textContent += &apos;nested: parent===top &apos; + (parent === top) + &apos;, parent.parent===top &apos; + (parent.parent === top) +
+  &apos;, parent===window &apos; + (parent === window) + &apos;, parent.length &apos; + parent.length + &apos;, top.length &apos; + top.length + &apos;;&apos;;
+</script>"></iframe>'></iframe>
+<iframe id="silent" srcdoc="<p>no script</p>"></iframe>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+onload = function () {
+  var frame = document.getElementById("frame"), silent = document.getElementById("silent"), w = frame.contentWindow;
+  log("page: parent===window " + (parent === window) + ", top===window " + (top === window) + ", length " + length + ", frames===window " + (frames === window) +
+    ", frameElement " + frameElement + ", origin " + origin + ", closed " + closed);
+  log("indexed: " + (window[0] === w) + " " + (frames[1] === silent.contentWindow) + " " + window[2] + " " + (0 in window) + " " + (2 in window) + " " + (window.named === w) + " " + (named === w));
+  log("contentWindow: parent===window " + (w.parent === window) + ", top===window " + (w.top === window) + ", frameElement===frame " + (w.frameElement === frame) +
+    ", length " + w.length + ", frames===self " + (w.frames === w.self) + ", closed " + w.closed + ", w[0].parent===w " + (w[0].parent === w) + ", w[1] " + w[1]);
+  for (const name of ["parent", "top", "frames", "length", "frameElement", "origin", "closed", "postMessage", "onmessage"]) {
+    const d = Object.getOwnPropertyDescriptor(window, name);
+    log(name + ": configurable " + d.configurable + ", enumerable " + d.enumerable + ", get " + typeof d.get + ", set " + typeof d.set);
+  }
+  log("postMessage: length " + postMessage.length + ", name " + postMessage.name);
+  for (const name of ["parent", "frames", "length", "origin"]) { window[name] = 5; log(name + " replaced: " + window[name]); }
+  frameElement = 5; log("frameElement: " + frameElement);
+  (function () {
+    "use strict";
+    try { window.top = 5; } catch (e) { log(e.name); }
+  })();
+  log("top===window " + (top === window));
+};
+</script>

@@ -1,0 +1,1 @@
+contentWindow true, window[0] true, title fourth, closed false, parent true, frameElement true;

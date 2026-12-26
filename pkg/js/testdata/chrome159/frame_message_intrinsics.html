@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<!-- The page and the frame both replaced built-ins before the first message. -->
+<iframe id="frame" srcdoc='<!DOCTYPE html><script>
+var toString = Object.prototype.toString, map = Map.prototype, date = Date.prototype;
+Map = class { constructor() { this.replaced = true; } };
+Date = undefined;
+delete window.BigInt64Array;
+var error = TypeError.prototype, S = String;
+delete Array.prototype[Symbol.iterator];
+String = () => "replaced";
+Error = RangeError = undefined;
+function nested(depth) { var array = []; while (depth--) array = [array]; return array; }
+function thrown(message) { try { parent.postMessage(message, "*"); } catch (e) { return typeof e + " " + e.name; } }
+onmessage = e => parent.postMessage([toString.call(e.data.map), Object.getPrototypeOf(e.data.map) === map, map.get.call(e.data.map, 1), "replaced" in e.data.map,
+  toString.call(e.data.date), Object.getPrototypeOf(e.data.date) === date, date.getTime.call(e.data.date), toString.call(e.data.array), e.data.array.length, S(e.data.array[1]),
+  S(e.data.regExp), S(e.data.view), Object.getPrototypeOf(e.data.error) === error, S(e.data.error),
+  thrown(() => {}), thrown(nested(200000))].join(), "*");
+</script>'></iframe>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+var message = { map: new Map([[1, "one"]]), date: new Date(5), array: new BigInt64Array([3n, 4n]),
+  regExp: /a/g, view: new Uint8Array([1, 2, 3]).subarray(1), error: new TypeError("e") };
+Set = Map = undefined;
+RegExp.prototype.test = () => false;
+String = () => "replaced";
+Array.prototype.map = () => [];
+delete Array.prototype[Symbol.iterator];
+Object.defineProperty(Array.prototype, "0", { set() {} });
+addEventListener("message", e => { log(e.data); document.documentElement.classList.remove("reftest-wait"); });
+addEventListener("load", () => {
+  try { document.getElementById("frame").contentWindow.postMessage(message, "*"); log("posted"); } catch (e) { log("NO, postMessage threw " + e); }
+});
+</script>

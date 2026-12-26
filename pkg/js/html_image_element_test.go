@@ -8,7 +8,6 @@ import (
 	"image/png"
 	"louis14/pkg/html"
 	"louis14/pkg/images"
-	"louis14/pkg/layout"
 	"louis14/pkg/network/cors"
 	"louis14/pkg/weborigin"
 	"maps"
@@ -47,12 +46,15 @@ func runMarkupScript(t *testing.T, engine *Engine, markup, script string) string
 // logMarkup is the element a logging script (runLoggingScript) writes to.
 const logMarkup = `<div id="log"></div>`
 
+// logFunction defines log(s), which such a script writes there with.
+const logFunction = `function log(s) { document.getElementById("log").textContent += s + ";"; }
+`
+
 // runLoggingScript runs script in doc, whose markup begins with logMarkup,
 // and returns what the script logged.
 func runLoggingScript(t *testing.T, engine *Engine, doc *html.Document, script string) string {
 	t.Helper()
-	doc.Scripts = append(doc.Scripts, `function log(s) { document.getElementById("log").textContent += s + ";"; }
-`+script)
+	doc.Scripts = append(doc.Scripts, logFunction+script)
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
@@ -345,13 +347,7 @@ func TestImageIsRequestedByItsOwnDocument(t *testing.T) {
 		new Image().src = "page.png";
 	</script>`)
 	fetcher := corsRefusingFetcher{requests: map[images.ImageRequest]bool{}}
-	newEngine := func() *layout.LayoutEngine {
-		le := layout.NewLayoutEngine(800, 600)
-		le.SetDocumentFetcher(func(string) (string, string, error) { return `<img id="i">`, "", nil })
-		return le
-	}
-	first := newEngine()
-	first.Layout(page)
+	first, newEngine := firstLayout(page, map[string]string{frameURL + "child.html": `<img id="i">`})
 	engine := New()
 	engine.SetImageFetcher(fetcher)
 	if _, err := engine.ExecuteWithLayout(page, first, newEngine); err != nil {

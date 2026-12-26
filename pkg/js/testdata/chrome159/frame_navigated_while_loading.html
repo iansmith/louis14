@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe id="frame" srcdoc='<!DOCTYPE html><title>first</title><script>
+parent.document.getElementById("log").textContent += "NO, first ran;";
+</script>'></iframe>
+<script>
+// The window a script got before it pointed the frame elsewhere is the one
+// messages go to and come from.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+function title(doc) { return doc.querySelector("title").textContent; }
+var frame = document.getElementById("frame"), w = frame.contentWindow;
+frame.setAttribute("srcdoc", '<!DOCTYPE html><title>second</title><script>' +
+  'function log(s) { top.document.getElementById("log").textContent += s + ";"; }' +
+  'log("second: parent[0] is window " + (parent[0] === window));' +
+  'addEventListener("message", e => { log("second got " + e.data + ", source is parent " + (e.source === parent)); e.source.postMessage("answer", "*"); });<\/script>');
+frame.offsetWidth;
+addEventListener("message", e => log("page got " + e.data + ", source is w " + (e.source === w)));
+onload = function () {
+  log("load: contentWindow is w " + (frame.contentWindow === w) + ", title " + title(w.document) + ", closed " + w.closed + ", parent " + (w.parent === window) + ", length " + w.length);
+  w.postMessage("message", "*");
+  setTimeout(() => document.documentElement.classList.remove("reftest-wait"), 50);
+};
+</script>

@@ -317,10 +317,10 @@ const rangeStateScript = checkAndThrowsScript + `
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestSurroundContentsAncestorNewParent(t *testing.T) {
 	runDatasetScript(t, `<div id="outer"><p id="inner"><b id="x"></b><b id="y"></b></p></div>`, rangeStateScript+`
-		var outer = $("outer"), inner = $("inner"), top = outer.parentNode;
+		var outer = $("outer"), inner = $("inner"), parentNode = outer.parentNode;
 		var range = rangeOver(inner, 0, 1);
 		throws(function() { range.surroundContents(outer); }, "HierarchyRequestError", "surroundContents(ancestor)");
-		check(outer.parentNode, top, "parent of the ancestor");
+		check(outer.parentNode, parentNode, "parent of the ancestor");
 		check(tree(outer), "outer[]", "the ancestor");
 		check(tree(inner), "inner[y[]]", "the old container");
 		check(bounds(range), "outer,0 outer,0", "range");
@@ -330,10 +330,10 @@ func TestSurroundContentsAncestorNewParent(t *testing.T) {
 // The range's container as newParent is emptied, and the range with it.
 func TestSurroundContentsContainerNewParent(t *testing.T) {
 	runDatasetScript(t, `<div id="c"><b id="x"></b><b id="y"></b></div>`, rangeStateScript+`
-		var c = $("c"), top = c.parentNode;
+		var c = $("c"), parentNode = c.parentNode;
 		var range = rangeOver(c, 1, 2);
 		throws(function() { range.surroundContents(c); }, "HierarchyRequestError", "surroundContents(container)");
-		check(c.parentNode, top, "parent of the container");
+		check(c.parentNode, parentNode, "parent of the container");
 		check(tree(c), "c[]", "the container");
 		check(bounds(range), "c,0 c,0", "range");
 	`)
