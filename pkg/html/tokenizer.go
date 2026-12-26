@@ -225,7 +225,10 @@ func (t *Tokenizer) readTag() (Token, error) {
 }
 
 // The keywords of an HTML doctype, which match in any ASCII case
-// (html_tokenizer_names: kDoctype, kPublic, kSystem).
+// (html_tokenizer_names::kDoctype, kPublic and kSystem,
+// core/html/parser/html_tokenizer_names.json5:11, :16-17, read with
+// LookAheadIgnoringCase at html_tokenizer.cc:1241, :1428, :1436 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 const (
 	doctypeKeyword       = "doctype"
 	doctypePublicKeyword = "public"

@@ -428,11 +428,14 @@ func staticEdgeAlong(edge AxisEdge, size float64, offset *float64) StaticPositio
 // DependsOnPercentageBlockSize, physical_fragment.cc:742-775), and for a
 // relatively positioned child with a percentage inset in the block axis. An
 // inline box, a ruby or a ruby text one included (IsLayoutInline), passes
-// the question on to its own children (:744-746), and so does an anonymous
-// block (:762-765,
-// useParentPercentageResolutionBlockSizeForChildren). The child's block size
-// is its own writing mode's (ComputedStyle::LogicalHeight, :768-770); the
-// insets are those of node's block axis (fragment_builder.cc:421-433).
+// the question on to its own children (:744-746). A box that passes its
+// percentage size on, an anonymous block or, in a quirks-mode document, one
+// of auto block size, answers for its children as well as for its own min
+// and max block size (:762-765,
+// useParentPercentageResolutionBlockSizeForChildren): a block child is
+// asked gridItemDependsOnPercentageBlockSize. The child's block size is its
+// own writing mode's (ComputedStyle::LogicalHeight, :768-770); the insets
+// are those of node's block axis (fragment_builder.cc:421-433).
 //
 // The insets of an inline box are read as a block's are. A relatively
 // positioned one has a box fragment (LayoutInline::
@@ -456,7 +459,8 @@ func staticEdgeAlong(edge AxisEdge, size float64, offset *float64) StaticPositio
 // 150-157).
 //
 // Not gridItemDependsOnPercentageBlockSize: that one asks of the item
-// itself, its own percentage block size included, to tell whether its
+// itself, its own percentage block size included, and of its children
+// through this one where it passes its size on, to tell whether its
 // first-pass layout can stand for its row contribution; this one asks of
 // the item's children (and, for a fieldset, of the size its content box
 // takes), to tell whether the item may grow as it fragments
@@ -494,16 +498,12 @@ func gridItemHasDescendantThatDependsOnPercentageBlockSize(node *LayoutInputNode
 			(propertyHasPercent(style, insetStart) || propertyHasPercent(style, insetEnd)) {
 			return true
 		}
-		if IsLayoutInline(style, child.DOMNode) || useParentPercentageResolutionBlockSizeForChildren(child) {
+		if IsLayoutInline(style, child.DOMNode) {
 			if gridItemHasDescendantThatDependsOnPercentageBlockSize(child, wdm) {
 				return true
 			}
-			continue
-		}
-		if gridItemHasPercentageSize(style, logicalBlockSizeProperty(NewWritingDirectionMode(style))) {
-			return true
-		}
-		if isColumnFlex && propertyHasPercent(style, "flex-basis") {
+		} else if gridItemDependsOnPercentageBlockSize(child, NewWritingDirectionMode(style)) ||
+			(isColumnFlex && propertyHasPercent(style, "flex-basis")) {
 			return true
 		}
 	}

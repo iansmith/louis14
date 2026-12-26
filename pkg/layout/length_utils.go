@@ -82,7 +82,8 @@ func anonymousChildAvailableBlockSize(space ConstraintSpace, node *LayoutInputNo
 // node, or of the nearest ancestor that has one (an anonymous box has
 // none). The result may be nil; html.Document's compatibility-mode readers
 // take a nil document as one in no-quirks mode. Blink's
-// LayoutInputNode::GetDocument.
+// LayoutInputNode::GetDocument (layout_input_node.h:208 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func nodeDocument(node *LayoutInputNode) *html.Document {
 	for n := node; n != nil; n = n.parent {
 		if n.DOMNode != nil {
@@ -94,8 +95,10 @@ func nodeDocument(node *LayoutInputNode) *html.Document {
 
 // isInlineLevel reports whether node is an inline-level box: an inline box
 // or an atomic inline. Floats and out-of-flow boxes are blockified, so
-// never inline-level. LayoutObject::IsInline, as LayoutInputNode::
-// IsInlineLevel reads it.
+// never inline-level. BlockNode::IsInlineLevel (block_node.cc:1348-1350 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1321-1323 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which reads
+// LayoutObject::IsInline (layout_object.h:1377-1380 @ a9f50e52).
 func isInlineLevel(node *LayoutInputNode) bool {
 	style := node.Style()
 	return style != nil && (style.IsAtomicInlineDisplay() || IsLayoutInline(style, node.DOMNode))
@@ -140,7 +143,9 @@ func isLayoutBlock(node *LayoutInputNode) bool {
 }
 
 // hasAutoLogicalHeight reports whether style's block size is auto
-// (ComputedStyle::LogicalHeight().IsAuto()).
+// (ComputedStyle::LogicalHeight().IsAuto(), style/computed_style.h:1277-1279
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, :1330-1332 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func hasAutoLogicalHeight(style *css.Style) bool {
 	return isAutoSizeValue(style, logicalBlockSizeProperty(NewWritingDirectionMode(style)))
 }

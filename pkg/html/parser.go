@@ -623,9 +623,12 @@ func (p *Parser) processEndOfFile() {
 }
 
 // inInitialMode reports kInitialMode: nothing but white space, comments and
-// bogus comments has been met. A fragment's tree builder starts past it
-// (HTMLTreeBuilder::ResetInsertionModeAppropriately), and an XML document
-// has no insertion modes.
+// bogus comments has been met, the mode a document's tree builder starts in
+// (HTMLTreeBuilder::HTMLTreeBuilder, core/html/parser/html_tree_builder.cc:
+// 358 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A fragment's tree
+// builder starts past it (its constructor calls HTMLTreeBuilder::
+// ResetInsertionModeAppropriately, :415, defined at :1949), and an XML
+// document has no insertion modes.
 func (p *Parser) inInitialMode() bool {
 	return !p.leftInitialMode && !p.fragmentMode && !p.isXML
 }
