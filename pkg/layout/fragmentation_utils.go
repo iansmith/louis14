@@ -462,6 +462,18 @@ func FragmentainerSpaceLeft(builder *BoxFragmentBuilder, isForChildren bool) flo
 	return max(0, capacity-FragmentainerOffset(builder, isForChildren))
 }
 
+// AdjustedMarginAfterFinalChildFragment is the part of blockEndMargin, the
+// margin after the last child fragment, that is applied at the end of a
+// fragment: margins collapse with the fragmentainer boundary. blockOffset is
+// where the margin starts (the child's block-end border edge), from the box's
+// block-start border edge. Only for a known fragmentainer block-size. Mirrors
+// Blink's AdjustedMarginAfterFinalChildFragment (fragmentation_utils.h:594-601
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func AdjustedMarginAfterFinalChildFragment(builder *BoxFragmentBuilder, blockOffset, blockEndMargin float64) float64 {
+	spaceLeft := FragmentainerSpaceLeft(builder, true) - blockOffset
+	return min(blockEndMargin, max(0, spaceLeft))
+}
+
 // SetupSpaceBuilderForFragmentation copies a parent's block-fragmentation
 // context into a child's constraint-space builder: the fragmentainer
 // block-size and the child's offset in the fragmentainer (with

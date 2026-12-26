@@ -2058,20 +2058,28 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// While this block's offset is unresolved the strut may still move the
 	// block: whether it does depends on the block-size, below.
 	if !breaksBeforeEnd && !isBfcBlockOffsetUnresolved() {
+		// The margin does not extend the box past the fragmentainer
+		// (block_layout_algorithm.cc:1328-1346 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		endMargin := prevMarginStrut.Resolve()
+		if bla.space.HasKnownFragmentainerBlockSize() {
+			endMargin = AdjustedMarginAfterFinalChildFragment(bla.containerBuilder,
+				bla.containerBuilder.BorderScrollbarPadding().BlockStart+blockCursor, endMargin)
+		}
 		// The strut is reset even when it resolves to nothing: a
 		// discarding strut (DiscardMargins) must not leak out as the end
 		// margin strut, or it would discard the next sibling's margin.
 		if bla.space.IsNewFormattingContext {
 			// BFC roots: trailing margins don't propagate out, and they
 			// extend the auto height (CSS 2.1 §10.6.7).
-			blockCursor += prevMarginStrut.Resolve()
+			blockCursor += endMargin
 			prevMarginStrut = MarginStrut{} // consumed
 		} else if !canPropagateBottom {
 			if !hasExplicitBlock {
 				// Auto block-size with block-end border/padding: the last child's
 				// margin is trapped inside the parent and extends the auto height
 				// (CSS 2.1 §10.6.3). The margin does not propagate out.
-				blockCursor += prevMarginStrut.Resolve()
+				blockCursor += endMargin
 			}
 			// Explicit block-size: margin doesn't propagate and doesn't extend
 			// height (the height is already fixed).
