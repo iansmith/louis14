@@ -77,3 +77,40 @@ func TestSVGImage_ColorSchemeInTheImageDocument(t *testing.T) {
 		}
 	}
 }
+
+// An SVG image that is a mask is drawn with the masked element's colour
+// scheme: the dark mask here is empty, so the element does not show.
+func TestSVGImage_ColorSchemeOfAMask(t *testing.T) {
+	uri := svgDataURI(svg40(`<style>@media (prefers-color-scheme: dark){rect{fill:none}}</style><rect width="40" height="40"/>`))
+	img := RenderPage(t, `<!DOCTYPE html><style>div{width:40px;height:40px;background:blue;mask-image:url(`+uri+`)}</style>`+
+		`<body style="margin:0"><div style="color-scheme:light"></div><div style="color-scheme:dark"></div>`, 200, 200)
+	wantRGB(t, img, 10, 10, 0, 0, 255, "the light mask shows the element")
+	wantRGB(t, img, 10, 50, 255, 255, 255, "the dark mask hides the element")
+}
+
+// An SVG image loads an @import of a data: URL that is a style sheet: its
+// media type says so (CSSStyleSheetResource::CanUseSheet, core/loader/
+// resource/css_style_sheet_resource.cc:219-223 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and its data ends before the
+// URL's fragment. Each expectation is Chrome 159's drawing.
+func TestSVGImage_ImportOfADataURL(t *testing.T) {
+	for sheet, loads := range map[string]bool{
+		"data:text/css,rect%7Bfill:red%7D":                           true,
+		"data:TEXT/CSS;charset=utf-8,rect%7Bfill:red%7D":             true,
+		"data:text/css;charset=utf-8;base64,cmVjdHtmaWxsOnJlZH0=":    true,
+		"data:application/x-unknown-content-type,rect%7Bfill:red%7D": true,
+		"data:text/css,rect{fill:red}#fragment":                      true,
+		"data:text/css,rect{fill:#f00}":                              false,
+		"data:text/plain,rect%7Bfill:red%7D":                         false,
+		"data:text/html,rect%7Bfill:red%7D":                          false,
+		"data:,rect%7Bfill:red%7D":                                   false,
+		"data:foo,rect%7Bfill:red%7D":                                false,
+	} {
+		uri := svgDataURI(svg40(`<style>@import url("` + sheet + `");</style><rect width="40" height="40"/>`))
+		red := uint8(0)
+		if loads {
+			red = 255
+		}
+		wantRGB(t, RenderPage(t, `<!DOCTYPE html><body style="margin:0"><img style="display:block" src="`+uri+`">`, 200, 200), 10, 10, red, 0, 0, sheet)
+	}
+}
