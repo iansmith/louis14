@@ -13,9 +13,10 @@ import (
 // The string of hyphenate-character at the end of a line that breaks at a
 // hyphenation point: what it is (ComputedStyle::HyphenString, core/style/
 // computed_style.cc:1815-1831 @ feb46ee808abee961e9321277b70b55697d3f8ad),
-// its size (HyphenResult, core/layout/inline/hyphen_result.cc) and the item
-// of its own it is on the line (LogicalLineBuilder::HandleItemResults and
-// PlaceHyphen, core/layout/inline/logical_line_builder.cc:250-257 and :452,
+// its size (HyphenResult::Shape, core/layout/inline/hyphen_result.cc:13-24,
+// same SHA) and the item of its own it is on the line
+// (LogicalLineBuilder::HandleItemResults and PlaceHyphen,
+// core/layout/inline/logical_line_builder.cc:250-257 and :452,
 // same SHA).
 
 // textBoxLines returns the text boxes of m as "text@x+width", those of a
@@ -52,7 +53,8 @@ func TestHyphenStringOnBrokenLines(t *testing.T) {
 		// A right-to-left line has its hyphen left of its text.
 		{`hyphenate-character:'\2022';width:35px;direction:rtl;unicode-bidi:bidi-override`, "re&shy;al", "\u2022@5+10 er@15+20 | la@15+20"},
 		// The hyphen is shaped in the direction of its style, whatever the
-		// level of the text (HyphenResult::Shape, hyphen_result.cc).
+		// level of the text (HyphenResult::Shape, core/layout/inline/
+		// hyphen_result.cc:13-24 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 		{`hyphenate-character:'ab';width:45px;direction:rtl`, "re&shy;alize", "re@5+20 ba@25+20 | alize@-5+50"},
 		// What follows the break does not change the spacing before the
 		// hyphen: here a character that gets none.
@@ -89,7 +91,8 @@ func TestHyphenStringAutoWithoutHyphenGlyph(t *testing.T) {
 
 // Justification counts the opportunities in the hyphen string with those of
 // the text, and gives the text its share alone: the hyphen is not widened
-// (JustifyResults, core/layout/inline/justification_utils.cc @ feb46ee8).
+// (JustifyResults, core/layout/inline/justification_utils.cc:131-133 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 // Measured in Chrome 159.
 func TestJustifiedLineWithSpaceInHyphenString(t *testing.T) {
 	root := layoutRootTestHTML(t, ahemBlockPage(`hyphenate-character:'A B';width:100px;text-align:justify`,
@@ -105,7 +108,8 @@ func TestJustifiedLineWithSpaceInHyphenString(t *testing.T) {
 
 // The hyphen is cut into orientation runs as text is, so in vertical-mixed
 // "+=" lies on its side after upright text, and an ideograph is upright
-// after text on its side (HyphenVerticalOrientationFix).
+// after text on its side (HyphenVerticalOrientationFix, core/layout/inline/
+// hyphen_result.cc:15-21 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestHyphenStringOrientationInVerticalText(t *testing.T) {
 	for _, c := range []struct {
 		orientation, hyphen, content string

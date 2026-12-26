@@ -46,7 +46,8 @@ type inlineLeaf struct {
 	// hyphen are the fragments of the hyphen after the leaf's text, line-left
 	// first, and hyphenLeft says that bidi reordering put it before the text.
 	// A hyphen is generated text, which is no inline leaf
-	// (InlineCursorPosition::IsInlineLeaf).
+	// (InlineCursorPosition::IsInlineLeaf, core/layout/inline/
+	// inline_cursor.cc:304-315 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 	hyphen     []*PhysicalFragment
 	hyphenLeft bool
 }

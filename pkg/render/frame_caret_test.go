@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"image"
 	"image/color"
 	"testing"
@@ -116,5 +117,25 @@ func TestFrameCaret_Paint(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A soft hyphen is in no fragment's text, so the caret after one steps over
+// it: after the first letter past the break at it, the caret is where it is
+// with the hyphen written out and the line broken by hand.
+func TestFrameCaret_OffsetPastSoftHyphen(t *testing.T) {
+	const style = `<!doctype html><style>body{margin:0;background:white}#t{font:20px/20px Ahem;color:transparent;width:70px;outline:none;caret-color:lime;caret-animation:manual;hyphenate-character:"Z"}</style>`
+	// The caret at offset off of the child of #t at index child.
+	caretAt := func(src string, child, off int) *image.RGBA {
+		return renderWithCaret(t, style+`<div id=t contenteditable>`+src+`</div>`, true,
+			func(target *html.Node) (*html.Node, int) { return target.Children[child], off })
+	}
+	got := caretAt("XX&shy;YYYY", 0, 4)
+	want := caretAt("XXZ<br>YYYY", 2, 1)
+	if bytes.Equal(want.Pix, caretAt("XXZ<br>YYYY", 2, 0).Pix) {
+		t.Fatal("the caret after the letter paints where the caret before it does: the test tells nothing")
+	}
+	if !bytes.Equal(got.Pix, want.Pix) {
+		t.Errorf("the caret after the first letter past a soft hyphen is not there")
 	}
 }

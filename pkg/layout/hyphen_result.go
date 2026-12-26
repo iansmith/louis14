@@ -40,7 +40,9 @@ func hyphenString(style *css.Style, font *text.Font) string {
 }
 
 // shapeHyphen is the hyphen of item's text from offset start to end, in the
-// style the line measures it in (InlineItemResult::ShapeHyphen).
+// style the line measures it in (InlineItemResult::ShapeHyphen,
+// core/layout/inline/inline_item_result.cc:28-33 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (lb *LineBreaker) shapeHyphen(item *InlineItem, start, end int) hyphenResult {
 	style := lb.measuringStyle(item)
 	s := hyphenString(style, lb.fontFor(style))
@@ -91,8 +93,9 @@ func (r *InlineItemResult) partDecorations(tds []css.AppliedTextDecoration, styl
 }
 
 // hyphenBidiLevel is the level r's hyphen is shaped and painted at: the
-// item's, made to run as style does. HyphenResult::Shape shapes the string in
-// the style's direction, whatever the direction of the text before it.
+// item's, made to run as style does. HyphenResult::Shape (core/layout/inline/
+// hyphen_result.cc:13-24 @ feb46ee808abee961e9321277b70b55697d3f8ad) shapes
+// the string in the style's direction, whatever that of the text before it.
 func (r *InlineItemResult) hyphenBidiLevel(style *css.Style) int {
 	level := r.Item.BidiLevel
 	if (style.GetDirection() == css.DirectionRTL) != (DirectionFromLevel(level) == DirectionRTL) {
