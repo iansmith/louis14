@@ -87,8 +87,14 @@ func writeSolidPNG(t *testing.T, path string, c color.RGBA) {
 // through RenderHTMLToFileWithBase and returns the decoded output.
 func renderWithBase(t *testing.T, basePath string, width, height int, doc string) image.Image {
 	t.Helper()
+	return renderWithSettings(t, basePath, Settings{}, width, height, doc)
+}
+
+// renderWithSettings is renderWithBase for a document rendered with settings.
+func renderWithSettings(t *testing.T, basePath string, settings Settings, width, height int, doc string) image.Image {
+	t.Helper()
 	out := filepath.Join(t.TempDir(), "out.png")
-	if err := RenderHTMLToFileWithBase(doc, out, width, height, basePath); err != nil {
+	if err := RenderHTMLToFileWithSettings(doc, out, width, height, basePath, settings); err != nil {
 		t.Fatalf("render: %v", err)
 	}
 	f, err := os.Open(out)

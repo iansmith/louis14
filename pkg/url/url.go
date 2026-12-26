@@ -26,11 +26,14 @@
 // Also louis14's: a fragment-only reference and an empty one are returned
 // as they are (CompleteURL); a reference that begins with "/" keeps its
 // spelling under a base without a scheme or a host (doResolveRelative); an
-// absolute reference is returned as written, there being no canonicalizer
-// for whole URLs here; a host is copied, not canonicalized. Not ported: Windows
+// absolute reference is returned as written and a host is copied, neither
+// made canonical: KURL (kurl.go) is the canonicalizer of whole URLs, and
+// CompleteURL does not go through it. Not ported: Windows
 // drive letters and UNC paths, filesystem: URLs, the query's character
-// encoding, and the separate rules of a scheme that is not special (such a
-// base is read as a special one).
+// encoding, and for the base CompleteURL is given, a string, the separate
+// rules of a scheme that is not special (such a base is read as a special
+// one). A KURL base of such a scheme is resolved by those rules, on its
+// parsed parts (NewKURLWithBase, url_canon_relative.go).
 //
 // Import alias suggestion at use sites: `urlpkg "louis14/pkg/url"` to
 // avoid colliding with the standard `net/url` import.
@@ -38,7 +41,6 @@ package url
 
 import (
 	"bytes"
-	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -87,8 +89,8 @@ type baseURL struct {
 	query string
 	// fixture says the base is a fixture directory, not a URL.
 	fixture bool
-	// hierarchical is false for a base nothing is relative to: a scheme
-	// with an opaque path (about:blank, data:).
+	// hierarchical is false for a base only a bare fragment is relative
+	// to: a scheme with an opaque path (about:blank, data:).
 	hierarchical bool
 }
 
@@ -134,7 +136,7 @@ func splitBase(base string) baseURL {
 	}
 	var path string
 	path, b.query, _ = parsePath(fullPath)
-	b.path = string(doPath(nil, path))
+	b.path = string(doPath(nil, path, canonSpecialURL))
 	return b
 }
 
@@ -278,11 +280,14 @@ func parsePath(s string) (path, query, ref string) {
 // DoIsRelativeUrl (url/url_canon_relative.cc:104-222 @ feb46ee8). A url
 // with a scheme is an absolute URL otherwise (:186-190, :221). ok is false
 // where Chromium fails: nothing is relative to a base that is no hierarchy
-// (:153-156, and :169-172 for what is before a ":" but is no scheme).
+// (:115-119, :153-156, and :169-172 for what is before a ":" but is no
+// scheme), but for a bare fragment, which any base that has a scheme takes
+// (:150-152, :166-168; DoResolveRelativeUrl fails without one, :554-562).
 func doIsRelativeURL(base baseURL, url string) (component string, isRelative, ok bool) {
 	n := schemeLength(url)
 	if n == 0 {
-		return url, base.hierarchical, base.hierarchical
+		ok = base.hierarchical || (strings.HasPrefix(url, "#") && base.scheme != "")
+		return url, ok, ok
 	}
 	if !isStandardScheme(base.scheme) || !strings.EqualFold(url[:n], base.scheme) {
 		return "", false, true
@@ -331,7 +336,7 @@ func doResolveAbsoluteFile(relative string) string {
 // fullPath.
 func canonicalizeAfterAuthority(prefix, fullPath string) string {
 	path, query, ref := parsePath(fullPath)
-	out := doPath([]byte(prefix), path)
+	out := doPath([]byte(prefix), path, canonSpecialURL)
 	return string(appendQueryAndRef(out, query, ref))
 }
 
@@ -373,7 +378,7 @@ func doResolveRelativePath(base baseURL, relative string) string {
 	}
 	out := []byte(base.prefix)
 	pathBegin := len(out)
-	out, above := doPartialPathInternal(out, pathBegin, path, fixture)
+	out, above := doPartialPathInternal(out, pathBegin, path, canonSpecialURL, fixture)
 	if fixture {
 		dir := strings.Repeat("../", above) + string(out[pathBegin+1:])
 		if dir == "" || IsAbsoluteURL(dir) {
@@ -381,10 +386,9 @@ func doResolveRelativePath(base baseURL, relative string) string {
 		}
 		return dir + query + ref
 	}
-	// Without a host, a path that begins with two slashes would read as
-	// one: "/." goes before it (:425-432).
-	if !base.hasHost && bytes.HasPrefix(out[pathBegin:], []byte("//")) {
-		out = slices.Insert(out, pathBegin, '/', '.')
+	// "/." goes before a path that would read as a host (:418-432).
+	if !base.hasHost {
+		out, _ = insertSlashDot(out, pathBegin)
 	}
 	return string(appendQueryAndRef(out, query, ref))
 }
@@ -396,27 +400,37 @@ func copyToLastSlash(path string) string {
 	return path[:strings.LastIndexAny(path, `/\`)+1]
 }
 
-// doPath appends the canonical form of a whole path to out: "/" for an
-// empty one, and with a slash in front when it has none. Mirrors DoPath
-// (url/url_canon_path.cc:319-367 @ feb46ee8) for a special URL.
-func doPath(out []byte, path string) []byte {
+// doPath appends the canonical form of a whole path to out, with a slash in
+// front when it has none. An empty one is "/" in a special URL and stays
+// empty in any other, where a backslash is no slash either
+// (kNonSpecialLeadingSlashHandling is on, url/url_features.cc:35 @ feb46ee8).
+// Mirrors DoPath (url/url_canon_path.cc:319-367 @ feb46ee8).
+func doPath(out []byte, path string, mode canonMode) []byte {
 	pathBegin := len(out)
-	if path == "" || !isSlashOrBackslash(path[0]) {
+	special := mode != canonNonSpecialURL
+	if path == "" {
+		if special {
+			out = append(out, '/')
+		}
+		return out
+	}
+	if path[0] != '/' && !(special && path[0] == '\\') {
 		out = append(out, '/')
 	}
-	out, _ = doPartialPathInternal(out, pathBegin, path, false)
+	out, _ = doPartialPathInternal(out, pathBegin, path, mode, false)
 	return out
 }
 
 // doPartialPathInternal appends the canonical form of path to out, whose
 // path begins at pathBegin. Mirrors DoPartialPathInternal
-// (url/url_canon_path.cc:181-300 @ feb46ee8) for a special URL:
+// (url/url_canon_path.cc:181-300 @ feb46ee8):
 //
 //   - a single-dot segment is skipped and a double-dot one takes the
 //     segment before it away, "%2e" being a dot in either (:211-248); any
 //     other dot is copied, "%2e" as written (:226-235, :249-258;
 //     kPreservePercentEncodedDotInPath is on, url/url_features.cc:45-46);
-//   - a backslash is a slash (:260-272);
+//   - a backslash is a slash in a special URL, and itself in any other
+//     (:260-272);
 //   - a "%" is copied, whether or not it escapes anything (:273-288);
 //   - the characters of kPathCharLookup's ESCAPE (:54-79) are
 //     percent-encoded, a byte at a time (:289-291).
@@ -425,7 +439,7 @@ func doPath(out []byte, path string) []byte {
 // file path, which louis14 leaves as written but for the dots and the
 // backslashes; above counts its double-dot segments that had no segment to
 // take, the output being at its root.
-func doPartialPathInternal(out []byte, pathBegin int, path string, fixture bool) (canonical []byte, above int) {
+func doPartialPathInternal(out []byte, pathBegin int, path string, mode canonMode, fixture bool) (canonical []byte, above int) {
 	for i := 0; i < len(path); i++ {
 		if dotLen := isDot(path[i:]); dotLen > 0 {
 			disposition, consumed := notADirectory, 0
@@ -446,7 +460,7 @@ func doPartialPathInternal(out []byte, pathBegin int, path string, fixture bool)
 			continue
 		}
 		switch c := path[i]; {
-		case c == '\\':
+		case c == '\\' && mode != canonNonSpecialURL:
 			out = append(out, '/')
 		case !fixture && shouldEscapeInPath(c):
 			out = appendEscapedChar(out, c)
