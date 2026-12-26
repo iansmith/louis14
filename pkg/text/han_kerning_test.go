@@ -42,16 +42,22 @@ func patchedHaltFontPath(t *testing.T, family string, patch func(font []byte)) s
 	})
 }
 
+// fontFrom is the font from pattern on, which has to be in it once.
+func fontFrom(t *testing.T, font, pattern []byte) []byte {
+	t.Helper()
+	if n := bytes.Count(font, pattern); n != 1 {
+		t.Fatalf("%q is in the font %d times", pattern, n)
+	}
+	return font[bytes.Index(font, pattern):]
+}
+
 // contextualSpacingData is the font "halt" with its feature palt renamed to
 // feature, chws or vchw. What the feature does is wrong then: it only counts
 // that the font has it.
 func contextualSpacingData(t *testing.T, feature string) simpleFontData {
 	t.Helper()
 	return fontDataAt(patchedHaltFontPath(t, "Noto Sans CJK "+feature, func(font []byte) {
-		if bytes.Count(font, []byte("palt")) != 1 {
-			t.Fatal("palt is not in the font once")
-		}
-		copy(font[bytes.Index(font, []byte("palt")):], feature)
+		copy(fontFrom(t, font, []byte("palt")), feature)
 	}), testFontSize)
 }
 
@@ -62,7 +68,7 @@ func narrowDotsFontPath(t *testing.T) string {
 	halt := notoCJKData(t, "halt", testFontSize).platformData.fontPath
 	return patchedHaltFontPath(t, "Noto Sans CJK narrow dots", func(font []byte) {
 		// A table's record is its tag, checksum, offset and length.
-		hmtx := binary.BigEndian.Uint32(font[bytes.Index(font, []byte("hmtx"))+8:])
+		hmtx := binary.BigEndian.Uint32(fontFrom(t, font, []byte("hmtx"))[8:])
 		for _, c := range "、。，．" {
 			advance := font[hmtx+sizeofLongMetricsEntry*uint32(GlyphForCharacter(halt, testFontSize, c)):]
 			if got := binary.BigEndian.Uint16(advance); got != 1000 {
@@ -71,6 +77,44 @@ func narrowDotsFontPath(t *testing.T) string {
 			binary.BigEndian.PutUint16(advance, 750)
 		}
 	})
+}
+
+// kernedDotsFontPath is the font "halt" with 、 kerned by a fortieth of an em
+// before 。, in the pairs of its feature kern.
+func kernedDotsFontPath(t *testing.T) string {
+	t.Helper()
+	halt := notoCJKData(t, "halt", testFontSize).platformData.fontPath
+	return patchedHaltFontPath(t, "Noto Sans CJK kerned dots", func(font []byte) {
+		// The first subtable of the lookup, a PairPosFormat1 with an XAdvance
+		// for the first glyph: its header with the offset of its one PairSet,
+		// its Coverage of one glyph, and the number of pairs in the PairSet
+		// with the first pair, a second glyph and a value.
+		subtable := []byte{0, 1, 0, 12, 0, 4, 0, 0, 0, 1, 0, 18, 0, 1, 0, 1, 0, 89, 0, 2, 0, 13, 0, 8}
+		at := fontFrom(t, font, subtable)
+		kern := int16(-25)
+		binary.BigEndian.PutUint16(at[16:], uint16(GlyphForCharacter(halt, testFontSize, '、')))
+		binary.BigEndian.PutUint16(at[18:], 1)
+		binary.BigEndian.PutUint16(at[20:], uint16(GlyphForCharacter(halt, testFontSize, '。')))
+		binary.BigEndian.PutUint16(at[22:], uint16(kern))
+	})
+}
+
+// useOwnFontSlots gives the test a layout with a provider of its own. A provider
+// has textshape.MaxFonts slots, and each size of a font takes one for good: the
+// tests that go through many sizes leave those of the shared provider to the
+// others. The fonts have to be registered after the call.
+func useOwnFontSlots(t *testing.T) {
+	t.Helper()
+	setProvider := func(provider textshape.GlyphProvider, layout textshape.TextLayout) {
+		sharedLayoutMu.Lock()
+		sharedProvider = provider
+		sharedLayoutMu.Unlock()
+		SetTextLayout(layout)
+	}
+	provider, layout := CurrentProvider(), SharedTextLayout()
+	t.Cleanup(func() { setProvider(provider, layout) })
+	// The next use of the layout makes new ones.
+	setProvider(nil, nil)
 }
 
 func fontDataAt(fontPath string, size float64) simpleFontData {
@@ -257,14 +301,10 @@ func TestHanKerningFontData(t *testing.T) {
 // of “ after （ and of ” before ）, with and without text-spacing-trim. A size
 // has the types of the last size listed before it.
 //
-// louis14 has other types at the sizes in differs, for two reasons outside
-// HanKerning:
-//   - At 4.5px a glyph one em wide advances by 4 pixels in Chrome, as
-//     FreeType's scale is a little less than 4.5, and by 5 here.
-//   - Chrome's boxes are those of the hinted glyphs, whose tops and bottoms
-//     FreeType moves, and louis14 does not hint. That shows in vertical text
-//     only, up to 11px. FreeType 2.13.2 gives Chrome's types at every size
-//     with its light hinting, and louis14's without.
+// louis14 has other types at the sizes in differs. Chrome's boxes are those of
+// the hinted glyphs, whose tops and bottoms FreeType moves, and louis14 does not
+// hint. That shows in vertical text only, up to 11px. FreeType 2.13.2 gives
+// Chrome's types at every size with its light hinting, and louis14's without.
 func TestHanKerningFontData_Sizes(t *testing.T) {
 	fontPath := notoCJKData(t, "halt", testFontSize).platformData.fontPath
 	letters := map[HanKerningCharType]string{HanKerningOther: "O", HanKerningOpen: "?", HanKerningClose: "C", HanKerningMiddle: "M"}
@@ -275,12 +315,9 @@ func TestHanKerningFontData_Sizes(t *testing.T) {
 		chrome  map[float64]string
 		differs map[float64]string
 	}{
-		{"ja", true, map[float64]string{4: "CMM-", 4.75: "CMO-", 5.25: "CMM-"},
-			map[float64]string{4.5: "COO-"}},
-		{"zh-hans", true, map[float64]string{4: "CCCF", 4.75: "CCC-", 5: "CCCF"},
-			map[float64]string{4.5: "CCC-"}},
-		{"zh-hant", true, map[float64]string{4: "MMMF", 4.75: "OMO-", 5: "OMOF", 5.25: "OMMF", 5.75: "MMMF", 8.5: "OMMF", 8.75: "MMMF"},
-			map[float64]string{4.5: "OOO-"}},
+		{"ja", true, map[float64]string{4: "CMM-", 4.75: "CMO-", 5.25: "CMM-"}, nil},
+		{"zh-hans", true, map[float64]string{4: "CCCF", 4.75: "CCC-", 5: "CCCF"}, nil},
+		{"zh-hant", true, map[float64]string{4: "MMMF", 4.75: "OMO-", 5: "OMOF", 5.25: "OMMF", 5.75: "MMMF", 8.5: "OMMF", 8.75: "MMMF"}, nil},
 		{"ja", false, map[float64]string{4: "CMO-", 5.5: "OMO-", 6.25: "CMO-"},
 			map[float64]string{4.5: "COO-", 4.75: "COO-", 6: "CMO-"}},
 		{"zh-hans", false, map[float64]string{4: "COO-", 4.25: "COOF", 5.25: "COO-", 5.5: "OOO-", 6.25: "COOF"},
@@ -310,11 +347,18 @@ func TestHanKerningFontData_Sizes(t *testing.T) {
 	}
 }
 
+func checkTypeForDot(t *testing.T, fontPath string, size float64, want HanKerningCharType) {
+	t.Helper()
+	if got := fontDataAt(fontPath, size).HanKerningData("ja", true).typeForDot; got != want {
+		t.Errorf("%vpx: %v, want %v", size, got, want)
+	}
+}
+
 // A horizontal advance is a whole number of pixels, as the box is: the types
 // Chrome 159.0.8154.59 on Linux gives dots that are three quarters of an em
 // wide, read as in TestHanKerningFontData_Sizes. At 18px the advance is just
-// below 13.5 pixels in Chrome, for the same reason as the one of 4.5 there, and
-// is 13 pixels, not 14.
+// below 13.5 pixels, by FreeType's scale, and is 13 pixels, not 14. It is so up
+// to the next size in 1/64 of a pixel, between 18.01 and 18.02.
 func TestHanKerningFontData_NarrowDots(t *testing.T) {
 	fontPath := narrowDotsFontPath(t)
 	// Where the type changes from HanKerningOther, that of 4px, to
@@ -326,12 +370,26 @@ func TestHanKerningFontData_NarrowDots(t *testing.T) {
 			closed = !closed
 		}
 		want := HanKerningOther
-		if closed || size == 18 {
+		if closed {
 			want = HanKerningClose
 		}
-		if got := fontDataAt(fontPath, size).HanKerningData("ja", true).typeForDot; got != want {
-			t.Errorf("%vpx: %v, want %v", size, got, want)
-		}
+		checkTypeForDot(t, fontPath, size, want)
+	}
+	checkTypeForDot(t, fontPath, 18.01, HanKerningOther)
+	checkTypeForDot(t, fontPath, 18.02, HanKerningClose)
+}
+
+// The advance of the glyph is rounded, and not what kern takes off it
+// (HarfBuzz's GPOS adds to what SkFontGetGlyphWidthForHarfBuzz gave it): 、 is
+// narrower than the other dots however small the part of a pixel is, and the
+// dots have no type. Chrome 159.0.8154.59 on Linux gives them none at any size
+// from 4 to 40 pixels, read as in TestHanKerningFontData_Sizes, where the font
+// without the pair has HanKerningClose.
+func TestHanKerningFontData_KernedDots(t *testing.T) {
+	useOwnFontSlots(t)
+	fontPath := kernedDotsFontPath(t)
+	for size := 4.0; size <= 40; size += 0.25 {
+		checkTypeForDot(t, fontPath, size, HanKerningOther)
 	}
 }
 
