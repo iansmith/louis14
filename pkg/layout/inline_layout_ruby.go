@@ -360,7 +360,11 @@ func (e subLineEmitter) emitSubLineTextFragments(subLine *LineInfo, inlineOrigin
 		}
 		switch r.Item.Type {
 		case InlineItemText:
+			start := len(*e.lineBox)
 			inlinePos = e.emitTextItem(r, inlinePos)
+			for _, c := range (*e.lineBox)[start:] {
+				c.Fragment.itemResult = &subLine.Results[i]
+			}
 		case InlineItemAtomicInline:
 			inlinePos = e.placeAtomicInline(&subLine.Results[i], inlinePos)
 		case InlineItemOpenTag:
@@ -456,6 +460,7 @@ func (e subLineEmitter) placeAtomicInline(r *InlineItemResult, inlinePos float64
 		}
 		relativeOffset := e.relativeOffsetIn(r.Item.Style)
 		r.LayoutResult.Fragment.PaintGroup = r.Item.EnclosingPaintGroup
+		r.LayoutResult.Fragment.itemResult = r
 		offset := LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos}
 		e.lineBox.AddChild(LogicalLineItem{
 			Fragment:       r.LayoutResult.Fragment,

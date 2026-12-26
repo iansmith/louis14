@@ -3101,6 +3101,7 @@ func createLineBoxEx(
 					WritingDirection:  wdm,
 					PaintGroup:        flPaintGroup(r.Item.EnclosingPaintGroup),
 					AnnotationMetrics: annotationMetrics,
+					itemResult:        r,
 				}
 				// LOU-149 Phase 4: stamp per-fragment decorating-box metadata so
 				// the painter draws a continuous line across bidi-split, line-
@@ -3215,6 +3216,7 @@ func createLineBoxEx(
 				// On a ::first-line with group opacity, the synthetic first-line
 				// group is that enclosing group (LOU-305).
 				r.LayoutResult.Fragment.PaintGroup = flPaintGroup(r.Item.EnclosingPaintGroup)
+				r.LayoutResult.Fragment.itemResult = r
 				// CSS 2.1 §9.4.3: an atomic inline moves by its own relative
 				// offset (PlaceRelativePositionedItems, inline/
 				// inline_layout_algorithm.cc:225-235 @ a9f50e522efa) and its
@@ -3288,6 +3290,7 @@ func createLineBoxEx(
 		})
 	}
 	lineBuilder.SetInlineSize(inlineSize)
+	markTextOnLineEnds(lineBox, line.Results, enteringSpanStack, itemsData, fonts)
 	for _, c := range lineBox {
 		c.Offset.InlineOffset -= lineOffset
 		lineBuilder.AddChildWithRelativeOffset(c.Fragment, c.Offset, c.RelativeOffset)

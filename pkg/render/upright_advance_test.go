@@ -72,7 +72,7 @@ func TestDrawLineRelativeTextDecoration_LengthIsUprightAdvance(t *testing.T) {
 	const height = 22.0
 	fontID := r.fontIDForLayer(layer)
 	clusters := uprightVerticalClusters(layer, box.Text, r.fontOfLayer(layer))
-	r.drawLineRelativeTextDecoration(layer, box, uprightAdvanceExtent(clusters, layer, true), fontID, float64(r.dc.GetFontMetrics(fontID).Ascent)/64, nil, true)
+	r.drawLineRelativeTextDecoration(layer, box, uprightAdvanceExtent(clusters, layer, true), fontID, float64(r.dc.GetFontMetrics(fontID).Ascent)/64, nil, spaceSkipWidths{}, true)
 
 	rowHasRed := func(y int) bool {
 		for x := 0; x < target.Bounds().Dx(); x++ {

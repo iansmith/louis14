@@ -5130,7 +5130,7 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 
 	segs, selectionOnly := r.computeSelectionSegments(box)
 	if len(segs) == 1 && !segs[0].highlighted() {
-		r.drawTextSegment(layer, bothShadowsAndTextProper)
+		r.drawTextSegment(layer, bothShadowsAndTextProper, r.computeSpaceSkipWidths(layer))
 		return
 	}
 
@@ -5148,7 +5148,7 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 	// (PaintOriginatingShadow; the first step of
 	// PaintSuppressingTextProperWhereSelected).
 	if len(layer.TextShadows) > 0 {
-		r.drawTextSegment(layer, shadowsOnly)
+		r.drawTextSegment(layer, shadowsOnly, spaceSkipWidths{})
 	}
 
 	if selected := fastSelectionSegment(layer, segs, selectionOnly); selected >= 0 {
@@ -5188,10 +5188,11 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 				}
 				run := p.rangeLayer(p.partEdges(segs[first].start, segs[last].end))
 				run.TextShadows = pl.textShadows
-				p.drawRange(run, shadowsOnly)
+				p.drawRange(run, shadowsOnly, spaceSkipWidths{})
 			})
 	}
 
+	skip := r.computeSpaceSkipWidths(layer)
 	for _, seg := range segs {
 		// The part's stretch of the fragment's inline size, the one at the
 		// line-right edge reaching the fragment's end: what paints across
@@ -5200,12 +5201,14 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 		// glyphs' tails.
 		lineLeft, lineRight := p.partEdges(seg.start, seg.end)
 		segLayer := p.rangeLayer(lineLeft, lineRight)
+		segSkip := skip.ofPart(lineLeft.x, lineRight.x, layer.decorationInlineSize())
 		if seg.highlighted() {
 			originatingColor := segLayer.CurrentColor
 			segLayer.setHighlightColor(seg.foreground)
 			segLayer.TextDecorationColor = segLayer.TextColor
 			segLayer.AppliedTextDecorations = highlightPartDecorations(
 				segLayer.AppliedTextDecorations, seg.decorations, originatingColor, segLayer.TextColor, box.Style)
+			segSkip.highlights = len(seg.decorations)
 		}
 		// Clip this part's glyph/decoration paint to its own ADVANCE-axis
 		// span (LOU-348) — see segmentClipRect's doc comment for the full
@@ -5214,7 +5217,7 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 		r.dc.Push()
 		r.dc.DrawRectangle(clipMinX, clipMinY, clipMaxX-clipMinX, clipMaxY-clipMinY)
 		r.dc.Clip()
-		p.drawRange(segLayer, textProperOnly)
+		p.drawRange(segLayer, textProperOnly, segSkip)
 		r.dc.Pop()
 	}
 }
@@ -5267,10 +5270,10 @@ func (r *Renderer) drawFastSelection(p *highlightPainter, segs []selectionSegmen
 	// Slices of the fragment's text, each holding the clusters that start
 	// in it.
 	if selected > 0 {
-		p.drawRange(p.rangeLayer(p.partEdges(0, seg.start)), textProperOnly)
+		p.drawRange(p.rangeLayer(p.partEdges(0, seg.start)), textProperOnly, spaceSkipWidths{})
 	}
 	if selected < len(segs)-1 {
-		p.drawRange(p.rangeLayer(p.partEdges(seg.end, len(p.text))), textProperOnly)
+		p.drawRange(p.rangeLayer(p.partEdges(seg.end, len(p.text))), textProperOnly, spaceSkipWidths{})
 	}
 
 	x, y, w, h := p.backgroundRect(seg.start, seg.end, seg.selectsSoftLineBreak)
@@ -5289,7 +5292,7 @@ func (r *Renderer) drawFastSelection(p *highlightPainter, segs []selectionSegmen
 
 	holdsInk := geometry.PhysicalRectEnclosingRect(geometry.NewRectF(pixelSnap(x, y, w, h)).Outset(1)).Contains(r.textInkOverflowRect(layer))
 	if holdsInk || len(segs) == 1 {
-		p.drawRange(styled(p.rangeLayer(p.partEdges(seg.start, seg.end))), bothShadowsAndTextProper)
+		p.drawRange(styled(p.rangeLayer(p.partEdges(seg.start, seg.end))), bothShadowsAndTextProper, spaceSkipWidths{})
 		return
 	}
 	// Every cluster the selection reaches into, the rect being what cuts
@@ -5302,16 +5305,16 @@ func (r *Renderer) drawFastSelection(p *highlightPainter, segs []selectionSegmen
 		top, right, bottom, left := textShadowOutsets(selectedText.TextShadows)
 		r.dc.Push()
 		r.clip(x-left, y-top, w+left+right, h+top+bottom)
-		p.drawRange(selectedText, shadowsOnly)
+		p.drawRange(selectedText, shadowsOnly, spaceSkipWidths{})
 		r.dc.Pop()
 	}
 	r.dc.Push()
 	r.clipOut(x, y, w, h)
-	p.drawRange(originating, textProperOnly)
+	p.drawRange(originating, textProperOnly, spaceSkipWidths{})
 	r.dc.Pop()
 	r.dc.Push()
 	r.clip(x, y, w, h)
-	p.drawRange(selectedText, textProperOnly)
+	p.drawRange(selectedText, textProperOnly, spaceSkipWidths{})
 	r.dc.Pop()
 }
 
@@ -5353,9 +5356,9 @@ func (p *highlightPainter) rangeLayer(lineLeft, lineRight highlightEdgeInfo) Pai
 // drawRange paints a rangeLayer. A range with no text paints nothing: a
 // part that lies inside one cluster, which the part holding the cluster's
 // start paints.
-func (p *highlightPainter) drawRange(rangeLayer PaintLayer, mode textShadowMode) {
+func (p *highlightPainter) drawRange(rangeLayer PaintLayer, mode textShadowMode, skip spaceSkipWidths) {
 	if rangeLayer.Box.Text != "" {
-		p.r.drawTextSegment(&rangeLayer, mode)
+		p.r.drawTextSegment(&rangeLayer, mode, skip)
 	}
 }
 
@@ -5952,6 +5955,16 @@ func highlightPartDecorations(originating, layers []css.AppliedTextDecoration, o
 	return decorations
 }
 
+// drawnText is the fragment's text as paint draws it: as layout transformed
+// it (text-transform), but for the stopgap of hasFirstLineTextTransform,
+// which transforms each fragment as if it followed a space.
+func (layer *PaintLayer) drawnText() string {
+	if layer.HasFirstLineTextTransform {
+		return layer.Box.Style.ApplyTextTransform(layer.Box.Text, ' ', nil)
+	}
+	return layer.Box.Text
+}
+
 // drawTextSegment paints one run of text in one colour: its shadows, its
 // decorations and its glyphs, across the sideways / vertical / small-caps /
 // tab / letter-spacing dispatch below. mode picks the shadows, the text
@@ -5961,16 +5974,9 @@ func highlightPartDecorations(originating, layers []css.AppliedTextDecoration, o
 // core/paint/text_fragment_painter.cc:739-746 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Only horizontal text paints
 // shadows.
-func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
+func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode, skip spaceSkipWidths) {
 	box := layer.Box
-
-	// The text is as layout transformed it (text-transform); paint draws
-	// it as it is, but for the stopgap of hasFirstLineTextTransform, which
-	// transforms each fragment as if it followed a space.
-	text := box.Text
-	if layer.HasFirstLineTextTransform {
-		text = box.Style.ApplyTextTransform(text, ' ', nil)
-	}
+	text := layer.drawnText()
 
 	fontPath := r.fontPathForLayer(layer)
 	fontID := r.openFont(fontPath, layer.FontSize)
@@ -6240,7 +6246,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 			// [0, taExt) — and HasDecoratingBox=true branches anchor
 			// at box.X + DecoratingBoxOffsetX, which stays valid too.
 			virtualBox := &layout.Box{X: textX, Y: float64(textOff), Width: decorationInlineSize, Height: float64(lhExt)}
-			r.drawTextDecoration(layer, text, virtualBox, fontID, ascent, false)
+			r.drawTextDecoration(layer, text, virtualBox, fontID, ascent, skip, false)
 			r.dc = origDC
 			// drawTextDecoration mutates r.dc's color (via r.setColor). Since
 			// r.dc was childDC during the call, childDC's color is now the
@@ -6289,7 +6295,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 				// box edges so interior line breaks don't extend at the line
 				// wrap. Mirrors drawOneAppliedTextDecoration's logic.
 				info := newVerticalTextDecorationInfo(&layout.Box{X: 0, Width: decorationInlineSize}, decorationInlineSize, layer.FontSize, ascent, descent, r.usedFontUnderlineThickness(layer), layer.blockUnderDirection())
-				for _, td := range layer.AppliedTextDecorations {
+				for i, td := range layer.AppliedTextDecorations {
 					if !td.Lines.Has(css.TextDecorationLineUnderline) {
 						continue
 					}
@@ -6305,6 +6311,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 					// swap is correct for both rotation directions.
 					sidewaysRTL := td.SourceStyle != nil && td.SourceStyle.GetDirection() == css.DirectionRTL
 					xStart, xEnd = applyDecorationInset(xStart, xEnd, td, sidewaysRTL)
+					xStart, xEnd = skip.forDecoration(i, len(layer.AppliedTextDecorations)).trim(xStart, xEnd)
 					if xEnd <= xStart {
 						continue
 					}
@@ -6315,7 +6322,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 			}
 			// Phase 2: line-through only, painted after glyphs so it renders over them.
 			virtualBox := &layout.Box{X: textX, Y: float64(textOff), Width: decorationInlineSize, Height: float64(lhExt)}
-			r.drawTextDecoration(layer, text, virtualBox, fontID, ascent, true)
+			r.drawTextDecoration(layer, text, virtualBox, fontID, ascent, skip, true)
 			r.dc = origDC
 		}
 
@@ -6358,11 +6365,11 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 		if lineRelativeDecor {
 			glyphs = r.skipInkGlyphs(layer, text, fontID, box.Y)
 			inlineLen = r.measureSegmentAdvance(text, fontID, layer)
-			r.drawLineRelativeTextDecoration(layer, box, inlineLen, fontID, ascent, glyphs, false)
+			r.drawLineRelativeTextDecoration(layer, box, inlineLen, fontID, ascent, glyphs, skip, false)
 		}
 		r.dc.DrawImage(rot, blitX, blitY)
 		if lineRelativeDecor {
-			r.drawLineRelativeTextDecoration(layer, box, inlineLen, fontID, ascent, glyphs, true)
+			r.drawLineRelativeTextDecoration(layer, box, inlineLen, fontID, ascent, glyphs, skip, true)
 		}
 
 		// Per-character emphasis marks: each mark renders as its own small
@@ -6401,7 +6408,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 		// (InterceptsFromBlobs, platform/fonts/font.cc:161-162).
 		inlineLen := uprightAdvanceExtent(clusters, layer, true)
 		if layer.hasTextDecoration() {
-			r.drawLineRelativeTextDecoration(layer, box, inlineLen, fontID, ascent, nil, false)
+			r.drawLineRelativeTextDecoration(layer, box, inlineLen, fontID, ascent, nil, skip, false)
 		}
 		in := layer.uprightVerticalFeatureInputs()
 		for _, c := range clusters {
@@ -6428,7 +6435,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 			r.drawVerticalEmphasisMarks(layer, clusters, box)
 		}
 		if layer.hasTextDecoration() {
-			r.drawLineRelativeTextDecoration(layer, box, inlineLen, fontID, ascent, nil, true)
+			r.drawLineRelativeTextDecoration(layer, box, inlineLen, fontID, ascent, nil, skip, true)
 		}
 		return
 	}
@@ -6436,7 +6443,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 	// Draw underline and overline before text glyphs so text renders on top.
 	// Mirrors Blink TextPainter::PaintDecorationsExceptLineThrough called
 	// before the text in TextFragmentPainter::Paint @ 4883d11f.
-	r.drawTextDecoration(layer, text, box, fontID, ascent, false)
+	r.drawTextDecoration(layer, text, box, fontID, ascent, skip, false)
 	// Restore the text color after drawTextDecoration mutates the color state.
 	r.setColor(layer.TextColor)
 
@@ -6453,7 +6460,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 
 	// Draw text decoration lines: line-through (after text so it paints over glyphs).
 	// Underline and overline were drawn before text glyphs (see below).
-	r.drawTextDecoration(layer, text, box, fontID, ascent, true)
+	r.drawTextDecoration(layer, text, box, fontID, ascent, skip, true)
 
 	// Draw text emphasis marks (small marks above/below each character).
 	if layer.TextEmphasisMark != "" {
@@ -6767,6 +6774,11 @@ func (r *Renderer) drawTextSmallCaps(layer *PaintLayer, text string, box *layout
 	x := box.X
 
 	for _, ch := range text {
+		// A tab advances to its stop, as drawTextWithTabs has it.
+		if ch == '\t' {
+			x += tabAdvance(x-lineStartX(box), r.tabStopIntervalPx(layer, fontID))
+			continue
+		}
 		s := string(ch)
 
 		// Determine if this character should be drawn as a small cap.
@@ -6875,7 +6887,7 @@ func lineStartX(box *layout.Box) float64 {
 // "next character" to leave a gap before when this is the last/only
 // segment, which is the only shape LOU-344's target tests exercise).
 func (r *Renderer) measureSegmentVisualWidthWithTabs(segBox *layout.Box, fontID int32, layer *PaintLayer) float64 {
-	return r.measureTabAwareAdvance(segBox.Text, segBox, fontID, layer)
+	return r.measureTabAwareAdvance(segBox.Text, segBox, fontID, layer, false)
 }
 
 // measureSegmentAdvanceWithTabs is measureSegmentVisualWidthWithTabs'
@@ -6888,7 +6900,7 @@ func (r *Renderer) measureSegmentVisualWidthWithTabs(segBox *layout.Box, fontID 
 // though the SELECTED segment's own width was already tab-stop-correct
 // (CodeRabbit review, LOU-344 PR #148).
 func (r *Renderer) measureSegmentAdvanceWithTabs(text string, refBox *layout.Box, fontID int32, layer *PaintLayer) float64 {
-	return r.measureTabAwareAdvance(text, refBox, fontID, layer)
+	return r.measureTabAwareAdvance(text, refBox, fontID, layer, true)
 }
 
 // measureTabAwareAdvance is the shared implementation behind
@@ -6898,8 +6910,15 @@ func (r *Renderer) measureSegmentAdvanceWithTabs(text string, refBox *layout.Box
 // un-sliced box.Text, so refBox must be the ORIGINAL box — refBox.X is
 // where the prefix starts, i.e. the line's text-run start). Either way
 // refBox.X anchors the tab-stop phase calculation relative to the line
-// start; only Parent/X are read, never refBox.Text itself.
-func (r *Renderer) measureTabAwareAdvance(text string, refBox *layout.Box, fontID int32, layer *PaintLayer) float64 {
+// start; only Parent/X are read, never refBox.Text itself. The text between
+// the tabs advances as measureSegmentAdvanceTrailing has it, includeTrailing
+// saying whether the last character of text keeps its spacing. A vertical
+// line's tabs are painted as characters, with no tab stop (drawTextWithTabs
+// is the horizontal painter's), and measure as such.
+func (r *Renderer) measureTabAwareAdvance(text string, refBox *layout.Box, fontID int32, layer *PaintLayer, includeTrailing bool) float64 {
+	if layer.IsVerticalText || !strings.Contains(text, "\t") {
+		return r.measureSegmentAdvanceTrailing(text, fontID, layer, includeTrailing)
+	}
 	tabStopPx := r.tabStopIntervalPx(layer, fontID)
 	startX := lineStartX(refBox)
 	posFromLineStart := refBox.X - startX
@@ -6907,10 +6926,7 @@ func (r *Renderer) measureTabAwareAdvance(text string, refBox *layout.Box, fontI
 	segments := strings.Split(text, "\t")
 	for i, seg := range segments {
 		if seg != "" {
-			segW := r.measureTextStr(seg, fontID, layer.featureInputs())
-			if layer.WordSpacing != 0 {
-				segW += layer.WordSpacing * float64(strings.Count(seg, " "))
-			}
+			segW := r.measureSegmentAdvanceTrailing(seg, fontID, layer, includeTrailing || i < len(segments)-1)
 			total += segW
 			posFromLineStart += segW
 		}
@@ -7024,26 +7040,6 @@ func (r *Renderer) drawBlurredTextShadow(layer *PaintLayer, text string, box *la
 	r.dc.DrawImage(buf, dx, dy)
 }
 
-// isDecorationSkippableSpace reports whether a rune counts as a "space" for
-// the text-decoration-skip-spaces property (CSS Text Decor L4). Includes
-// ASCII whitespace plus the Unicode space characters U+00A0, U+1680,
-// U+2000-U+200A, U+202F, U+205F, U+3000 — the cohort tested by the WPT
-// `text-decoration-skip-spaces-*` reftests.
-func isDecorationSkippableSpace(ch rune) bool {
-	switch ch {
-	case ' ', '\t', '\n', '\r',
-		0x00A0, // NBSP
-		0x1680, // OGHAM SPACE MARK
-		0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
-		0x2006, 0x2007, 0x2008, 0x2009, 0x200A,
-		0x202F, // NARROW NO-BREAK SPACE
-		0x205F, // MEDIUM MATHEMATICAL SPACE
-		0x3000: // IDEOGRAPHIC SPACE
-		return true
-	}
-	return false
-}
-
 // emphasisPunctuationException returns true if the rune is in the explicit
 // allow-list of "symbol-like" punctuation that may receive text-emphasis marks.
 // This list mirrors Blink's Character::CanReceiveTextEmphasis exception switch,
@@ -7100,30 +7096,110 @@ func canReceiveTextEmphasis(r rune) bool {
 	return true
 }
 
-// leadingWhitespacePrefix returns the longest prefix of text consisting of
-// runes that isDecorationSkippableSpace accepts.
-func leadingWhitespacePrefix(text string) string {
-	for i, ch := range text {
-		if !isDecorationSkippableSpace(ch) {
-			return text[:i]
-		}
-	}
-	return text
+// spaceSkipWidths is how much text-decoration-skip-spaces takes off a text
+// fragment's decorations at line-left (start) and at line-right (end)
+// (SpaceSkipWidths, core/paint/text_fragment_painter.cc:132-135 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Only the originating decorations
+// lose them (forDecoration).
+type spaceSkipWidths struct {
+	start, end float64
+	// highlights counts the decorations of highlight pseudo-elements at the
+	// end of a highlighted part's applied decorations
+	// (highlightPartDecorations).
+	highlights int
 }
 
-// trailingWhitespaceSuffix returns the longest suffix of text consisting of
-// runes that isDecorationSkippableSpace accepts.
-func trailingWhitespaceSuffix(text string) string {
-	endByte := len(text)
-	for i := len(text); i > 0; {
-		ch, size := utf8.DecodeLastRuneInString(text[:i])
-		if !isDecorationSkippableSpace(ch) {
-			return text[endByte:]
-		}
-		i -= size
-		endByte = i
+// forDecoration is what the decoration at index i of n applied ones loses:
+// nothing for a highlight's own, which spans the highlighted range
+// (HighlightPainter::PaintDecorationsExceptLineThrough and
+// PaintDecorationsOnlyLineThrough, core/paint/highlight_painter.cc:1166-1170
+// and :1225-1229 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (w spaceSkipWidths) forDecoration(i, n int) spaceSkipWidths {
+	if i >= n-w.highlights {
+		return spaceSkipWidths{}
 	}
-	return text
+	return w
+}
+
+// trim takes the widths off the decoration extent [start, end].
+func (w spaceSkipWidths) trim(start, end float64) (float64, float64) {
+	return start + w.start, end - w.end
+}
+
+// ofPart is what the part [from, to] of a fragment size long loses of the
+// widths taken off the fragment's ends.
+func (w spaceSkipWidths) ofPart(from, to, size float64) spaceSkipWidths {
+	return spaceSkipWidths{
+		start: max(w.start-from, 0),
+		end:   max(w.end-(size-to), 0),
+	}
+}
+
+// computeSpaceSkipWidths returns the widths to skip of the fragment of
+// layer: its leading spaces' if it is the first text on its line, and its
+// trailing spaces' if it is the last, as layout found (markTextOnLineEnds)
+// (TextFragmentPainter::Paint, core/paint/text_fragment_painter.cc:541-615,
+// and ComputeSpaceSkipWidths, :188-224, @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). As there, the leading spaces
+// are the logical ones, at line-left even where they are at the other end of
+// a right-to-left fragment. text-decoration-skip-spaces: all skips only what
+// start end does: the spaces inside a line and the letter-spacing at its end
+// stay decorated.
+func (r *Renderer) computeSpaceSkipWidths(layer *PaintLayer) spaceSkipWidths {
+	var widths spaceSkipWidths
+	box := layer.Box
+	if box.Style == nil || !layer.hasTextDecoration() {
+		return widths
+	}
+	skip := box.Style.GetTextDecorationSkipSpaces()
+	atLineLeft := skip.SkipStart && box.IsFirstTextOnLine
+	atLineRight := skip.SkipEnd && box.IsLastTextOnLine
+	if !atLineLeft && !atLineRight {
+		return widths
+	}
+	str := layer.drawnText()
+	// The text is str[:leading], then neither kind, then str[trailing:].
+	leading := len(str) - len(strings.TrimLeftFunc(str, layout.IsDecorationSkipSpace))
+	trailing := len(strings.TrimRightFunc(str, layout.IsDecorationSkipSpace))
+	if leading == 0 && trailing == len(str) {
+		return widths
+	}
+	fontID := r.fontIDForLayer(layer)
+	if fontID < 0 {
+		return widths
+	}
+	// The widths of the spaces at the visual text's two ends, all of the
+	// fragment's inline size when it holds nothing else.
+	left, right := layer.decorationInlineSize(), layer.decorationInlineSize()
+	if leading < len(str) {
+		advanceTo := func(end int) float64 {
+			return r.measureSegmentAdvanceWithTabs(str[:end], box, fontID, layer)
+		}
+		left, right = 0, 0
+		if leading > 0 {
+			// Where the first other character starts, as
+			// LineLeftAndRightForOffsets reads it from the shaped item:
+			// after any kerning between it and the space before it.
+			_, size := utf8.DecodeRuneInString(str[leading:])
+			next := leading + size
+			left = advanceTo(next) - r.measureSegmentAdvance(str[leading:next], fontID, layer)
+		}
+		if trailing < len(str) {
+			right = max(advanceTo(len(str))-advanceTo(trailing), 0)
+		}
+	}
+	// The logical leading spaces are at the visual end of a right-to-left
+	// fragment.
+	if layout.DirectionFromLevel(box.BidiLevel) == layout.DirectionRTL {
+		left, right = right, left
+	}
+	if atLineLeft {
+		widths.start = left
+	}
+	if atLineRight {
+		widths.end = right
+	}
+	return widths
 }
 
 // drawTextDecoration renders underline, overline, or line-through decoration
@@ -7134,8 +7210,10 @@ func trailingWhitespaceSuffix(text string) string {
 // the vector is empty, the legacy single-decoration fallback below paints —
 // used for anonymous boxes synthesized without a cascade pass.
 //
-// onlyLineThrough controls the paint phase (see drawOneAppliedTextDecoration).
-func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layout.Box, fontID int32, ascent float64, onlyLineThrough bool) {
+// skip is what text-decoration-skip-spaces takes off the lines' ends
+// (computeSpaceSkipWidths). onlyLineThrough controls the paint phase (see
+// drawOneAppliedTextDecoration).
+func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layout.Box, fontID int32, ascent float64, skip spaceSkipWidths, onlyLineThrough bool) {
 	// Fast path when there are no accumulated decorations and no legacy entry.
 	if !layer.hasTextDecoration() {
 		return
@@ -7146,51 +7224,6 @@ func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layou
 	// The lines span the fragment's laid-out inline size
 	// (PaintLayer.decorationInlineSize).
 	inlineSize := layer.decorationInlineSize()
-
-	// CSS Text Decor 4 §"text-decoration-skip-spaces-property": when
-	// `text-decoration-skip-spaces` enables skipping at the start/end of the
-	// line, the decoration line does not paint over leading/trailing
-	// whitespace characters. Layout doesn't currently pass line-start /
-	// line-end flags to the painter, so we apply a conservative heuristic:
-	// suppress the leading/trailing whitespace WIDTH whenever the text run
-	// HAS leading/trailing whitespace. This works for the dominant case
-	// where each text fragment corresponds to a contiguous shaped run, and
-	// the leading/trailing whitespace either is the boundary OR is collapsed
-	// at the start/end of an inline context (white-space:pre and friends).
-	// Inter-word whitespace remains underlined because it's interior to the
-	// run.
-	//
-	// The trims are measured the way the inline size is laid out, letter-
-	// and word-spacing included (measureSegmentAdvance), and each is the
-	// whole text's advance less the rest's, so the whitespace's contribution
-	// matches its in-context advance.
-	var skipStartWidth, skipEndWidth float64
-	if box != nil && box.Style != nil && text != "" {
-		skip := box.Style.GetTextDecorationSkipSpaces()
-		// trimmable reports whether part is whitespace to trim at an end
-		// of text, neither empty nor all of it.
-		trimmable := func(part string) bool { return part != "" && part != text }
-		var leading, trailing string
-		if skip.SkipStart {
-			leading = leadingWhitespacePrefix(text)
-		}
-		if skip.SkipEnd {
-			trailing = trailingWhitespaceSuffix(text)
-		}
-		if trimmable(leading) || trimmable(trailing) {
-			textAdvance := r.measureSegmentAdvance(text, fontID, layer)
-			// trimOf is the advance of text beyond rest, a part of it.
-			trimOf := func(rest string) float64 {
-				return max(textAdvance-r.measureSegmentAdvance(rest, fontID, layer), 0)
-			}
-			if trimmable(leading) {
-				skipStartWidth = trimOf(text[len(leading):])
-			}
-			if trimmable(trailing) {
-				skipEndWidth = trimOf(text[:len(text)-len(trailing)])
-			}
-		}
-	}
 
 	if len(layer.AppliedTextDecorations) > 0 {
 		info := newTextDecorationInfo(box, inlineSize, layer.FontSize, ascent, descent, r.usedFontUnderlineThickness(layer))
@@ -7211,8 +7244,8 @@ func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layou
 		// `FontAhem` so it stays a no-op for real fonts and matches the
 		// Blink references on those.
 		glyphs := r.skipInkGlyphs(layer, text, fontID, box.X)
-		for _, td := range layer.AppliedTextDecorations {
-			r.drawOneAppliedTextDecoration(td, info, box, inlineSize, skipStartWidth, skipEndWidth, glyphs, onlyLineThrough)
+		for i, td := range layer.AppliedTextDecorations {
+			r.drawOneAppliedTextDecoration(td, info, box, inlineSize, skip.forDecoration(i, len(layer.AppliedTextDecorations)), glyphs, onlyLineThrough)
 		}
 		return
 	}
@@ -7264,8 +7297,7 @@ func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layou
 		return
 	}
 
-	legacyXStart := box.X + skipStartWidth
-	legacyXEnd := box.X + inlineSize - skipEndWidth
+	legacyXStart, legacyXEnd := skip.trim(box.X, box.X+inlineSize)
 	if legacyXEnd <= legacyXStart {
 		return
 	}
@@ -7344,21 +7376,6 @@ func computeDecorationExtent(td css.AppliedTextDecoration, isRTL bool, boxX, inl
 	return applyDecorationInset(logicalStart, logicalEnd, td, isRTL)
 }
 
-// applySkipSpacesTrim trims leading/trailing whitespace from the decoration
-// extent (text-decoration-skip-spaces). Applied after inset so a negative
-// inset (extension) does not extend through skipped whitespace.
-// For the HasDecoratingBox case, trimming only applies at the actual box
-// edge (first/last fragment) so interior line-break boundaries are untouched.
-func applySkipSpacesTrim(start, end, skipStart, skipEnd float64, hasDecoratingBox, isFirst, isLast bool) (float64, float64) {
-	if skipStart > 0 && (!hasDecoratingBox || isFirst) {
-		start += skipStart
-	}
-	if skipEnd > 0 && (!hasDecoratingBox || isLast) {
-		end -= skipEnd
-	}
-	return start, end
-}
-
 // clampDecorationBounds clamps the painting extent to the fragment's physical
 // boundary for the HasDecoratingBox case. Both sides of an interior joint
 // (JoinedAtLeft / JoinedAtRight: the neighbouring fragment touches this one)
@@ -7384,8 +7401,14 @@ func applySkipSpacesTrim(start, end, skipStart, skipEnd float64, hasDecoratingBo
 //	LTR: inline-start = physical LEFT  (IsFirstFragment), inline-end = RIGHT (IsLastFragment)
 //	RTL: inline-start = physical RIGHT (IsFirstFragment), inline-end = LEFT  (IsLastFragment)
 //
-// Returns (xStart, xEnd, skip) where skip=true means the extent collapsed.
-func clampDecorationBounds(logicalStart, logicalEnd float64, td css.AppliedTextDecoration, box *layout.Box, inlineSize float64) (xStart, xEnd float64, skip bool) {
+// The flags follow the box across lines but the fragments of one line in
+// visual order, so under RTL the swap frees the edges of a line's end
+// fragments that face its interior, and each paints over its neighbours.
+// Where the text skips spaces, which that would cover, only an edge of the
+// decorating box stays free.
+//
+// The extent collapsed where the returned xEnd <= xStart.
+func clampDecorationBounds(logicalStart, logicalEnd float64, td css.AppliedTextDecoration, box *layout.Box, inlineSize float64) (xStart, xEnd float64) {
 	xStart, xEnd = logicalStart, logicalEnd
 	if td.HasDecoratingBox {
 		// first/last track which fragment edge is free from clamping.
@@ -7394,6 +7417,12 @@ func clampDecorationBounds(logicalStart, logicalEnd float64, td css.AppliedTextD
 		first, last := td.IsFirstFragment, td.IsLastFragment
 		if td.SourceStyle != nil && td.SourceStyle.GetDirection() == css.DirectionRTL {
 			first, last = last, first
+			if box.Style != nil && box.Style.GetTextDecorationSkipSpaces() != (css.TextDecorationSkipSpaces{}) {
+				// Half a pixel absorbs rounding between the offsets and
+				// the fragment's size.
+				first = first && td.DecoratingBoxOffsetX > -0.5
+				last = last && td.DecoratingBoxOffsetX+td.DecoratingBoxWidth < inlineSize+0.5
+			}
 		}
 		if !first && box.X > xStart {
 			xStart = box.X
@@ -7407,11 +7436,8 @@ func clampDecorationBounds(logicalStart, logicalEnd float64, td css.AppliedTextD
 				xEnd = math.Min(math.Ceil(xEnd), logicalEnd)
 			}
 		}
-		if xEnd <= xStart {
-			return xStart, xEnd, true
-		}
 	}
-	return xStart, xEnd, false
+	return xStart, xEnd
 }
 
 // drawLineThroughStroke paints a line-through in the style given by styleVal
@@ -7472,7 +7498,7 @@ func appliedDecorationIsRTL(box *layout.Box, td css.AppliedTextDecoration) bool 
 // onlyLineThrough=true:  draw line-through only (called after text glyphs).
 // Mirrors Blink TextPainter::PaintDecorationsExceptLineThrough /
 // PaintDecorationLineThrough split in text_fragment_painter.cc @ 4883d11f.
-func (r *Renderer) drawOneAppliedTextDecoration(td css.AppliedTextDecoration, info textDecorationInfo, box *layout.Box, inlineSize, skipStartWidth, skipEndWidth float64, glyphs []glyphExtent, onlyLineThrough bool) {
+func (r *Renderer) drawOneAppliedTextDecoration(td css.AppliedTextDecoration, info textDecorationInfo, box *layout.Box, inlineSize float64, skip spaceSkipWidths, glyphs []glyphExtent, onlyLineThrough bool) {
 	if td.Lines.IsNone() {
 		return
 	}
@@ -7487,14 +7513,6 @@ func (r *Renderer) drawOneAppliedTextDecoration(td css.AppliedTextDecoration, in
 	// edges. HasDecoratingBox=false → LOU-142 single-fragment fallback.
 	isRTL := appliedDecorationIsRTL(box, td)
 	logicalStart, logicalEnd := computeDecorationExtent(td, isRTL, box.X, inlineSize)
-	logicalStart, logicalEnd = applySkipSpacesTrim(
-		logicalStart, logicalEnd, skipStartWidth, skipEndWidth,
-		td.HasDecoratingBox, td.IsFirstFragment, td.IsLastFragment,
-	)
-	if logicalEnd <= logicalStart {
-		return
-	}
-
 	// Clamp at INTERIOR fragment boundaries only. The first fragment's left
 	// edge and the last fragment's right edge are the decorating box's OUTER
 	// edges where a negative text-decoration-inset (= extension) legitimately
@@ -7503,9 +7521,11 @@ func (r *Renderer) drawOneAppliedTextDecoration(td css.AppliedTextDecoration, in
 	// paint-time measurement would leak sub-pixel drift between adjacent
 	// fragments.
 	//
-	// Interior edges snap to whole pixels; see clampDecorationBounds.
-	xStart, xEnd, skip := clampDecorationBounds(logicalStart, logicalEnd, td, box, inlineSize)
-	if skip {
+	// Interior edges snap to whole pixels; see clampDecorationBounds. The
+	// skipped spaces come off what this fragment paints of the line, which
+	// for a decorating box is its own stretch.
+	xStart, xEnd := skip.trim(clampDecorationBounds(logicalStart, logicalEnd, td, box, inlineSize))
+	if xEnd <= xStart {
 		return
 	}
 
@@ -7635,7 +7655,7 @@ func (r *Renderer) skipInkGlyphs(layer *PaintLayer, text string, fontID int32, i
 // onlyLineThrough picks the line-through, painted after the glyphs, over
 // the under- and overlines, painted before them, as drawTextDecoration's
 // does.
-func (r *Renderer) drawLineRelativeTextDecoration(layer *PaintLayer, box *layout.Box, inlineLen float64, fontID int32, ascent float64, glyphs []glyphExtent, onlyLineThrough bool) {
+func (r *Renderer) drawLineRelativeTextDecoration(layer *PaintLayer, box *layout.Box, inlineLen float64, fontID int32, ascent float64, glyphs []glyphExtent, skip spaceSkipWidths, onlyLineThrough bool) {
 	r.dc.Push() // the decorations' colours stay off the glyphs
 	defer r.dc.Pop()
 
@@ -7654,8 +7674,8 @@ func (r *Renderer) drawLineRelativeTextDecoration(layer *PaintLayer, box *layout
 	info.flipUnderlineAndOverline = shouldFlipUnderlineAndOverline(layer)
 
 	if len(layer.AppliedTextDecorations) > 0 {
-		for _, td := range layer.AppliedTextDecorations {
-			r.drawOneAppliedVerticalDecoration(td, info, glyphs, onlyLineThrough)
+		for i, td := range layer.AppliedTextDecorations {
+			r.drawOneAppliedVerticalDecoration(td, info, glyphs, skip.forDecoration(i, len(layer.AppliedTextDecorations)), onlyLineThrough)
 		}
 		return
 	}
@@ -7679,7 +7699,11 @@ func (r *Renderer) drawLineRelativeTextDecoration(layer *PaintLayer, box *layout
 	default:
 		return
 	}
-	r.dc.DrawRectangle(rectLeft, box.Y, thickness, inlineLen)
+	lineStart, lineEnd := skip.trim(box.Y, box.Y+inlineLen)
+	if lineEnd <= lineStart {
+		return
+	}
+	r.dc.DrawRectangle(rectLeft, lineStart, thickness, lineEnd-lineStart)
 	r.dc.Fill()
 }
 
@@ -7688,7 +7712,7 @@ func (r *Renderer) drawLineRelativeTextDecoration(layer *PaintLayer, box *layout
 // derived from textDecorationInfo with axis=decorationAxisVertical; the line
 // itself paints line-relative (see paintLine), each line on the side
 // underlineRectLeft / overlineRectLeft resolve.
-func (r *Renderer) drawOneAppliedVerticalDecoration(td css.AppliedTextDecoration, info textDecorationInfo, glyphs []glyphExtent, onlyLineThrough bool) {
+func (r *Renderer) drawOneAppliedVerticalDecoration(td css.AppliedTextDecoration, info textDecorationInfo, glyphs []glyphExtent, skip spaceSkipWidths, onlyLineThrough bool) {
 	if td.Lines.IsNone() {
 		return
 	}
@@ -7717,7 +7741,7 @@ func (r *Renderer) drawOneAppliedVerticalDecoration(td css.AppliedTextDecoration
 	// decoration_line_painter.cc:464-473). Under the rotation, line-relative
 	// +y is physical -x.
 	rtl := td.SourceStyle != nil && td.SourceStyle.GetDirection() == css.DirectionRTL
-	lineStart, lineEnd := applyDecorationInset(info.box.Y, info.box.Y+info.width, td, rtl)
+	lineStart, lineEnd := skip.trim(applyDecorationInset(info.box.Y, info.box.Y+info.width, td, rtl))
 	if lineEnd <= lineStart {
 		return
 	}

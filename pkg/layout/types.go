@@ -197,6 +197,10 @@ type Box struct {
 	// when non-nil. Forwarded from PhysicalFragment.AppliedTextDecorations.
 	AppliedTextDecorations []css.AppliedTextDecoration
 
+	// IsFirstTextOnLine and IsLastTextOnLine are forwarded from
+	// PhysicalFragment.
+	IsFirstTextOnLine, IsLastTextOnLine bool
+
 	// HasCollapsedBorders is forwarded from PhysicalFragment.HasCollapsedBorders.
 	HasCollapsedBorders bool
 	// TableGridRect is forwarded from PhysicalFragment.TableGridRect.
