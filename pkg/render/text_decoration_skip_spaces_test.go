@@ -98,6 +98,11 @@ func TestTextDecorationSkipSpaces_Horizontal(t *testing.T) {
 			`<span style="padding-left:10%">XXX   </span>XXX`, [][][2]int{{{40, 100}, {160, 220}}}},
 		{"spaces at the end of a padded inline around another", pre,
 			`<span style="padding-left:20px"><span>XXX   </span></span>XXX`, [][][2]int{{{20, 80}, {140, 200}}}},
+		// So does an anchor name (style.AnchorName() in
+		// LayoutInline::ComputeInitialShouldCreateBoxFragment,
+		// core/layout/layout_inline.cc:195 @ a9f50e52).
+		{"spaces at the end of an inline with an anchor name", pre,
+			`<span style="anchor-name: --a">XXX   </span>XXX`, [][][2]int{{{0, 60}, {120, 180}}}},
 		// Blink gives an inline a box fragment for some of what it holds too
 		// (InlineItemsBuilder), so these end the walk as a padded one does.
 		{"an inline holding another font size", pre,
@@ -168,6 +173,7 @@ func TestTextDecorationSkipSpaces_Horizontal(t *testing.T) {
 		{"wbr at the line's end", pre, `XXX   <wbr>`, [][][2]int{{{0, 120}}}},
 		// The edge clamp that keeps an rtl line's skipped spaces bare is for
 		// pages that skip them: without, a negative inset still extends.
+		// Chrome 159 paints [160, 300]: it has no text-decoration-inset.
 		{"negative inset on an rtl line", pre + "; direction: rtl; width: 300px" +
 			"; text-decoration-inset: -10px; text-decoration-skip-spaces: none",
 			`<span>XXX</span> <span>XXX</span>`, [][][2]int{{{150, 310}}}},
@@ -190,6 +196,21 @@ func TestTextDecorationSkipSpaces_Horizontal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The trim is measured with the text's tab stops, so the small-caps painter
+// has to advance a tab to them.
+func TestTextDecorationSkipSpaces_SmallCapsTab(t *testing.T) {
+	img := render.RenderPage(t, `<!DOCTYPE html><style>`+skipSpacesRules+`
+div { white-space: pre; font-variant: small-caps }</style><div>&#9;XXX</div>`, 400, 40)
+	want := [][2]int{{160, 220}}
+	lo, hi := underlineRows(0)
+	if got := colorSpans(img, canvasRed, false, lo, hi); !slices.Equal(got, want) {
+		t.Errorf("underline = %v, want %v", got, want)
+	}
+	if got := colorSpans(img, black, false, 0, lo); !slices.Equal(got, want) {
+		t.Errorf("glyphs = %v, want %v", got, want)
 	}
 }
 
