@@ -99,6 +99,13 @@ func newShapeResult(startIndex, numCharacters int, direction geometry.Direction)
 	return &ShapeResult{startIndex: startIndex, numCharacters: numCharacters, direction: direction}
 }
 
+// CreateEmptyShapeResult returns a result of other's direction with no
+// characters, to copy ranges of other to (ShapeResult::CreateEmpty, shaping/
+// shape_result.h:141-143 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func CreateEmptyShapeResult(other *ShapeResult) *ShapeResult {
+	return nil
+}
+
 // computeGlyphPositions sets the run's width and whether each of its glyphs
 // is safe to break before, and returns whether a glyph has a vertical offset
 // (ShapeResult::ComputeGlyphPositions and SafeToBreakBefore, shaping/

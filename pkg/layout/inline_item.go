@@ -4,6 +4,7 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/html"
 	textpkg "louis14/pkg/text"
+	"louis14/pkg/wtf"
 	"strings"
 	"unicode/utf8"
 )
@@ -173,6 +174,18 @@ type InlineItem struct {
 	// without characters (HandleEmptyText, core/layout/inline/
 	// line_breaker.cc:2034 @ a9f50e52, :2075 @ feb46ee8).
 	collapsedTextAfter bool
+
+	// TextShapeResult is the shape result of a text item's characters, with
+	// the offsets of TextContent. The item's neighbours were shaped with it, so
+	// it may start or end inside a ligature, whose glyph the item with the
+	// first character has. nil for another item and for a text of no
+	// characters (InlineItem::TextShapeResult, inline/inline_item.h:113 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	TextShapeResult *textpkg.ShapeResult
+	// segmentData is the script, orientation and choice of fonts of a text
+	// item, valid when its InlineItemsData has no segments
+	// (InlineItem::segment_data_, inline/inline_item.h:310 @ same SHA).
+	segmentData segmentData
 }
 
 // Direction is the item's resolved bidi direction, from its BidiLevel.
@@ -302,6 +315,24 @@ type InlineItemsData struct {
 	// (lastTransformedCharacter), which must answer both as the last
 	// character does. Valid only during collection.
 	lastTransformedCharacters map[*LayoutInputNode]rune
+
+	// segments is where script, orientation or the choice of fonts change in
+	// TextContent. nil when they do not: InlineItem.segmentData has them then
+	// (InlineItemsData::segments, inline/inline_items_data.h:40 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	segments *InlineItemSegments
+
+	// firstLineItems is the items as the first formatted line has them, one
+	// for each of Items, or nil when the block's ::first-line changes nothing
+	// (InlineNodeData::first_line_items_, inline/inline_node_data.h:119 @
+	// same SHA).
+	firstLineItems *InlineItemsData
+
+	// offsetMap maps an offset of the block's text to one of TextContent, in
+	// firstLineItems whose text the ::first-line's text-transform changed the
+	// length of (InlineItemsData::OffsetMap, inline/inline_items_data.h:71 @
+	// same SHA).
+	offsetMap wtf.TextOffsetMap
 }
 
 // bidiContext is one open bidi embedding, override or isolate: the control
