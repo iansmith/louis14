@@ -87,8 +87,14 @@ func textItems(data *InlineItemsData) []*InlineItem {
 // each text item with characters has one, of the item's characters
 // (core/layout/inline/inline_node.cc:1773-1783 @
 // feb46ee808abee961e9321277b70b55697d3f8ad), and it has the item's direction.
+// No other item has one.
 func checkItemResults(t testing.TB, data *InlineItemsData) {
 	t.Helper()
+	for i, item := range data.Items {
+		if !item.hasCharactersToShape() && item.TextShapeResult != nil {
+			t.Errorf("item %d has no characters, but a shape result", i)
+		}
+	}
 	for i, item := range textItems(data) {
 		result := item.TextShapeResult
 		if result == nil {
@@ -157,13 +163,21 @@ func TestShapeText_AcrossItems(t *testing.T) {
 		{"another size-adjust", "", `ff<span style="font-size-adjust:0.536">i</span>`, apart},
 		{"another optical sizing", "", `ff<span style="font-optical-sizing:none">i</span>`, apart},
 		{"another variation", "", `ff<span style="font-variation-settings:'wght' 400">i</span>`, apart},
-		{"another palette", "", `ff<span style="font-palette:dark">i</span>`, apart},
 		{"another alternates", "", `ff<span style="font-variant-alternates:historical-forms">i</span>`, apart},
 		{"another language override", "", `ff<span style="font-language-override:'DEU'">i</span>`, apart},
-		{"another text-rendering", "", `ff<span style="text-rendering:geometricPrecision">i</span>`, apart},
 		{"another text-spacing-trim", "", `ff<span style="text-spacing-trim:trim-start">i</span>`, apart},
-		{"another smoothing", "", `ff<span style="-webkit-font-smoothing:antialiased">i</span>`, apart},
-		{"the same text-rendering and palette", "", `ff<span style="text-rendering:auto;font-palette:normal">i</span>`, joined},
+		// The box inherits what the block has.
+		{"orientation of the block", vertical, `ff<span>i</span>`, joined},
+		{"synthesis of the block", "font-synthesis:none", `ff<span>i</span>`, joined},
+		{"size-adjust of the block", "font-size-adjust:0.536", `ff<span>i</span>`, joined},
+		{"optical sizing of the block", "font-optical-sizing:none", `ff<span>i</span>`, joined},
+		{"variation of the block", "font-variation-settings:'wght' 400", `ff<span>i</span>`, joined},
+		{"palette of the block", "font-palette:dark", `ff<span>i</span>`, joined},
+		{"alternates of the block", "font-variant-alternates:historical-forms", `ff<span>i</span>`, joined},
+		{"language override of the block", "font-language-override:'DEU'", `ff<span>i</span>`, joined},
+		{"text-rendering of the block", "text-rendering:geometricPrecision", `ff<span>i</span>`, joined},
+		{"text-spacing-trim of the block", "text-spacing-trim:trim-start", `ff<span>i</span>`, joined},
+		{"smoothing of the block", "-webkit-font-smoothing:antialiased", `ff<span>i</span>`, joined},
 
 		// ShouldBreakShapingBeforeBox (:494-509 @ feb46ee8).
 		{"padding at the open tag", "", `ff<span style="padding-left:1px">i</span>`, apart},
@@ -428,6 +442,15 @@ func TestShapeTextForFirstLine(t *testing.T) {
 		if got := first.offsetMap.MapOffset(3); got != 4 {
 			t.Errorf("the offset after \u0149 is %d on the first line, want 4", got)
 		}
+	})
+
+	t.Run("text-transform that removes the text of an item", func(t *testing.T) {
+		// Greek uppercase has no accents.
+		first := collectShapedItems(t, fonts, "-webkit-locale:'el'"+firstLine("text-transform:uppercase"), "\u03B1<span>\u0301</span>\u03B2").firstLineItems
+		if want := "\u0391\u0392"; first.TextContent != want {
+			t.Fatalf("the first-line text is %q, want %q", first.TextContent, want)
+		}
+		checkItemResults(t, first)
 	})
 
 	t.Run("text-transform with segments", func(t *testing.T) {
