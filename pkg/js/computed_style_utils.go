@@ -5,6 +5,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"louis14/pkg/css"
 )
@@ -18,11 +19,12 @@ import (
 
 // customIdentKeywords has, for each property that takes names an author chose,
 // whose case is kept, the keywords it takes besides. Properties whose names
-// are dashed (--name) need no entry, and font-family has a serializer of its
-// own.
+// are dashed (--name) need no entry, and those in cssValueFromComputedStyle
+// have a serializer of their own.
 var customIdentKeywords = map[string]map[string]bool{
 	"animation":             propertySet("none"),
 	"animation-name":        propertySet("none"),
+	"color-scheme":          propertySet("dark light normal only"),
 	"container":             propertySet("none"),
 	"container-name":        propertySet("none"),
 	"counter-increment":     propertySet("none"),
@@ -38,13 +40,10 @@ var customIdentKeywords = map[string]map[string]bool{
 	"grid-row-start":        propertySet("auto span"),
 	"grid-template":         propertySet("none"),
 	"grid-template-areas":   propertySet("none"),
-	"grid-template-columns": propertySet("none"),
-	"grid-template-rows":    propertySet("none"),
 	"list-style":            propertySet("none"),
 	"list-style-type":       propertySet("none"),
 	"page":                  propertySet("auto"),
 	"transition":            propertySet("all none"),
-	"transition-property":   propertySet("all none"),
 	"view-transition-class": propertySet("none"),
 	"view-transition-group": propertySet("contain nearest normal"),
 	"view-transition-name":  propertySet("auto match-element none"),
@@ -53,8 +52,10 @@ var customIdentKeywords = map[string]map[string]bool{
 
 // keywordCSSText returns property's value in lower case where it is made of
 // keywords only, and as it is otherwise. Blink has no text to convert: the
-// parser makes a CSSValueID of a keyword (CssValueKeywordID, core/css/
-// parser/css_parser_idioms.cc), which serializes as its name.
+// parser makes a CSSValueID of a keyword (CSSParserToken::Id, core/css/
+// parser/css_parser_token.cc:122 @ feb46ee8, :121 @ a9f50e52), which
+// serializes as its name (CSSIdentifierValue::CustomCSSText, core/css/
+// css_identifier_value.cc:24 at both revisions).
 func keywordCSSText(property, value string) string {
 	if keywords, ok := customIdentKeywords[property]; ok {
 		items := css.SplitTopLevelCommas(value)
@@ -104,28 +105,38 @@ func fixedLengthCSSText(px float64) string {
 // lengthPercentageCSSText mirrors ZoomAdjustedPixelValueForLength
 // (computed_style_utils.cc:141 @ feb46ee8, :131 @ a9f50e52) for value in the
 // style s: a length in px, a percentage, or the sum of the two. ok is false
-// for a value that is none of these, a min(), max() or clamp() that depends
-// on the percentage included.
-func lengthPercentageCSSText(s *css.Style, value string) (text string, ok bool) {
+// for a value that is none of these, an infinite percentage and a min(), max()
+// or clamp() that depends on the percentage included.
+func lengthPercentageCSSText(s *css.Style, value string, valueRange css.CSSPrimitiveValueRange) (text string, ok bool) {
 	value = strings.ToLower(value)
 	if percent, ok := css.ParsePercentage(value); ok {
-		return formatNumber(percent) + "%", true
+		return formatNumber(clampToRange(percent, valueRange)) + "%", true
 	}
 	if !strings.Contains(value, "%") {
 		px, ok := s.GetLengthForVal(value)
-		return fixedLengthCSSText(px), ok
+		return fixedLengthCSSText(clampToRange(px, valueRange)), ok
 	}
 	width := s.Clone() // a style whose width, any <length-percentage>, is value
 	width.Properties["width"] = value
-	return pixelsAndPercentCSSText(func(extent float64) (float64, bool) { return width.ResolveLengthPercentage("width", extent) })
+	return pixelsAndPercentCSSText(valueRange, func(extent float64) (float64, bool) { return width.ResolveLengthPercentage("width", extent) })
+}
+
+// clampToRange returns v, 0 for a negative v where valueRange has none: only a
+// math function computes to one (CSSMathFunctionValue::ClampToPermittedRange,
+// core/css/css_math_function_value.cc:190 at both revisions).
+func clampToRange(v float64, valueRange css.CSSPrimitiveValueRange) float64 {
+	if valueRange == css.ValueRangeNonNegative {
+		return max(v, 0)
+	}
+	return v
 }
 
 // pixelsAndPercentCSSText serializes the PixelsAndPercent whose value for an
-// extent valueForExtent returns. ok is false when the value is not the sum of
+// extent valueForExtent returns, in valueRange if it is one number. ok is false when the value is not the sum of
 // a length and a share of the extent.
-func pixelsAndPercentCSSText(valueForExtent func(extent float64) (float64, bool)) (text string, ok bool) {
+func pixelsAndPercentCSSText(valueRange css.CSSPrimitiveValueRange, valueForExtent func(extent float64) (float64, bool)) (text string, ok bool) {
 	at100, ok := valueForExtent(100)
-	if !ok {
+	if !ok || math.IsNaN(at100) || math.IsInf(at100, 0) {
 		return "", false
 	}
 	at200, _ := valueForExtent(200)
@@ -140,7 +151,7 @@ func pixelsAndPercentCSSText(valueForExtent func(extent float64) (float64, bool)
 	percent, pixels = roundToRest(percent), roundToRest(pixels)
 	switch {
 	case pixels == 0:
-		return formatNumber(percent) + "%", true
+		return formatNumber(clampToRange(percent, valueRange)) + "%", true
 	case pixels < 0:
 		return fmt.Sprintf("calc(%s%% - %s)", formatNumber(percent), formatPx(-pixels)), true
 	}
@@ -151,12 +162,13 @@ func pixelsAndPercentCSSText(valueForExtent func(extent float64) (float64, bool)
 func roundToRest(v float64) float64 { return math.Round(v*1e9) / 1e9 }
 
 // lengthPercentageCSSValue serializes a property that takes a
-// <length-percentage> or a keyword, whose initial value is initial.
-func lengthPercentageCSSValue(property, initial string) func(*css.Style) string {
+// <length-percentage> in valueRange, or a keyword, and whose initial value is
+// initial.
+func lengthPercentageCSSValue(property, initial string, valueRange css.CSSPrimitiveValueRange) func(*css.Style) string {
 	keyword := initialCSSValue(property, initial)
 	return func(s *css.Style) string {
 		value := keyword(s)
-		if text, ok := lengthPercentageCSSText(s, value); ok {
+		if text, ok := lengthPercentageCSSText(s, value, valueRange); ok {
 			return text
 		}
 		return value
@@ -202,10 +214,10 @@ func colorCSSText(s *css.Style, value string) string {
 // (platform/graphics/color.cc:1070 @ feb46ee8, :1018 @ a9f50e52): the alpha
 // has two digits where they give the same 8-bit alpha, else three.
 func serializeCSSColor(c css.Color) string {
-	if c.A >= 1 {
+	if eightBitAlpha(c) == 255 {
 		return fmt.Sprintf("rgb(%d, %d, %d)", c.R, c.G, c.B)
 	}
-	alpha := math.Round((max(c.A, 0) + 1e-07) * 255)
+	alpha := float64(eightBitAlpha(c))
 	rounded := math.Round(alpha*100/255) / 100
 	if math.Round(rounded*255) != alpha {
 		rounded = math.Round(alpha*1000/255) / 1000
@@ -213,8 +225,62 @@ func serializeCSSColor(c css.Color) string {
 	return fmt.Sprintf("rgba(%d, %d, %d, %s)", c.R, c.G, c.B, formatNumber(rounded))
 }
 
+// eightBitAlpha returns c's alpha in 8 bits. Compare it with 255 for an opaque
+// colour, not c.A with 1: Blink's parser rounds the alpha of a legacy colour
+// to 8 bits, and css.Color keeps it as declared.
+func eightBitAlpha(c css.Color) uint8 {
+	return uint8(math.Round(min(max(c.A, 0)+1e-07, 1) * 255))
+}
+
+// urlCSSText serializes a url() with rest, the text after it, if any.
+func urlCSSText(url, rest string) string {
+	return strings.TrimRight(serializeURI(url)+" "+rest, " ")
+}
+
+// paintCSSValue serializes fill or stroke, "" when unset (LOU-669). Mirrors
+// ValueForSVGPaint (computed_style_utils.cc:3785 @ feb46ee8, :3700 @
+// a9f50e52): a color, a keyword, or a url() with one of the two after it.
+func paintCSSValue(property string) func(*css.Style) string {
+	return func(s *css.Style) string {
+		value := cascadedValue(s, property)
+		if url, fallback, ok := css.ConsumeURL(value); ok {
+			return urlCSSText(url, colorCSSText(s, fallback))
+		}
+		return colorCSSText(s, value)
+	}
+}
+
+// transitionPropertyCSSText mirrors CreateTransitionPropertyValue
+// (computed_style_utils.cc:3449 @ feb46ee8, :3429 @ a9f50e52): none and the
+// name of a property in lower case, any other name as declared.
+func transitionPropertyCSSText(_ *css.Style, name string) string {
+	_, isProperty := cssPropertyName(name)
+	if strings.EqualFold(name, "none") || isProperty && !strings.HasPrefix(name, "--") {
+		return asciiLower(name)
+	}
+	return name
+}
+
+// trackListCSSValue serializes grid-template-columns or -rows, whose only
+// names with a case are those of lines, in brackets.
+func trackListCSSValue(property string) func(*css.Style) string {
+	return func(s *css.Style) string {
+		inBrackets := false
+		return strings.Map(func(r rune) rune {
+			switch {
+			case r == '[' || r == ']':
+				inBrackets = r == '['
+			case !inBrackets:
+				return unicode.ToLower(r)
+			}
+			return r
+		}, cascadedValue(s, property))
+	}
+}
+
 // layersCSSValue serializes a property with a list of values, each by
-// layerCSSText, whose initial value is initial.
+// layerCSSText. An unset property reads as initial, which is "" where the
+// initial value is still missing (LOU-669).
 func layersCSSValue(property, initial string, layerCSSText func(s *css.Style, layer string) string) func(*css.Style) string {
 	return func(s *css.Style) string {
 		value := cascadedValue(s, property)
@@ -230,19 +296,12 @@ func layersCSSValue(property, initial string, layerCSSText func(s *css.Style, la
 }
 
 // sizeCSSText mirrors ValueForFillSize (computed_style_utils.cc:266 @
-// feb46ee8; :256 @ a9f50e52 drops the auto height): lengths, which are not
-// negative, and a width with its height.
+// feb46ee8; :256 @ a9f50e52 drops the auto height).
 func sizeCSSText(s *css.Style, size string) string {
 	parts := componentValues(strings.ToLower(size))
 	for i, part := range parts {
-		text, ok := lengthPercentageCSSText(s, part)
-		switch {
-		case !ok: // a keyword, or a math function that stays as declared
-		case strings.HasPrefix(text, "-") && strings.HasSuffix(text, "%"):
-			parts[i] = "0%"
-		case strings.HasPrefix(text, "-"):
-			parts[i] = "0px"
-		default:
+		// Not ok for a keyword, and for a math function that stays as declared.
+		if text, ok := lengthPercentageCSSText(s, part, css.ValueRangeNonNegative); ok {
 			parts[i] = text
 		}
 	}
@@ -304,7 +363,7 @@ func offsetCSSText(offset css.Length) (text string, ok bool) {
 	if !offset.IsCalculated() && offset.Percent == 0 && offset.Fixed != 0 {
 		return fixedLengthCSSText(roundToRest(offset.Fixed)), true
 	}
-	return pixelsAndPercentCSSText(func(extent float64) (float64, bool) { return offset.ValueForLength(extent), true })
+	return pixelsAndPercentCSSText(css.ValueRangeAll, func(extent float64) (float64, bool) { return offset.ValueForLength(extent), true })
 }
 
 // repeatCSSText mirrors CSSRepeatStyleValue::CustomCSSText
@@ -327,7 +386,7 @@ func repeatCSSText(_ *css.Style, repeat string) string {
 // :212 @ a9f50e52), an image-set() by its options.
 func imageCSSText(property, image string) string {
 	if url, rest, ok := css.ConsumeURL(image); ok {
-		return strings.TrimRight(serializeURI(url)+" "+keywordCSSText(property, rest), " ")
+		return urlCSSText(url, keywordCSSText(property, rest))
 	}
 	name, arguments, _ := strings.Cut(image, "(")
 	if name = strings.ToLower(name); name != "image-set" && name != "-webkit-image-set" {

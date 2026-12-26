@@ -233,7 +233,7 @@ func (c *canvasRenderingContext2D) fillRect(x, y, w, h float64) {
 
 // canvasNRGBA is c as a canvas bitmap pixel.
 func canvasNRGBA(c css.Color) color.NRGBA {
-	return color.NRGBA{R: c.R, G: c.G, B: c.B, A: uint8(math.Round(c.A * 255))}
+	return color.NRGBA{R: c.R, G: c.G, B: c.B, A: eightBitAlpha(c)}
 }
 
 // drawImage mirrors Canvas2DRecorderContext::drawImage
@@ -489,7 +489,7 @@ func clipRectsToImageRect(srcRect, dstRect geometry.RectF, iw, ih float64) (geom
 // feb46ee808abee961e9321277b70b55697d3f8ad, :1010 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): #rrggbb when opaque, else as CSS.
 func serializeCanvasColor(c css.Color) string {
-	if c.A >= 1 {
+	if eightBitAlpha(c) == 255 {
 		return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
 	}
 	return serializeCSSColor(c)

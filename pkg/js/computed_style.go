@@ -176,16 +176,16 @@ var cssValueFromComputedStyle = map[string]func(*css.Style) string{
 	// The computed values of the properties layoutUsedValueProps gives the
 	// used value of, for an element without a box and for a computed style
 	// map.
-	"width":          lengthPercentageCSSValue("width", "auto"),
-	"height":         lengthPercentageCSSValue("height", "auto"),
-	"margin-top":     lengthPercentageCSSValue("margin-top", "0px"),
-	"margin-right":   lengthPercentageCSSValue("margin-right", "0px"),
-	"margin-bottom":  lengthPercentageCSSValue("margin-bottom", "0px"),
-	"margin-left":    lengthPercentageCSSValue("margin-left", "0px"),
-	"padding-top":    lengthPercentageCSSValue("padding-top", "0px"),
-	"padding-right":  lengthPercentageCSSValue("padding-right", "0px"),
-	"padding-bottom": lengthPercentageCSSValue("padding-bottom", "0px"),
-	"padding-left":   lengthPercentageCSSValue("padding-left", "0px"),
+	"width":          lengthPercentageCSSValue("width", "auto", css.ValueRangeNonNegative),
+	"height":         lengthPercentageCSSValue("height", "auto", css.ValueRangeNonNegative),
+	"margin-top":     lengthPercentageCSSValue("margin-top", "0px", css.ValueRangeAll),
+	"margin-right":   lengthPercentageCSSValue("margin-right", "0px", css.ValueRangeAll),
+	"margin-bottom":  lengthPercentageCSSValue("margin-bottom", "0px", css.ValueRangeAll),
+	"margin-left":    lengthPercentageCSSValue("margin-left", "0px", css.ValueRangeAll),
+	"padding-top":    lengthPercentageCSSValue("padding-top", "0px", css.ValueRangeNonNegative),
+	"padding-right":  lengthPercentageCSSValue("padding-right", "0px", css.ValueRangeNonNegative),
+	"padding-bottom": lengthPercentageCSSValue("padding-bottom", "0px", css.ValueRangeNonNegative),
+	"padding-left":   lengthPercentageCSSValue("padding-left", "0px", css.ValueRangeNonNegative),
 
 	// BorderTopWidth::CSSValueFromComputedStyleInternal and its three
 	// siblings: the computed style's width, not the box's, which in a
@@ -199,9 +199,18 @@ var cssValueFromComputedStyle = map[string]func(*css.Style) string{
 
 	// The properties of a <color> without typed values. The others are
 	// colorProperties'.
-	"column-rule-color":         colorCSSValue("column-rule-color"),
-	"-webkit-text-fill-color":   colorCSSValue("-webkit-text-fill-color"),
-	"-webkit-text-stroke-color": colorCSSValue("-webkit-text-stroke-color"),
+	"column-rule-color":           colorCSSValue("column-rule-color"),
+	"row-rule-color":              colorCSSValue("row-rule-color"),
+	"-webkit-tap-highlight-color": colorCSSValue("-webkit-tap-highlight-color"),
+	"-webkit-text-fill-color":     colorCSSValue("-webkit-text-fill-color"),
+	"-webkit-text-stroke-color":   colorCSSValue("-webkit-text-stroke-color"),
+
+	"fill":   paintCSSValue("fill"),
+	"stroke": paintCSSValue("stroke"),
+
+	"grid-template-columns": trackListCSSValue("grid-template-columns"),
+	"grid-template-rows":    trackListCSSValue("grid-template-rows"),
+	"transition-property":   layersCSSValue("transition-property", "", transitionPropertyCSSText),
 }
 
 func init() {
@@ -221,7 +230,7 @@ func borderWidthCSSValue(side func(css.BoxEdge) float64) func(*css.Style) string
 // spacingCSSValue serializes letter-spacing or word-spacing, whose fixed zero
 // (unset, normal or a zero length) reads as zero.
 func spacingCSSValue(property, zero string) func(*css.Style) string {
-	length := lengthPercentageCSSValue(property, "normal")
+	length := lengthPercentageCSSValue(property, "normal", css.ValueRangeAll)
 	return func(s *css.Style) string {
 		if text := length(s); text != "normal" && text != "0px" {
 			return text
