@@ -1,6 +1,7 @@
 package text
 
 import (
+	"math"
 	"sync"
 
 	"louis14/pkg/css"
@@ -208,4 +209,118 @@ func (d simpleFontData) ZeroInlineSize() float64 {
 		return d.zeroAdvance
 	}
 	return d.platformData.GetHarfBuzzFace().VerticalData().AdvanceHeight(d.zeroGlyph)
+}
+
+// BoundsForGlyph returns the box of g's outline from its origin, downwards, in
+// the whole pixels it touches (SimpleFontData::BoundsForGlyphs, platform/fonts/
+// simple_font_data.cc:538 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// SkFontGetBoundsForGlyphs rounds the boxes out in a font without subpixel
+// positioning (platform/fonts/skia/skia_text_metrics.cc:177-196 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), as Chrome has it on Linux at a
+// device scale of 1. FreeType has the outline's points in 1/64 of a pixel.
+// harfBuzzFace.glyphBoundsY has the top alone, without that 1/64.
+//
+// Chrome's boxes are those of the hinted glyphs, and these are not: the tops and
+// bottoms differ, and with them HanKerning's types in vertical text at some
+// sizes up to 11px (TestHanKerningFontData_Sizes).
+func (d simpleFontData) BoundsForGlyph(g Glyph) textshape.RectF {
+	scale := d.openedScale()
+	bounds := getLayout().GlyphBounds(openFont(d.platformData.fontPath, d.platformData.size).FontID, uint32(g))
+	roundOut := func(start, length float64) (float64, float64) {
+		end := math.Ceil(math.Round((start+length)*scale*64) / 64)
+		start = math.Floor(math.Round(start*scale*64) / 64)
+		return start, end - start
+	}
+	bounds.X, bounds.Width = roundOut(bounds.X, bounds.Width)
+	bounds.Y, bounds.Height = roundOut(bounds.Y, bounds.Height)
+	return bounds
+}
+
+// openedScale is the ratio of the font's effective size to the whole number of
+// pixels it is opened at (openFontAtSize), for a length measured in the opened
+// font. It is 0 for a font that is opened at 0 pixels: all is empty in it.
+func (d simpleFontData) openedScale() float64 {
+	effectiveSize := EffectiveFontSize(d.platformData.fontPath, d.platformData.size)
+	openedSize := math.Round(effectiveSize)
+	if openedSize == 0 {
+		return 0
+	}
+	return effectiveSize / openedSize
+}
+
+// widthForUnits returns a horizontal advance of units, of the font's upem to the
+// em, in pixels: SkFont's width of the glyph. Skia cuts the size to 1/64 of a
+// pixel (SkScalerContext_FreeType, src/ports/SkFontHost_FreeType.cpp:1038) and
+// takes FreeType's linearHoriAdvance (:1384, Skia @
+// c0c46ee9f938fa32c086bea666199686ad7cf26e). FreeType rounds the scale from units
+// to 1/64 of a pixel to 16.16 bits (FT_Request_Metrics, src/base/ftobjs.c:3351)
+// and the advance too (FT_Load_Glyph, :1137, FreeType @
+// a5877f48fff8dd6cf8d53c505ce055499376aee2). The roundings matter where the
+// width is half a pixel: an em of 1000 units at 4.5px is just under 4.5 pixels
+// wide, so that Chrome rounds it to 4 pixels, not to 5.
+func (d simpleFontData) widthForUnits(units, upem float64) float64 {
+	size := math.Trunc(EffectiveFontSize(d.platformData.fontPath, d.platformData.size) * 64)
+	unitScale := math.Round(size * (1 << 16) / upem)
+	return math.Round(units*unitScale/64) / (1 << 16)
+}
+
+// horizontalAdvance returns the advance of g, which horizontalGlyphShaper gave,
+// as HarfBuzz has it in Blink. The glyph's own advance is rounded to whole pixels
+// in a font without subpixel positioning, as BoundsForGlyph's box is
+// (SkFontGetGlyphWidthForHarfBuzz, platform/fonts/skia/skia_text_metrics.cc:32 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The kerning, which HarfBuzz adds to
+// it, is not. The shaper rounds neither and gives the sum, in which the glyph's
+// own advance is the one at the opened size, to 1/64 of a pixel: what is left
+// without it is the kerning. Once the shaper rounds the glyph's own advance
+// itself, this is not needed.
+func (d simpleFontData) horizontalAdvance(g ShapeResultGlyph) float64 {
+	face := d.platformData.GetHarfBuzzFace()
+	vertical := face.VerticalData()
+	if !vertical.IsOpenType() {
+		// No hmtx was read, so the glyph's own advance is not known.
+		return math.Round(g.Advance * d.openedScale())
+	}
+	widths := vertical.advanceWidths
+	units, upem := float64(widths[min(int(g.Glyph), len(widths)-1)]), float64(face.UnitsPerEmFromHeadTable())
+	openedSize := math.Round(EffectiveFontSize(d.platformData.fontPath, d.platformData.size))
+	kerning := g.Advance - math.Round(units*openedSize*64/upem)/64
+	return math.Round(d.widthForUnits(units, upem)) + kerning*d.openedScale()
+}
+
+// hanKerningDataKey is what a hanKerningFontData depends on
+// (SimpleFontData::HanKerningCacheEntry, platform/fonts/simple_font_data.h:214
+// @ feb46ee808abee961e9321277b70b55697d3f8ad). size is the one asked for, not
+// a whole number of pixels.
+type hanKerningDataKey struct {
+	fontPath     string
+	size         float64
+	locale       string
+	isHorizontal bool
+}
+
+// hanKerningDataByFont holds HanKerningData's answers, *hanKerningFontData by
+// hanKerningDataKey. A font's path stands for its bytes for the life of the
+// process, those of an @font-face font included (harfBuzzFontDataByPath).
+// Blink keeps the last two entries in each SimpleFontData, which here is a
+// value with nothing of its own to keep them in.
+var hanKerningDataByFont sync.Map
+
+// HanKerningData returns what HanKerning has to know of the font for text in
+// the language locale (SimpleFontData::HanKerningData, platform/fonts/
+// simple_font_data.cc:480 @ feb46ee808abee961e9321277b70b55697d3f8ad). The
+// answer is kept, unless the font did not open or SetTextLayout changed the
+// layout while it was read: then it is none, and the next call reads again. A
+// change that was undone by the end of the read is not noticed.
+func (d simpleFontData) HanKerningData(locale string, isHorizontal bool) *hanKerningFontData {
+	key := hanKerningDataKey{d.platformData.fontPath, d.platformData.size, locale, isHorizontal}
+	if data, ok := hanKerningDataByFont.Load(key); ok {
+		return data.(*hanKerningFontData)
+	}
+	layout := getLayout()
+	data, ok := newHanKerningFontData(d, locale, isHorizontal)
+	if !ok || getLayout() != layout {
+		return &hanKerningFontData{}
+	}
+	kept, _ := hanKerningDataByFont.LoadOrStore(key, &data)
+	return kept.(*hanKerningFontData)
 }

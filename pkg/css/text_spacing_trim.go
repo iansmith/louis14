@@ -22,3 +22,25 @@ func (s *Style) GetTextSpacingTrim() TextSpacingTrim {
 	}
 	return TextSpacingTrimNormal
 }
+
+// ShouldTrimAdjacent reports whether the space between two full-width
+// punctuation characters is trimmed (ShouldTrimAdjacent,
+// platform/fonts/shaping/text_spacing_trim.h:25 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (v TextSpacingTrim) ShouldTrimAdjacent() bool { return v != TextSpacingTrimSpaceAll }
+
+// ShouldTrimStartOfParagraph reports whether full-width opening punctuation is
+// trimmed at the start of the first line and of a line after a forced break
+// (ShouldTrimStartOfParagraph, :29 of the same file).
+func (v TextSpacingTrim) ShouldTrimStartOfParagraph() bool { return v == TextSpacingTrimTrimStart }
+
+// ShouldTrimStartOfWrappedLine reports whether full-width opening punctuation
+// is trimmed at the start of the other lines (ShouldTrimStartOfWrappedLine,
+// :33 of the same file).
+func (v TextSpacingTrim) ShouldTrimStartOfWrappedLine() bool {
+	return v == TextSpacingTrimSpaceFirst || v == TextSpacingTrimTrimStart
+}
+
+// ShouldTrimEnd reports whether full-width closing punctuation is trimmed at
+// the end of a line it does not fit on (ShouldTrimEnd, :38 of the same file).
+func (v TextSpacingTrim) ShouldTrimEnd() bool { return v != TextSpacingTrimSpaceAll }
