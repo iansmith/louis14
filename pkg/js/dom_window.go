@@ -97,8 +97,10 @@ func registerNamedFrames(ctx *domContext) {
 
 // registerOnMessage defines window.onmessage, the event handler of the
 // window for message events (WindowEventHandlers,
-// core/frame/window_event_handlers.idl:38). The content attribute of <body> is
-// not ported.
+// core/frame/window_event_handlers.idl:38 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The content attribute of <body>
+// is not ported.
 func registerOnMessage(ctx *domContext) {
 	defineAttribute(ctx.vm, ctx.vm.GlobalObject(), goja.FLAG_TRUE, "onmessage", func(goja.Value) *domContext { return ctx },
 		func(ctx *domContext) goja.Value { return ctx.attributeEventListener(ctx.window, eventTypeMessage) },

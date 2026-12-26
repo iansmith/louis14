@@ -1,6 +1,7 @@
 package js
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -214,5 +215,39 @@ func TestFrameTimers(t *testing.T) {
 func TestFrameRemoved(t *testing.T) {
 	if err := runChrome159Page(t, "frame_removed"); err != nil {
 		t.Error(err)
+	}
+}
+
+// A frame removed by one of its listeners runs none of its later ones: not
+// the next listener of the event, nor window.onload's successors, nor the
+// listeners of the events queued behind it.
+func TestFrameRemovedInListener(t *testing.T) {
+	if err := runChrome159Page(t, "frame_removed_in_listener"); err != nil {
+		t.Error(err)
+	}
+}
+
+// A message is cloned with the built-ins its windows started with, whatever
+// their scripts put in the place of them.
+func TestFrameMessageIntrinsics(t *testing.T) {
+	if err := runChrome159Page(t, "frame_message_intrinsics"); err != nil {
+		t.Error(err)
+	}
+}
+
+// The end of a frame's script context leaves the interrupt of a task that
+// was given up in place: the frame's script that removed the frame is still
+// running then.
+func TestChildFrame_RemovalKeepsTheInterrupt(t *testing.T) {
+	page, frame := New(), New()
+	page.doc, frame.doc = parseHTML(t, `<p>page</p>`), parseHTML(t, `<p>frame</p>`)
+	frame.isChildFrame, frame.eventLoop = true, page.eventLoop
+	page.engines = append(page.engines, frame)
+	interruptScript(page.engines)
+	if !frame.isContextDestroyed() {
+		t.Fatal("the context of a frame that no element embeds is not destroyed")
+	}
+	if _, err := frame.vm.RunString("1"); !errors.Is(err, ErrTaskDidNotReturn) {
+		t.Errorf("the frame's script ended with %v, want ErrTaskDidNotReturn", err)
 	}
 }

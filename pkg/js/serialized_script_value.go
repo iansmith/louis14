@@ -13,8 +13,9 @@ import (
 
 // This file is the structured clone of a message: what
 // V8ScriptValueSerializer and V8ScriptValueDeserializer
-// (bindings/core/v8/serialization/v8_script_value_serializer.cc, lines cited
-// @ feb46ee808abee961e9321277b70b55697d3f8ad, then @
+// (bindings/core/v8/serialization/v8_script_value_serializer.cc; its lines and
+// those of serialized_script_value.cc beside it are cited @
+// feb46ee808abee961e9321277b70b55697d3f8ad, then @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) do over V8's ValueSerializer and
 // ValueDeserializer (src/objects/value-serializer.cc). The serialized form in
 // between is not observable, so there is none: the clone is made in the
@@ -25,9 +26,9 @@ import (
 // interfaces do.
 
 // cloneIntrinsics are the built-in functions of a runtime a clone uses, as
-// they were when the runtime first needed one: what script does to
-// Map.prototype afterwards does not change the clone of a Map. frozenArray is
-// MessageEvent's (messageEvent.ports).
+// they were before any script ran: what script does to Map or Map.prototype
+// does not change the clone of a Map. frozenArray is MessageEvent's
+// (messageEvent.ports).
 type cloneIntrinsics struct {
 	vm        *goja.Runtime
 	functions map[string]goja.Callable
@@ -86,17 +87,15 @@ var cloneIntrinsicsProgram = goja.MustCompile("cloneIntrinsics", `(function () {
 	};
 })()`, false)
 
-// intrinsicsForClone returns the intrinsics of the engine's runtime, made
-// when they are first asked for: most pages clone nothing.
-func (e *Engine) intrinsicsForClone() *cloneIntrinsics {
-	if e.cloneIntrinsics == nil {
-		functions := must(e.vm.RunProgram(cloneIntrinsicsProgram)).ToObject(e.vm)
-		e.cloneIntrinsics = &cloneIntrinsics{vm: e.vm, functions: make(map[string]goja.Callable), objectPrototype: e.vm.NewObject().Prototype()}
-		for _, name := range functions.Keys() {
-			e.cloneIntrinsics.functions[name], _ = goja.AssertFunction(functions.Get(name))
-		}
+// newCloneIntrinsics returns the intrinsics of vm, in which no script has run
+// yet.
+func newCloneIntrinsics(vm *goja.Runtime) *cloneIntrinsics {
+	functions := must(vm.RunProgram(cloneIntrinsicsProgram)).ToObject(vm)
+	intrinsics := &cloneIntrinsics{vm: vm, functions: make(map[string]goja.Callable), objectPrototype: vm.NewObject().Prototype()}
+	for _, name := range functions.Keys() {
+		intrinsics.functions[name], _ = goja.AssertFunction(functions.Get(name))
 	}
-	return e.cloneIntrinsics
+	return intrinsics
 }
 
 // call calls the function name with arguments. What it throws, a getter of
@@ -147,7 +146,7 @@ func (ctx *domContext) structuredClone(context string, message goja.Value, trans
 	}
 	c := &structuredCloner{
 		ctx: ctx, context: context,
-		from: ctx.engine.intrinsicsForClone(), to: target.intrinsicsForClone(),
+		from: ctx.engine.cloneIntrinsics, to: target.cloneIntrinsics,
 		clones: make(map[*goja.Object]*goja.Object),
 	}
 	buffers := c.prepareTransfer(transfer)

@@ -566,12 +566,12 @@ func (l *registeredEventListener) shouldFire(ev *domEvent) bool {
 }
 
 // fireEventListeners calls node's listeners for ev in phase (shouldFire), in
-// registration order, with node as `this` and currentTarget. A
-// listener removed while the event is dispatched does not run; a once
-// listener is removed before it runs; an exception in one listener is
-// reported and does not stop the others. Mirrors
-// EventTarget::FireEventListeners (event_target.cc:977-1113 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
+// registration order, with node as `this` and currentTarget. A listener
+// removed while the event is dispatched does not run; a once listener is
+// removed before it runs; an exception in one listener is reported and does
+// not stop the others; none runs once one has removed the document's frame
+// (canEnterScript). Mirrors EventTarget::FireEventListeners
+// (event_target.cc:977-1113 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 //
 // An event handler, unlike a listener, cancels the event by returning false
 // (JSEventHandler::InvokeInternal, bindings/core/v8/js_event_handler.cc:
@@ -582,7 +582,7 @@ func (ctx *domContext) fireEventListeners(node *html.Node, ev *domEvent, phase i
 	listeners := ctx.eventListeners[node][ev.typ]
 	// eventTargetValue reads the global document, for which script can define a
 	// getter.
-	if len(listeners) == 0 || ctx.givenUp() {
+	if len(listeners) == 0 || !ctx.canEnterScript() {
 		return
 	}
 	ev.currentTarget, ev.eventPhase = ctx.eventTargetValue(node), phase
@@ -590,7 +590,7 @@ func (ctx *domContext) fireEventListeners(node *html.Node, ev *domEvent, phase i
 		if l.removed || !l.shouldFire(ev) {
 			continue
 		}
-		if ev.stoppedNow || ctx.givenUp() {
+		if ev.stoppedNow || !ctx.canEnterScript() {
 			break
 		}
 		if l.once {
@@ -613,9 +613,10 @@ func (ctx *domContext) fireEventListeners(node *html.Node, ev *domEvent, phase i
 	}
 }
 
-// givenUp is Engine.givenUp for a context that may have no engine.
-func (ctx *domContext) givenUp() bool {
-	return ctx.engine != nil && ctx.engine.givenUp()
+// canEnterScript is Engine.canEnterScript for a context that may have no
+// engine.
+func (ctx *domContext) canEnterScript() bool {
+	return ctx.engine == nil || ctx.engine.canEnterScript()
 }
 
 // eventTypeLoad and eventTypeError mirror event_type_names::kLoad and

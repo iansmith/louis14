@@ -117,6 +117,9 @@ func (l *eventLoop) shutdown() {
 	}
 	l.engines = []*Engine{l.page}
 	clear(l.frameOwners)
+	// A page given up for a task that did not return kept its script
+	// stopped until now (givenUp).
+	l.page.vm.ClearInterrupt()
 }
 
 // forEachEngine calls step for the engine of each of the page's documents, in
@@ -245,7 +248,7 @@ func (l *eventLoop) runReadyTask() bool {
 // and the wait for the screenshot sees what it did to the root element.
 // Script has run, so style needs an update.
 func (e *Engine) runTask(step func() error) (err error) {
-	if e.givenUp() {
+	if !e.canEnterScript() {
 		return nil
 	}
 	defer e.guardTask()()
@@ -638,13 +641,13 @@ func (e *Engine) reportGivenUp(err error) {
 }
 
 // givenUp reports whether the page was given up: a task used up its budget.
-// Every entry into the page's script asks first, and none is made after. The
+// No script of the page is entered after that (Engine.canEnterScript). The
 // interrupt that stopped the task does not do that by itself: goja clears it
 // when the interrupted call returns to Go (Runtime.leaveAbrupt), so the next
 // callback of the same task would run, and never return if it is endless
 // too. The interrupt is issued again here, so that an entry made without
 // asking is stopped at its first instruction; Execute clears it when it
-// returns.
+// returns (shutdown).
 func (l *eventLoop) givenUp() bool {
 	if !l.watchdog.expired.Load() {
 		return false
@@ -653,20 +656,33 @@ func (l *eventLoop) givenUp() bool {
 	return true
 }
 
-// callFunction calls fn, a function of the page's script, unless the page
-// was given up. It and runString are how the engine enters the page's
-// script: each asks givenUp first, so no caller can forget to.
+// canEnterScript reports whether script of the engine's document may still
+// run: the page was not given up, and the document's frame is not gone, an
+// earlier step of the same task's doing included. The engine asks before each
+// entry into script: callFunction and runString do, and what enters script
+// another way (fireEventListeners, a read of window.onload) asks itself.
+// Stands in for ScriptState::ContextIsValid, which
+// JSBasedEventListener::Invoke asks before each listener
+// (bindings/core/v8/js_based_event_listener.cc:111 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :106 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (e *Engine) canEnterScript() bool {
+	return !e.givenUp() && !e.isContextDestroyed()
+}
+
+// callFunction calls fn, a function of the document's script, if it may run
+// (canEnterScript).
 func (e *Engine) callFunction(fn goja.Callable, this goja.Value, args ...goja.Value) (goja.Value, error) {
-	if e.givenUp() {
+	if !e.canEnterScript() {
 		return goja.Undefined(), nil
 	}
 	return fn(this, args...)
 }
 
-// runString runs source as script of the page, unless the page was given
-// up (see callFunction).
+// runString runs source as script of the document, if it may run (see
+// callFunction).
 func (e *Engine) runString(source string) (goja.Value, error) {
-	if e.givenUp() {
+	if !e.canEnterScript() {
 		return goja.Undefined(), nil
 	}
 	return e.vm.RunString(source)

@@ -51,7 +51,7 @@ type Engine struct {
 	publicURLs publicURLManager
 	// messageEvents is the MessageEvent interface (registerMessageEvent),
 	// and cloneIntrinsics the built-in functions a structured clone uses in
-	// this runtime (intrinsicsForClone).
+	// this runtime.
 	messageEvents   *wrapperTypeInfo[messageEvent]
 	cloneIntrinsics *cloneIntrinsics
 
@@ -185,6 +185,7 @@ func New() *Engine {
 	vm.Set("clearInterval", clearTimer)
 
 	e.registerScriptClocks()
+	e.cloneIntrinsics = newCloneIntrinsics(vm)
 
 	// WPT reftest helpers. Tests load these via external
 	// <script src="/common/rendering-utils.js">,
@@ -578,7 +579,7 @@ func (e *Engine) load(doc *html.Document) {
 	// and the page goes on (reportException). A script that removes the
 	// frame it runs in ends the load.
 	runLoadTask := func(step func() error) {
-		if e.givenUp() || e.isContextDestroyed() {
+		if !e.canEnterScript() {
 			return
 		}
 		e.reportException(e.runTask(step))
@@ -611,7 +612,7 @@ func (e *Engine) load(doc *html.Document) {
 	}
 	if ctx.hasListenerType(eventTypeDOMContentLoaded) || ctx.hasListenerType(eventTypeReadystatechange) {
 		runLoadTask(parserDone)
-	} else if !e.isContextDestroyed() {
+	} else {
 		e.reportException(e.runTask(parserDone))
 	}
 	// The timers the page's scripts set with no delay were queued before the
@@ -629,9 +630,7 @@ func (e *Engine) load(doc *html.Document) {
 	// The document's child frames load before it completes
 	// (loadChildFrames); each frame's tasks are its own, with their own
 	// budgets.
-	if !e.isContextDestroyed() {
-		e.loadChildFrames(doc)
-	}
+	e.loadChildFrames(doc)
 
 	// The document is complete (Document::CheckCompletedInternal,
 	// document.cc:4374-4375), then the window load event: window.onload, then the <body
@@ -643,7 +642,7 @@ func (e *Engine) load(doc *html.Document) {
 		ctx.setReadyState(readyStateComplete)
 		var err error
 		// Reading window.onload runs a getter the page may have defined.
-		if !e.givenUp() {
+		if e.canEnterScript() {
 			if fn, ok := goja.AssertFunction(e.vm.Get("onload")); ok {
 				if _, onloadErr := e.callFunction(fn, goja.Undefined()); onloadErr != nil {
 					err = fmt.Errorf("onload: %w", onloadErr)
@@ -690,9 +689,6 @@ func (e *Engine) load(doc *html.Document) {
 func (e *Engine) contextDestroyed() {
 	// The tick clock is the event loop's.
 	e.doc.AnimationClock.SetAllowedToDynamicallyUpdateTime(false)
-	// A page given up for a task that did not return keeps its script
-	// stopped until Execute returns (givenUp).
-	e.vm.ClearInterrupt()
 	e.doc.HasListenerType = nil
 	e.doc.EnqueueMicrotask = nil
 	// For the caller's post-script layout (updateStyleAndLayout), on every

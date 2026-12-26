@@ -112,7 +112,7 @@ func (e *Engine) loadChildFrames(doc *html.Document) {
 		child := frame.doc
 		e.frameOwners[child] = frame.owner
 		switch {
-		case e.givenUp():
+		case !e.canEnterScript():
 			return
 		case !e.isAttached(child):
 		case hasScripts(child):

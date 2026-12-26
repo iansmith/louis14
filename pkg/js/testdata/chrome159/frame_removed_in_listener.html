@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<!-- Each frame removes itself in its first listener that runs; none of the others runs then. -->
+<iframe id="contentLoaded" srcdoc='<!DOCTYPE html><script>
+var logElement = top.document.getElementById("log"), first = true;
+function log(s) { logElement.textContent += s + ";"; }
+function remove(s) { if (first) { first = false; frameElement.remove(); log(s + ", removed"); } else log("NO, " + s + " ran in a removed frame"); }
+</script><script>
+document.addEventListener("DOMContentLoaded", () => remove("DOMContentLoaded"));
+document.addEventListener("DOMContentLoaded", () => remove("the next listener"));
+addEventListener("DOMContentLoaded", () => remove("the window listener"));
+addEventListener("load", () => remove("load"));
+</script>'></iframe>
+<iframe id="load" srcdoc='<!DOCTYPE html><script>
+var logElement = top.document.getElementById("log"), first = true;
+function log(s) { logElement.textContent += s + ";"; }
+function remove(s) { if (first) { first = false; frameElement.remove(); log(s + ", removed"); } else log("NO, " + s + " ran in a removed frame"); }
+</script><body onload="remove(`body onload`)"><script>
+addEventListener("load", () => remove("the load listener"));
+</script>'></iframe>
+<iframe id="listener" srcdoc='<!DOCTYPE html><script>
+var logElement = top.document.getElementById("log"), first = true;
+function log(s) { logElement.textContent += s + ";"; }
+function remove(s) { if (first) { first = false; frameElement.remove(); log(s + ", removed"); } else log("NO, " + s + " ran in a removed frame"); }
+</script><script>
+addEventListener("load", () => remove("the first load listener"));
+addEventListener("load", () => remove("the second load listener"));
+</script>'></iframe>
+<iframe id="message" srcdoc='<!DOCTYPE html><script>
+var logElement = top.document.getElementById("log"), first = true;
+function log(s) { logElement.textContent += s + ";"; }
+function remove(s) { if (first) { first = false; frameElement.remove(); log(s + ", removed"); } else log("NO, " + s + " ran in a removed frame"); }
+</script><script>
+addEventListener("message", () => remove("the first message listener"));
+addEventListener("message", () => remove("the second message listener"));
+</script>'></iframe>
+<iframe id="animation" srcdoc='<!DOCTYPE html><script>
+var logElement = top.document.getElementById("log"), first = true;
+function log(s) { logElement.textContent += s + ";"; }
+function remove(s) { if (first) { first = false; frameElement.remove(); log(s + ", removed"); } else log("NO, " + s + " ran in a removed frame"); }
+</script><style>@keyframes k { to { color: red } } p { animation: k 1s }</style><p>a</p><p>b</p><script>
+addEventListener("animationstart", () => remove("animationstart"));
+</script>'></iframe>
+<script>
+addEventListener("load", () => setTimeout(() => document.getElementById("message").contentWindow.postMessage("m", "*"), 0));
+(function step(t) { if (t < 1000) requestAnimationFrame(step); })(0);
+setTimeout(() => document.documentElement.classList.remove("reftest-wait"), 1500);
+</script>

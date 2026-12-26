@@ -19,5 +19,5 @@ A `NAME.html` with a `NAME.txt` is a whole page, whose scripts and frames append
 to its `#log`; `runChrome159Page` runs it with layout and compares the
 log. The `reftest-wait` class keeps louis14's event loop running until the page
 is done and means nothing to Chrome. Chrome's `--dump-dom` runs no
-frame callback in a frame, so the log of `frame_animation_order.html` was read
-off a screenshot of the page.
+frame callback in a frame, so the logs of `frame_animation_order.html` and
+`frame_removed_in_listener.html` were read off screenshots of the pages.

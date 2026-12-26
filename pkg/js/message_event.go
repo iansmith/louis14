@@ -46,7 +46,7 @@ func registerMessageEvent(ctx *domContext) {
 	info.attribute("source", func(event *messageEvent) goja.Value { return event.source }, nil)
 	info.attribute("ports", func(event *messageEvent) goja.Value {
 		if event.ports == nil {
-			event.ports = ctx.engine.intrinsicsForClone().call("frozenArray")
+			event.ports = ctx.engine.cloneIntrinsics.call("frozenArray")
 		}
 		return event.ports
 	}, nil)

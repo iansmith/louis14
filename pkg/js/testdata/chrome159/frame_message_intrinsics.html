@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<!-- The page and the frame both replaced built-ins before the first message. -->
+<iframe id="frame" srcdoc='<!DOCTYPE html><script>
+var toString = Object.prototype.toString, map = Map.prototype, date = Date.prototype;
+Map = class { constructor() { this.replaced = true; } };
+Date = undefined;
+delete window.BigInt64Array;
+onmessage = e => parent.postMessage([toString.call(e.data.map), Object.getPrototypeOf(e.data.map) === map, map.get.call(e.data.map, 1), "replaced" in e.data.map,
+  toString.call(e.data.date), Object.getPrototypeOf(e.data.date) === date, date.getTime.call(e.data.date), toString.call(e.data.array), e.data.array.length, String(e.data.array[1])].join(), "*");
+</script>'></iframe>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+var message = { map: new Map([[1, "one"]]), date: new Date(5), array: new BigInt64Array([3n, 4n]) };
+Set = Map = undefined;
+addEventListener("message", e => { log(e.data); document.documentElement.classList.remove("reftest-wait"); });
+addEventListener("load", () => {
+  try { document.getElementById("frame").contentWindow.postMessage(message, "*"); log("posted"); } catch (e) { log("NO, postMessage threw " + e); }
+});
+</script>

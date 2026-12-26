@@ -375,7 +375,7 @@ func (ctx *domContext) throwNamedError(name, message string) {
 // when the current script (or the engine's current step) finishes. It is the
 // document's html.Document.EnqueueMicrotask.
 func (e *Engine) enqueueMicrotask(fn func()) {
-	if e.givenUp() {
+	if !e.canEnterScript() {
 		return
 	}
 	promise, resolve, _ := e.vm.NewPromise()
@@ -392,7 +392,7 @@ func (e *Engine) enqueueMicrotask(fn func()) {
 // unless a script is already running, in which case they run when that
 // script returns.
 func (e *Engine) runInScript(fn func()) {
-	if e.givenUp() {
+	if !e.canEnterScript() {
 		return
 	}
 	defer e.guardTask()()
@@ -511,9 +511,6 @@ func (e *Engine) registerFrameCallback(callback func(frameTime float64)) int64 {
 // requestAnimationFrame is window.requestAnimationFrame(callback).
 func (e *Engine) requestAnimationFrame(callback goja.Callable) int64 {
 	return e.registerFrameCallback(func(frameTime float64) {
-		if e.givenUp() {
-			return
-		}
 		e.needsLayoutTreeUpdate = true
 		if _, err := e.callFunction(callback, goja.Undefined(), e.vm.ToValue(frameTime)); err != nil {
 			e.reportException(fmt.Errorf("requestAnimationFrame callback: %w", err))
@@ -594,7 +591,8 @@ func (l *eventLoop) runAnimationFrame() {
 // ones the frame's events registered included, with the frame's time. A
 // callback registered while they run waits for the next frame, one cancelled
 // before its turn is skipped, and none runs once the document's frame is
-// gone. Mirrors FrameRequestCallbackCollection::ExecuteFrameCallbacks
+// gone or the page is given up. Mirrors
+// FrameRequestCallbackCollection::ExecuteFrameCallbacks
 // (core/dom/frame_request_callback_collection.cc:59-99 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (e *Engine) executeFrameCallbacks(frameTime float64) {
@@ -602,7 +600,7 @@ func (e *Engine) executeFrameCallbacks(frameTime float64) {
 	// "next" frame, not this one.
 	e.callbacksToInvoke, e.frameCallbacks = e.frameCallbacks, nil
 	for _, callback := range e.callbacksToInvoke {
-		if e.isContextDestroyed() {
+		if !e.canEnterScript() {
 			break
 		}
 		if callback.cancelled {
