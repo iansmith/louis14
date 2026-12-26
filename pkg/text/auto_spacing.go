@@ -129,7 +129,8 @@ func (r *ShapeResult) ApplyTextAutoSpacing(offsets []OffsetWithSpacing) {
 				// its first character (:1378-1381).
 				isBefore = j == len(run.Glyphs)-1
 			default:
-				// The visually last glyph at or after the offset. An offset before the run, after one in it, is Blink's too: its
+				// The visually last glyph at or after the offset. An offset
+				// before the run, after one in it, is Blink's too: its
 				// offset_in_run is unsigned and wraps around (:1395-1397, with a
 				// DCHECK). Chrome 159 draws the spacing there.
 				isBefore = next < offset.Offset || offset.Offset < run.StartIndex

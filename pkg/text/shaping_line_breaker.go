@@ -64,8 +64,10 @@ type ShapingLineBreaker struct {
 	// auto-spacing in result.
 	font        *Font
 	description FontDescription
-	// spacingWidth is what textAutoSpaceInlineSize returns, 0 before.
-	spacingWidth float64
+	// spacingWidth is what textAutoSpaceInlineSize returns, once
+	// hasSpacingWidth is set.
+	spacingWidth    float64
+	hasSpacingWidth bool
 	// shape is Blink's virtual Shape (shaping_line_breaker.h:92-94): the
 	// shape result of start to end of the text, shaped by itself.
 	shape func(start, end int, options ShapeOptions) *ShapeResult
@@ -87,8 +89,8 @@ func NewShapingLineBreaker(result *ShapeResult, breakIterator *LazyLineBreakIter
 // textAutoSpaceInlineSize is the width of an auto-spacing in result. It is
 // kept, as Font.TextAutoSpaceInlineSize shapes a character each time.
 func (b *ShapingLineBreaker) textAutoSpaceInlineSize() float64 {
-	if b.spacingWidth == 0 {
-		b.spacingWidth = b.font.TextAutoSpaceInlineSize(b.description)
+	if !b.hasSpacingWidth {
+		b.spacingWidth, b.hasSpacingWidth = b.font.TextAutoSpaceInlineSize(b.description), true
 	}
 	return b.spacingWidth
 }
