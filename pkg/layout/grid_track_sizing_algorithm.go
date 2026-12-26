@@ -89,6 +89,15 @@ func gridBreadthOfType(t css.GridTrackBreadthType) (gridBreadth, bool) {
 	return gridBreadth{}, false
 }
 
+// newGridTrackSizes is newGridTrackSize for every track of an axis.
+func newGridTrackSizes(tracks []css.GridTrack, available float64) []gridTrackSize {
+	sizes := make([]gridTrackSize, len(tracks))
+	for i, t := range tracks {
+		sizes[i] = newGridTrackSize(t, available)
+	}
+	return sizes
+}
+
 // newGridTrackSize maps a louis14 track definition to Blink's normalized
 // GridTrackSize (GridSet::GridSet, grid_track_collection.cc:389-421): a
 // percentage resolves against a definite available size and is auto
@@ -167,6 +176,13 @@ func newGridSets(tracks []css.GridTrack, available float64) []gridSet {
 		s := gridSet{trackSize: newGridTrackSize(t, available), fitContentLimit: gridIndefinite, growthLimit: gridIndefinite}
 		if s.trackSize.isFitContent {
 			s.fitContentLimit = s.trackSize.fitContent
+		} else if t.IsSubgrid {
+			// Blink makes the sets of a `subgrid` that is not on a parent grid
+			// with GridSet(track_count), which leaves the limit zero
+			// (grid_track_collection.h:395-396, :424, grid_track_collection.cc:
+			// 1197 @ feb46ee808abee961e9321277b70b55697d3f8ad): the tracks do
+			// not grow past their minimum contributions.
+			s.fitContentLimit = 0
 		}
 		if limit, ok := s.trackSize.initialGrowthLimit(); ok {
 			s.growthLimit = limit
@@ -811,15 +827,13 @@ func (a *gridTrackSizingAlgorithm) computeUsedTrackSizes(items []*gridSizingItem
 // columnSizingItems measures the items the column sizing of sets reads:
 // those spanning an intrinsic track (ResolveIntrinsicTrackSizes) or a
 // flexible one (ExpandFlexibleTracks under indefinite free space,
-// :1236-1251). Measured once, they serve every constraint.
-func (gla *GridLayoutAlgorithm) columnSizingItems(sets []gridSet, items []*gridItem) []*gridSizingItem {
+// :1236-1251). Measured once, they serve every constraint. baselinesOf gives
+// the columns' shared baselines and the fragments they were read from
+// (columnBaselines), for the baseline shims.
+func (gla *GridLayoutAlgorithm) columnSizingItems(sets []gridSet, items []*gridItem, baselinesOf func() (*gridTrackBaselines, map[*gridItem]gridBaselineFragment), contribution columnContributionFunc) []*gridSizingItem {
 	wdm := gla.space.WritingDirection
 	setTrackSpanProperties(items, sets, true)
-	// The columns' shared baselines from the items' measure layout, before
-	// the columns are sized (ComputeBaselineAlignment(kForColumns),
-	// grid_layout_algorithm.cc:1263-1281 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), for the baseline shims.
-	baselines, measured := gla.columnBaselines(items, len(sets), func(*gridItem) float64 { return Indefinite })
+	baselines, measured := baselinesOf()
 	var sizing []*gridSizingItem
 	for _, item := range items {
 		it := &gridSizingItem{item: item, start: item.colStart, end: min(item.colEnd, len(sets))}
@@ -827,7 +841,7 @@ func (gla *GridLayoutAlgorithm) columnSizingItems(sets []gridSet, items []*gridI
 			continue
 		}
 		var edges float64
-		it.minContent, it.maxContent, edges = gridItemInlineContribution(item.node, item.style, wdm, gla.ctx, gla.space)
+		it.minContent, it.maxContent, edges = contribution(item)
 		it.minShim, it.maxShim = gla.columnBaselineShims(item, baselines, measured, it.minContent, it.maxContent)
 		it.minContent += it.minShim
 		it.maxContent += it.maxShim
@@ -835,6 +849,17 @@ func (gla *GridLayoutAlgorithm) columnSizingItems(sets []gridSet, items []*gridI
 		sizing = append(sizing, it)
 	}
 	return sizing
+}
+
+// columnContributionFunc gives an item's min-content and max-content
+// contributions to the columns, margins included, and its border, padding and
+// margins there.
+type columnContributionFunc func(*gridItem) (minContent, maxContent, edges float64)
+
+// columnContribution is the contribution of an item of the grid itself that is
+// not a subgrid, before the rows are sized.
+func (gla *GridLayoutAlgorithm) columnContribution(item *gridItem) (minContent, maxContent, edges float64) {
+	return gridItemInlineContribution(item.node, item.style, gla.space.WritingDirection, gla.ctx, gla.space)
 }
 
 // sizeTracks runs the track sizing algorithm over measured items, sizing
@@ -956,8 +981,11 @@ func (gla *GridLayoutAlgorithm) measureItemAtColumns(item *gridItem, columns *gr
 func (gla *GridLayoutAlgorithm) computeRowSizes(tracks []css.GridTrack, gap float64, items []*gridItem, contribution rowContributionFunc) []float64 {
 	available := gla.gridAvailableSize.BlockSize
 	sets := newGridSets(tracks, available)
-	return sizeTracks(sets, available, gla.gridMinAvailableBlockSize, gap, gla.rowSizingItems(sets, items, contribution),
-		gridSizingLayout, gla.stretchesAutoTracks("align-content"))
+	sizing := gla.rowSizingItems(sets, items, contribution, func() *gridTrackBaselines {
+		return computeLaidOutItemBaselines(items, false, len(sets))
+	})
+	return sizeTracks(sets, available, gla.gridMinAvailableBlockSize, gap, sizing,
+		gridSizingLayout, gla.stretchesAutoTracks(contentAlignmentProperty(false)))
 }
 
 // rowSizingItems measures the items the row sizing of sets reads, from their
@@ -966,13 +994,13 @@ func (gla *GridLayoutAlgorithm) computeRowSizes(tracks []css.GridTrack, gap floa
 // orthogonal one, whose inline axis the rows are, its min-content and
 // max-content inline sizes (ContributionSizeForGridItem's MinContentSize /
 // MaxContentSize / BlockContributionSize, grid_layout_algorithm.cc:577-815 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). baselinesOf gives the rows'
+// shared baselines, for the baseline shims, once those are measured
+// (ComputeBaselineAlignment before the rows'
+// track sizing, grid_layout_algorithm.cc:1282-1332 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (gla *GridLayoutAlgorithm) rowSizingItems(sets []gridSet, items []*gridItem, parallelBlock rowContributionFunc) []*gridSizingItem {
+func (gla *GridLayoutAlgorithm) rowSizingItems(sets []gridSet, items []*gridItem, parallelBlock rowContributionFunc, baselinesOf func() *gridTrackBaselines) []*gridSizingItem {
 	wdm := gla.space.WritingDirection
-	// The rows' shared baselines from the items' layout at their columns
-	// (ComputeBaselineAlignment before the rows' track sizing,
-	// grid_layout_algorithm.cc:1263-1281 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), for the baseline shims.
 	setTrackSpanProperties(items, sets, false)
 	sized := func(item *gridItem) bool {
 		return item.rows.spansIntrinsicTrack || item.rows.spansFlexibleTrack
@@ -990,7 +1018,7 @@ func (gla *GridLayoutAlgorithm) rowSizingItems(sets []gridSet, items []*gridItem
 			parallel[item] = contribution{blockSize, margins}
 		}
 	}
-	baselines := gla.computeGridItemBaselines(items, false, len(sets))
+	baselines := baselinesOf()
 	var sizing []*gridSizingItem
 	for _, item := range items {
 		if !sized(item) {
@@ -1002,7 +1030,7 @@ func (gla *GridLayoutAlgorithm) rowSizingItems(sets []gridSet, items []*gridItem
 		var edges float64
 		aligned, isLast := item.rows.isBaselineAligned(), item.rows.alignment == AxisEdgeLastBaseline
 		if wdm.IsOrthogonalTo(NewWritingDirectionMode(item.style)) {
-			c := gla.ownInlineContribution(item, nil)
+			c := gla.ownInlineContribution(item, item.layoutSubtree(gridSubtreeSizing))
 			edges = c.edges
 			// MinOrMaxContentSize: the shim of the border box's
 			// synthesized baseline (grid_layout_algorithm.cc:651-661).
@@ -1014,13 +1042,14 @@ func (gla *GridLayoutAlgorithm) rowSizingItems(sets []gridSet, items []*gridItem
 		} else {
 			c := parallel[item]
 			blockSize, margins := c.blockSize, c.margins
-			edges = rowContributionEdges(item, wdm, margins)
+			edges = blockContributionEdges(item, wdm, margins).BlockSum()
 			// BlockContributionSize: the shim of the item's laid-out
-			// baseline (:705-714).
+			// baseline (:705-714). A subgrid's block size counts none
+			// (:685-689 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 			var shim float64
-			if aligned && item.result != nil {
+			if aligned && item.result != nil && item.subgrid == nil {
 				f := item.baselineFragment(false)
-				shim = baselines.baselineShim(f, false, f.logicalBaseline(baselines.central(), isLast))
+				shim = baselines.baselineShim(f, false, f.logicalBaseline(isLast))
 			}
 			block := blockSize + margins.BlockStart + margins.BlockEnd + shim
 			it.minContent, it.maxContent = block, block
@@ -1032,13 +1061,18 @@ func (gla *GridLayoutAlgorithm) rowSizingItems(sets []gridSet, items []*gridItem
 	return sizing
 }
 
-// rowContributionEdges is the border, padding and margins (margins, in the
-// grid's writing direction wdm) of an item in the rows' axis: the floor of its
-// automatic minimum, which counts no scrollbar as the contributions do (see
-// gridItemInlineContribution).
-func rowContributionEdges(item *gridItem, wdm WritingDirectionMode, margins LogicalEdges) float64 {
-	return ComputeBorders(item.node, item.style, wdm).BlockSum() + ComputePadding(item.node, item.style, wdm).BlockSum() +
-		margins.BlockStart + margins.BlockEnd
+// blockContributionEdges is the border, padding and margins (margins, in the
+// grid's writing direction wdm) of an item that contributes its block size: the
+// floor of its automatic minimum, which counts no scrollbar as the contributions
+// do (see gridItemInlineContribution).
+func blockContributionEdges(item *gridItem, wdm WritingDirectionMode, margins LogicalEdges) LogicalEdges {
+	border, padding := ComputeBorders(item.node, item.style, wdm), ComputePadding(item.node, item.style, wdm)
+	return LogicalEdges{
+		InlineStart: border.InlineStart + padding.InlineStart + margins.InlineStart,
+		InlineEnd:   border.InlineEnd + padding.InlineEnd + margins.InlineEnd,
+		BlockStart:  border.BlockStart + padding.BlockStart + margins.BlockStart,
+		BlockEnd:    border.BlockEnd + padding.BlockEnd + margins.BlockEnd,
+	}
 }
 
 // gridInlineContribution is an item's contribution in its own inline axis:
@@ -1061,7 +1095,7 @@ func (c gridInlineContribution) maxContent() float64 {
 // ownInlineContribution measures the item in its own inline axis, whichever
 // of the grid's axes that is; subtree is given to an item that is a subgrid
 // (MinMaxSizesFunc of ContributionSizeForGridItem,
-// grid_layout_algorithm.cc:628-635 @
+// grid_layout_algorithm.cc:630-637 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (gla *GridLayoutAlgorithm) ownInlineContribution(item *gridItem, subtree *gridLayoutSubtree) gridInlineContribution {
 	geom := NodeFragmentGeometry(item.node, item.style, item.itemWDM)
@@ -1194,7 +1228,7 @@ func (gla *GridLayoutAlgorithm) remeasureBlockSizeDependentItems(colSizing []*gr
 	}
 	// The columns' baselines again, from measures against the rows
 	// (InitializeTrackSizes and ComputeBaselineAlignment(kForColumns) in
-	// the additional pass, grid_layout_algorithm.cc:478-485, :1263-1281 @
+	// the additional pass, grid_layout_algorithm.cc:478-485, :1282-1332 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	var items []*gridItem
 	trackCount := 0
@@ -1202,7 +1236,9 @@ func (gla *GridLayoutAlgorithm) remeasureBlockSizeDependentItems(colSizing []*gr
 		items = append(items, it.item)
 		trackCount = max(trackCount, it.end)
 	}
-	baselines, measured := gla.columnBaselines(items, trackCount, rowsOf)
+	baselines, measured := gla.columnBaselines(items, trackCount, func(item *gridItem) (gridBaselineFragment, bool) {
+		return gla.columnMeasureFragment(item, rowsOf(item))
+	})
 	sizing := make([]*gridSizingItem, 0, len(colSizing))
 	for _, it := range colSizing {
 		item := it.item
@@ -1225,19 +1261,21 @@ func (gla *GridLayoutAlgorithm) remeasureBlockSizeDependentItems(colSizing []*gr
 	return sizing
 }
 
-// columnBaselines are the columns' shared baselines over trackCount
-// columns, from the items' measure fragments against rowsOf(item)
-// (columnMeasureFragment), and those fragments.
-func (gla *GridLayoutAlgorithm) columnBaselines(items []*gridItem, trackCount int, rowsOf func(*gridItem) float64) (*gridTrackBaselines, map[*gridItem]gridBaselineFragment) {
+// columnBaselines are the columns' shared baselines over trackCount columns,
+// before they are sized, from the items' measure fragments that fragment gives
+// (columnMeasureFragment), and those fragments. Mirrors
+// ComputeBaselineAlignment(kForColumns) (grid_layout_algorithm.cc:1282-1332 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (gla *GridLayoutAlgorithm) columnBaselines(items []*gridItem, trackCount int, fragment func(*gridItem) (gridBaselineFragment, bool)) (*gridTrackBaselines, map[*gridItem]gridBaselineFragment) {
 	measured := map[*gridItem]gridBaselineFragment{}
 	for _, item := range items {
 		if item.columns.isBaselineSpecified() {
-			if f, ok := gla.columnMeasureFragment(item, rowsOf(item)); ok {
+			if f, ok := fragment(item); ok {
 				measured[item] = f
 			}
 		}
 	}
-	return computeGridItemBaselines(items, true, trackCount, gla.centralBaseline(), func(item *gridItem) (gridBaselineFragment, bool) {
+	return computeGridItemBaselines(items, true, trackCount, func(item *gridItem) (gridBaselineFragment, bool) {
 		f, ok := measured[item]
 		return f, ok
 	}), measured
@@ -1279,15 +1317,15 @@ func (gla *GridLayoutAlgorithm) columnMeasureFragment(item *gridItem, rows float
 // (BlockContributionSize), of the synthesized baseline of each border-box
 // contribution for a parallel one (MinOrMaxContentSize;
 // grid_layout_algorithm.cc:651-661, :705-714 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The block size of an orthogonal
+// subgrid counts none (:685-689 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (gla *GridLayoutAlgorithm) columnBaselineShims(item *gridItem, baselines *gridTrackBaselines, measured map[*gridItem]gridBaselineFragment, minContent, maxContent float64) (minShim, maxShim float64) {
 	if !item.columns.isBaselineAligned() {
 		return 0, 0
 	}
 	isLast := item.columns.alignment == AxisEdgeLastBaseline
-	central := baselines.central()
-	if f, ok := measured[item]; ok && f.result != nil {
-		shim := baselines.baselineShim(f, true, f.logicalBaseline(central, isLast))
+	if f, ok := measured[item]; ok && f.result != nil && item.subgrid == nil {
+		shim := baselines.baselineShim(f, true, f.logicalBaseline(isLast))
 		return shim, shim
 	}
 	if gla.space.WritingDirection.IsOrthogonalTo(item.itemWDM) {

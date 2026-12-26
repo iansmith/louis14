@@ -1,6 +1,9 @@
 package layout
 
-import "slices"
+import (
+	"math"
+	"slices"
+)
 
 // gridLayoutTrackCollection is the sized tracks of one axis of a grid.
 // Mirrors GridLayoutTrackCollection (grid_track_collection.h:157-356 @
@@ -25,23 +28,23 @@ type gridLayoutTrackCollection struct {
 	// size the tracks were sized at (TrackSpanProperties in Blink,
 	// grid_track_collection.h:35 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Set for the rows of a grid
-	// in a fragmentation context only.
+	// in a fragmentation context, and for the tracks its subgrids take from
+	// them.
 	trackSizes []gridTrackSize
 	// extra is set for the tracks a subgrid takes from its parent grid.
 	extra subgridExtraMargins
 }
 
 // subgridExtraMargins are the extra margins that a subgrid's items get in a
-// subgridded axis of trackCount tracks: the subgrid's margin, border,
+// subgridded axis: the subgrid's margin, border,
 // scrollbar and padding at its outer edges (start and end), and half of the
 // difference between its gutter and its parent's (gutterDelta) at every
 // inner edge. A grid with tracks of its own has none. These are
 // GridTrackCollectionBase's accumulated_gutter_size_delta_ and
-// accumulated_{start,end}_extra_margin_ (grid_track_collection.h:322-324 @
+// accumulated_{start,end}_extra_margin_ (grid_track_collection.h:341-343 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 type subgridExtraMargins struct {
 	gutterDelta, start, end float64
-	trackCount              int
 }
 
 // startExtraMargin is the extra margin at the start of the track at begin
@@ -60,7 +63,7 @@ func (c *gridLayoutTrackCollection) startExtraMargin(begin int) float64 {
 // feb46ee808abee961e9321277b70b55697d3f8ad; :552-557 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (c *gridLayoutTrackCollection) endExtraMargin(end int) float64 {
-	if end < c.extra.trackCount {
+	if end < len(c.sizes) {
 		return c.extra.gutterDelta / 2
 	}
 	return c.extra.end
@@ -77,9 +80,9 @@ func (c *gridLayoutTrackCollection) gutter() float64 {
 
 // subgridTrackSpan is where a subgrid takes the tracks of one of its axes
 // from: the tracks from begin to end (exclusive) of its parent grid, in
-// reverse order when isOppositeDirection. outerStart and outerEnd are the subgrid's
-// margin, border, scrollbar and padding at each side, in its own direction,
-// and gutter is its gutter size.
+// reverse order when isOppositeDirection. outerStart and outerEnd are the
+// subgrid's margin, border, scrollbar and padding at each side, in its own
+// direction, and gutter is its gutter size.
 type subgridTrackSpan struct {
 	begin, end           int
 	isOppositeDirection  bool
@@ -88,8 +91,7 @@ type subgridTrackSpan struct {
 }
 
 // createSubgridTrackCollection is the subgrid's collection of the tracks in
-// span, which are c's; without sizes when c has none yet: the extra margins do
-// not depend on them. A subgrid's gutter shares its center with the parent's,
+// span, which are c's. A subgrid's gutter shares its center with the parent's,
 // so a wider one takes from the tracks at both of its sides, and the outermost
 // tracks lose the subgrid's margin, border and padding too. Mirrors
 // CreateSubgridTrackCollection (grid_track_collection.cc:638-737 @
@@ -105,12 +107,9 @@ func (c *gridLayoutTrackCollection) createSubgridTrackCollection(span subgridTra
 	sub := gridLayoutTrackCollection{
 		gap: span.gutter, gutterSize: span.gutter,
 		extra: subgridExtraMargins{
-			gutterDelta: delta + c.extra.gutterDelta, trackCount: n,
-			start: span.outerStart + inheritedStart, end: span.outerEnd + inheritedEnd,
+			gutterDelta: delta + c.extra.gutterDelta,
+			start:       span.outerStart + inheritedStart, end: span.outerEnd + inheritedEnd,
 		},
-	}
-	if len(c.sizes) == 0 {
-		return sub
 	}
 	sub.sizes = slices.Clone(c.sizes[span.begin:span.end])
 	if c.trackSizes != nil {
@@ -131,6 +130,15 @@ func (c *gridLayoutTrackCollection) createSubgridTrackCollection(span subgridTra
 		sub.offsets[i] = sub.offsets[i-1] + sub.sizes[i-1] + span.gutter
 	}
 	return sub
+}
+
+// equal reports whether the tracks of c have the geometry of other's, those of
+// an unknown size included (GridLayoutTrackCollection::operator==,
+// grid_track_collection.cc:485-496 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *gridLayoutTrackCollection) equal(other *gridLayoutTrackCollection) bool {
+	same := func(a, b float64) bool { return a == b || math.IsNaN(a) && math.IsNaN(b) }
+	return c.gap == other.gap && c.gutterSize == other.gutterSize && c.extra == other.extra &&
+		slices.EqualFunc(c.offsets, other.offsets, same) && slices.EqualFunc(c.sizes, other.sizes, same)
 }
 
 // subgridAreaSize is the size of the area of a subgrid that spans the tracks
@@ -207,17 +215,32 @@ func (c *gridLayoutTrackCollection) finalizeSetsGeometry(available float64, cont
 		}
 	}
 
-	c.offsets = make([]float64, n)
+	c.setOffsets(offset, gutter)
+}
+
+// setOffsets computes the tracks' offsets from their sizes, the first one's
+// being offset, and their gutter. A track whose size is not known yet takes
+// none (CacheDefiniteSetsGeometry and CacheInitializedSetsGeometry,
+// grid_track_collection.cc:1051-1092 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *gridLayoutTrackCollection) setOffsets(offset, gutter float64) {
+	c.offsets = make([]float64, len(c.sizes))
 	for i, size := range c.sizes {
 		c.offsets[i] = offset
-		offset += size
+		if !math.IsNaN(size) {
+			offset += size
+		}
 		offset += gutter
+	}
+	if len(c.sizes) < 2 {
+		return
 	}
 	// Measured from the offsets rather than set to gutter: they differ by a
 	// rounding residue that decides, in placeMainGaps, whether a gap starting
 	// at the fragmentainer's end is dropped. Blink's LayoutUnits have none.
-	if n > 1 {
-		c.gutterSize = c.offsets[1] - c.offsets[0] - c.sizes[0]
+	c.gutterSize = c.offsets[1] - c.offsets[0]
+	if first := c.sizes[0]; !math.IsNaN(first) {
+		c.gutterSize -= first
 	}
 }
 

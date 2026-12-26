@@ -30,15 +30,40 @@ type gridSizingNode struct {
 	sizingItems          []*gridItem
 	oofChildren          []*LayoutInputNode
 	colTracks, rowTracks []css.GridTrack
+	// setsAvailableSize is, in a tree with subgrids, the available size that
+	// the sets of each axis were last built with (buildSets).
+	setsAvailableSize LogicalSize
 	// colSets and colSizing are the columns' initialized sets and the items
 	// measured for them (initializeTrackSizes). A column pass sizes a copy
 	// of the sets, so that every pass and constraint starts from the same
 	// ones and measures nothing again.
 	colSets   []gridSet
 	colSizing []*gridSizingItem
+	// colFragments are the fragments that the columns' shared baselines were
+	// last read from while a tree with subgrids is sized.
+	colFragments map[*gridItem]gridBaselineFragment
+	// hasBlockSizeDependentItem and hasIndefiniteStandaloneAxis are of the
+	// root, for its whole tree, and stay set once they are: an item's
+	// contribution to columns depended on the size of its rows, and a subgrid
+	// had a track of its own of no fixed size
+	// (has_block_size_dependent_grid_item_ and
+	// has_subgrid_with_indefinite_standalone_axis_, grid_sizing_tree.h:182-199
+	// @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	hasBlockSizeDependentItem, hasIndefiniteStandaloneAxis bool
+	// minMaxCache is a subgrid's intrinsic size in the axis that has tracks of
+	// its own, nil when it must be computed.
+	minMaxCache *subgridMinMaxSizesCache
 	// layoutData outlives the tree: it is what the grid's items and
 	// fragments are placed from.
 	layoutData *gridTrackGeometry
+}
+
+// root is the root of node's sizing tree.
+func (node *gridSizingNode) root() *gridSizingNode {
+	for node.parent != nil {
+		node = node.parent
+	}
+	return node
 }
 
 // hasSubgrids reports whether an item of node's is a subgrid.
@@ -68,9 +93,8 @@ func (t *gridSizingTree) at(index int) *gridSizingNode {
 }
 
 // buildGridSizingTree places the grid's items, and those of its subgrids. The
-// grid's available size,
-// set before, resolves repeat(auto-fill/auto-fit): Indefinite gives one
-// repetition. ignoreChildren places no items, as Blink's
+// grid's available size, set before, resolves repeat(auto-fill/auto-fit):
+// Indefinite gives one repetition. ignoreChildren places no items, as Blink's
 // BuildGridSizingTreeIgnoringChildren. Mirrors BuildGridSizingTree
 // (grid_layout_utils.cc:1037-1066, ignoring children :1069-1085 @
 // feb46ee808abee961e9321277b70b55697d3f8ad; :814-843, :846-862 @
@@ -83,8 +107,8 @@ func (gla *GridLayoutAlgorithm) buildGridSizingTree(ignoreChildren bool) gridSiz
 
 // buildGridSizingSubtree places the items of node, which is the root or a
 // subgrid, and builds the nodes of its subgrids after it. Mirrors
-// BuildGridSizingSubtree (grid_layout_utils.cc:862-1011 @
-// feb46ee808abee961e9321277b70b55697d3f8ad; :644-789 @
+// BuildGridSizingSubtree (grid_layout_utils.cc:862-1013 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :644-790 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (gla *GridLayoutAlgorithm) buildGridSizingSubtree(tree *gridSizingTree, node *gridSizingNode, ignoreChildren bool) {
 	tree.addToPreorderTraversal(node)
@@ -110,7 +134,11 @@ func (gla *GridLayoutAlgorithm) buildGridSizingSubtree(tree *gridSizingTree, nod
 		gridChildren = buildGridChildren(gla.node, gla.style)
 	}
 
-	context := gridItemContext{container: gla.style, containerWDM: wdm, rootWDM: wdm, considerColumns: true, considerRows: true}
+	context := gridItemContext{
+		container: gla.style, containerWDM: wdm, rootWDM: wdm,
+		centralBaseline: wdm.UsesCentralBaselineWithStyle(gla.style),
+		considerColumns: true, considerRows: true,
+	}
 	var items []*gridItem
 	// oofChildren are the out-of-flow children, placed once the grid's
 	// geometry is known (PlaceOutOfFlowItems).
@@ -148,9 +176,15 @@ func (gla *GridLayoutAlgorithm) buildGridSizingSubtree(tree *gridSizingTree, nod
 	// line resolution both depend on the final row and column counts, so we expand
 	// the sentinels in both axes. Both axes expand auto-fill; when the available
 	// size is indefinite, the repetition count resolves to 1 per CSS Grid 2 §7.2.2.1.
-	// The template of a subgrid names lines only: of its own axes, those with
-	// tracks of their own have none in it.
-	colTracks, rowTracks = dropSubgridTemplate(colTracks), dropSubgridTemplate(rowTracks)
+	// A `subgrid` names lines only: it gives an axis no explicit track
+	// (grid_track_collection.cc:137-143, :365-371 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	if gla.style.GetGridTemplateColumnsIsSubgrid() {
+		colTracks = nil
+	}
+	if gla.style.GetGridTemplateRowsIsSubgrid() {
+		rowTracks = nil
+	}
 	templateCols, templateRows := len(colTracks), len(rowTracks)
 	colTracks = gla.expandAutoFillFit(colTracks, available.InlineSize, colGap)
 	rowTracks = gla.expandAutoFillFit(rowTracks, available.BlockSize, rowGap)
@@ -192,14 +226,11 @@ func (gla *GridLayoutAlgorithm) buildGridSizingSubtree(tree *gridSizingTree, nod
 	// The explicit grid's tracks always exist, its areas' included.
 	numCols := explicitCols
 	numRows := explicitRows
+	maxCols, maxRows := lines.maxTracks(true), lines.maxTracks(false)
 	// First, compute grid dimensions from explicit placements.
 	for _, item := range items {
-		if item.colEnd >= 0 && item.colEnd > numCols {
-			numCols = item.colEnd
-		}
-		if item.rowEnd >= 0 && item.rowEnd > numRows {
-			numRows = item.rowEnd
-		}
+		numCols = max(numCols, min(item.colEnd, maxCols))
+		numRows = max(numRows, min(item.rowEnd, maxRows))
 	}
 	// Auto-placement needs a column to place into. An itemless grid gets
 	// no implicit track, as Blink places no item there.
@@ -208,27 +239,20 @@ func (gla *GridLayoutAlgorithm) buildGridSizingSubtree(tree *gridSizingTree, nod
 	}
 
 	// Auto-placement: fill unplaced items into the grid.
-	if lines.isSubgridded(autoFlow != "column") {
-		limitMinorAxisSpans(items, autoFlow != "column", explicitCols, explicitRows)
+	if minorIsColumns := autoFlow != "column"; lines.isSubgridded(minorIsColumns) {
+		fitToSubgriddedMinorAxis(items, minorIsColumns, lines.explicitCount(minorIsColumns))
 	}
-	gla.autoPlace(items, &numCols, &numRows, autoFlow)
-	if lines.isSubgridded(true) {
-		numCols = explicitCols
-		clampItemsToSubgrid(items, true, numCols)
-	}
-	if lines.isSubgridded(false) {
-		numRows = explicitRows
-		clampItemsToSubgrid(items, false, numRows)
+	gla.autoPlace(items, &numCols, &numRows, maxCols, maxRows, autoFlow)
+	numCols, numRows = min(numCols, maxCols), min(numRows, maxRows)
+	for _, forColumns := range []bool{true, false} {
+		if lines.isSubgridded(forColumns) {
+			clampItemsToSubgrid(items, forColumns, lines.explicitCount(forColumns))
+		}
 	}
 
 	// Extend track definitions to cover all rows/columns.
-	autoColTrack := gla.autoColumnTrack()
-	autoRowTrack := css.GridTrack{Auto: true}
-	if t := gla.style.GetGridAutoRows(); t != nil {
-		autoRowTrack = *t
-	}
-	colTracks = gla.extendTracks(colTracks, numCols, autoColTrack)
-	rowTracks = gla.extendTracks(rowTracks, numRows, autoRowTrack)
+	colTracks = gla.extendTracks(colTracks, numCols, gla.implicitTrack(true))
+	rowTracks = gla.extendTracks(rowTracks, numRows, gla.implicitTrack(false))
 
 	// CSS Grid §7.2.2.1: auto-fit collapses empty tracks to 0px.
 	colTracks = collapseAutoFitEmptyTracks(colTracks, items, true)
@@ -240,47 +264,52 @@ func (gla *GridLayoutAlgorithm) buildGridSizingSubtree(tree *gridSizingTree, nod
 	gla.buildSubgrids(tree, node)
 }
 
-// autoRepeatTracks is how many tracks an auto repeat expanded to, given the
-// template's tracks before and after; an auto repeat of a single track that
-// is not repeated reads as none, which moves no line.
+// autoRepeatTracks is how many tracks the auto repeat of a template that has
+// one expanded to, given the template's tracks before and after; 0 without a
+// template.
 func autoRepeatTracks(before, after int) int {
-	if after == before {
+	if before == 0 {
 		return 0
 	}
 	return after - before + 1
 }
 
-// clampToSubgrid clamps the lines start and end to the count tracks of a
-// subgridded axis, keeping one track. Mirrors ClampGridItemsToFitSubgridArea
+// clampToSubgrid clamps the placed item to a subgridded axis of count tracks,
+// keeping one track. Mirrors ClampGridItemsToFitSubgridArea
 // (grid_placement.cc:354-397 @ feb46ee808abee961e9321277b70b55697d3f8ad;
 // :348-391 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func clampToSubgrid(start, end, count int) (int, int) {
-	return min(max(start, 0), count-1), min(max(end, 1), count)
+func (item *gridItem) clampToSubgrid(forColumns bool, count int) {
+	start, end := item.span(forColumns)
+	item.setSpan(forColumns, min(max(start, 0), count-1), min(max(end, 1), count))
 }
 
 // clampItemsToSubgrid clamps the placed items to a subgridded axis, which has
 // no implicit tracks.
 func clampItemsToSubgrid(items []*gridItem, forColumns bool, count int) {
 	for _, item := range items {
-		if forColumns {
-			item.colStart, item.colEnd = clampToSubgrid(item.colStart, item.colEnd, count)
-		} else {
-			item.rowStart, item.rowEnd = clampToSubgrid(item.rowStart, item.rowEnd, count)
-		}
+		item.clampToSubgrid(forColumns, count)
 	}
 }
 
-// limitMinorAxisSpans limits the spans of the items to place in the
-// subgridded minor axis (the columns, or the rows of a column flow) to its
-// tracks (ClampMinorMaxToSubgridArea, grid_placement.cc:399-413 @
-// feb46ee808abee961e9321277b70b55697d3f8ad; :393-407 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func limitMinorAxisSpans(items []*gridItem, minorIsColumns bool, cols, rows int) {
+// fitToSubgriddedMinorAxis prepares the items for auto-placement when its
+// minor axis (the columns, or the rows of a column flow) is subgridded and has
+// count tracks. The spans of the items to place there are limited to them
+// (ClampMinorMaxToSubgridArea, grid_placement.cc:399-409 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :393-403 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the items that are only
+// placed in the major axis are clamped to them (RunAutoPlacementAlgorithm,
+// :52 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func fitToSubgriddedMinorAxis(items []*gridItem, minorIsColumns bool, count int) {
 	for _, item := range items {
-		if minorIsColumns {
-			item.colSpan = min(item.colSpan, cols)
-		} else {
-			item.rowSpan = min(item.rowSpan, rows)
+		minorStart, _ := item.span(minorIsColumns)
+		majorStart, _ := item.span(!minorIsColumns)
+		switch {
+		case minorStart >= 0 && majorStart < 0:
+			item.clampToSubgrid(minorIsColumns, count)
+		case minorStart < 0 && minorIsColumns:
+			item.colSpan = min(item.colSpan, count)
+		case minorStart < 0:
+			item.rowSpan = min(item.rowSpan, count)
 		}
 	}
 }

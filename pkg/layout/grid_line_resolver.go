@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"math"
 	"slices"
 
 	"louis14/pkg/css"
@@ -21,8 +22,8 @@ type gridLineResolver struct {
 	explicitCols, explicitRows int
 	colLineNames, rowLineNames map[string]int // 1-based lines
 	namedAreas                 map[string]css.GridAreaInfo
-	// colAutoRepeatTracks and rowAutoRepeatTracks are the tracks the auto
-	// repeat of a standalone axis expanded to, 0 without one.
+	// colAutoRepeatTracks and rowAutoRepeatTracks are the tracks that the auto
+	// repeat of a standalone axis, if its template has one, expanded to.
 	colAutoRepeatTracks, rowAutoRepeatTracks int
 	// subCols and subRows are the lines of a subgridded axis, nil for a
 	// standalone one (HasStandaloneAxis, :588-593 @
@@ -86,7 +87,7 @@ func (r *gridLineResolver) inheritLinesFromParent(parent *gridLineResolver, area
 		// The implicit lines of the merged areas
 		// (CreateImplicitNamedGridLinesFromGridArea).
 		for name, a := range r.mergedAreas {
-			start, end := gridAreaLines(a, columns)
+			start, end := gridAreaLines(&a, columns)
 			lines.implicit[name+"-start"] = append(lines.implicit[name+"-start"], *start-1)
 			lines.implicit[name+"-end"] = append(lines.implicit[name+"-end"], *end-1)
 		}
@@ -166,9 +167,12 @@ func mergeNamedGridLines(names, parent css.NamedGridLinesMap, span gridSpan, isO
 // position arithmetic included: a line of the k-th of n names is repeated at
 // every offset i + j, and names after the auto repeat move by all its tracks.
 func (r *gridLineResolver) expandAutoRepeatLines(names css.NamedGridLinesMap, columns bool, span gridSpan, isOppositeDirection bool) {
-	tracks := r.style.GetGridTemplateLineNames(columns)
 	total := r.autoRepeatTracks(columns)
-	if total == 0 || tracks.AutoRepeatTrackCount == 0 {
+	if total == 0 {
+		return
+	}
+	tracks := r.style.GetGridTemplateLineNames(columns)
+	if tracks.AutoRepeatTrackCount == 0 {
 		return
 	}
 	insertion := tracks.AutoRepeatInsertionPoint
@@ -204,8 +208,9 @@ func (r *gridLineResolver) expandAutoRepeatLines(names css.NamedGridLinesMap, co
 	}
 }
 
-// autoRepeatTracks is the number of tracks (lines, in a subgridded axis) the
-// auto repeat of an axis expanded to (AutoRepeatTrackCount).
+// autoRepeatTracks is the number of tracks (lines, in a subgridded axis) that
+// the auto repeat of an axis, if it has one, expanded to
+// (AutoRepeatTrackCount).
 func (r gridLineResolver) autoRepeatTracks(columns bool) int {
 	switch lines := r.subgridLines(columns); {
 	case lines != nil:
@@ -217,7 +222,7 @@ func (r gridLineResolver) autoRepeatTracks(columns bool) int {
 }
 
 // gridAreaLines is the 1-based lines of a named area in an axis.
-func gridAreaLines(area css.GridAreaInfo, columns bool) (start, end *int) {
+func gridAreaLines(area *css.GridAreaInfo, columns bool) (start, end *int) {
 	if columns {
 		return &area.ColStart, &area.ColEnd
 	}
@@ -247,11 +252,11 @@ func (r *gridLineResolver) mergeNamedAreas(parent *gridLineResolver, area subgri
 	}
 	r.mergedAreas = make(map[string]css.GridAreaInfo, len(r.namedAreas)+len(parentAreas))
 	for name, own := range r.namedAreas {
-		if span := area.columns; span.definite {
-			own.ColStart, own.ColEnd = intersect(own.ColStart, own.ColEnd, 1, span.end-span.start+1)
-		}
-		if span := area.rows; span.definite {
-			own.RowStart, own.RowEnd = intersect(own.RowStart, own.RowEnd, 1, span.end-span.start+1)
+		for _, columns := range []bool{true, false} {
+			if span := area.span(columns); span.definite {
+				start, end := gridAreaLines(&own, columns)
+				*start, *end = intersect(*start, *end, 1, span.end-span.start+1)
+			}
 		}
 		r.mergedAreas[name] = own
 	}
@@ -259,25 +264,26 @@ func (r *gridLineResolver) mergeNamedAreas(parent *gridLineResolver, area subgri
 		if !isParallel {
 			a = css.GridAreaInfo{RowStart: a.ColStart, RowEnd: a.ColEnd, ColStart: a.RowStart, ColEnd: a.RowEnd}
 		}
-		intersects := func(span gridSpan, start, end int) bool {
-			return span.definite && span.start < end-1 && span.end >= start-1
+		intersects := func(columns bool) bool {
+			span := area.span(columns)
+			start, end := gridAreaLines(&a, columns)
+			return span.definite && span.start < *end-1 && span.end >= *start-1
 		}
-		if !intersects(area.columns, a.ColStart, a.ColEnd) && !intersects(area.rows, a.RowStart, a.RowEnd) {
+		if !intersects(true) && !intersects(false) {
 			continue
 		}
 		own, isOwn := r.mergedAreas[name]
-		if span := area.columns; span.definite {
-			start, end := intersect(a.ColStart, a.ColEnd, span.start+1, span.end+1)
-			a.ColStart, a.ColEnd = start-span.start, end-span.start
-			if isOwn {
-				a.ColStart, a.ColEnd = min(a.ColStart, own.ColStart), min(a.ColEnd, own.ColEnd)
+		for _, columns := range []bool{true, false} {
+			span := area.span(columns)
+			if !span.definite {
+				continue
 			}
-		}
-		if span := area.rows; span.definite {
-			start, end := intersect(a.RowStart, a.RowEnd, span.start+1, span.end+1)
-			a.RowStart, a.RowEnd = start-span.start, end-span.start
+			start, end := gridAreaLines(&a, columns)
+			*start, *end = intersect(*start, *end, span.start+1, span.end+1)
+			*start, *end = *start-span.start, *end-span.start
 			if isOwn {
-				a.RowStart, a.RowEnd = min(a.RowStart, own.RowStart), min(a.RowEnd, own.RowEnd)
+				ownStart, ownEnd := gridAreaLines(&own, columns)
+				*start, *end = min(*start, *ownStart), min(*end, *ownEnd)
 			}
 		}
 		r.mergedAreas[name] = a
@@ -419,6 +425,15 @@ func (r gridLineResolver) explicitCount(columns bool) int {
 	return r.explicitRows
 }
 
+// maxTracks is the most tracks the axis may have: a subgridded one has no
+// implicit tracks.
+func (r gridLineResolver) maxTracks(columns bool) int {
+	if r.isSubgridded(columns) {
+		return r.explicitCount(columns)
+	}
+	return math.MaxInt
+}
+
 // namedLine is the first line named name in the axis, from the explicit
 // named lines or an area's implicit -start / -end line.
 func (r gridLineResolver) namedLine(name string, columns bool) (int, bool) {
@@ -436,15 +451,12 @@ func (r gridLineResolver) namedLine(name string, columns bool) (int, bool) {
 		return l - 1, true
 	}
 	for area, info := range r.namedAreas {
-		start, end := info.RowStart, info.RowEnd
-		if columns {
-			start, end = info.ColStart, info.ColEnd
-		}
+		start, end := gridAreaLines(&info, columns)
 		switch name {
 		case area + "-start":
-			return start - 1, true
+			return *start - 1, true
 		case area + "-end":
-			return end - 1, true
+			return *end - 1, true
 		}
 	}
 	return 0, false
@@ -576,14 +588,11 @@ func (r gridLineResolver) resolveLines(initial, final css.GridLine, columns bool
 
 // resolve is an in-flow item's placement in one axis. louis14 has no
 // implicit tracks before the explicit grid, so a definite span is clamped
-// to [0, end), and to one track when its end is before line 0. A definite
-// span in a subgridded axis stays unclamped (autoPlace clamps it).
+// to [0, end), and to one track when its end is before line 0. In a
+// subgridded axis clampItemsToSubgrid clamps its end too.
 func (r gridLineResolver) resolve(style *css.Style, columns bool) gridSpan {
 	initial, final := placementLonghands(style, columns)
 	span := r.resolveLines(initial, final, columns)
-	if r.isSubgridded(columns) {
-		return span
-	}
 	if span.definite && span.start < 0 {
 		span.start, span.end = 0, max(span.end, 1)
 		span.size = span.end

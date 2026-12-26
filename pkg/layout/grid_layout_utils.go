@@ -16,13 +16,10 @@ import (
 // louis14 set is one track.
 type gridTrackBaselines struct {
 	major, minor []float64
-	// centralBaseline: the grid's font baseline is central, not
-	// alphabetic (ComputedStyle::GetFontBaseline), for synthesized baselines.
-	centralBaseline bool
 }
 
-func newGridTrackBaselines(trackCount int, centralBaseline bool) *gridTrackBaselines {
-	b := &gridTrackBaselines{major: make([]float64, trackCount), minor: make([]float64, trackCount), centralBaseline: centralBaseline}
+func newGridTrackBaselines(trackCount int) *gridTrackBaselines {
+	b := &gridTrackBaselines{major: make([]float64, trackCount), minor: make([]float64, trackCount)}
 	for i := range b.major {
 		b.major[i], b.minor[i] = math.Inf(-1), math.Inf(-1)
 	}
@@ -85,7 +82,26 @@ func (item *gridItem) baselineFragment(forColumns bool) gridBaselineFragment {
 func (item *gridItem) baselineFragmentOf(forColumns bool, result *LayoutResult, margins LogicalEdges) gridBaselineFragment {
 	a := item.axis(forColumns)
 	return gridBaselineFragment{item: item, wd: WritingDirectionMode{WM: a.baselineWritingMode, Dir: item.wdm.Dir},
-		own: a.hasOwnBaselines, result: result, margins: margins}
+		own: a.hasOwnBaselines, result: result, margins: margins,
+		subgridExtraMargin: item.subgridExtraMarginForBaseline(forColumns)}
+}
+
+// subgridExtraMarginForBaseline is what the item's own grid, a subgrid, adds
+// to its margin on its baseline side; 0 for an item of the grid itself
+// (the subgridded items in GetExtraMarginForBaseline,
+// grid_layout_utils.cc:144-163 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (item *gridItem) subgridExtraMarginForBaseline(forColumns bool) float64 {
+	if item.ownItem == nil {
+		return 0
+	}
+	owner, own, ownColumns := item.owner(forColumns)
+	begin, end := own.span(ownColumns)
+	// Blink reads the item's group in the axis of the grid being sized, which
+	// in an orthogonal subgrid is the item's other axis.
+	if own.axis(forColumns).baselineGroup == BaselineGroupMajor {
+		return owner.tracks(ownColumns).startExtraMargin(begin)
+	}
+	return owner.tracks(ownColumns).endExtraMargin(end)
 }
 
 // synthesizedBaselineFragment is a border box size long in the item's
@@ -142,11 +158,11 @@ func (f gridBaselineFragment) baseline(isLast bool) (float64, bool) {
 // (grid_layout_utils.cc:41-48) with FirstBaselineOrSynthesize /
 // LastBaselineOrSynthesize and SynthesizedBaseline (logical_box_fragment.h:
 // 33-78 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (f gridBaselineFragment) logicalBaseline(centralBaseline, isLast bool) float64 {
+func (f gridBaselineFragment) logicalBaseline(isLast bool) float64 {
 	if isLast {
-		return f.blockSize() - f.baselineOrSynthesize(centralBaseline, true)
+		return f.blockSize() - f.baselineOrSynthesize(f.item.centralBaseline, true)
 	}
-	return f.baselineOrSynthesize(centralBaseline, false)
+	return f.baselineOrSynthesize(f.item.centralBaseline, false)
 }
 
 // baselineOrSynthesize is the fragment's first (last) baseline from its
@@ -184,7 +200,12 @@ func (f gridBaselineFragment) synthesizedLogicalBaseline(blockSize float64, cent
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (f gridBaselineFragment) extraMarginForBaseline(forColumns bool) float64 {
 	margins := LogicalToLogical(f.margins, f.item.wdm, f.wd)
-	if f.item.axis(forColumns).alignment == AxisEdgeLastBaseline {
+	item := f.item
+	if item.ownItem != nil {
+		// See subgridExtraMarginForBaseline for the axis.
+		item = item.ownItem
+	}
+	if item.axis(forColumns).alignment == AxisEdgeLastBaseline {
 		return f.subgridExtraMargin + margins.BlockEnd
 	}
 	return f.subgridExtraMargin + margins.BlockStart
@@ -213,28 +234,46 @@ func (b *gridTrackBaselines) baselineShim(f gridBaselineFragment, forColumns boo
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (b *gridTrackBaselines) synthesizedBaselineShims(f gridBaselineFragment, forColumns bool, minSize, maxSize float64) (minShim, maxShim float64) {
 	isLast := f.item.axis(forColumns).alignment == AxisEdgeLastBaseline
-	return b.baselineShim(f, forColumns, f.synthesizedLogicalBaseline(minSize, b.central(), isLast)),
-		b.baselineShim(f, forColumns, f.synthesizedLogicalBaseline(maxSize, b.central(), isLast))
+	return b.baselineShim(f, forColumns, f.synthesizedLogicalBaseline(minSize, f.item.centralBaseline, isLast)),
+		b.baselineShim(f, forColumns, f.synthesizedLogicalBaseline(maxSize, f.item.centralBaseline, isLast))
 }
 
-// central reports whether synthesized baselines use the central font
-// baseline; false (alphabetic) when the axis has no shared baselines.
-func (b *gridTrackBaselines) central() bool {
-	return b != nil && b.centralBaseline
+// createSubgridBaselines are the shared baselines of a subgrid in a
+// subgridded axis: those of its parent grid (b) for the tracks in span, less
+// what the subgrid puts between the track's edge and its own track. delta is
+// the difference between the two gutters. nil when b is. Mirrors
+// CreateSubgridBaselines (grid_track_collection.cc:881-944,
+// grid_layout_utils.cc:1182-1212 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (b *gridTrackBaselines) createSubgridBaselines(span subgridTrackSpan, delta float64) *gridTrackBaselines {
+	if b == nil {
+		return nil
+	}
+	n := span.end - span.begin
+	sub := newGridTrackBaselines(n)
+	for i := range n {
+		majorAdjust, minorAdjust, track := delta/2, delta/2, span.begin+i
+		if i == 0 {
+			majorAdjust = span.outerStart
+		}
+		if i == n-1 {
+			minorAdjust = span.outerEnd
+		}
+		if span.isOppositeDirection {
+			track = span.end - i - 1
+			sub.minor[i], sub.major[i] = b.major[track]-minorAdjust, b.minor[track]-majorAdjust
+		} else {
+			sub.major[i], sub.minor[i] = b.major[track]-majorAdjust, b.minor[track]-minorAdjust
+		}
+	}
+	return sub
 }
 
-// computeGridItemBaselines is the grid's shared baselines in one axis, in
-// its font baseline (ComputedStyle::GetFontBaseline).
-func (gla *GridLayoutAlgorithm) computeGridItemBaselines(items []*gridItem, forColumns bool, trackCount int) *gridTrackBaselines {
-	return computeGridItemBaselines(items, forColumns, trackCount, gla.centralBaseline(), func(item *gridItem) (gridBaselineFragment, bool) {
+// computeLaidOutItemBaselines is computeGridItemBaselines from the items'
+// current layouts.
+func computeLaidOutItemBaselines(items []*gridItem, forColumns bool, trackCount int) *gridTrackBaselines {
+	return computeGridItemBaselines(items, forColumns, trackCount, func(item *gridItem) (gridBaselineFragment, bool) {
 		return item.baselineFragment(forColumns), item.result != nil
 	})
-}
-
-// centralBaseline reports whether the grid's font baseline is central
-// (ComputedStyle::GetFontBaseline).
-func (gla *GridLayoutAlgorithm) centralBaseline() bool {
-	return gla.space.WritingDirection.UsesCentralBaselineWithStyle(gla.style)
 }
 
 // computeGridItemBaselines is one axis's shared baselines from the items'
@@ -243,11 +282,11 @@ func (gla *GridLayoutAlgorithm) centralBaseline() bool {
 // logical baseline plus its start margin (end margin for a last baseline)
 // in its baseline writing direction, after its alignment fallback is
 // decided. Mirrors ComputeGridItemBaselines (grid_layout_algorithm.cc:
-// 951-1037) with GetExtraMarginForBaseline (:540-559) and StoreItemBaseline
+// 951-1036) with GetExtraMarginForBaseline (:540-559) and StoreItemBaseline
 // (grid_layout_utils.cc:66-84 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // nil when no item is baseline-aligned in the axis
 // (GridLayoutData::HasBaselines).
-func computeGridItemBaselines(items []*gridItem, forColumns bool, trackCount int, centralBaseline bool, fragment func(*gridItem) (gridBaselineFragment, bool)) *gridTrackBaselines {
+func computeGridItemBaselines(items []*gridItem, forColumns bool, trackCount int, fragment func(*gridItem) (gridBaselineFragment, bool)) *gridTrackBaselines {
 	var b *gridTrackBaselines
 	for _, item := range items {
 		if !item.axis(forColumns).isBaselineSpecified() {
@@ -264,10 +303,10 @@ func computeGridItemBaselines(items []*gridItem, forColumns bool, trackCount int
 			continue
 		}
 		if b == nil {
-			b = newGridTrackBaselines(trackCount, centralBaseline)
+			b = newGridTrackBaselines(trackCount)
 		}
 		isLast := a.alignment == AxisEdgeLastBaseline
-		b.setTrackBaseline(item, forColumns, f.extraMarginForBaseline(forColumns)+f.logicalBaseline(centralBaseline, isLast))
+		b.setTrackBaseline(item, forColumns, f.extraMarginForBaseline(forColumns)+f.logicalBaseline(isLast))
 	}
 	return b
 }
@@ -275,15 +314,20 @@ func computeGridItemBaselines(items []*gridItem, forColumns bool, trackCount int
 // baselineOffset is a baseline-aligned item's offset in its grid area of
 // areaSize: its shared baseline less its own, from the area's start for
 // the major group, or placed back from the area's end for the minor group;
-// 0 for an item that is not baseline-aligned. Mirrors ComputeBaselineOffset
-// (grid_layout_utils.cc:86-113 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// 0 for an item that is not baseline-aligned, or whose shared baseline is not
+// known yet, in a subgrid laid out while its tree is sized. Mirrors
+// ComputeBaselineOffset (grid_layout_utils.cc:86-113 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (b *gridTrackBaselines) baselineOffset(item *gridItem, forColumns bool, areaSize, itemSize float64) float64 {
 	a := item.axis(forColumns)
 	if b == nil || !a.isBaselineAligned() {
 		return 0
 	}
-	delta := b.trackBaseline(item, forColumns) -
-		item.baselineFragment(forColumns).logicalBaseline(b.centralBaseline, a.alignment == AxisEdgeLastBaseline)
+	trackBaseline := b.trackBaseline(item, forColumns)
+	if math.IsInf(trackBaseline, -1) {
+		return 0
+	}
+	delta := trackBaseline -
+		item.baselineFragment(forColumns).logicalBaseline(a.alignment == AxisEdgeLastBaseline)
 	if a.baselineGroup == BaselineGroupMajor {
 		return delta
 	}

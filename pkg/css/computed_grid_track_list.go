@@ -124,3 +124,9 @@ func splitGridRepeat(token string) (count string, repeated []string, ok bool) {
 	}
 	return strings.TrimSpace(inner[:comma]), splitComponentValues(inner[comma+1:]), true
 }
+
+// isSubgridValue reports whether a grid-template-columns or -rows value is
+// `subgrid` with an optional <line-name-list>.
+func isSubgridValue(value string) bool {
+	return isIdentPrefix(strings.TrimSpace(value), "subgrid")
+}

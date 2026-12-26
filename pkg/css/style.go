@@ -10001,7 +10001,7 @@ func (s *Style) GetGridTemplateRowsWithNames() ([]GridTrack, map[string]int) {
 // GetGridTemplateColumnsIsSubgrid returns true if grid-template-columns is "subgrid".
 func (s *Style) GetGridTemplateColumnsIsSubgrid() bool {
 	if val, ok := s.Get("grid-template-columns"); ok {
-		return isIdentPrefix(strings.TrimSpace(val), "subgrid")
+		return isSubgridValue(val)
 	}
 	return false
 }
@@ -10009,7 +10009,7 @@ func (s *Style) GetGridTemplateColumnsIsSubgrid() bool {
 // GetGridTemplateRowsIsSubgrid returns true if grid-template-rows is "subgrid".
 func (s *Style) GetGridTemplateRowsIsSubgrid() bool {
 	if val, ok := s.Get("grid-template-rows"); ok {
-		return isIdentPrefix(strings.TrimSpace(val), "subgrid")
+		return isSubgridValue(val)
 	}
 	return false
 }
@@ -10096,7 +10096,7 @@ func parseGridTracksWithNames(val string, ctx calcContext) ([]GridTrack, map[str
 	if val == "none" {
 		return nil, nil
 	}
-	if isIdentPrefix(strings.TrimSpace(val), "subgrid") {
+	if isSubgridValue(val) {
 		return []GridTrack{{IsSubgrid: true}}, nil
 	}
 

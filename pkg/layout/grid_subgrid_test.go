@@ -2,9 +2,9 @@ package layout
 
 import "testing"
 
-// Subgrids (LOU-692): geometry. The expected rects are getClientRects() of each element
-// in Chrome 159 (feb46ee808abee961e9321277b70b55697d3f8ad), measured on these
-// same pages.
+// Subgrids (LOU-692): geometry. The expected rects are getClientRects() of
+// each element in Chrome 159 (feb46ee808abee961e9321277b70b55697d3f8ad),
+// measured on these same pages.
 
 const subgridStyle = `<style>
 .grid, .s, .sc, .sr { display:grid }
@@ -77,9 +77,9 @@ func TestSubgridGeometry(t *testing.T) {
 			name: "lines: a parent line name is inherited",
 			src: `<div class=grid style="width:200px; grid-template-columns:[x] 20px [x y] 40px [x z] 60px [w] 80px">
 					<div class=sc id=g style="grid-column:2/5">
-						<div id=a style="grid-column:z"><i></i></div>
-						<div id=b style="grid-column:x"><i></i></div>
-						<div id=c style="grid-column:z/w"><i></i></div></div></div>`,
+						<div id=a style="grid-area:1/z"><i></i></div>
+						<div id=b style="grid-area:2/x"><i></i></div>
+						<div id=c style="grid-area:2/z/auto/w"><i></i></div></div></div>`,
 			want: map[string][]fragRect{
 				"a": {{60, 0, 60, 10}},
 				"b": {{20, 10, 40, 10}},
@@ -128,6 +128,18 @@ func TestSubgridGeometry(t *testing.T) {
 			},
 		},
 		{
+			name: "lines: a parent's auto repeat that fits once",
+			src: `<div class=grid style="width:190px; grid-template-columns:50px repeat(auto-fill, [a] 100px) [c] 40px">
+					<div class=sc id=g style="grid-column:1/-1">
+						<div id=a style="grid-column:a"><i></i></div>
+						<div id=b style="grid-column:c"><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{50, 0, 100, 10}},
+				"b": {{150, 0, 40, 10}},
+				"g": {{0, 0, 190, 10}},
+			},
+		},
+		{
 			name: "lines: a contained grid does not join its parent",
 			src: `<div class=grid style="width:200px; grid-template-columns:20px [m] 40px 60px 80px">
 					<div class=grid id=g style="contain:layout; grid-column:1/5; grid-template-columns:subgrid [a] [b]">
@@ -141,8 +153,8 @@ func TestSubgridGeometry(t *testing.T) {
 			name: "lines: names in a right-to-left subgrid",
 			src: `<div class=grid style="width:200px; grid-template-columns:[a] 20px [b] 40px [c] 60px [d] 80px [e]">
 					<div class=sc id=g style="grid-column:2/5; direction:rtl">
-						<div id=a style="grid-column:d"><i></i></div>
-						<div id=b style="grid-column:1"><i></i></div></div></div>`,
+						<div id=a style="grid-area:1/d"><i></i></div>
+						<div id=b style="grid-area:2/1"><i></i></div></div></div>`,
 			want: map[string][]fragRect{
 				"a": {{60, 0, 60, 10}},
 				"b": {{120, 10, 80, 10}},
@@ -553,16 +565,16 @@ func TestSubgridGeometry(t *testing.T) {
 		},
 		{
 			name: "baselines: a subgrid's item and the subgrid's sibling",
-			src: `<div class=grid style="width:200px; align-items:baseline; grid-template-columns:repeat(3,auto)">
+			src: `<div class=grid style="width:210px; align-items:baseline; grid-template-columns:repeat(3,auto)">
 					<div id=a style="padding-top:20px"><i style="width:10px;height:10px"></i></div>
 					<div class=grid id=g style="grid-column:2/4; grid-template:subgrid/auto auto; align-items:baseline">
 						<div id=b><i style="width:10px;height:12px"></i></div>
 						<div id=c style="padding-bottom:9px"><i style="width:10px;height:40px"></i></div></div></div>`,
 			want: map[string][]fragRect{
-				"a": {{0, 10, 66.65625, 30}},
-				"b": {{66.65625, 28, 66.671875, 12}},
-				"c": {{133.328125, 0, 66.671875, 49}},
-				"g": {{66.65625, 0, 133.34375, 49}},
+				"a": {{0, 10, 70, 30}},
+				"b": {{70, 28, 70, 12}},
+				"c": {{140, 0, 70, 49}},
+				"g": {{70, 0, 140, 49}},
 			},
 		},
 		{
@@ -669,6 +681,368 @@ func TestSubgridGeometry(t *testing.T) {
 				"e": {{200, 0, 50, 60}},
 				"g": {{0, 0, 100, 120}, {100, 0, 100, 120}, {200, 0, 100, 60}},
 				"r": {{0, 0, 100, 120}, {100, 0, 100, 90}, {200, 0, 100, 0}},
+			},
+		},
+		{
+			name: "sizing: a grid with subgrid tracks that is no subgrid",
+			src: `<div class=sc id=a style="width:max-content"><div id=b><i></i><i></i></div>
+					<div id=c style="padding:0 9px"></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 18, 10}},
+				"b": {{0, 0, 18, 10}},
+				"c": {{0, 10, 18, 0}},
+			},
+		},
+		{
+			name: "sizing: the same, in flow and shrunk",
+			src: `<div class=s id=a style="width:200px; height:90px; justify-content:start">
+					<div id=b><i></i><i></i></div><div id=c style="padding:4px"></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 200, 90}},
+				"b": {{0, 0, 8, 51}},
+				"c": {{0, 51, 8, 39}},
+			},
+		},
+		{
+			name: "tracks: distributed space around definite and auto rows",
+			src: `<div class=grid id=a style="height:200px; grid-template-rows:30px auto 20px; align-content:space-between">
+					<div class=sr id=b style="grid-row:1/4"><div id=c></div><div id=d><i></i></div>
+					<div id=e></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 200}},
+				"b": {{0, 0, 800, 200}},
+				"c": {{0, 0, 800, 30}},
+				"d": {{0, 100, 800, 10}},
+				"e": {{0, 180, 800, 20}},
+			},
+		},
+		{
+			name: "sizing: margins of a subgrid in its standalone axis",
+			src: `<div class=grid id=a style="grid-template-columns:auto auto; justify-items:start; width:200px">
+					<div class=sr id=b style="margin:1px 8px 3px 6px"><div id=c><i></i><i></i></div></div>
+					<div class=sr id=d style="justify-self:stretch; margin:2px 5px">
+					<div id=e><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 200, 14}},
+				"b": {{6, 1, 10, 10}},
+				"c": {{6, 1, 10, 10}},
+				"d": {{109.5, 2, 85.5, 10}},
+				"e": {{109.5, 2, 85.5, 10}},
+			},
+		},
+		{
+			name: "tracks: a subgrid narrower than its padding",
+			src: `<div class=grid style="grid-template-columns:10px"><div class=sc id=a style="padding:0 8px">
+					<div id=b><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 10, 10}},
+				"b": {{8, 0, 0, 10}},
+			},
+		},
+		{
+			name: "layout: an out-of-flow item in a subgrid narrower than its padding",
+			src: `<div class=grid style="grid-template-columns:10px">
+					<div class=sc id=a style="position:relative; padding:0 8px; border:1px solid">
+					<div id=b style="position:absolute; inset:0"><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 10, 2}},
+				"b": {{1, 1, 8, 0}},
+			},
+		},
+		{
+			name: "baselines: a right-to-left standalone axis",
+			src: `<div class=grid id=a style="direction:rtl; justify-items:start">
+					<div class=sr id=b style="justify-items:baseline"><div id=c><i></i><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 10}},
+				"b": {{790, 0, 10, 10}},
+				"c": {{790, 0, 10, 10}},
+			},
+		},
+		{
+			name: "baselines: a right-to-left standalone axis, last",
+			src: `<div class=grid id=a style="direction:rtl; justify-items:start">
+					<div class=sr id=b style="justify-items:last baseline">
+					<div id=c><i></i><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 10}},
+				"b": {{790, 0, 10, 10}},
+				"c": {{790, 0, 10, 10}},
+			},
+		},
+		{
+			name: "baselines: a shrunk grid around one",
+			src: `<div id=a style="direction:rtl; width:max-content"><div class=grid id=b><div class=sr id=c>
+					<div id=d style="justify-self:baseline"><i></i><i></i></div></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 10, 10}},
+				"b": {{0, 0, 10, 10}},
+				"c": {{0, 0, 10, 10}},
+				"d": {{0, 0, 10, 10}},
+			},
+		},
+		{
+			name: "baselines: a column subgrid in a baseline-aligned row",
+			src: `<div class=grid id=a style="align-items:baseline">
+					<div class=sc id=b style="grid-area:2/1/3/2; grid-template-rows:30px; align-items:baseline">
+					<div id=c style="height:10px"></div></div>
+					<div class=grid id=d style="grid-area:2/1/3/2; grid-template-rows:30px"></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 30}},
+				"b": {{0, 20, 800, 30}},
+				"c": {{0, 20, 800, 10}},
+				"d": {{0, 0, 800, 30}},
+			},
+		},
+		{
+			name: "baselines: a block in the same row",
+			src: `<div class=grid id=a style="align-items:baseline">
+					<div class=sc id=b style="grid-area:2/1/3/2; grid-template-rows:30px; align-items:baseline">
+					<div id=c style="height:10px"></div></div>
+					<div id=d style="grid-area:2/1/3/2; height:30px"></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 30}},
+				"b": {{0, 20, 800, 30}},
+				"c": {{0, 20, 800, 10}},
+				"d": {{0, 0, 800, 30}},
+			},
+		},
+		{
+			name: "baselines: last, in an orthogonal row subgrid",
+			src: `<div class=grid id=a><div class=sr id=b style="writing-mode:vertical-lr">
+					<div id=c style="align-self:last baseline"></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 0}},
+				"b": {{0, 0, 800, 0}},
+				"c": {{400, 0, 0, 0}},
+			},
+		},
+		{
+			name: "baselines: last, of an item with margins in an orthogonal subgrid",
+			src: `<div class=grid id=a><div class=sc id=b style="writing-mode:vertical-lr">
+					<div id=c style="margin:-3px 0; justify-self:last baseline"></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 0}},
+				"b": {{0, 0, 800, 0}},
+				"c": {{0, 0, 800, 0}},
+			},
+		},
+		{
+			name: "baselines: last, in an orthogonal subgrid with a margin",
+			src: `<div class=grid id=a><div class=sc id=b style="writing-mode:vertical-lr; margin:0 0 9px 0">
+					<div id=c style="justify-self:last baseline"></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 9}},
+				"b": {{0, 0, 800, 0}},
+				"c": {{0, 9, 800, 0}},
+			},
+		},
+		{
+			name: "baselines: last, in an orthogonal subgrid with padding",
+			src: `<div class=grid id=a>
+					<div class=sc id=b style="writing-mode:vertical-lr; padding:1px 6px 4px 8px; justify-items:last baseline">
+					<div id=c></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 5}},
+				"b": {{0, 0, 800, 5}},
+				"c": {{8, 4, 786, 0}},
+			},
+		},
+		{
+			name: "baselines: first, in an orthogonal vertical-rl subgrid",
+			src: `<div class=grid id=a><div class=sc id=b style="writing-mode:vertical-rl">
+					<div id=c style="justify-self:baseline"><i></i><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 15}},
+				"b": {{0, 0, 800, 15}},
+				"c": {{0, 0, 800, 15}},
+			},
+		},
+		{
+			name: "baselines: in an orthogonal subgrid of a fixed row",
+			src: `<div class=grid id=a style="grid-template-rows:minmax(0,1fr) 71px">
+					<div class=sc id=b style="grid-area:2/1/3/2; writing-mode:vertical-lr; justify-items:baseline">
+					<div id=c></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 71}},
+				"b": {{0, 0, 800, 71}},
+				"c": {{0, 35.5, 800, 0}},
+			},
+		},
+		{
+			name: "baselines: last, in nested orthogonal subgrids",
+			src: `<div class=grid id=a><div class=sc id=b style="writing-mode:vertical-rl"><div class=sc id=c>
+					<div id=d style="margin:0 0 9px 0; justify-self:last baseline"></div></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 9}},
+				"b": {{0, 0, 800, 9}},
+				"c": {{0, 0, 800, 9}},
+				"d": {{0, 9, 800, 0}},
+			},
+		},
+		{
+			name: "baselines: first, in nested orthogonal subgrids",
+			src: `<div class=grid id=a style="grid-template-rows:30px">
+					<div class=sc id=b style="writing-mode:vertical-lr">
+					<div class=sc id=c style="justify-items:baseline"><div id=d></div></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 30}},
+				"b": {{0, 0, 800, 30}},
+				"c": {{0, 0, 800, 30}},
+				"d": {{0, 15, 800, 0}},
+			},
+		},
+		{
+			name: "baselines: orthogonal, around a nested subgrid of the other axis",
+			src: `<div class=grid id=a style="grid-template-rows:30px; grid-template-columns:50px 60px">
+					<div class=grid id=b style="grid-column:1/3; writing-mode:vertical-lr; grid-template:subgrid/subgrid; justify-items:baseline">
+					<div class=sr id=c><i></i></div>
+					<div class=sr id=d style="grid-area:2/1/3/2; grid-template-columns:12px"><i style="height:17px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 30}},
+				"b": {{0, 0, 110, 30}},
+				"c": {{0, 10, 50, 10}},
+				"d": {{50, 9, 60, 12}},
+			},
+		},
+		{
+			name: "baselines: last, orthogonal, around nested subgrids with margins",
+			src: `<div class=grid id=a>
+					<div class=sc id=b style="writing-mode:vertical-rl; justify-items:last baseline">
+					<div class=sr id=c style="grid-template-columns:12px; margin:3px"><i></i></div>
+					<div class=sr id=d style="grid-template-columns:22px"><i style="height:17px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 22}},
+				"b": {{0, 0, 800, 22}},
+				"c": {{400, 5, 397, 12}},
+				"d": {{0, 0, 397, 22}},
+			},
+		},
+		{
+			name: "baselines: orthogonal, around subgrids of the same axis",
+			src: `<div class=grid id=a><div class=sc id=b style="writing-mode:vertical-rl; align-items:baseline">
+					<div class=sc id=c style="margin:3px"><i></i></div>
+					<div class=sc id=d><i style="height:17px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 17}},
+				"b": {{0, 0, 800, 17}},
+				"c": {{792, 3, 5, 11}},
+				"d": {{392, 0, 5, 17}},
+			},
+		},
+		{
+			name: "sizing: flexible rows and an orthogonal subgrid",
+			src: `<div class=grid id=a style="grid-template-columns:min-content; grid-template-rows:fit-content(45px) 2fr 1fr; height:120px">
+					<div class=sc id=b style="writing-mode:vertical-lr">
+					<div id=c><i></i><i style="height:36px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 120}},
+				"b": {{0, 0, 5, 45}},
+				"c": {{0, 0, 5, 45}},
+			},
+		},
+		{
+			name: "sizing: percentage rows of a column subgrid",
+			src: `<div class=grid id=a><div class=sc id=b style="grid-template-rows:20% 2fr 30px">
+					<div id=c></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 30}},
+				"b": {{0, 0, 800, 30}},
+				"c": {{0, 0, 800, 6}},
+			},
+		},
+		{
+			name: "sizing: percentage columns of a row subgrid",
+			src: `<div class=grid id=a>
+					<div class=sr id=b style="grid-template-columns:20% min-content fit-content(45px)">
+					<div id=c></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 0}},
+				"b": {{0, 0, 800, 0}},
+				"c": {{0, 0, 160, 0}},
+			},
+		},
+		{
+			name: "sizing: percentage and flexible columns of a shrunk row subgrid",
+			src: `<div class=grid id=a style="justify-items:end">
+					<div class=sr id=b style="grid-template-columns:20% 2fr; gap:20px 12px"></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 0}},
+				"b": {{785.609375, 0, 14.390625, 0}},
+			},
+		},
+		{
+			name: "sizing: percentage rows and a gap",
+			src: `<div class=grid id=a>
+					<div class=sc id=b style="gap:4px; grid-template-rows:fit-content(45px) 20%">
+					<div id=c style="grid-row:2"></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 4}},
+				"b": {{0, 0, 800, 4}},
+				"c": {{0, 4, 800, 0.796875}},
+			},
+		},
+		{
+			name: "sizing: a column subgrid across minmax() rows",
+			src: `<div class=grid id=a style="grid-template-rows:minmax(auto,40px) minmax(10px,60px)">
+					<div class=sc id=b style="grid-area:1/3/3/4"></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 100}},
+				"b": {{533.328125, 0, 266.671875, 100}},
+			},
+		},
+		{
+			name: "sizing: an orthogonal subgrid in a fit-content grid",
+			src: `<div class=grid id=a style="width:fit-content">
+					<div class=sc id=b style="writing-mode:vertical-lr">
+					<div id=c style="padding:3px"></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 6, 6}},
+				"b": {{0, 0, 6, 6}},
+				"c": {{0, 0, 6, 6}},
+			},
+		},
+		{
+			name: "sizing: an orthogonal subgrid in a min-content grid",
+			src: `<div class=grid id=a style="width:min-content; justify-items:baseline">
+					<div class=sc id=b style="writing-mode:vertical-rl; grid-template-rows:30px">
+					<div id=c></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 30, 0}},
+				"b": {{0, 0, 30, 0}},
+				"c": {{0, 0, 30, 0}},
+			},
+		},
+		{
+			name: "sizing: a size-contained column subgrid",
+			src: `<div class=grid id=a><div class=sc id=b style="contain:size">
+					<div id=c style="padding:1px 6px 4px 8px"></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 5}},
+				"b": {{0, 0, 800, 5}},
+				"c": {{0, 0, 800, 5}},
+			},
+		},
+		{
+			name: "sizing: a size-contained row subgrid",
+			src: `<div class=grid id=a style="grid-template-columns:auto auto; justify-items:start">
+					<div class=sr id=b style="contain:size"><div id=c style="padding:1px 6px 4px 8px"></div></div>
+					<div id=d style="width:9px"></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 5}},
+				"b": {{0, 0, 14, 0}},
+				"c": {{0, 0, 14, 5}},
+				"d": {{402.5, 0, 9, 5}},
+			},
+		},
+		{
+			name: "layout: an orthogonal item with negative margins",
+			src: `<div class=grid id=a style="grid-template-rows:24px"><div class=sr id=b>
+					<div class=grid id=c style="writing-mode:vertical-rl; grid-template-columns:30px; margin:-3px 0"></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 24}},
+				"b": {{0, 0, 800, 24}},
+				"c": {{0, -3, 800, 30}},
 			},
 		},
 	}

@@ -61,35 +61,39 @@ type gridItemAxisData struct {
 
 // gridItemContext is what an item's data are resolved against: the grid
 // being sized, whose axes and writing direction the data are in, and the
-// item's own container, that grid or a subgrid of it. considerColumns and
+// item's own container, that grid or a subgrid of it, with its font baseline
+// (gridItem.centralBaseline). considerColumns and
 // considerRows are whether the container's items contribute to the tracks of
 // the grid being sized in its columns and rows. These are the arguments of
-// GridItemData's constructor (grid/grid_item.h:22-28 @
+// GridItemData's constructor (grid/grid_item.h:34-38 @
 // feb46ee808abee961e9321277b70b55697d3f8ad), where the grid being sized is
 // the "root".
 type gridItemContext struct {
 	container                     *css.Style
 	containerWDM, rootWDM         WritingDirectionMode
+	centralBaseline               bool
 	considerColumns, considerRows bool
 }
 
 // newGridItem is an unplaced item of the container. Mirrors GridItemData's
-// constructor (grid/grid_item.cc:169-304 @
-// feb46ee808abee961e9321277b70b55697d3f8ad; :150-260 @
+// constructor (grid/grid_item.cc:169-296 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :151-265 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (gla *GridLayoutAlgorithm) newGridItem(node *LayoutInputNode, style *css.Style, context gridItemContext) *gridItem {
 	item := &gridItem{
 		node: node, style: style, wdm: context.rootWDM, itemWDM: NewWritingDirectionMode(style),
 		colStart: -1, colEnd: -1, rowStart: -1, rowEnd: -1, colSpan: 1, rowSpan: 1,
+		centralBaseline: context.centralBaseline,
 	}
 	// "if the grid container is otherwise forced to establish an independent
 	// formatting context... the grid container is not a subgrid" (css-grid-2
 	// #subgrid-listing): layout and paint containment do.
-	var subgriddedColumns, subgriddedRows bool
-	if node.isGrid() && !style.ShouldApplyLayoutContainment() && !style.ShouldApplyPaintContainment() &&
-		!isContainerForSizeContainerQueries(style) {
-		subgriddedColumns, subgriddedRows = style.GetGridTemplateColumnsIsSubgrid(), style.GetGridTemplateRowsIsSubgrid()
-		if !item.isParallelWithGrid() {
+	subgriddedColumns, subgriddedRows := style.GetGridTemplateColumnsIsSubgrid(), style.GetGridTemplateRowsIsSubgrid()
+	if subgriddedColumns || subgriddedRows {
+		if !node.isGrid() || style.ShouldApplyLayoutContainment() || style.ShouldApplyPaintContainment() ||
+			isContainerForSizeContainerQueries(style) {
+			subgriddedColumns, subgriddedRows = false, false
+		} else if !item.isParallelWithGrid() {
 			subgriddedColumns, subgriddedRows = subgriddedRows, subgriddedColumns
 		}
 	}
@@ -117,11 +121,11 @@ func isContainerForSizeContainerQueries(style *css.Style) bool {
 // isParallelWithGrid reports whether the item's inline axis is the grid's
 // (is_parallel_with_root_grid).
 func (item *gridItem) isParallelWithGrid() bool {
-	return item.itemWDM.IsHorizontal() == item.wdm.IsHorizontal()
+	return !item.itemWDM.IsOrthogonalTo(item.wdm)
 }
 
 // isSubgrid reports whether the item takes its tracks from the grid in one
-// axis or both (GridItemData::IsSubgrid, grid/grid_item.h:140 @
+// axis or both (GridItemData::IsSubgrid, grid/grid_item.h:162-164 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (item *gridItem) isSubgrid() bool {
 	return item.columns.isSubgridded || item.rows.isSubgridded
@@ -130,7 +134,7 @@ func (item *gridItem) isSubgrid() bool {
 // newGridItemAxisData resolves an item's data in the columns (forColumns) or
 // rows of the grid being sized. In a subgridded axis the subgrid always fills
 // its area: its alignment there is start, safe and stretching
-// (AxisEdgeFromItemPosition, grid/grid_item.cc:31-38 @
+// (AxisEdgeFromItemPosition, grid/grid_item.cc:29-33 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (gla *GridLayoutAlgorithm) newGridItemAxisData(forColumns bool, item *gridItem, context gridItemContext, isSubgridded, consider bool) gridItemAxisData {
 	wdm := context.rootWDM
@@ -321,6 +325,12 @@ func (d gridItemAxisData) isBaselineSpecified() bool {
 	return d.alignment == AxisEdgeFirstBaseline || d.alignment == AxisEdgeLastBaseline
 }
 
+// isBaselineSpecified reports whether the item specifies baseline alignment
+// in either axis.
+func (item *gridItem) isBaselineSpecified() bool {
+	return item.columns.isBaselineSpecified() || item.rows.isBaselineSpecified()
+}
+
 // isBaselineAligned reports whether the item aligns to a shared baseline in
 // this axis: it specifies baseline alignment and has not fallen back.
 // Mirrors GridItemData::IsBaselineAligned (grid_item.h:67-71).
@@ -385,6 +395,16 @@ func (item *gridItem) span(forColumns bool) (start, end int) {
 		return item.colStart, item.colEnd
 	}
 	return item.rowStart, item.rowEnd
+}
+
+// setSpan places the item in tracks [start, end) of the columns (forColumns)
+// or rows.
+func (item *gridItem) setSpan(forColumns bool, start, end int) {
+	if forColumns {
+		item.colStart, item.colEnd = start, end
+	} else {
+		item.rowStart, item.rowEnd = start, end
+	}
 }
 
 // axisPtr is axis, for updating.
