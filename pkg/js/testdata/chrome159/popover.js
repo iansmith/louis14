@@ -110,6 +110,41 @@ test("style", function () {
 			"borderTopWidth", "borderTopStyle", "borderTopColor", "overflowX", "overflowY", "color", "backgroundColor"]);
 	});
 });
+// The user-agent rules of these elements that are more specific than those of
+// a popover keep the properties they set: a popover has the values the element
+// has without the attribute.
+function kept(name, tag, attributes, properties) {
+	test("kept by " + name, function () {
+		var elements = [add(null, host, tag), add("manual", host, tag)];
+		elements.forEach(function (e) {
+			for (var a in attributes) e.setAttribute(a, attributes[a]);
+		});
+		elements[1].showPopover();
+		return properties.filter(function (p) {
+			return styles(elements[0], [p]) === styles(elements[1], [p]);
+		}).join(" ");
+	});
+}
+var boxProperties = ["marginTop", "paddingTop", "paddingLeft", "borderTopWidth", "overflowX"];
+["", "junk", "text", "TEXT", "email", "number", "password", "search", "tel", "url", "date", "datetime-local", "month",
+	"week", "time", "checkbox", "radio", "range", "color", "file", "image", "hidden", "button", "submit",
+	"reset"].forEach(function (type) {
+	kept("input " + type, "input", type ? {type: type} : {}, boxProperties);
+});
+kept("a select", "select", {}, boxProperties);
+kept("select multiple", "select", {multiple: ""}, ["paddingTop", "borderTopWidth", "overflowX"]);
+kept("select size", "select", {size: 4}, ["paddingTop", "borderTopWidth", "overflowX"]);
+kept("a button", "button", {}, ["backgroundColor"].concat(boxProperties));
+kept("a color input", "input", {type: "color"}, ["width", "height"]);
+kept("a link", "a", {href: "x"}, ["color"]);
+test("color of a file input and an a without href", function () {
+	var input = add("manual", host, "input"), a = add("manual", host, "a");
+	input.setAttribute("type", "file");
+	host.style.color = "rgb(1, 2, 3)";
+	var colors = [input, a].map(function (e) { return styles(e, ["color"]); });
+	host.style.color = "";
+	return colors.join();
+});
 addStyle(".flex { display: flex } .revert { display: revert } .sides { margin: 1px; padding: 2px } .absolute { position: absolute }");
 ["div", "span"].forEach(function (tag) {
 	["", "flex", "revert"].forEach(function (name) {

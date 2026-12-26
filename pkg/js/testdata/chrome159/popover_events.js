@@ -89,6 +89,22 @@ step("event handlers read back", [function () {
 		log([" " + name, before === null, set, a[name] === null].join(" "));
 	});
 }]);
+step("event handlers of content attributes", [function () {
+	host.innerHTML = '<div onload="return 1"></div><div onload="}"></div>';
+	log([" " + typeof host.firstChild.onload, host.firstChild.onload === host.firstChild.onload,
+		host.firstChild.onload && host.firstChild.onload(), host.lastChild.onload].join(" "));
+}]);
+step("event handlers of body", [function () {
+	function f() {}
+	var body = document.body;
+	["onload", "onerror"].forEach(function (name) {
+		var before = body[name];
+		window[name] = f;
+		log([" " + name, before, body[name] === f, host[name]].join(" "));
+		window[name] = null;
+		log(" " + body[name]);
+	});
+}]);
 step("no bubbling", [function () {
 	a = add(null); b = add("auto", a); watch(a, "a"); watch(b, "b");
 	b.showPopover();
@@ -273,5 +289,23 @@ step("in a shadow tree", [function () {
 	b = shadow.firstChild;
 	a.showPopover(); b.showPopover(); logOpen([a, b]);
 	a.remove(); logOpen([a, b]);
+}]);
+step("sources in shadow trees", [function () {
+	function shadow(parent, id) {
+		var e = add(null, parent);
+		e.id = id;
+		var root = e.attachShadow({mode: "open"});
+		root.innerHTML = "<button id=button></button>";
+		return root;
+	}
+	a = add("manual"); a.id = "popover"; watch(a, "a");
+	var outer = shadow(null, "outer"), inner = shadow(outer, "inner"), other = shadow(null, "other");
+	a.showPopover({source: inner.firstChild}); a.hidePopover();
+	a.showPopover({source: outer.firstChild}); a.hidePopover();
+	[[outer, inner.firstChild], [inner, outer.firstChild], [inner, other.firstChild], [inner, inner.firstChild],
+		[outer, a]].forEach(function (p, i) {
+		c = add("manual", p[0]); watch(c, i);
+		c.showPopover({source: p[1]}); c.hidePopover();
+	});
 }]);
 runSteps();
