@@ -67,6 +67,15 @@ func checkLinePositionsInLang(t *testing.T, lang string, cases []linePositionCas
 // rightToLeftMark is U+200F, &rlm; in the contents. It has no width.
 const rightToLeftMark = "\u200F"
 
+// visualText returns the text of a text box as it is read along the line, from
+// left to right.
+func visualText(b *Box) string {
+	if DirectionFromLevel(b.BidiLevel) == DirectionRTL {
+		return ReverseAndMirrorRunes(b.Text)
+	}
+	return b.Text
+}
+
 // linePositions returns the size of m and the positions of the characters in
 // it, in the notation of linePositionCase. Each character is 10 wide, but a tab
 // goes to its next stop from the start of the line's first text.
@@ -85,7 +94,7 @@ func linePositions(m *Box) string {
 	}
 	for _, b := range boxes {
 		x := b.X
-		for _, r := range strings.ReplaceAll(b.Text, rightToLeftMark, "") {
+		for _, r := range strings.ReplaceAll(visualText(b), rightToLeftMark, "") {
 			if !strings.ContainsRune(" \t\n\u00A0\u3000", r) {
 				chars = append(chars, char{math.Round(x), math.Round(b.Y), r})
 			}

@@ -13,6 +13,7 @@ import (
 	"mazarin/textshape"
 
 	"louis14/pkg/css"
+	"louis14/pkg/geometry"
 	"louis14/pkg/text"
 )
 
@@ -90,13 +91,17 @@ var serif20 = map[string]string{"font-family": "serif", "font-size": "20px"}
 // twoFonts is a text serif20 sets in two fonts.
 const twoFonts = "ab人人"
 
-// wantGlyphRuns is what drawing all of a left-to-right horizontal result
-// at (x, y) gives DrawGlyphs: a call for each run, in the run's font at
+// wantGlyphRuns is what drawing all of a horizontal result at (x, y) gives
+// DrawGlyphs: a call for each run from left to right, in the run's font at
 // layer's size, each glyph at the sum of the advances before it plus its
 // own offset.
 func wantGlyphRuns(r *Renderer, layer *PaintLayer, x, y float64) []recordedGlyphs {
 	var want []recordedGlyphs
-	for _, run := range layer.Box.TextShapeResult.Runs {
+	runs := slices.Clone(layer.Box.TextShapeResult.Runs)
+	if layer.Box.TextShapeResult.Direction() == geometry.DirectionRTL {
+		slices.Reverse(runs)
+	}
+	for _, run := range runs {
 		call := recordedGlyphs{fontID: r.openFont(run.FontPath, layer.FontSize)}
 		for _, g := range run.Glyphs {
 			call.glyphs = append(call.glyphs, g.Glyph)
@@ -348,6 +353,17 @@ func TestDrawTextSegment_PlainTextDrawsItsShapeResult(t *testing.T) {
 	}
 }
 
+// drawnStrings draws the layer's text, which must not take the glyph path, and
+// returns the strings drawn.
+func drawnStrings(t *testing.T, r *Renderer, rec *recordingDrawContext, layer *PaintLayer) []string {
+	t.Helper()
+	r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
+	if len(rec.glyphRuns) != 0 {
+		t.Errorf("DrawGlyphs calls = %+v, want none", rec.glyphRuns)
+	}
+	return rec.strings
+}
+
 // A fragment that layout's shape result does not describe as paint draws
 // it keeps the string path: paint shapes its text again.
 func TestDrawTextSegment_StringPath(t *testing.T) {
@@ -364,7 +380,6 @@ func TestDrawTextSegment_StringPath(t *testing.T) {
 		{"a part of a fragment", nil, "abcd", func(_ *Renderer, layer *PaintLayer) {
 			layer.segmentInlineSize, layer.hasSegmentInlineSize = layer.Box.Width, true
 		}},
-		{"a right-to-left fragment", nil, "abcd", func(_ *Renderer, layer *PaintLayer) { layer.Box.BidiLevel = 1 }},
 		{"letter-spacing", map[string]string{"letter-spacing": "2px"}, "abcd", nil},
 		{"word-spacing", map[string]string{"word-spacing": "3px"}, "ab cd", nil},
 		{"a tab", map[string]string{"white-space": "pre"}, "ab\tcd", nil},
@@ -393,11 +408,7 @@ func TestDrawTextSegment_StringPath(t *testing.T) {
 			if tt.setUp != nil {
 				tt.setUp(r, layer)
 			}
-			r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
-			if len(rec.glyphRuns) != 0 {
-				t.Errorf("DrawGlyphs calls = %+v, want none", rec.glyphRuns)
-			}
-			if len(rec.strings) == 0 {
+			if len(drawnStrings(t, r, rec, layer)) == 0 {
 				t.Error("no string was drawn")
 			}
 		})

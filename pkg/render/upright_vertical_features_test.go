@@ -61,10 +61,9 @@ func TestShapingFeatures_UprightVertical(t *testing.T) {
 	}
 }
 
-// paintUpright paints the fragment text s (Box.Text: in visual order for
-// an odd bidiLevel) upright in a vertical line, in the font file that fetch
-// reads, with the font-feature-settings value settings ("" for none), and
-// returns the pixels.
+// paintUpright paints the fragment text s, of bidiLevel, upright in a
+// vertical line, in the font file that fetch reads, with the
+// font-feature-settings value settings ("" for none), and returns the pixels.
 func paintUpright(t *testing.T, file string, fetch text.FontFetcher, s, settings string, bidiLevel int) []byte {
 	t.Helper()
 	const size = 64
@@ -159,13 +158,12 @@ func TestDrawUprightVerticalText_DrawsEachClusterOnce(t *testing.T) {
 }
 
 // TestDrawUprightVerticalText_RightToLeftClusters: a right-to-left
-// fragment's text is in visual order (Box.Text), and its clusters are those
-// of its logical order, the order layout shaped it in: a combining mark
-// belongs to the letter before it in the logical text, which follows it in
-// the visual text. Logical "ae", U+0301, "b" right to left reads b, é, a
-// down the line. Blink shapes the logical text bottom to top
-// (RangeContext::HarfBuzzDirection's HB_DIRECTION_REVERSE,
-// platform/fonts/shaping/harfbuzz_shaper.cc:250-260 @
+// fragment is drawn in visual order, and its clusters are those of its text's
+// logical order, the order layout shaped it in: a combining mark belongs to
+// the letter before it in the text, which follows it down the line. Logical
+// "ae", U+0301, "b" right to left reads b, é, a down the line. Blink shapes
+// the logical text bottom to top (RangeContext::HarfBuzzDirection's
+// HB_DIRECTION_REVERSE, platform/fonts/shaping/harfbuzz_shaper.cc:250-260 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestDrawUprightVerticalText_RightToLeftClusters(t *testing.T) {
 	paint := func(s string, bidiLevel int) []byte {
@@ -176,7 +174,7 @@ func TestDrawUprightVerticalText_RightToLeftClusters(t *testing.T) {
 	if bytes.Equal(want, paint("bea", 0)) {
 		t.Fatal("test premise: the accent of U+00E9 is painted")
 	}
-	if got := paint(layout.ReverseAndMirrorRunes(logical), 1); !bytes.Equal(got, want) {
+	if got := paint(logical, 1); !bytes.Equal(got, want) {
 		t.Errorf("right-to-left %+q does not paint as %+q does top to bottom", logical, same)
 	}
 }

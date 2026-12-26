@@ -432,6 +432,31 @@ func checkSafeToBreak(t *testing.T, name, text string, result *ShapeResult, next
 	}
 }
 
+// A result without runs, that of a character whose glyph belongs to a ligature
+// that begins in the item before, ends at a safe offset whatever its direction.
+func TestCachedPreviousSafeToBreakOffset_ResultWithoutRuns(t *testing.T) {
+	const lamAlef = "لا"
+	for _, tc := range []struct {
+		name, text string
+		font       *Font
+		direction  geometry.Direction
+	}{
+		{"right to left", lamAlef, naskhFont(t), geometry.DirectionRTL},
+		{"left to right", "ffi", ligatureFont(), geometry.DirectionLTR},
+	} {
+		whole := shapeText(tc.font, tc.text, tc.direction, 0, -1)
+		second := byteOffset(tc.text, 1)
+		result := whole.SubRange(second, len(tc.text))
+		if len(result.Runs) != 0 {
+			t.Fatalf("%s: test premise: the second character of %q has no glyph", tc.name, tc.text)
+		}
+		result.EnsurePositionData()
+		if got := result.CachedPreviousSafeToBreakOffset(len(tc.text)); got != len(tc.text) {
+			t.Errorf("%s: the safe offset at the end, %d, is %d", tc.name, len(tc.text), got)
+		}
+	}
+}
+
 // SafeToBreakLatinCommonLigatures, SafeToBreakPreviousLatinCommonLigatures,
 // SafeToBreakU0635 and SafeToBreakArabicCommonLigatures; the first two also in
 // a result copied together from two halves.

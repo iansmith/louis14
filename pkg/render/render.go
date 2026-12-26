@@ -442,6 +442,10 @@ func (r *Renderer) openFont(fontPath string, fontSize float64) int32 {
 // with and the text fragment's shape result (fontRuns); nil for a text
 // drawn in the one font of its font ID.
 //
+// visualOrder is set for a text the string path draws from left to right though
+// its fragment is a right-to-left one (visualText), and not for one that is in
+// its own order: a mark, or a cluster of upright text.
+//
 // uprightVertical is set for an upright character of a vertical line
 // (uprightVerticalFeatureInputs).
 type fontFeatureInputs struct {
@@ -449,16 +453,18 @@ type fontFeatureInputs struct {
 	settings        []textshape.FontFeature
 	alternates      []textshape.FontFeature
 	layer           *PaintLayer
+	visualOrder     bool
 	uprightVertical bool
 }
 
 // featureInputs returns the layer's fontFeatureInputs.
 func (layer *PaintLayer) featureInputs() fontFeatureInputs {
 	return fontFeatureInputs{
-		features:   layer.FontFeatures,
-		settings:   layer.FontFeatureSettings,
-		alternates: layer.FontVariantAlternates,
-		layer:      layer,
+		features:    layer.FontFeatures,
+		settings:    layer.FontFeatureSettings,
+		alternates:  layer.FontVariantAlternates,
+		layer:       layer,
+		visualOrder: layer.isRightToLeft(),
 	}
 }
 
@@ -468,6 +474,7 @@ func (layer *PaintLayer) featureInputs() fontFeatureInputs {
 // top-to-bottom shape layout measured.
 func (layer *PaintLayer) uprightVerticalFeatureInputs() fontFeatureInputs {
 	in := layer.featureInputs()
+	in.visualOrder = false
 	in.uprightVertical = true
 	return in
 }
@@ -4812,9 +4819,10 @@ func (r *Renderer) shapeResultToDraw(layer *PaintLayer) *text.ShapeResultView {
 		// Layout shapes upright text as horizontal text, and sideways
 		// text is drawn into a bitmap that is turned. PR 3.
 		return nil
-	case box.BidiLevel%2 != 0 || result.Direction() != geometry.DirectionLTR:
-		// A right-to-left fragment has its text reversed and a result
-		// without glyphs (layout's visualShapeResult). PR 2.
+	case layer.TextEmphasisMark != "" && layer.isRightToLeft():
+		// drawTextEmphasis puts a mark over each character as the string
+		// path draws it, a letter of a joined script in its form alone.
+		// PR 4 puts the marks over the glyphs of the result.
 		return nil
 	case layer.LetterSpacing != 0 || layer.WordSpacing != 0:
 		// The result's advances have no spacing: paint adds it, a
@@ -4847,11 +4855,6 @@ func (r *Renderer) shapeResultToDraw(layer *PaintLayer) *text.ShapeResultView {
 	}
 	for i := range result.Runs {
 		run := &result.Runs[i]
-		if run.RTL || len(run.Glyphs) == 0 {
-			// A run of the other direction in a left-to-right fragment,
-			// or a run without glyphs. PR 2.
-			return nil
-		}
 		if len(r.fonts.Registry.FontFeatureSettingsForPath(run.FontPath)) > 0 {
 			// Layout shaped the run without the features of its face's
 			// font-feature-settings descriptor, which paint adds
@@ -4898,12 +4901,10 @@ func (r *Renderer) fontOfLayer(layer *PaintLayer) *text.Font {
 // at fontID's size. It returns nil for a text that is all in fontID, and
 // for one without a layer.
 //
-// The runs are in the text's order, which is the order they are drawn in:
-// a right-to-left fragment's text is already reordered (Box.Text), and
-// mazarin draws a string from its first character on.
+// The runs are in the order of str, which in.visualOrder tells.
 //
-// The runs are those of the text fragment's shape result when text is the
-// fragment's (TextFragmentPaintInfo::shape_result, platform/fonts/
+// The runs are those of the text fragment's shape result when str is the
+// fragment's text (TextFragmentPaintInfo::shape_result, platform/fonts/
 // text_fragment_paint_info.h:17-39 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A part of the fragment's text,
 // a transformed text and a mark are shaped here with the layer's Font,
@@ -4919,24 +4920,28 @@ func (r *Renderer) fontRuns(str string, fontID int32, in fontFeatureInputs) []fo
 	if !ok {
 		return nil
 	}
+	logical := str
+	if in.visualOrder {
+		logical = layer.visualText(str) // which undoes itself
+	}
 	var result *text.ShapeResult
 	if box := layer.Box; box != nil && box.TextShapeResult != nil {
 		fragment := box.TextShapeResult
 		switch {
-		case len(fragment.Runs) == 1 && fragment.Runs[0].FontPath == key.path && strings.Contains(box.Text, str):
+		case len(fragment.Runs) == 1 && fragment.Runs[0].FontPath == key.path && strings.Contains(box.Text, logical):
 			// A part of a fragment set in the one font is set in it too.
 			return nil
-		case box.Text == str && shapeResultCovers(fragment, len(str)):
+		case box.Text == logical && shapeResultCovers(fragment, len(logical)):
 			result = fragment
 		}
 	}
 	if result == nil {
-		if result, ok = layer.shapeResults[str]; !ok {
-			result = r.fontOfLayer(layer).Shape(str, nil, layer.FontSize, in.features)
+		if result, ok = layer.shapeResults[logical]; !ok {
+			result = r.fontOfLayer(layer).Shape(logical, nil, layer.FontSize, in.features)
 			if layer.shapeResults == nil {
 				layer.shapeResults = make(map[string]*text.ShapeResult)
 			}
-			layer.shapeResults[str] = result
+			layer.shapeResults[logical] = result
 		}
 	}
 	if len(result.Runs) == 0 || (len(result.Runs) == 1 && result.Runs[0].FontPath == key.path) {
@@ -4951,6 +4956,13 @@ func (r *Renderer) fontRuns(str string, fontID int32, in fontFeatureInputs) []fo
 			}
 		}
 		runs = append(runs, fontRun{start: run.StartIndex, end: run.EndIndex(), fontID: id})
+	}
+	if in.visualOrder {
+		// A character and its mirror are as many bytes long.
+		slices.Reverse(runs)
+		for i := range runs {
+			runs[i].start, runs[i].end = len(str)-runs[i].end, len(str)-runs[i].start
+		}
 	}
 	return runs
 }
@@ -5256,7 +5268,7 @@ func (r *Renderer) drawFastSelection(p *highlightPainter, segs []selectionSegmen
 		p.drawRange(p.rangeLayer(p.partEdges(0, seg.start)), textProperOnly, spaceSkipWidths{})
 	}
 	if selected < len(segs)-1 {
-		p.drawRange(p.rangeLayer(p.partEdges(seg.end, len(p.text))), textProperOnly, spaceSkipWidths{})
+		p.drawRange(p.rangeLayer(p.partEdges(seg.end, len(layer.Box.Text))), textProperOnly, spaceSkipWidths{})
 	}
 
 	x, y, w, h := p.backgroundRect(seg.start, seg.end, seg.selectsSoftLineBreak)
@@ -5312,7 +5324,7 @@ func (p *highlightPainter) rangeBox(lineLeft, lineRight highlightEdgeInfo) *layo
 	// The part's box keeps the whole fragment's TextShapeResult: fontRuns
 	// reads it only for the fragment's whole text (shapeResultCovers).
 	rangeBox := *p.layer.Box
-	rangeBox.Text = rangeBox.Text[lineLeft.visual:lineRight.visual]
+	rangeBox.Text = p.textBetween(lineLeft, lineRight)
 	switch {
 	case !p.layer.IsVerticalText:
 		rangeBox.X += lineLeft.x
@@ -5365,7 +5377,7 @@ func (p *highlightPainter) backgroundRect(startOffset, endOffset int, selectsSof
 	lineLeft, lineRight := p.lineLeftAndRightForOffsets(startOffset, endOffset)
 	inlineSize := lineRight.x - lineLeft.x
 	if !isFlowControl(box) {
-		inlineSize = r.measureSegmentVisualWidth(box.Text[lineLeft.visual:lineRight.visual], p.fontID, layer)
+		inlineSize = r.measureSegmentVisualWidth(layer.visualText(p.textBetween(lineLeft, lineRight)), p.fontID, layer)
 	}
 	inlineStart := lineLeft.x
 	if selectsSoftLineBreak {
@@ -5477,7 +5489,7 @@ func (r *Renderer) fillHighlightBackground(c css.Color, x, y, w, h float64) {
 // of LTR text and the line-left one of RTL text.
 func (p *highlightPainter) widenForSoftLineBreak(origin, extent float64) (float64, float64) {
 	space := p.r.dc.MeasureText(" ", p.fontID)
-	if p.rtl {
+	if p.layer.isRightToLeft() {
 		origin -= space
 	}
 	return origin, extent + space
@@ -5847,16 +5859,14 @@ type uprightCluster struct {
 // is one cell whatever its characters: a ligature, or a letter with its
 // combining marks.
 //
-// str is the fragment's text or a part of it, in the order of Box.Text. A
-// right-to-left fragment's is the visual order: it is shaped in its logical
-// order, as layout shaped it, and its clusters are returned last first.
+// str is the fragment's text or a part of it as the string path draws it
+// (visualText). A right-to-left fragment's is shaped in its logical order, as
+// layout shaped it, and its clusters are returned last first.
 // Blink shapes the logical text bottom to top (RangeContext::
 // HarfBuzzDirection's HB_DIRECTION_REVERSE, platform/fonts/shaping/
 // harfbuzz_shaper.cc:250-260 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // The characters stay the mirrored ones of the visual text, which are the
-// ones drawn. The caret (caretAtTextOffset) hands a right-to-left fragment's
-// text over in logical order, so its text is shaped in visual order: the
-// advance differs where the glyphs of a text depend on its order.
+// ones drawn.
 //
 // Shared by the paint loop, measureUprightVerticalSegmentAdvance and the
 // upright decoration length, so the highlight rect's measured extent never
@@ -5864,7 +5874,7 @@ type uprightCluster struct {
 // the sum of the same advances (text.Font.MeasureTextVertical), the glyphs
 // never paint past the layout box.
 func uprightVerticalClusters(layer *PaintLayer, str string, font *text.Font) []uprightCluster {
-	rtl := layer.Box != nil && layout.DirectionFromLevel(layer.Box.BidiLevel) == layout.DirectionRTL
+	rtl := layer.isRightToLeft()
 	if rtl {
 		runes := []rune(str)
 		slices.Reverse(runes)
@@ -5955,9 +5965,33 @@ func (layer *PaintLayer) drawnText() string {
 		return strings.Repeat(" ", len(layer.Box.Text))
 	}
 	if layer.HasFirstLineTextTransform {
-		return layer.Box.Style.ApplyTextTransform(layer.Box.Text, ' ', nil)
+		return layer.visualText(layer.Box.Style.ApplyTextTransform(layer.Box.Text, ' ', nil))
 	}
-	return layer.Box.Text
+	return layer.visualText(layer.Box.Text)
+}
+
+// visualText returns str, the text of layer's fragment or a part of it, in the
+// order the string path wants it in: that of the line, from left to right,
+// which is the reverse in a right-to-left fragment, with the mirrored
+// characters mirrored (UAX #9 rules L2 and L4). The rasterizer shapes a string
+// as left-to-right text, whatever it holds.
+//
+// no Blink analog: a TextFragmentPaintInfo has the text in logical order and
+// a shape result with the visual one (platform/fonts/
+// text_fragment_paint_info.h:17-39 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). It goes away with the string path
+// (PR 4 of S3, LOU-1292).
+func (layer *PaintLayer) visualText(str string) string {
+	if layer.isRightToLeft() {
+		return layout.ReverseAndMirrorRunes(str)
+	}
+	return str
+}
+
+// isRightToLeft reports whether layer's box is a text fragment of an odd bidi
+// level.
+func (layer *PaintLayer) isRightToLeft() bool {
+	return layer.Box != nil && layout.DirectionFromLevel(layer.Box.BidiLevel) == layout.DirectionRTL
 }
 
 // drawTextSegment paints one run of text in one colour: its shadows, its
@@ -7114,7 +7148,7 @@ func (r *Renderer) computeSpaceSkipWidths(layer *PaintLayer) spaceSkipWidths {
 	}
 	// The logical leading spaces are at the visual end of a right-to-left
 	// fragment.
-	if layout.DirectionFromLevel(box.BidiLevel) == layout.DirectionRTL {
+	if layer.isRightToLeft() {
 		left, right = right, left
 	}
 	if atLineLeft {
