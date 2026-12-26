@@ -117,6 +117,9 @@ type LayoutContext struct {
 	// layout.
 	orthogonalContributions map[*LayoutInputNode]orthogonalContribution
 
+	// subgrids is what is kept of the subgrids measured so far.
+	subgrids subgridCaches
+
 	// layoutSideEffectsDisabled counts the open DisableLayoutSideEffects
 	// scopes (layout_box.go).
 	layoutSideEffectsDisabled int

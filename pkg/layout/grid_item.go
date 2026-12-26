@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"slices"
 	"strings"
 
 	"louis14/pkg/css"
@@ -45,20 +46,127 @@ type gridItemAxisData struct {
 	// {column,row}_fallback_alignment).
 	fallback    AxisEdge
 	hasFallback bool
+	// isSubgridded: the item is a subgrid that takes its tracks from the grid
+	// in this axis (has_subgridded_columns / has_subgridded_rows,
+	// grid_item.h:270-271 @ feb46ee808abee961e9321277b70b55697d3f8ad, like
+	// the fields below, :273-283).
+	isSubgridded bool
+	// isOppositeDirection: the item's own axis runs against the grid's here
+	// (is_opposite_direction_in_root_grid_columns / _rows).
+	isOppositeDirection bool
+	// isConsideredForSizing: the item contributes to the size of the grid's
+	// tracks in this axis. mustConsiderGridItems: the item is subgridded here
+	// and its own items contribute instead of it
+	// (is_considered_for_column_sizing and
+	// must_consider_grid_items_for_column_sizing, with the rows').
+	isConsideredForSizing, mustConsiderGridItems bool
 }
 
-// newGridItemAxisData resolves an item's alignment in the columns
-// (forColumns) or rows as GridItemData's constructor does
-// (grid_item.cc:150-260 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
-// louis14 has no subgrids, so the parent and root grids are the container.
-func newGridItemAxisData(forColumns bool, container *css.Style, containerWDM WritingDirectionMode, item *css.Style, itemWDM WritingDirectionMode, isReplaced bool) gridItemAxisData {
-	var d gridItemAxisData
-	d.alignment, d.autoBehavior, d.isOverflowSafe = axisEdgeFromItemPosition(forColumns, isReplaced, false, container, containerWDM, item, itemWDM)
+// gridItemContext is what an item's data are resolved against: the grid
+// being sized, whose axes and writing direction the data are in, and the
+// item's own container, that grid or a subgrid of it, with its font baseline
+// (gridItem.centralBaseline). considerColumns and
+// considerRows are whether the container's items contribute to the tracks of
+// the grid being sized in its columns and rows. These are the arguments of
+// GridItemData's constructor (grid/grid_item.h:34-38 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), where the grid being sized is
+// the "root".
+type gridItemContext struct {
+	container                     *css.Style
+	containerWDM, rootWDM         WritingDirectionMode
+	centralBaseline               bool
+	considerColumns, considerRows bool
+}
+
+// newGridItem is an unplaced item of the container. Mirrors GridItemData's
+// constructor (grid/grid_item.cc:169-296 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :151-265 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (gla *GridLayoutAlgorithm) newGridItem(node *LayoutInputNode, style *css.Style, context gridItemContext) *gridItem {
+	item := &gridItem{
+		node: node, style: style, wdm: context.rootWDM, itemWDM: NewWritingDirectionMode(style),
+		colStart: -1, colEnd: -1, rowStart: -1, rowEnd: -1, colSpan: 1, rowSpan: 1,
+		centralBaseline: context.centralBaseline,
+	}
+	// "if the grid container is otherwise forced to establish an independent
+	// formatting context... the grid container is not a subgrid" (css-grid-2
+	// #subgrid-listing): layout and paint containment do.
+	subgriddedColumns, subgriddedRows := style.GetGridTemplateColumnsIsSubgrid(), style.GetGridTemplateRowsIsSubgrid()
+	if subgriddedColumns || subgriddedRows {
+		if !node.isGrid() || style.ShouldApplyLayoutContainment() || style.ShouldApplyPaintContainment() ||
+			isContainerForSizeContainerQueries(style) {
+			subgriddedColumns, subgriddedRows = false, false
+		} else if !item.isParallelWithGrid() {
+			subgriddedColumns, subgriddedRows = subgriddedRows, subgriddedColumns
+		}
+	}
+	item.columns = gla.newGridItemAxisData(true, item, context, subgriddedColumns, context.considerColumns)
+	item.rows = gla.newGridItemAxisData(false, item, context, subgriddedRows, context.considerRows)
+	return item
+}
+
+// isGrid reports whether the node is laid out by GridLayoutAlgorithm
+// (LayoutInputNode::IsGrid, core/layout/layout_input_node.h:89 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (n *LayoutInputNode) isGrid() bool {
+	if display := n.Style().GetDisplay(); display != css.DisplayGrid && display != css.DisplayInlineGrid {
+		return false
+	}
+	return !n.IsFieldsetContainer() && (n.DOMNode == nil || !IsReplacedElement(n.DOMNode))
+}
+
+// isContainerForSizeContainerQueries mirrors
+// ComputedStyle::IsContainerForSizeContainerQueries
+// (core/style/computed_style.h:1741 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The value may combine a size
+// container with scroll-state.
+func isContainerForSizeContainerQueries(style *css.Style) bool {
+	value, _ := style.Get("container-type")
+	return slices.ContainsFunc(strings.Fields(value), func(containerType string) bool {
+		return strings.EqualFold(containerType, "inline-size") || strings.EqualFold(containerType, "size")
+	})
+}
+
+// isParallelWithGrid reports whether the item's inline axis is the grid's
+// (is_parallel_with_root_grid, grid/grid_item.h:279 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (item *gridItem) isParallelWithGrid() bool {
+	return !item.itemWDM.IsOrthogonalTo(item.wdm)
+}
+
+// isSubgrid reports whether the item takes its tracks from the grid in one
+// axis or both (GridItemData::IsSubgrid, grid/grid_item.h:162-164 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (item *gridItem) isSubgrid() bool {
+	return item.columns.isSubgridded || item.rows.isSubgridded
+}
+
+// newGridItemAxisData resolves an item's data in the columns (forColumns) or
+// rows of the grid being sized. In a subgridded axis the subgrid always fills
+// its area: its alignment there is start, safe and stretching
+// (AxisEdgeFromItemPosition, grid/grid_item.cc:29-33 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (gla *GridLayoutAlgorithm) newGridItemAxisData(forColumns bool, item *gridItem, context gridItemContext, isSubgridded, consider bool) gridItemAxisData {
+	wdm := context.rootWDM
+	d := gridItemAxisData{
+		isSubgridded: isSubgridded,
+		// The item's start edge is the grid's end edge.
+		isOppositeDirection:   selfAxisEdge(forColumns, false, item.itemWDM, wdm) == AxisEdgeEnd,
+		isConsideredForSizing: consider && !isSubgridded,
+		mustConsiderGridItems: consider && isSubgridded,
+	}
+	if isSubgridded {
+		d.alignment, d.autoBehavior, d.isOverflowSafe = AxisEdgeStart, AutoSizeBehaviorStretchImplicit, true
+	} else {
+		isReplaced := gla.replacedHasNaturalSize(item.node, wdm, forColumns)
+		d.alignment, d.autoBehavior, d.isOverflowSafe = axisEdgeFromItemPosition(forColumns, isReplaced, false,
+			context.container, context.containerWDM, item.style, item.itemWDM, wdm)
+	}
 	// The rows are a parallel alignment context, the columns are not
 	// (grid_item.cc:170-176).
-	d.baselineWritingMode = DetermineBaselineWritingMode(containerWDM, itemWDM.WM, !forColumns)
-	d.hasOwnBaselines = d.baselineWritingMode == itemWDM.WM
-	d.baselineGroup = DetermineBaselineGroup(containerWDM, d.baselineWritingMode, !forColumns,
+	d.baselineWritingMode = DetermineBaselineWritingMode(wdm, item.itemWDM.WM, !forColumns)
+	d.hasOwnBaselines = d.baselineWritingMode == item.itemWDM.WM
+	d.baselineGroup = DetermineBaselineGroup(wdm, d.baselineWritingMode, !forColumns,
 		d.alignment == AxisEdgeLastBaseline, false)
 	return d
 }
@@ -76,9 +184,13 @@ func (d gridItemAxisData) stretches() bool {
 // stretches implicitly unless the item is replaced; everything else is
 // fit-content. Mirrors Blink's AxisEdgeFromItemPosition
 // (grid/grid_item.cc:18-147 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b);
-// louis14 has no subgrids or grid-lanes, so those branches are omitted.
-func axisEdgeFromItemPosition(forColumns, isReplaced, isOutOfFlow bool, container *css.Style, containerWDM WritingDirectionMode, item *css.Style, itemWDM WritingDirectionMode) (edge AxisEdge, autoBehavior AutoSizeBehavior, isOverflowSafe bool) {
-	position, safe := resolvedSelfAlignment(forColumns, container, item)
+// louis14 has no grid-lanes, so those branches are omitted. forColumns and the
+// edge are in the axes of containerWDM, the grid being sized; container is the
+// item's own grid, whose columns are the root's rows when they are
+// orthogonal.
+func axisEdgeFromItemPosition(forColumns, isReplaced, isOutOfFlow bool, container *css.Style, parentWDM WritingDirectionMode, item *css.Style, itemWDM, containerWDM WritingDirectionMode) (edge AxisEdge, autoBehavior AutoSizeBehavior, isOverflowSafe bool) {
+	isParallel := parentWDM.IsHorizontal() == containerWDM.IsHorizontal()
+	position, safe := resolvedSelfAlignment(forColumns == isParallel, container, item)
 	autoBehavior, isOverflowSafe = AutoSizeBehaviorFitContent, safe
 
 	// Auto margins take precedence over any alignment property, except
@@ -223,6 +335,12 @@ func (d gridItemAxisData) isBaselineSpecified() bool {
 	return d.alignment == AxisEdgeFirstBaseline || d.alignment == AxisEdgeLastBaseline
 }
 
+// isBaselineSpecified reports whether the item specifies baseline alignment
+// in either axis.
+func (item *gridItem) isBaselineSpecified() bool {
+	return item.columns.isBaselineSpecified() || item.rows.isBaselineSpecified()
+}
+
 // isBaselineAligned reports whether the item aligns to a shared baseline in
 // this axis: it specifies baseline alignment and has not fallen back.
 // Mirrors GridItemData::IsBaselineAligned (grid_item.h:67-71).
@@ -258,16 +376,25 @@ func (item *gridItem) setAlignmentFallback(forColumns, hasSynthesizedBaseline bo
 	// Length::HasPercentOrStretch: the parser maps stretch keywords to
 	// 100%, so a percentage test covers both.
 	if gridItemHasPercentageSize(item.style, prop) {
-		d.fallback, d.hasFallback = AxisEdgeStart, true
-		if d.baselineGroup == BaselineGroupMinor {
-			d.fallback = AxisEdgeEnd
-		}
+		d.fallBack()
+	}
+}
+
+// fallBack takes a baseline-specified item out of baseline alignment: it is at
+// the start (the major group) or the end (the minor group) of its grid area.
+func (d *gridItemAxisData) fallBack() {
+	d.fallback, d.hasFallback = AxisEdgeStart, true
+	if d.baselineGroup == BaselineGroupMinor {
+		d.fallback = AxisEdgeEnd
 	}
 }
 
 // setTrackSpanProperties records, for each item, whether it spans an
 // intrinsic or flexible track of sets in this axis. Mirrors
-// GridItemData::SetTrackSpanProperties' use in the sizing collections.
+// GridTrackSizingAlgorithm::CacheGridItemsProperties
+// (grid_track_sizing_algorithm.cc:25 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). As there, the sizing functions
+// are the ones the sets were initialized with (gridSet.initialTrackSize).
 func setTrackSpanProperties(items []*gridItem, sets []gridSet, forColumns bool) {
 	a := &gridTrackSizingAlgorithm{sets: sets}
 	for _, item := range items {
@@ -287,6 +414,16 @@ func (item *gridItem) span(forColumns bool) (start, end int) {
 		return item.colStart, item.colEnd
 	}
 	return item.rowStart, item.rowEnd
+}
+
+// setSpan places the item in tracks [start, end) of the columns (forColumns)
+// or rows.
+func (item *gridItem) setSpan(forColumns bool, start, end int) {
+	if forColumns {
+		item.colStart, item.colEnd = start, end
+	} else {
+		item.rowStart, item.rowEnd = start, end
+	}
 }
 
 // axisPtr is axis, for updating.
