@@ -366,6 +366,8 @@ func TestHighlightRangeRect_SelectedTabs(t *testing.T) {
 		{"tab-size: 4", `<span style="letter-spacing: 5px">p&#9;&#9;p</span>`, 1, 2, image.Rect(25, 0, 80, 20)},
 		{"tab-size: 4", `<span style="letter-spacing: 5px">p&#9;&#9;p</span>`, 2, 3, image.Rect(80, 0, 160, 20)},
 		{"tab-size: 4; letter-spacing: 5px", `<span style="letter-spacing: 0">p&#9;&#9;p</span>`, 2, 3, image.Rect(100, 0, 200, 20)},
+		// Stops with a negative distance leave the tabs no width.
+		{"tab-size: 4; word-spacing: -30px", `<span style="word-spacing: 0">pp&#9;&#9;p</span>`, 2, 3, image.Rectangle{}},
 		// The leftmost tab of right-to-left text is its last.
 		{"tab-size: 100px; direction: rtl; unicode-bidi: bidi-override; width: 400px", "pp&#9;&#9;pp", 2, 3, image.Rect(260, 0, 360, 20)},
 		{"tab-size: 100px; direction: rtl; unicode-bidi: bidi-override; width: 400px", "pp&#9;&#9;pp", 3, 4, image.Rect(200, 0, 260, 20)},
