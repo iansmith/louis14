@@ -146,6 +146,17 @@ var quirksListItemMarginRows = []quirksRow{
 	{`<body style="margin:0"><ul style="margin:0;padding:0"><li style="margin-top:30px"></li><li style="margin-top:30px"></li></ul><div id=t style="height:5px"></div>`,
 		`html=0,0 800x600 body=0,30 800x570 t=0,96 800x5`,
 		`html=0,0 800x101 body=0,30 800x71 t=0,96 800x5`},
+	// That line is the item's content: size containment takes it away, and
+	// padding adds to it. The marker of an item with a block child is not.
+	{`<body style="margin:0"><ul style="margin:0;padding:0"><li id=a style="margin-top:50px;contain:size"></li></ul><div id=t style="height:5px"></div>`,
+		`html=0,0 800x600 body=0,50 800x550 a=0,50 800x0 t=0,50 800x5`,
+		`html=0,0 800x55 body=0,50 800x5 a=0,50 800x0 t=0,50 800x5`},
+	{`<body style="margin:0"><ul style="margin:0;padding:0"><li id=a style="margin-top:50px;padding:10px 0"></li></ul><div id=t style="height:5px"></div>`,
+		`html=0,0 800x600 body=0,50 800x550 a=0,50 800x38 t=0,88 800x5`,
+		`html=0,0 800x93 body=0,50 800x43 a=0,50 800x38 t=0,88 800x5`},
+	{`<body style="margin:0"><ul style="margin:0;padding:0"><li id=a style="margin-top:50px;contain:size"><div></div></li></ul><div id=t style="height:5px"></div>`,
+		`html=0,0 800x600 body=0,50 800x550 a=0,50 800x18 t=0,118 800x5`,
+		`html=0,0 800x123 body=0,50 800x73 a=0,50 800x18 t=0,118 800x5`},
 }
 
 // quirksPercentageRows: in quirks mode a percentage block size skips the
@@ -345,7 +356,8 @@ var quirksGridRowRows = []quirksRow{
 }
 
 // quirksPageRects lays src out in an 800x600 viewport and returns the border
-// boxes of <html>, <body> and #t in the form of a quirksRow.
+// boxes of <html>, <body>, #a (where a page has one) and #t in the form of a
+// quirksRow.
 func quirksPageRects(t *testing.T, src string) string {
 	t.Helper()
 	root := layoutRootTestHTML(t, src)
@@ -353,7 +365,7 @@ func quirksPageRects(t *testing.T, src string) string {
 	for _, e := range []struct {
 		name string
 		pred func(*html.Node) bool
-	}{{"html", byTag("html")}, {"body", byTag("body")}, {"t", byID("t")}} {
+	}{{"html", byTag("html")}, {"body", byTag("body")}, {"a", byID("a")}, {"t", byID("t")}} {
 		if b := findBox(root, e.pred); b != nil {
 			out = append(out, fmt.Sprintf("%s=%g,%g %gx%g", e.name, b.X, b.Y, b.Width, b.Height))
 		}
