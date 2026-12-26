@@ -78,6 +78,17 @@ step("event handlers", [function () {
 	a.ontoggle = function (event) { log(" " + event.type + " " + event.newState); };
 	a.showPopover();
 }]);
+step("event handlers read back", [function () {
+	a = add("auto");
+	function f() {}
+	["onbeforetoggle", "ontoggle", "onload", "onerror"].forEach(function (name) {
+		var before = a[name];
+		a[name] = f;
+		var set = a[name] === f;
+		a[name] = null;
+		log([" " + name, before === null, set, a[name] === null].join(" "));
+	});
+}]);
 step("no bubbling", [function () {
 	a = add(null); b = add("auto", a); watch(a, "a"); watch(b, "b");
 	b.showPopover();

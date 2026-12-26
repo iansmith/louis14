@@ -30,3 +30,49 @@ func TestPopover(t *testing.T) {
 func TestPopoverEvents(t *testing.T) {
 	runChrome159Scenario(t, "popover_events")
 }
+
+// The open popovers are the document's (Document::PopoverAutoStack and the
+// rest, core/dom/document.h:3080-3104 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), whichever window's script opened
+// or closes them: here a frame's and its page's, which have a script engine
+// each.
+func TestPopoversOfFrameDocument(t *testing.T) {
+	const popovers = `<!DOCTYPE html><body><div popover id="a"></div><div popover id="b"></div><div popover id="c"></div><script>
+function byId(id) { return document.getElementById(id); }
+`
+	for _, test := range []struct {
+		name string
+		// parsed is what the page does before the frame's script runs, and
+		// loaded after it.
+		parsed, frame, loaded string
+		open                  string
+	}{
+		{name: "the page removes a popover of the frame",
+			frame: `byId("a").showPopover();`, loaded: `var a = byId("a"), body = a.parentNode; a.remove(); body.appendChild(a);`},
+		{name: "the page opens another popover",
+			frame: `byId("a").showPopover();`, loaded: `byId("b").showPopover();`, open: "b"},
+		{name: "the frame opens another popover",
+			parsed: `byId("a").showPopover();`, frame: `byId("b").showPopover();`, open: "b"},
+		{name: "the frame makes a popover of the page a manual one",
+			parsed: `byId("a").showPopover();`, frame: `byId("a").popover = "manual"; byId("a").showPopover();`, loaded: `byId("b").showPopover();`, open: "ab"},
+		{name: "the frame closes a popover of the page",
+			parsed: `byId("a").showPopover();`, frame: `byId("a").hidePopover();`, loaded: `byId("c").showPopover();`, open: "c"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc, _ := runPageWithFrames(t, `<!DOCTYPE html><body><iframe id="frame" src="child.html"></iframe><script>
+function byId(id) { return document.getElementById("frame").contentDocument.getElementById(id); }
+`+test.parsed+`
+window.addEventListener("load", function () { `+test.loaded+` });
+</script>`, map[string]string{"child.html": popovers + test.frame + `</script>`})
+			var open string
+			for _, id := range []string{"a", "b", "c"} {
+				if frameDocument(t, doc, "frame").Root.ElementByID(id).IsPopoverOpen {
+					open += id
+				}
+			}
+			if open != test.open {
+				t.Errorf("open popovers %q, want %q", open, test.open)
+			}
+		})
+	}
+}
