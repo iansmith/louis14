@@ -87,12 +87,34 @@ test("containing block", function () {
 	host.removeAttribute("style");
 	return result;
 });
-test("transition of overlay", function () {
-	var e = add("transition: overlay 10s allow-discrete, display 10s allow-discrete");
-	e.showPopover();
-	var shown = state(e);
-	e.hidePopover();
-	var hiding = state(e) + " " + e.matches(":popover-open");
-	e.showPopover();
-	return shown + " / " + hiding + " / " + state(e);
+// The scroll size of the page before a popover is shown, with it fixed and
+// with it absolute; then with an ordinary absolute box in its place. The page
+// has no scrollbars, as Chrome ran.
+[
+	["no style", "overflow: hidden"],
+	["transform", "overflow: hidden; transform: translate(20px, 20px)"],
+	["margin, border and padding", "overflow: hidden; margin: 30px 0 0 40px; border: 5px solid; padding: 7px"],
+	["position: relative", "overflow: hidden; position: relative; top: 30px; left: 30px"],
+	["contain: paint", "overflow: hidden; contain: paint"],
+	["overflow: clip", "overflow: clip"],
+	["all of them", "overflow: clip; contain: paint; margin: 30px 0 0 40px; border: 5px solid; padding: 7px; position: relative; top: 30px; left: 30px; transform: translate(20px, 20px)"]
+].forEach(function (html) {
+	test("scrollable overflow, " + html[0] + " on <html>", function () {
+		var root = document.documentElement, child = document.createElement("div");
+		var e = add("width: 100px; height: 100px; inset: 900px auto auto 900px");
+		function size() { return root.scrollWidth + "x" + root.scrollHeight; }
+		child.setAttribute("style", "position: fixed; top: 700px; left: 1200px; width: 100px; height: 100px");
+		e.appendChild(child);
+		root.setAttribute("style", html[1] + "; height: 100px");
+		var sizes = [size()];
+		e.showPopover();
+		sizes.push(size());
+		e.style.position = "absolute";
+		sizes.push(size());
+		child.remove();
+		e.removeAttribute("popover");
+		sizes.push(size());
+		root.removeAttribute("style");
+		return sizes.join(" ");
+	});
 });

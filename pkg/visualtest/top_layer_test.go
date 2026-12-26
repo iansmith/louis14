@@ -88,7 +88,8 @@ func TestTopLayer_ChildrenOfLayoutView(t *testing.T) {
 			[]topLayerPixel{
 				{5, 5, test.atStart}, {205, 5, test.beside},
 				{105, 205, test.box}, {495, 295, test.box}, {505, 205, test.beside},
-				{700, 590, test.beside},
+				// Above louis14's scrollbar, which Chrome was measured without.
+				{700, 580, test.beside},
 			}})
 	}
 	runTopLayerCases(t, cases)
@@ -129,6 +130,49 @@ func TestTopLayer_PaintOrder(t *testing.T) {
 			`<div id="p" popover="manual"><div id="q" popover="manual" style="margin:0"></div></div>`,
 			`p.showPopover(); q.showPopover();`,
 			[]topLayerPixel{{10, 10, topLayerBlue}}},
+	})
+}
+
+// TestTopLayer_PropertyTrees — what clips, transforms and groups a box in the
+// top layer, and the fixed-position ones inside it, is the LayoutView and not
+// its parent in the DOM or <html>. The view of a frame is a group for blending;
+// the main document's blends with the canvas.
+func TestTopLayer_PropertyTrees(t *testing.T) {
+	yellow := color.RGBA{255, 255, 0, 255}
+	const nested = `<div id="p" popover="manual"><div style="position:fixed;left:0;top:0;width:50px;height:50px;background:#00f"></div><div style="position:absolute;left:0;top:0;width:50px;height:50px;background:#00f"></div></div>`
+	runTopLayerCases(t, []topLayerCase{
+		{"a fixed box in a popover, transform on html",
+			`html { transform: translate(20px, 20px) } #p { width: 300px; height: 300px; margin: 0; inset: 100px auto auto 100px } #p::backdrop { background: #0f0 }`,
+			nested, ``,
+			[]topLayerPixel{{10, 10, topLayerBlue}, {55, 55, topLayerGreen}, {110, 110, topLayerBlue}, {155, 155, topLayerRed}, {395, 395, topLayerRed}, {405, 405, topLayerGreen}}},
+		{"fixed boxes in an absolute popover, position: relative on html",
+			`html { position: relative; left: 40px; top: 30px } #p { position: absolute; width: 300px; height: 300px; margin: 0; inset: 100px auto auto 100px } #p::backdrop { background: #0f0 } #p div { position: fixed; width: 50px; height: 50px; background: #00f }`,
+			`<div id="p" popover="manual"><div style="left:0;top:0"></div><p style="margin:0;height:60px"></p><div></div></div>`, ``,
+			[]topLayerPixel{{5, 5, topLayerBlue}, {45, 45, topLayerBlue}, {55, 45, topLayerGreen}, {105, 105, topLayerRed}, {105, 155, topLayerRed}, {105, 165, topLayerBlue}, {145, 205, topLayerBlue}, {155, 205, topLayerRed}, {105, 215, topLayerRed}}},
+		{"perspective on the parent",
+			`#p { width: 200px; height: 200px; margin: 0; inset: 100px auto auto 100px; transform: rotateY(60deg) }`,
+			`<div style="perspective:100px;width:300px;height:300px"><div id="p" popover="manual"></div></div>`, ``,
+			[]topLayerPixel{{105, 150, topLayerWhite}, {140, 110, topLayerWhite}, {160, 150, topLayerRed}, {240, 110, topLayerRed}, {260, 150, topLayerWhite}}},
+		{"display: table",
+			`#p { display: table; width: 300px; height: 300px; margin: 0; inset: 100px auto auto 100px } #p::backdrop { background: #0f0 }`,
+			`<div style="position:fixed;inset:0;z-index:99;background:#00f"></div>` + topLayerPopover, ``,
+			[]topLayerPixel{{10, 10, topLayerGreen}, {390, 390, topLayerRed}}},
+		{"blending with the canvas", `#p { margin: 0; background: #00f; mix-blend-mode: difference }`, ``, ``,
+			[]topLayerPixel{{50, 50, yellow}, {300, 300, topLayerWhite}}},
+		{"blending in a frame", ``,
+			`<iframe style="border:0;position:absolute;left:0;top:0;width:400px;height:300px" srcdoc="<!DOCTYPE html><style>[popover]{width:100px;height:100px;border:0;padding:0;margin:0;background:#00f;mix-blend-mode:difference}</style><div id=p popover=manual></div><script>p.showPopover()</script>"></iframe>`,
+			`;`,
+			[]topLayerPixel{{50, 50, topLayerBlue}, {150, 150, topLayerWhite}}},
+		{"in a transformed frame with a group on html", ``,
+			`<iframe style="border:0;position:absolute;left:0;top:0;margin:100px;width:400px;height:300px;padding:10px;transform:translate(10px,0)" srcdoc="<!DOCTYPE html><style>html{overflow:hidden;opacity:.5;background:#ff0}[popover]{width:100px;height:100px;border:0;padding:0;margin:0;inset:auto 0 0 auto;background:#00f}#p::backdrop{background:#0f0}</style><div id=p popover=manual></div><script>p.showPopover()</script>"></iframe>`,
+			`;`,
+			[]topLayerPixel{{100, 100, topLayerWhite}, {125, 115, topLayerGreen}, {410, 300, topLayerGreen}, {425, 315, topLayerBlue}, {515, 405, topLayerBlue}, {525, 405, topLayerWhite}, {515, 415, topLayerWhite}}},
+		// Checked against the boxes Chrome 159 reports: its screenshot of a
+		// scrolled page is blank.
+		{"a scrolled page", `body { height: 3000px; margin: 0 } #p { margin: 0 } #q { position: absolute; margin: 0; inset: 600px auto auto 200px; background: #00f }`,
+			topLayerPopover + `<div id="q" popover="manual"></div>`,
+			`p.showPopover(); q.showPopover(); scrollTo(0, 500);`,
+			[]topLayerPixel{{50, 50, topLayerRed}, {250, 95, topLayerWhite}, {250, 105, topLayerBlue}, {250, 195, topLayerBlue}, {250, 205, topLayerWhite}}},
 	})
 }
 
