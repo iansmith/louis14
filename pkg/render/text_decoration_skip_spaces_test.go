@@ -299,6 +299,23 @@ div { white-space: pre; text-decoration: none; padding-top: 20px }</style><div>`
 // A highlight cuts the fragment into parts painted one by one; the trim is
 // the whole fragment's. The text is in a <pre>, whose DOM text keeps the
 // spaces the selection offsets count.
+// renderSelectedPre renders "   XXX   ", preformatted in a div, with the
+// characters start to end selected. A vertical line's page is 400 tall.
+func renderSelectedPre(t *testing.T, divStyle, selectionStyle string, start, end int, vertical bool, w int) *image.RGBA {
+	t.Helper()
+	h, page := 40, ""
+	if vertical {
+		h, page = 400, verticalPageRules
+	}
+	doc := render.ParsePage(t, `<!DOCTYPE html><style>`+skipSpacesRules+`
+pre { margin: 0; font: inherit }
+pre::selection { color: red; `+selectionStyle+` }
+`+page+`</style><div style="`+divStyle+`"><pre id="d">   XXX   </pre></div>`)
+	highlightRange(doc, "selection", doc.Root.ElementByID("d").Children[0], start, end)
+	img, _ := render.RenderDocument(t, doc, w, h, render.WithEditingState())
+	return img
+}
+
 func TestTextDecorationSkipSpaces_HighlightedParts(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -322,21 +339,66 @@ func TestTextDecorationSkipSpaces_HighlightedParts(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			w, h, box := 400, 40, ""
+			w := 400
 			if tt.vertical {
-				w, h, box = 40, 400, verticalPageRules
+				w = 40
 			}
-			doc := render.ParsePage(t, `<!DOCTYPE html><style>`+skipSpacesRules+`
-pre { margin: 0; font: inherit }
-pre::selection { color: red; background-color: yellow }
-`+box+`</style><div style="`+tt.style+`"><pre id="d">   XXX   </pre></div>`)
-			highlightRange(doc, "selection", doc.Root.ElementByID("d").Children[0], tt.start, tt.end)
-			img, _ := render.RenderDocument(t, doc, w, h, render.WithEditingState())
+			img := renderSelectedPre(t, tt.style, "background-color: yellow", tt.start, tt.end, tt.vertical, w)
 			if got := colorSpans(img, inlineLayerYellow, tt.vertical, 0, 40); !slices.Equal(got, tt.selected) {
 				t.Fatalf("selection = %v, want %v", got, tt.selected)
 			}
 			if got := colorSpans(img, canvasRed, tt.vertical, tt.lo, tt.hi); !slices.Equal(got, tt.want) {
 				t.Errorf("underline = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// Only the originating decorations are trimmed: a highlight's own decoration
+// spans the highlighted range, spaces and all
+// (HighlightPainter::PaintDecorationsExceptLineThrough and
+// PaintDecorationsOnlyLineThrough,
+// core/paint/highlight_painter.cc:1166-1170 and :1225-1229 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestTextDecorationSkipSpaces_HighlightDecorations(t *testing.T) {
+	const lineThrough = `line-through blue 2px`
+	tests := []struct {
+		name           string
+		style          string // the div's
+		highlight      string // ::selection's decoration
+		start, end     int    // the selection
+		vertical       bool
+		lo, hi         int // the rows or columns of the div's own underline
+		wantOwn        [][2]int
+		wantHighlights [][2]int
+	}{
+		{"selection's decoration alone", "text-decoration-line: none", lineThrough, 0, 9, false, 31, 40,
+			nil, [][2]int{{0, 180}}},
+		{"both", "", lineThrough, 1, 8, false, 31, 40,
+			[][2]int{{60, 120}}, [][2]int{{20, 160}}},
+		{"vertical", "writing-mode: vertical-rl", lineThrough, 1, 8, true, 0, 8,
+			[][2]int{{60, 120}}, [][2]int{{20, 160}}},
+		{"sideways-lr", "writing-mode: sideways-lr", lineThrough, 1, 8, true, 31, 40,
+			[][2]int{{280, 340}}, [][2]int{{240, 380}}},
+		// louis14 paints this underline on the text's over side, by a loop
+		// of its own. The div's underline is under the highlight's, which
+		// paints over it.
+		{"sideways-lr, rtl", "writing-mode: sideways-lr; direction: rtl; margin-left: 20px", "underline blue 2px", 1, 8, true, 18, 24,
+			nil, [][2]int{{20, 160}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w, across := 400, 40
+			if tt.vertical {
+				// room for the rtl row's margin
+				w, across = 80, 80
+			}
+			img := renderSelectedPre(t, tt.style, "text-decoration: "+tt.highlight, tt.start, tt.end, tt.vertical, w)
+			if got := colorSpans(img, canvasRed, tt.vertical, tt.lo, tt.hi); !slices.Equal(got, tt.wantOwn) {
+				t.Errorf("originating underline = %v, want %v", got, tt.wantOwn)
+			}
+			if got := colorSpans(img, gutterTestBlue, tt.vertical, 0, across); !slices.Equal(got, tt.wantHighlights) {
+				t.Errorf("highlight's decoration = %v, want %v", got, tt.wantHighlights)
 			}
 		})
 	}
