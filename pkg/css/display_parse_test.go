@@ -86,6 +86,7 @@ func TestDisplayResolvesThroughBothParsePaths(t *testing.T) {
 		{"table-row-group", DisplayTableRowGroup}, {"table-header-group", DisplayTableHeaderGroup},
 		{"table-footer-group", DisplayTableFooterGroup}, {"table-row", DisplayTableRow},
 		{"table-cell", DisplayTableCell}, {"table-caption", DisplayTableCaption},
+		{"table-column", "table-column"}, {"table-column-group", "table-column-group"},
 		{"ruby", DisplayRuby}, {"ruby-text", DisplayRubyText}, {"math", DisplayMath},
 		{"none", DisplayNone}, {"contents", DisplayContents}, {"list-item", DisplayListItem},
 		{"-webkit-box", DisplayFlex}, {"-webkit-inline-box", DisplayInlineFlex},

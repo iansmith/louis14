@@ -1,7 +1,6 @@
 package layout
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 
@@ -585,7 +584,7 @@ func quirksPageRects(t *testing.T, src string) string {
 		pred func(*html.Node) bool
 	}{{"html", byTag("html")}, {"body", byTag("body")}, {"a", byID("a")}, {"t", byID("t")}} {
 		if b := findBox(root, e.pred); b != nil {
-			out = append(out, fmt.Sprintf("%s=%g,%g %gx%g", e.name, b.X, b.Y, b.Width, b.Height))
+			out = append(out, e.name+"="+boxRect(b))
 		}
 	}
 	return strings.Join(out, " ")

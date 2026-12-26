@@ -72,6 +72,8 @@ func TestAdjustHostStyle(t *testing.T) {
 <img id="e" class="primary" alt="X" width="300">
 <img id="f" alt="X" width="40" style="display:block">
 <img id="g" width="30" height="20">
+<img id="h" alt="X" style="display:table-column">
+<img id="i" alt="X" style="display:table-column-group">
 </body>`)
 	s := styles[img]
 	h := s.UAShadowHostData
@@ -101,6 +103,8 @@ func TestAdjustHostStyle(t *testing.T) {
 		{"c", DisplayBlock},
 		{"d", DisplayListItem},
 		{"f", DisplayBlock},
+		{"h", DisplayBlock},
+		{"i", DisplayBlock},
 	} {
 		n := imgByID(root, c.id)
 		if got := styles[n].GetDisplay(); got != c.want {

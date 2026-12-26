@@ -12,6 +12,7 @@ package layout
 // iframe) on 2026-11-01.
 
 import (
+	"fmt"
 	"louis14/pkg/text/fontselection"
 	"os"
 	"testing"
@@ -71,6 +72,14 @@ func findBoxByID(b *Box, id string) *Box {
 		}
 	}
 	return nil
+}
+
+// boxRect is b's border box as "x,y widthxheight", or "none" without a box.
+func boxRect(b *Box) string {
+	if b == nil {
+		return "none"
+	}
+	return fmt.Sprintf("%g,%g %gx%g", b.X, b.Y, b.Width, b.Height)
 }
 
 func TestLayoutView_RootIsInFlowBlockChildOfICB(t *testing.T) {
