@@ -87,7 +87,7 @@ func (c *canvasRenderingContext2D) createPattern(ctx *domContext, call goja.Func
 	}
 	repetition := ""
 	if v := call.Argument(1); !goja.IsNull(v) {
-		repetition = v.String()
+		repetition = toUSVString(vm, context, v)
 	}
 	if isCanvas {
 		if w, h := source.CanvasSize(); w == 0 || h == 0 {

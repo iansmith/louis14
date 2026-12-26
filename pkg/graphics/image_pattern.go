@@ -37,24 +37,57 @@ func CreateImagePattern(tileImage image.Image, repeatMode RepeatMode) *ImagePatt
 	}
 	b := tileImage.Bounds()
 	p.tile = image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	if src, ok := tileImage.(*image.NRGBA); ok {
-		// Premultiply as Skia does (SkPremultiplyARGBInline: each channel
-		// times alpha over 255, rounded).
+	// An image whose colours are not premultiplied is premultiplied here and
+	// not by draw.Draw, which does it in 16 bits and drops the low byte where
+	// Chrome 159 rounds (testdata/chrome159/canvas_pattern_pixels: paletted).
+	switch src := tileImage.(type) {
+	case *image.NRGBA:
 		for y := range b.Dy() {
-			s := src.Pix[src.PixOffset(b.Min.X, b.Min.Y+y):]
+			skPremultiplyRow(p.tile.Pix[p.tile.PixOffset(0, y):], src.Pix[src.PixOffset(b.Min.X, b.Min.Y+y):][:4*b.Dx()])
+		}
+	case *image.Paletted:
+		// A PNG with a palette, whose colours are premultiplied once. An index
+		// past the palette is transparent black.
+		var palette [4 * 256]uint8
+		for i, c := range src.Palette {
+			n := color.NRGBAModel.Convert(c).(color.NRGBA)
+			palette[4*i], palette[4*i+1], palette[4*i+2], palette[4*i+3] = n.R, n.G, n.B, n.A
+		}
+		skPremultiplyRow(palette[:], palette[:])
+		for y := range b.Dy() {
 			d := p.tile.Pix[p.tile.PixOffset(0, y):]
-			for i := 0; i < 4*b.Dx(); i += 4 {
-				a := uint32(s[i+3])
-				d[i] = uint8((uint32(s[i])*a + 127) / 255)
-				d[i+1] = uint8((uint32(s[i+1])*a + 127) / 255)
-				d[i+2] = uint8((uint32(s[i+2])*a + 127) / 255)
-				d[i+3] = s[i+3]
+			for x := range b.Dx() {
+				i := 4 * int(src.ColorIndexAt(b.Min.X+x, b.Min.Y+y))
+				copy(d[4*x:4*x+4], palette[i:i+4])
 			}
 		}
-		return p
+	case *image.NRGBA64, *image.NYCbCrA:
+		// The other images whose colours are not premultiplied, a PNG of 16
+		// bits a channel among them: brought to 8 bits first, then
+		// premultiplied in place.
+		straight := &image.NRGBA{Pix: p.tile.Pix, Stride: p.tile.Stride, Rect: p.tile.Rect}
+		draw.Draw(straight, straight.Rect, tileImage, b.Min, draw.Src)
+		skPremultiplyRow(p.tile.Pix, p.tile.Pix)
+	default:
+		// Premultiplied already, or opaque.
+		draw.Draw(p.tile, p.tile.Bounds(), tileImage, b.Min, draw.Src)
 	}
-	draw.Draw(p.tile, p.tile.Bounds(), tileImage, b.Min, draw.Src)
 	return p
+}
+
+// skPremultiplyRow premultiplies the RGBA pixels of s into d, which may be s
+// itself, as Skia does (SkPremultiplyARGBInline, src/core/SkColorPriv.h:121 @
+// skia 0426edc17189413179d678b2cb18ba27d97a364b): each channel times alpha
+// over 255, rounded (SkMulDiv255Round, include/private/SkMath.h:73, which
+// this division equals for every product of two bytes).
+func skPremultiplyRow(d, s []uint8) {
+	for i := 0; i < len(s); i += 4 {
+		a := uint32(s[i+3])
+		d[i] = uint8((uint32(s[i])*a + 127) / 255)
+		d[i+1] = uint8((uint32(s[i+1])*a + 127) / 255)
+		d[i+2] = uint8((uint32(s[i+2])*a + 127) / 255)
+		d[i+3] = s[i+3]
+	}
 }
 
 // hlineStackBuffer is HLINE_STACK_BUFFER (src/core/SkScan_Antihair.cpp:29 @

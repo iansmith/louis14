@@ -417,7 +417,10 @@ type transformValue struct {
 // transform property: none, or one or more transform functions with nothing
 // but whitespace between them. pkg/css builds the operations and tells a
 // function it knows with arguments it takes from any other; the rest of the
-// grammar is checked here on the tokens, which its builder does not do.
+// grammar is checked here on the tokens, which its builder does not do. That
+// builder reads the text between two commas with a general float parser, and
+// so takes words (nan, inf), spellings ("1.", "1_0", a hex float) and units
+// that CSS does not have.
 func parseTransformValue(text string) (value transformValue, ok bool) {
 	value.isResolvableAtParseTime = true
 	stream := css.NewCSSParserTokenStream(text)
@@ -433,12 +436,16 @@ func parseTransformValue(text string) (value transformValue, ok bool) {
 			return value, false
 		}
 		// The scale functions take a percentage as the number it is.
-		percentageIsNumber := strings.HasPrefix(strings.ToLower(function.Value()), "scale")
+		arguments := transformArguments{percentageIsNumber: strings.HasPrefix(asciiLower(function.Value()), "scale")}
 		guard := css.NewBlockGuard(stream)
-		if blockHasRelativeUnit(stream, percentageIsNumber) {
+		arguments.consume(stream, true)
+		guard.Close()
+		if arguments.malformed {
+			return value, false
+		}
+		if arguments.hasRelativeUnit {
 			value.isResolvableAtParseTime = false
 		}
-		guard.Close()
 		functions++
 		stream.ConsumeWhitespace()
 	}
@@ -452,26 +459,55 @@ func parseTransformValue(text string) (value transformValue, ok bool) {
 // takes that CSSPrimitiveValue::IsRelativeUnit is false for.
 var transformAbsoluteUnits = []string{"px", "cm", "mm", "q", "in", "pt", "pc", "deg", "rad", "grad", "turn"}
 
-// blockHasRelativeUnit consumes the rest of the block the stream is in and
-// reports whether it has, at any depth (calc() included), a dimension in a
-// relative unit or a percentage that is not a number.
-func blockHasRelativeUnit(stream *css.CSSParserTokenStream, percentageIsNumber bool) bool {
-	relative := false
+// transformArguments is what the tokens of one transform function's
+// arguments say that pkg/css's builder does not.
+type transformArguments struct {
+	// percentageIsNumber: the function takes a percentage as a number.
+	percentageIsNumber bool
+
+	// hasRelativeUnit: at any depth (calc() included) there is a dimension
+	// in a relative unit, or a percentage that is not a number.
+	hasRelativeUnit bool
+	// malformed: there is a token no argument is made of, or a dimension in
+	// a unit that is neither a length's nor an angle's.
+	malformed bool
+}
+
+// consume consumes the rest of the block the stream is in. In the function's
+// own block (argument is true) a token is a number, a dimension, a
+// percentage, a comma, a function or the word none, which pkg/css takes
+// where perspective() does. A block within it is a math function's, whose
+// grammar pkg/css checks.
+func (a *transformArguments) consume(stream *css.CSSParserTokenStream, argument bool) {
 	for !stream.AtEnd() {
 		token := stream.Peek()
 		if token.GetBlockType() == css.BlockStart {
+			a.malformed = a.malformed || argument && token.GetType() != css.FunctionToken
 			guard := css.NewBlockGuard(stream)
-			relative = blockHasRelativeUnit(stream, percentageIsNumber) || relative
+			a.consume(stream, false)
 			guard.Close()
 			continue
 		}
 		switch token.GetType() {
-		case css.DimensionToken:
-			relative = relative || !slices.Contains(transformAbsoluteUnits, token.Unit())
+		case css.NumberToken, css.CommaToken, css.WhitespaceToken, css.CommentToken:
 		case css.PercentageToken:
-			relative = relative || !percentageIsNumber
+			a.hasRelativeUnit = a.hasRelativeUnit || !a.percentageIsNumber
+		case css.DimensionToken:
+			if slices.Contains(transformAbsoluteUnits, token.Unit()) {
+				break
+			}
+			// Any other unit of a length is a relative one.
+			if css.ConsumeLength(stream, css.ValueRangeAll) == nil {
+				a.malformed = true
+				break
+			}
+			a.hasRelativeUnit = true
+			continue
+		case css.IdentToken:
+			a.malformed = a.malformed || argument && !css.AtIdent(token, "none")
+		default:
+			a.malformed = a.malformed || argument
 		}
 		stream.Consume()
 	}
-	return relative
 }

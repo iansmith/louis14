@@ -38,8 +38,10 @@ type skMatrix struct {
 	typeMask uint8
 }
 
-// clampToFloat is Blink's ClampTo<float>(double): out of range values take
-// the nearest finite float, NaN stays NaN.
+// clampToFloat is Blink's ClampTo<float>(double)
+// (platform/wtf/math_extras.h:293, by ClampToDirectComparison, :129 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): out of range values take the
+// nearest finite float, NaN stays NaN.
 func clampToFloat(v float64) float32 {
 	switch {
 	case v >= math.MaxFloat32:
