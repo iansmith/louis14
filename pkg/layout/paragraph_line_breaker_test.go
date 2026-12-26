@@ -1,6 +1,9 @@
 package layout
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // scoreLineBreakOff opens a span that Chrome's ScoreLineBreaker leaves alone
 // (LineBreaker::disable_score_line_break_, core/layout/inline/line_breaker.cc:
@@ -118,6 +121,11 @@ func TestLinesNotBalancedByBisection(t *testing.T) {
 		{"80px", clampBox + "2", `aaaa bb cc`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
 		{"80px", clampBox + "1;display:block", `aaaa bb cc`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
 	})
+	// The same in the anonymous item of a text.
+	checkLinePositions(t, []linePositionCase{
+		{"100px", "text-wrap:balance;" + clampBox + "2", `aaaa bb cc aaaa bb cc dd`, "100x20 |0:@0aaaa@50bb@80cc |10:@0aaaa@50bb@80cc |20:@0dd"},
+		{"80px", "text-wrap:balance;" + clampBox + "2", `aaaa bb cc`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
+	})
 	// The clamp is that of a -webkit-box, and goes to the children in its
 	// formatting context (core/layout/block_layout_algorithm.cc:3619-3627 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
@@ -131,10 +139,14 @@ func TestLinesNotBalancedByBisection(t *testing.T) {
 		{"80px", "text-wrap:balance;position:relative;" + clampBox + "1", `x<div style="position:absolute;top:10px;left:0;width:80px">` + paragraph + `</div>`, "80x10 |0:@0x |10:@0aaaa |20:@0bb@30cc"},
 		{"80px", "text-wrap:balance;height:20px", `<div style="writing-mode:vertical-lr;` + clampBox + `1"><div style="writing-mode:horizontal-tb;width:80px">` + paragraph + `</div></div>`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
 	})
-	// The same in the anonymous item of a text.
-	checkLinePositions(t, []linePositionCase{
-		{"100px", "text-wrap:balance;" + clampBox + "2", `aaaa bb cc aaaa bb cc dd`, "100x20 |0:@0aaaa@50bb@80cc |10:@0aaaa@50bb@80cc |20:@0dd"},
-		{"80px", "text-wrap:balance;" + clampBox + "2", `aaaa bb cc`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
+	// A text estimated at more than 12 lines, with every character as wide as a
+	// space, is not balanced. A clamp of up to 6 lines skips the estimate
+	// (paragraph_line_breaker.cc:158-202).
+	longText := "aaaa bb cc" + strings.Repeat(rightToLeftMark, 100)
+	checkBisectedLines(t, []linePositionCase{
+		{"80px", "", longText, "80x20 |0:@0aaaa@50bb |10:@0cc"},
+		{"80px", clampBox + "7", longText, "80x20 |0:@0aaaa@50bb |10:@0cc"},
+		{"80px", clampBox + "6", longText, "80x20 |0:@0aaaa |10:@0bb@30cc"},
 	})
 	// More than one layout opportunity (inline_layout_algorithm.cc:175), and one
 	// only, below a float of another block.
