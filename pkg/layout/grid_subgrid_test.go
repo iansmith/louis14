@@ -1601,6 +1601,153 @@ func TestSubgridGeometry(t *testing.T) {
 				"y": {{10, 0, 0, 150}},
 			},
 		},
+		{
+			name: "sizing: percentage rows of a subgrid with an aspect ratio",
+			src: `<div class=grid id=g style="width:400px; grid-template-columns:auto">
+					<div class=sc id=s style="grid-template-rows:50% 50%; aspect-ratio:1">
+					<div id=a></div><div id=b></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 400, 200}},
+				"b": {{0, 200, 400, 200}},
+				"g": {{0, 0, 400, 400}},
+				"s": {{0, 0, 400, 400}},
+			},
+		},
+		{
+			name: "sizing: percentage rows of a subgrid with a width and an aspect ratio",
+			src: `<div class=grid id=g style="width:400px; grid-template-columns:auto">
+					<div class=sc id=s style="grid-template-rows:25% 75%; width:120px; aspect-ratio:2; align-self:start">
+					<div id=a></div><div id=b></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 400, 50}},
+				"b": {{0, 50, 400, 150}},
+				"g": {{0, 0, 400, 200}},
+				"s": {{0, 0, 400, 200}},
+			},
+		},
+		{
+			name: "sizing: percentage rows of a subgrid with an aspect ratio in a fixed column",
+			src: `<div class=grid id=g style="width:400px; grid-template-columns:120px">
+					<div class=sc id=s style="grid-template-rows:25% 75%; aspect-ratio:2; align-self:start">
+					<div id=a></div><div id=b></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 120, 15}},
+				"b": {{0, 15, 120, 45}},
+				"g": {{0, 0, 400, 60}},
+				"s": {{0, 0, 120, 60}},
+			},
+		},
+		{
+			name: "sizing: rows of a subgrid with a width and an aspect ratio, aligned to the end",
+			src: `<div class=grid id=g style="width:400px; grid-template-columns:auto">
+					<div class=sc id=s style="grid-template-rows:10px 25%; align-content:end; width:120px; aspect-ratio:2; align-self:start">
+					<div id=a></div><div id=b></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 140, 400, 10}},
+				"b": {{0, 150, 400, 50}},
+				"g": {{0, 0, 400, 200}},
+				"s": {{0, 0, 400, 200}},
+			},
+		},
+		// The rows of a subgrid that are all of a fixed size keep their offsets,
+		// but lose the gap or the space between them, once Chrome 159 has measured
+		// the subgrid for its parent: an item ends where the next one starts.
+		{
+			name: "sizing: a percentage row gap of a subgrid with a width and an aspect ratio",
+			src: `<div class=grid id=g style="width:400px; grid-template-columns:auto">
+					<div class=sc id=s style="grid-template-rows:10px 20px; row-gap:10%; width:120px; aspect-ratio:2; align-self:start">
+					<div id=a></div><div id=b></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 400, 16}},
+				"b": {{0, 16, 400, 26}},
+				"g": {{0, 0, 400, 200}},
+				"s": {{0, 0, 400, 200}},
+			},
+		},
+		{
+			name: "sizing: distributed space between the rows of a subgrid with a height",
+			src: `<div class=grid id=g style="width:400px; grid-template-columns:auto">
+					<div class=sc id=s style="grid-template-rows:10px 20px; align-content:space-evenly; height:60px; align-self:start">
+					<div id=a></div><div id=b></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 10, 400, 20}},
+				"b": {{0, 30, 400, 30}},
+				"g": {{0, 0, 400, 60}},
+				"s": {{0, 0, 400, 60}},
+			},
+		},
+		{
+			name: "baselines: last, a full height item fills its own row",
+			src: `<div class=grid id=g style="width:200px; height:52px; grid-template-columns:22px">
+					<div class=sc id=s style="align-items:last baseline; align-content:start">
+					<div id=a style="height:100%"><i style="height:27px"></i></div>
+					<div id=b><i style="height:25px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 22, 27}},
+				"b": {{0, 27, 22, 25}},
+				"g": {{0, 0, 200, 52}},
+				"s": {{0, 0, 22, 52}},
+			},
+		},
+		{
+			name: "baselines: last, a full height item above a taller one",
+			src: `<div class=grid id=g style="width:200px; height:52px; grid-template-columns:22px">
+					<div class=sc id=s style="align-items:last baseline; align-content:start">
+					<div id=a style="height:100%"><i style="height:27px"></i></div>
+					<div id=b><i style="height:40px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 22, 27}},
+				"b": {{0, 27, 22, 40}},
+				"g": {{0, 0, 200, 52}},
+				"s": {{0, 0, 22, 67}},
+			},
+		},
+		{
+			name: "baselines: last, a half height item at the end of its own row",
+			src: `<div class=grid id=g style="width:200px; height:52px; grid-template-columns:22px">
+					<div class=sc id=s style="align-items:last baseline; align-content:start">
+					<div id=a style="height:50%"><i style="height:27px"></i></div>
+					<div id=b><i style="height:25px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 13.5, 22, 13.5}},
+				"b": {{0, 27, 22, 25}},
+				"g": {{0, 0, 200, 52}},
+				"s": {{0, 0, 22, 52}},
+			},
+		},
+		{
+			name: "sizing: a percentage inline size in an orthogonal subgrid of an auto column",
+			src: `<div class=grid id=g style="grid-template-columns:auto; justify-content:start">
+					<div class=sc id=s style="writing-mode:vertical-lr">
+					<div id=a style="height:50%"><i style="width:24px"></i><i style="width:24px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 800, 20}},
+				"s": {{0, 0, 24, 20}},
+				"a": {{0, 0, 24, 10}},
+			},
+		},
+		{
+			name: "sizing: a percentage inline size with margins in an orthogonal subgrid of an auto column",
+			src: `<div class=grid id=g style="grid-template-columns:auto; justify-content:start">
+					<div class=sc id=s style="writing-mode:vertical-lr">
+					<div id=a style="margin:3px 0 5px; height:50%"><i style="width:24px"></i><i style="width:24px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 800, 28}},
+				"s": {{0, 0, 24, 28}},
+				"a": {{0, 3, 24, 14}},
+			},
+		},
+		{
+			name: "sizing: percentages in both axes in an orthogonal subgrid of an auto column",
+			src: `<div class=grid id=g style="grid-template-columns:auto; justify-content:start">
+					<div class=sc id=s style="writing-mode:vertical-lr">
+					<div id=a style="height:50%; width:50%"><i style="width:24px"></i><i style="width:24px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 800, 20}},
+				"s": {{0, 0, 24, 20}},
+				"a": {{0, 0, 12, 10}},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
