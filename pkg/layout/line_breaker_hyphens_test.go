@@ -7,9 +7,9 @@ import (
 
 // The wants of hyphens: auto were not measured in Chrome 159, which has no
 // dictionaries on the machine that measures the other cases: they are the
-// places of Chromium's patterns, which pkg/text tests, at the ends Blink's
-// ShapingLineBreaker::Hyphenate and LineBreaker::HandleTextForFastMinContent
-// choose among them.
+// places of Chromium's patterns, which pkg/text tests, at the ends
+// shapeLineWithHyphenation and handleTextForFastMinContent choose among them.
+// Their comments cite the Blink code they mirror.
 const hyphensAuto = "hyphens:auto;"
 
 // The lines of css-text/hyphens/hyphenate-limit-chars-001, 1ch wide: the value
