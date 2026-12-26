@@ -752,10 +752,12 @@ func computeNormalizedNaturalSize(style *css.Style, info NaturalSizingInfo, wdm 
 	return LogicalSize{}, false
 }
 
-// replacedFragmentGeometry is the border, padding and (absent) scrollbar
-// of a replaced box: a replaced box is never a scroll container
-// (isScrollContainerBox), so it reserves no scrollbar (ComputeScrollbars,
-// length_utils.cc:1543-1560 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// replacedFragmentGeometry is the border and padding a replaced box's size
+// is resolved against, with no scrollbar: only a scroll container reserves
+// one (ComputeScrollbarsForNonAnonymous, length_utils.cc:1543-1550 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The one replaced box here that
+// can be one, a textarea (html.NeverScrolls), gets its scrollbar from
+// CalculateInitialFragmentGeometry, inside the resolved border box.
 func replacedFragmentGeometry(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace) FragmentGeometry {
 	geom := ComputeFragmentGeometry(style, wdm, space.PercentageResolutionInlineSize)
 	geom.Scrollbar = LogicalEdges{}

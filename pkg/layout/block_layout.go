@@ -2192,8 +2192,11 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 		// resolved, min/max constraints included: Blink lays it out at its
 		// initial fragment geometry (ComputeReplacedSizeInternal,
 		// length_utils.cc:1012-1229 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
-		// so its content never resolves a min/max-content keyword again.
+		// so its content never resolves a min/max-content keyword again. The
+		// border box is floored at border and padding, not at the scrollbar
+		// too: a textarea shorter than its scrollbar keeps its height.
 		finalBlockSize = explicitBlockSize
+		fragmentBlockSize, hasFragmentBlockSize = max(geom.BorderBoxSize.BlockSize, geom.borderPadding().BlockBorderPadding()), true
 		clearBlockEndIfExcluded(shouldBreakInside, bla.containerBuilder.HasInflowChildBreakInside())
 	} else if bla.space.IsFixedBlockSize && (bla.space.IsFixedBlockSizeIndefinite || bla.space.IsBlockSizeOverride) {
 		// A fixed block size that overrides the box's own (a table cell in

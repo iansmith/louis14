@@ -218,6 +218,21 @@ func TestTextareaShorterThanItsScrollbar(t *testing.T) {
 	}
 }
 
+// TestReplacedBoxStretchedBelowBorderAndPadding pins that a replaced box
+// stretched into a track smaller than its border and padding is no shorter
+// than they are. Sizes are Chrome 159's.
+func TestReplacedBoxStretchedBelowBorderAndPadding(t *testing.T) {
+	for _, tag := range []string{"iframe", "canvas", "video"} {
+		t.Run(tag, func(t *testing.T) {
+			root := layoutRootTestHTML(t, `<!DOCTYPE html><div style="display: grid; grid-template-rows: 8px">`+
+				`<`+tag+` id="s" style="border: 2px solid; padding: 5px; min-height: 0; align-self: stretch"></`+tag+`></div>`)
+			if got := mustFindBox(t, root, "s").Height; got != 14 {
+				t.Errorf("border-box height = %v, want 14", got)
+			}
+		})
+	}
+}
+
 // TestTextareaScrollbarGutter pins that scrollbar-gutter reserves room in a
 // textarea with no scrollbar (Chrome 159).
 func TestTextareaScrollbarGutter(t *testing.T) {
