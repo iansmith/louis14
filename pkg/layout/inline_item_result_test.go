@@ -78,14 +78,17 @@ var canBreakAfterCases = []canBreakAfterCase{
 	{200, "", `XX` + inlineBlockBox + `YY`, `"XX"| []| "YY"|`},
 	{200, "", `XX` + inlineBlockBox + `&nbsp;YY`, "\"XX\"| []| \"\u00a0YY\"|"},
 	{200, "white-space:nowrap", `XX` + inlineBlockBox + `YY`, `"XX" [] "YY"`},
-	// The spaces that begin a preserved line stay with the text after them if
-	// that is on the same line, although the line may break there (Blink ends
-	// the item there: InsertBreakOpportunityAfterLeadingPreservedSpaces, core/
-	// layout/inline/inline_items_builder.cc:1038-1056 @ feb46ee8). The
-	// underline is painted for each piece of text, spaces at its ends left out.
-	{200, "white-space:pre-wrap", `  XX  `, `"  XX  "|`},
-	{200, "white-space:break-spaces", `  XX  `, `"  XX  "|`},
-	{30, "white-space:pre-wrap", `  XX`, `"  "| / "XX"|`},
+	// The spaces that begin a preserved line are an item of their own, and a
+	// generated break opportunity is after them (InlineItemsBuilder::
+	// InsertBreakOpportunityAfterLeadingPreservedSpaces, core/layout/inline/
+	// inline_items_builder.cc:1033-1051 @ a9f50e52, :1038-1056 @ feb46ee8).
+	// The line may break after a run of spaces whatever follows it, the
+	// opportunity included (LazyLineBreakIterator::NextBreakablePosition,
+	// platform/text/text_break_iterator.cc:270-291 @ a9f50e52, :289-309 @
+	// feb46ee8).
+	{200, "white-space:pre-wrap", `  XX  `, `"  "| ~| "XX  "|`},
+	{200, "white-space:break-spaces", `  XX  `, `"  "| ~| "XX  "|`},
+	{30, "white-space:pre-wrap", `  XX`, `"  "| ~| / "XX"|`},
 	// A forced break has none, the opportunity of a <wbr> is one
 	// (HandleControlItem).
 	{200, "", `XX<br>YY`, `"XX" \n / "YY"|`},
@@ -226,14 +229,7 @@ func describeResults(lb *LineBreaker, line *LineInfo, canBreakAfter func(lb *Lin
 		case InlineItemOutOfFlow:
 			b.WriteString("A")
 		case InlineItemControl:
-			switch r.Item.TextType {
-			case TextItemFlowControl:
-				b.WriteString("~")
-			case TextItemForcedLineBreak:
-				b.WriteString(`\n`)
-			default:
-				fmt.Fprintf(&b, "?control%d", r.Item.TextType)
-			}
+			b.WriteString(controlText.Replace(lb.itemsData.TextContent[r.TextStart:r.TextEnd]))
 		case InlineItemOpenRubyColumn:
 			b.WriteString("R")
 		default:

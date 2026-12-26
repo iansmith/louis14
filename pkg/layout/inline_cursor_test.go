@@ -20,6 +20,16 @@ func TestTextOnLineEnds(t *testing.T) {
 			map[string]ends{"  XXX": {false, true}}},
 		{"wbr is text", `XXX   <wbr>YYY`, map[string]ends{
 			"XXX   ": {true, false}, "YYY": {false, true}}},
+		// A tab is a skip space, and an item of its own.
+		{"tab is a skip space", `XXX&#9;`, map[string]ends{
+			"XXX": {true, true}, "\t": {false, true}}},
+		{"tab before a wbr", `XXX&#9;<wbr>`, map[string]ends{
+			"XXX": {true, false}, "\t": {false, false}}},
+		{"wbr before spaces", `<wbr>   XXX`, map[string]ends{"   XXX": {false, true}}},
+		// The break opportunity that the breaker adds after leading spaces is
+		// no item, though its character is a <wbr>'s.
+		{"generated break opportunity is no text", `<span style="white-space:pre-wrap">   XXX   </span>`,
+			map[string]ends{"   ": {true, false}, "XXX   ": {true, true}}},
 		// Annotation lines follow the line's own items.
 		{"annotation follows the line", `<ruby>XX<rt>yy</rt></ruby>ZZ  `, map[string]ends{
 			"XX": {true, true}, "ZZ  ": {false, false}, "yy": {true, true}}},

@@ -81,7 +81,7 @@ func computeDecoratingBoxMetadataPerLine(
 ) map[*InlineItem][]css.AppliedTextDecoration {
 	hasAny := false
 	for _, r := range line.Results {
-		if r.Item.Type != InlineItemText || r.Item.Style == nil {
+		if !r.Item.hasTextFragment() || r.Item.Style == nil {
 			continue
 		}
 		if len(r.Item.Style.GetAppliedTextDecorations()) > 0 {
@@ -139,7 +139,7 @@ func computeDecoratingBoxMetadataPerLine(
 
 	trackX := alignOffset
 	for i, r := range line.Results {
-		switch r.Item.Type {
+		switch r.Item.fragmentItemType() {
 		case InlineItemOpenTag:
 			if r.Item.Style != nil && r.Item.Node != nil &&
 				!r.Item.Style.GetTextDecorationLine().IsNone() {

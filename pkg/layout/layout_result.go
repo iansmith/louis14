@@ -836,6 +836,12 @@ type PhysicalFragment struct {
 	// text-decoration-skip-spaces reads it (markTextOnLineEnds).
 	IsFirstTextOnLine, IsLastTextOnLine bool
 
+	// TabStopInterval is how far apart the stops are that the tabs of a text
+	// fragment of tabs go to, which every tab of it but the leftmost is wide
+	// (tabStops.tabsWidth). It is 0 for other text, and where negative spacing
+	// leaves the tabs no width.
+	TabStopInterval float64
+
 	// itemResult is the item result a text or atomic inline fragment was
 	// placed for, set from its placing to markTextOnLineEnds.
 	itemResult *InlineItemResult

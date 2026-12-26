@@ -773,8 +773,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	opportunities := lineOpportunities{inlineStart: bfcInlineOrigin, inlineEnd: bfcInlineOrigin + contentInlineSize}
 	// retryAfterFloats is lb.afterLeadingFloats of the next pass.
 	retryAfterFloats := false
-	// lineTextIndent is the text-indent taken off the line being broken.
-	lineTextIndent := 0.0
+	var line LineInfo
 	lb.floatContext = &inlineFloatContext{
 		shouldPush: func(item *InlineItem, position float64) bool {
 			pf, ok := pendingFloats[item]
@@ -782,7 +781,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 				return false
 			}
 			lineTopBFC := bfcBlockOrigin + blockOffset
-			canFitFloat := position+pf.marginBoxInlineSize <= opportunity.inlineSize()-lineTextIndent+layoutunit.Epsilon
+			canFitFloat := position+pf.marginBoxInlineSize <= opportunity.inlineSize()-lb.appliedTextIndent+layoutunit.Epsilon
 			clearType := pf.unpositioned.ClearType()
 			isMovedByClearance := clearType != css.ClearNone &&
 				exclusionSpace.ClearanceOffset(clearType, layoutunit.FromFloat64Round(lineTopBFC), wdm).Float64() > lineTopBFC
@@ -820,7 +819,14 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			// Below 0 where the indent alone does not fit (position_ starts at
 			// applied_text_indent_, inline/line_breaker.cc:879 @ a9f50e52,
 			// :883 @ feb46ee8).
-			return opportunity.inlineSize() - lineTextIndent
+			return opportunity.inlineSize() - lb.appliedTextIndent
+		},
+		floatOffset: func() float64 {
+			// The opportunity is in offsets from the block's inline-start.
+			if line.BaseDirection != wdm.Dir {
+				return bfcInlineOrigin + contentInlineSize - opportunity.inlineEnd
+			}
+			return opportunity.inlineStart - bfcInlineOrigin
 		},
 	}
 	// The first formatted line is the first line of the inline formatting
@@ -833,7 +839,6 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	if isFirstLine {
 		blockOffset += initialLetterAdjust
 	}
-	var line LineInfo
 	firstLineAscent := -1.0 // the first line's ascent, for the list marker; -1 means not yet set
 	// Whether an in-flow child placed so far left a breakpoint before the
 	// next line, giving it container separation (Blink
@@ -920,11 +925,11 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		lb.afterLeadingFloats, retryAfterFloats = retryAfterFloats, false
 
 		// Set available width for the line breaker, including text-indent on first line.
-		lineTextIndent = 0
+		lb.appliedTextIndent = 0
 		if isFirstLine {
-			lineTextIndent = textIndent
+			lb.appliedTextIndent = textIndent
 		}
-		lb.availableWidth = opportunity.inlineSize() - lineTextIndent
+		lb.availableWidth = opportunity.inlineSize() - lb.appliedTextIndent
 
 		// CSS Pseudo 4 §3.2: measure the first formatted line with the
 		// ::first-line font so it breaks at the correct character count when
@@ -993,14 +998,14 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			finalOpportunity = opportunity
 		}
 		lineInlineOffset := finalOpportunity.inlineStart - bfcInlineOrigin
-		lineAvailableInline := finalOpportunity.inlineSize() - lineTextIndent
+		lineAvailableInline := finalOpportunity.inlineSize() - lb.appliedTextIndent
 		// The text-indent is at the line's own start edge, so it moves the
 		// line only where that is the block's start edge too
 		// (InlineLayoutAlgorithm::CreateLine, inline/
 		// inline_layout_algorithm.cc:479-486 @ a9f50e52, :492-496 @
 		// feb46ee8: it is in the line-left offset of an LTR line only).
 		if line.BaseDirection == wdm.Dir {
-			lineInlineOffset += lineTextIndent
+			lineInlineOffset += lb.appliedTextIndent
 		}
 		// lineBoxInlineOffset is the inline offset in the block of the line
 		// box, inlineSize wide, that text-align moves by offsetForTextAlign
@@ -2419,7 +2424,7 @@ func (f *firstLineStyleResolver) visit(item *InlineItem) *css.Style {
 		f.open(item.Style)
 	}
 	style := item.Style
-	switch item.Type {
+	switch item.fragmentItemType() {
 	case InlineItemText, InlineItemOpenTag, InlineItemCloseTag, InlineItemOpenRubyColumn:
 		top := &f.stack[len(f.stack)-1]
 		merged, ok := top.merged[item.Style]
@@ -2504,7 +2509,7 @@ func lineIsSidewaysResolved(results []InlineItemResult) bool {
 		if r.Item == nil || r.Item.Style == nil {
 			continue
 		}
-		if r.Item.Type != InlineItemText {
+		if !r.Item.hasTextFragment() {
 			continue
 		}
 		sawText = true
@@ -3049,7 +3054,7 @@ func createLineBoxEx(
 		// shared InlineItem also appearing on later lines still uses its
 		// original style there.
 		rStyle := r.EffectiveStyle()
-		switch r.Item.Type {
+		switch r.Item.fragmentItemType() {
 		case InlineItemText:
 			if r.TextStart == r.TextEnd || isEmptyLine {
 				inlinePos += r.InlineSize
@@ -3085,6 +3090,7 @@ func createLineBoxEx(
 			// A text item of the line is the base of no ruby column with an
 			// annotation (emitRubyColumnFragments emits those).
 			annotationMetrics := textEmphasisAnnotationMetrics(rStyle, wdm, fonts, itemsData.TextContent[r.TextStart:r.TextEnd], nil)
+			tabInterval := tabStopInterval(r, itemsData.ContainerStyle, fonts, wdm)
 			emitSegment := func(segment orientationSegment, pieceInline, pieceOffset float64) {
 				frag := &PhysicalFragment{
 					Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
@@ -3101,6 +3107,7 @@ func createLineBoxEx(
 					WritingDirection:  wdm,
 					PaintGroup:        flPaintGroup(r.Item.EnclosingPaintGroup),
 					AnnotationMetrics: annotationMetrics,
+					TabStopInterval:   tabInterval,
 					itemResult:        r,
 				}
 				// LOU-149 Phase 4: stamp per-fragment decorating-box metadata so
@@ -3161,6 +3168,7 @@ func createLineBoxEx(
 					lineHeight:      lineHeight,
 					maxAscent:       maxAscent,
 					textContent:     itemsData.TextContent,
+					blockStyle:      itemsData.ContainerStyle,
 					wdm:             wdm,
 					fonts:           fonts,
 					centralBaseline: centralBaseline,
@@ -3250,7 +3258,7 @@ func createLineBoxEx(
 			continue
 
 		case InlineItemControl:
-			// Forced break — no content to position.
+			// A forced break or a break opportunity: nothing to position.
 			continue
 		}
 
@@ -3453,10 +3461,8 @@ func growLineForAnnotations(line *LineInfo, wdm WritingDirectionMode, fonts text
 	//	    .AddLinesTo(*line_container);
 	//	annotation_metrics = calculator.AnnotationMetrics();
 	//
-	// The columns are those of line.Results, not line.RubyColumns: the line
-	// breaker's rewinds (LineBreaker.rewind) shorten line.Results without
-	// trimming line.RubyColumns, so a column that has moved to the next line
-	// would otherwise still grow this one.
+	// The builder makes the columns of the ones in line.Results, in the
+	// line's logical order.
 	if len(line.RubyColumns) > 0 {
 		builder := logicalRubyColumnBuilder{
 			lineBoxMetrics:  lineBox,
@@ -3718,7 +3724,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 				continue
 			}
 			rStyle := r.EffectiveStyle()
-			switch r.Item.Type {
+			switch r.Item.fragmentItemType() {
 			case InlineItemOpenTag:
 				if rStyle == nil {
 					continue
@@ -3760,7 +3766,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	for _, i := range logicalOrder(line.Results) {
 		r := &line.Results[i]
 		rStyle := r.EffectiveStyle()
-		switch r.Item.Type {
+		switch r.Item.fragmentItemType() {
 		case InlineItemOpenTag:
 			// An inline box's metrics, even an empty one's, are its primary
 			// font's (LogicalLineBuilder::HandleOpenTag →
@@ -3785,7 +3791,10 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			resultItems[i] = states.AddItem()
 
 		case InlineItemControl:
-			// A forced break adds no metrics of its own
+			if r.Item.isGeneratedForLineBreak {
+				continue
+			}
+			// A forced break or a <wbr> adds no metrics of its own
 			// (LogicalLineBuilder::PlaceControlItem, logical_line_builder.cc:
 			// 404-445 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; only the
 			// line-height quirk, not ported, measures one): it sits in its
@@ -3952,7 +3961,7 @@ func (j *lineJustification) count(line *LineInfo) {
 			continue
 		}
 		switch {
-		case r.Item.Type == InlineItemText:
+		case r.Item.hasTextFragment():
 			if r.HasHyphen && rtl {
 				j.context.isAfterOpportunity = false
 			}
@@ -3978,7 +3987,7 @@ func (j *lineJustification) widen(line *LineInfo) (added float64) {
 		r := &line.Results[i]
 		size := r.InlineSize
 		switch {
-		case r.Item.Type == InlineItemText:
+		case r.Item.hasTextFragment():
 			j.visitCharacters(r, r.Item.Direction() == DirectionRTL, func(offset int, c rune) {
 				n := min(j.context.countOpportunities(c), j.opportunities)
 				if n == 0 {
@@ -4066,16 +4075,16 @@ func (r *InlineItemResult) textPieces(positions func(text string) []float64, tex
 	style := r.EffectiveStyle()
 	letterSpacing, wordSpacing := style.GetLetterSpacing(), style.GetWordSpacing()
 	content := textContent[r.TextStart:r.TextEnd]
-	shaped := strings.NewReplacer(string(text.SoftHyphen), "", "\t", "").Replace(content)
+	shaped, tabSize := "", 0.0
+	if r.Item.isTab() {
+		// Tabs are as wide as their place on the line made them, which
+		// positions does not know: they share the width.
+		tabSize = unexpanded / float64(len(content))
+	} else {
+		shaped = strings.ReplaceAll(content, string(text.SoftHyphen), "")
+	}
 	countLineWork(len(shaped))
 	shapedPositions := positions(shaped)
-	// A tab is as wide as its place on the line made it, which positions
-	// does not know: the tabs share what the rest of the text leaves.
-	tabSize := 0.0
-	if tabs := strings.Count(content, "\t"); tabs > 0 {
-		rest := shapedPositions[len(shaped)] + letterSpacing*float64(max(runeLen(shaped)-1, 0)) + wordSpacing*float64(strings.Count(shaped, " "))
-		tabSize = (unexpanded - rest) / float64(tabs)
-	}
 	// offsetAt is the advance of the text before offset, with the letter
 	// spacing that follows it. It is asked in text order, and goes on from
 	// the offset before.
@@ -4182,7 +4191,7 @@ func countJustifyOpportunities(line *LineInfo, textContent string) int {
 	n := 0
 	for i := range line.Results {
 		r := &line.Results[i]
-		if r.Item == nil || r.Item.Type != InlineItemText {
+		if r.Item == nil || !r.Item.hasTextFragment() {
 			continue
 		}
 		if r.TextEnd <= r.TextStart || r.TextEnd > len(textContent) {
@@ -4312,13 +4321,20 @@ func lineHasOnlyOutOfFlow(line *LineInfo, itemsData *InlineItemsData, wdm Writin
 		if r.RubyColumn != nil {
 			return false
 		}
-		switch r.Item.Type {
-		case InlineItemAtomicInline, InlineItemControl:
+		switch r.Item.fragmentItemType() {
+		case InlineItemAtomicInline:
 			return false
+		case InlineItemControl:
+			// The break opportunity the builder generated makes no line
+			// box, a <wbr> does (LineBreaker::HandleControlItem,
+			// inline/line_breaker.cc:2982-2983 @ a9f50e52, :3016-3017 @
+			// feb46ee8).
+			return r.Item.isGeneratedForLineBreak
 		case InlineItemText:
 			if r.TextEnd > r.TextStart && r.TextEnd <= len(itemsData.TextContent) {
+				// Tabs do, also those of no width.
 				content := itemsData.TextContent[r.TextStart:r.TextEnd]
-				if !isCSSWhitespaceOnly(content) {
+				if r.Item.isTab() || !isCSSWhitespaceOnly(content) {
 					return false
 				}
 			}

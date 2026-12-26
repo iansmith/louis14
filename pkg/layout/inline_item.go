@@ -23,8 +23,9 @@ const (
 	InlineItemAtomicInline
 	// InlineItemFloat is a float within inline content.
 	InlineItemFloat
-	// InlineItemControl is a control character: a forced line break or the
-	// break opportunity of a <wbr> (InlineItem.TextType tells which).
+	// InlineItemControl is a control character: a forced line break, the
+	// zero-width space of a break opportunity or a run of preserved tabs
+	// (InlineItem.TextType and controlCharacter tell which).
 	InlineItemControl
 	// InlineItemOutOfFlow is an absolutely or fixed positioned element
 	// within inline content. It is not part of the normal flow but its
@@ -69,7 +70,8 @@ const (
 	TextItemNormal TextItemType = iota
 	// TextItemForcedLineBreak is a preserved newline or a <br>.
 	TextItemForcedLineBreak
-	// TextItemFlowControl is another control: a <wbr>'s zero-width space.
+	// TextItemFlowControl is another control: the zero-width space of a
+	// break opportunity (a <wbr>'s or a generated one) or a run of tabs.
 	TextItemFlowControl
 )
 
@@ -81,6 +83,14 @@ type InlineItem struct {
 	Type InlineItemType
 	// TextType is the kind of control an InlineItemControl is.
 	TextType TextItemType
+	// controlCharacter is what the text of a TextItemFlowControl is made of:
+	// a tab or zeroWidthSpace. Blink reads it from the text content.
+	controlCharacter rune
+	// isGeneratedForLineBreak marks a break opportunity that no <wbr> made
+	// (InlineItem::IsGeneratedForLineBreak, inline/inline_item.h:239 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	isGeneratedForLineBreak bool
 
 	// StartOffset and EndOffset are byte offsets into TextContent.
 	StartOffset int
@@ -430,16 +440,13 @@ func collectInlinesRecursive(
 		// inline/inline_items_builder.cc:610-622 @ a9f50e52, :613-625 @
 		// feb46ee8).
 		if child.DOMNode != nil && child.DOMNode.TagName == "wbr" {
-			itemType, textType := InlineItemControl, TextItemFlowControl
-			start := text.Len()
 			if data.IsTextCombine {
-				itemType, textType = InlineItemText, TextItemNormal
-				childStyle = node.Style()
+				start := text.Len()
 				text.WriteRune(zeroWidthSpace)
+				data.appendTextItem(text, start, child.DOMNode, node.Style())
 			} else {
-				data.appendOpaque(text, zeroWidthSpace)
+				data.appendBreakOpportunity(text, child.DOMNode, childStyle)
 			}
-			data.Items = append(data.Items, &InlineItem{Type: itemType, TextType: textType, StartOffset: start, EndOffset: text.Len(), Node: child.DOMNode, Style: childStyle})
 			continue
 		}
 
@@ -703,7 +710,7 @@ func appendBlockInInline(wrapper *LayoutInputNode, data *InlineItemsData, text *
 	})
 }
 
-// zeroWidthSpace is the text of a <wbr>.
+// zeroWidthSpace is the text of a break opportunity.
 const zeroWidthSpace = '\u200B'
 
 // appendOpaque writes a control the builder injects, a bidi control or a
@@ -724,11 +731,42 @@ func (data *InlineItemsData) movedCheckpoint(cp rubyColumnCheckpoint) rubyColumn
 	return cp
 }
 
+// isBreakOpportunity reports whether item is the control of a <wbr> or of a
+// generated break opportunity (AppendBreakOpportunity). It has no fragment and
+// is opaque to whitespace collapsing.
+func (item *InlineItem) isBreakOpportunity() bool {
+	return item.controlCharacter == zeroWidthSpace
+}
+
+// isTab reports whether item is a run of preserved tabs.
+func (item *InlineItem) isTab() bool { return item.controlCharacter == '\t' }
+
+// hasTextFragment reports whether item becomes a text fragment with glyphs on
+// the line: text, and of the controls only a tab, whose shape result the line
+// breaker makes as for text. A forced line break and a break opportunity have
+// none (LineBreaker::HandleControlItem and LogicalLineBuilder::
+// PlaceControlItem, core/layout/inline/line_breaker.cc:2944-2998 and
+// logical_line_builder.cc:404-445 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :2980-3032 and :409-450 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (item *InlineItem) hasTextFragment() bool {
+	return item.Type == InlineItemText || item.isTab()
+}
+
+// fragmentItemType is the type of item for the code that places and measures
+// the fragments of a line: InlineItemText for every item that
+// hasTextFragment, else its own.
+func (item *InlineItem) fragmentItemType() InlineItemType {
+	if item.hasTextFragment() {
+		return InlineItemText
+	}
+	return item.Type
+}
+
 // lastNonEmptyItem returns the last item with text content that is not opaque
 // to whitespace collapsing, or nil.
 func lastNonEmptyItem(data *InlineItemsData) *InlineItem {
 	for i := len(data.Items) - 1; i >= 0; i-- {
-		if item := data.Items[i]; item.StartOffset != item.EndOffset && item.TextType != TextItemFlowControl {
+		if item := data.Items[i]; item.StartOffset != item.EndOffset && !item.isBreakOpportunity() {
 			return item
 		}
 	}
@@ -911,139 +949,108 @@ func collectTextNode(
 	endCollapsibleNewline := false
 
 	if !collapseSpaces {
-		// Preserve whitespace as-is (white-space: pre / pre-wrap).
-		// CSS 2.1 §16.6: newlines in preserved-whitespace content cause forced
-		// line breaks. Split on '\n' and emit InlineItemControl for each break,
-		// mirroring Blink's inline_items_builder.cc::AppendText and the
-		// collapseSpaces path's newline handling.
-		for _, seg := range strings.SplitAfter(content, "\n") {
-			if strings.HasSuffix(seg, "\n") {
-				// Emit any text before the newline.
-				before := seg[:len(seg)-1]
-				if len(before) > 0 {
-					segStart := text.Len()
-					text.WriteString(before)
-					data.Items = append(data.Items, &InlineItem{
-						Type:        InlineItemText,
-						StartOffset: segStart,
-						EndOffset:   text.Len(),
-						Node:        node,
-						Style:       parentStyle,
-					})
-				}
-				data.appendForcedBreak(text, node, parentStyle)
-				startOffset = text.Len()
-			} else if len(seg) > 0 {
-				// Segment after the last newline (or entire content if no newline).
-				text.WriteString(seg)
-			}
-		}
-	} else {
-		// A node of only ASCII white space is one collapsible space, its
-		// form feeds and vertical tabs included. Blink makes no LayoutText
-		// for most such text (Text::TextLayoutObjectIsNeeded,
-		// core/dom/text.cc:294-323 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a form feed in it
-		// is not content; louis14 keeps the node and cannot tell here
-		// which of it Blink keeps (after inline content that does not end
-		// in white space, where Blink would shape the form feed). Where
-		// breaks are preserved Blink always makes the LayoutText.
-		if !preserveNewlines && containsOnlyWhitespaceOrEmpty(content) {
-			if strings.Contains(content, "\n") {
-				content = "\n"
-			} else {
-				content = " "
-			}
-		}
+		data.appendPreserveWhitespace(text, node, parentStyle, content)
+		return
+	}
 
-		// Collapse whitespace per CSS 2.1 §16.6.1 and CSS Text 3 §4.1,
-		// a run of white space at a time, as InlineItemsBuilder::
-		// AppendCollapseWhitespace does (core/layout/inline/
-		// inline_items_builder.cc:802-1002 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		// - Sequences of spaces/tabs collapse to a single space.
-		// - Newlines collapse to a space (unless preserve-newlines), or to
-		//   nothing where the segment break rules remove them.
-		inRun := func(r rune) bool {
-			return textpkg.IsCollapsibleSpace(r) && !(preserveNewlines && r == '\n')
-		}
-		for rest := content; rest != ""; {
-			atStart := len(rest) == len(content)
-			if rest[0] == '\n' && preserveNewlines {
-				// Forced line break.
-				endOffset := text.Len()
-				if endOffset > startOffset {
-					data.Items = append(data.Items, &InlineItem{
-						Type:        InlineItemText,
-						StartOffset: startOffset,
-						EndOffset:   endOffset,
-						Node:        node,
-						Style:       parentStyle,
-					})
-				}
-				data.appendForcedBreakCollapseWhitespace(text, node, parentStyle)
-				startOffset = text.Len()
-				rest = rest[1:]
-				continue
-			}
-
-			after := strings.TrimLeftFunc(rest, inRun)
-			run := rest[:len(rest)-len(after)]
-			// Only a line feed is a segment break, a carriage return is not
-			// (MoveToEndOfCollapsibleSpaces, inline_items_builder.cc:201-214
-			// @ a9f50e52).
-			newline := !preserveNewlines && strings.Contains(run, "\n")
-
-			// What starts the node meets the end of the text before it.
-			collapsed := false
-			if atStart {
-				// Check if the text so far ends with a space. After a
-				// block-in-inline is like after a forced break: a leading
-				// space collapses (InlineItemsBuilder::AppendBlockInInline
-				// sets the item's end collapse type to collapsible,
-				// inline/inline_items_builder.cc:1314-1316 @
-				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-				s := text.String()
-				at, endsInSpace := lastCollapsibleSpace(data, s)
-				collapsed = endsInSpace || lastNonEmptyItemIsBlockInInline(data)
-				// A newline in that space or in this run takes the space
-				// with it where the segment break rules remove it.
-				if endsInSpace && (newline || lastNonEmptyItem(data).endCollapsibleNewline) &&
-					shouldRemoveNewline(s[:at], after) {
-					removeTrailingCollapsibleSpace(data, text)
-					startOffset = text.Len()
-				}
-			}
-
-			switch {
-			case run == "":
-				// Text up to the next white space.
-				n := strings.IndexFunc(rest, textpkg.IsCollapsibleSpace)
-				if n < 0 {
-					n = len(rest)
-				}
-				text.WriteString(rest[:n])
-				rest = rest[n:]
-				continue
-			case newline && shouldRemoveNewline(text.String(), after):
-			case !collapsed:
-				text.WriteByte(' ')
-				endCollapsibleNewline = newline && after == ""
-			}
-			rest = after
+	// A node of only ASCII white space is one collapsible space, its
+	// form feeds and vertical tabs included. Blink makes no LayoutText
+	// for most such text (Text::TextLayoutObjectIsNeeded,
+	// core/dom/text.cc:294-323 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a form feed in it
+	// is not content; louis14 keeps the node and cannot tell here
+	// which of it Blink keeps (after inline content that does not end
+	// in white space, where Blink would shape the form feed). Where
+	// breaks are preserved Blink always makes the LayoutText.
+	if !preserveNewlines && containsOnlyWhitespaceOrEmpty(content) {
+		if strings.Contains(content, "\n") {
+			content = "\n"
+		} else {
+			content = " "
 		}
 	}
 
-	endOffset := text.Len()
-	if endOffset > startOffset {
-		data.Items = append(data.Items, &InlineItem{
-			Type:                  InlineItemText,
-			StartOffset:           startOffset,
-			EndOffset:             endOffset,
-			Node:                  node,
-			Style:                 parentStyle,
-			endCollapsibleNewline: endCollapsibleNewline,
-		})
+	// Collapse whitespace per CSS 2.1 §16.6.1 and CSS Text 3 §4.1,
+	// a run of white space at a time, as InlineItemsBuilder::
+	// AppendCollapseWhitespace does (core/layout/inline/
+	// inline_items_builder.cc:802-1002 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// - Sequences of spaces/tabs collapse to a single space.
+	// - Newlines collapse to a space (unless preserve-newlines), or to
+	//   nothing where the segment break rules remove them.
+	inRun := func(r rune) bool {
+		return textpkg.IsCollapsibleSpace(r) && !(preserveNewlines && r == '\n')
+	}
+	for rest := content; rest != ""; {
+		atStart := len(rest) == len(content)
+		if rest[0] == '\n' && preserveNewlines {
+			// Forced line break.
+			if text.Len() > startOffset {
+				data.appendTextItem(text, startOffset, node, parentStyle)
+			}
+			data.appendForcedBreakCollapseWhitespace(text, node, parentStyle)
+			startOffset = text.Len()
+			rest = rest[1:]
+			continue
+		}
+
+		after := strings.TrimLeftFunc(rest, inRun)
+		run := rest[:len(rest)-len(after)]
+		// Only a line feed is a segment break, a carriage return is not
+		// (MoveToEndOfCollapsibleSpaces, inline_items_builder.cc:201-214
+		// @ a9f50e52).
+		newline := !preserveNewlines && strings.Contains(run, "\n")
+
+		// What starts the node meets the end of the text before it.
+		collapsed := false
+		if atStart {
+			// Check if the text so far ends with a space. After a
+			// block-in-inline is like after a forced break: a leading
+			// space collapses (InlineItemsBuilder::AppendBlockInInline
+			// sets the item's end collapse type to collapsible,
+			// inline/inline_items_builder.cc:1314-1316 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			s := text.String()
+			at, endsInSpace := lastCollapsibleSpace(data, s)
+			collapsed = endsInSpace || lastNonEmptyItemIsBlockInInline(data)
+			last := lastNonEmptyItem(data)
+			switch {
+			case endsInSpace && (newline || last.endCollapsibleNewline) && shouldRemoveNewline(s[:at], after):
+				// A newline in that space or in this run takes the space
+				// with it where the segment break rules remove it.
+				removeTrailingCollapsibleSpace(data, text)
+				startOffset = text.Len()
+			case run != "" && collapsed && !shouldAutoWrap(last.Style) && shouldAutoWrap(parentStyle):
+				// The space that stays does not wrap, the ones that
+				// collapse into it do: "collapsed spaces are zero advance
+				// width, invisible, but retain their soft wrap opportunity"
+				// (inline_items_builder.cc:861-882 @ a9f50e52, :865-886 @
+				// feb46ee808abee961e9321277b70b55697d3f8ad).
+				data.appendGeneratedBreakOpportunity(text, node, parentStyle)
+				startOffset = text.Len()
+			}
+		}
+
+		switch {
+		case run == "":
+			// Text up to the next white space.
+			n := strings.IndexFunc(rest, textpkg.IsCollapsibleSpace)
+			if n < 0 {
+				n = len(rest)
+			}
+			text.WriteString(rest[:n])
+			rest = rest[n:]
+			continue
+		case newline && shouldRemoveNewline(text.String(), after):
+		case !collapsed:
+			text.WriteByte(' ')
+			endCollapsibleNewline = newline && after == ""
+		}
+		rest = after
+	}
+
+	if text.Len() > startOffset {
+		data.appendTextItem(text, startOffset, node, parentStyle).endCollapsibleNewline = endCollapsibleNewline
 	} else if n := len(data.Items); n > 0 && content != "" {
 		data.Items[n-1].collapsedTextAfter = true
 	}
@@ -1168,6 +1175,89 @@ func (data *InlineItemsData) appendForcedBreak(text *strings.Builder, node *html
 	for _, c := range data.bidiContext {
 		data.appendOpaque(text, c.enter)
 	}
+}
+
+// appendTextItem appends the text item of the content of text from start on.
+func (data *InlineItemsData) appendTextItem(text *strings.Builder, start int, node *html.Node, style *css.Style) *InlineItem {
+	item := &InlineItem{Type: InlineItemText, StartOffset: start, EndOffset: text.Len(), Node: node, Style: style}
+	data.Items = append(data.Items, item)
+	return item
+}
+
+// appendFlowControl appends the control item of the content of text from start
+// on, which is made of c.
+func (data *InlineItemsData) appendFlowControl(text *strings.Builder, start int, c rune, node *html.Node, style *css.Style) *InlineItem {
+	item := data.appendTextItem(text, start, node, style)
+	item.Type, item.TextType, item.controlCharacter = InlineItemControl, TextItemFlowControl, c
+	return item
+}
+
+// appendBreakOpportunity appends a zero-width space after which the line can
+// end, and which is opaque to whitespace collapsing (InlineItemsBuilder::
+// AppendBreakOpportunity, core/layout/inline/inline_items_builder.cc:1228-1236
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1233-1241 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (data *InlineItemsData) appendBreakOpportunity(text *strings.Builder, node *html.Node, style *css.Style) *InlineItem {
+	start := text.Len()
+	data.appendOpaque(text, zeroWidthSpace)
+	return data.appendFlowControl(text, start, zeroWidthSpace, node, style)
+}
+
+// appendGeneratedBreakOpportunity appends a break opportunity that no element
+// stands for (InlineItemsBuilder::AppendGeneratedBreakOpportunity, core/layout/
+// inline/inline_items_builder.cc:329-339 @ a9f50e52, :334-344 @ feb46ee8).
+// Blink returns for SVG text, whose items this builder does not make.
+func (data *InlineItemsData) appendGeneratedBreakOpportunity(text *strings.Builder, node *html.Node, style *css.Style) {
+	data.appendBreakOpportunity(text, node, style).isGeneratedForLineBreak = true
+}
+
+// appendPreserveWhitespace appends the items of content, whose white space is
+// preserved: a newline is a forced break, a run of tabs a control item, and the
+// rest is text. The line can end after the spaces that begin it
+// (InlineItemsBuilder::AppendPreserveWhitespace, core/layout/inline/
+// inline_items_builder.cc:1058-1154 @ a9f50e52, :1063-1159 @ feb46ee8). A
+// carriage return and a form feed, which are control items in Blink, stay part
+// of the text.
+func (data *InlineItemsData) appendPreserveWhitespace(text *strings.Builder, node *html.Node, style *css.Style, content string) {
+	for rest := content; rest != ""; {
+		start := text.Len()
+		if data.shouldInsertBreakOpportunityAfterLeadingPreservedSpaces(text.String(), rest, style) {
+			after := strings.TrimLeft(rest, " ")
+			text.WriteString(rest[:len(rest)-len(after)])
+			data.appendTextItem(text, start, node, style)
+			data.appendGeneratedBreakOpportunity(text, node, style)
+			rest = after
+			continue
+		}
+		switch rest[0] {
+		case '\n':
+			data.appendForcedBreak(text, node, style)
+			rest = rest[1:]
+		case '\t':
+			after := strings.TrimLeft(rest, "\t")
+			text.WriteString(rest[:len(rest)-len(after)])
+			data.appendFlowControl(text, start, '\t', node, style)
+			rest = after
+		default:
+			n := strings.IndexAny(rest, "\n\t")
+			if n < 0 {
+				n = len(rest)
+			}
+			text.WriteString(rest[:n])
+			data.appendTextItem(text, start, node, style)
+			rest = rest[n:]
+		}
+	}
+}
+
+// shouldInsertBreakOpportunityAfterLeadingPreservedSpaces reports whether rest,
+// preserved text to add after s, starts with the spaces that begin the text or
+// a line after a forced break, and can wrap (InlineItemsBuilder::
+// ShouldInsertBreakOpportunityAfterLeadingPreservedSpaces, core/layout/inline/
+// inline_items_builder.cc:1006-1029 @ a9f50e52, :1011-1034 @ feb46ee8).
+func (data *InlineItemsData) shouldInsertBreakOpportunityAfterLeadingPreservedSpaces(s, rest string, style *css.Style) bool {
+	return !data.IsTextCombine && shouldAutoWrap(style) && rest[0] == ' ' &&
+		(s == "" || s[len(s)-1] == '\n')
 }
 
 // appendForcedBreakCollapseWhitespace appends a forced line break after

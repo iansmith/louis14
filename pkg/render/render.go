@@ -5129,6 +5129,12 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 	}
 
 	segs, selectionOnly := r.computeSelectionSegments(box)
+	// Flow controls need only selection painting (TextFragmentPainter::Paint,
+	// core/paint/text_fragment_painter.cc:399-407 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if isFlowControl(box) && !slices.ContainsFunc(segs, selectionSegment.selected) {
+		return
+	}
 	if len(segs) == 1 && !segs[0].highlighted() {
 		r.drawTextSegment(layer, bothShadowsAndTextProper, r.computeSpaceSkipWidths(layer))
 		return
@@ -5374,18 +5380,15 @@ func (p *highlightPainter) drawRange(rangeLayer PaintLayer, mode textShadowMode,
 // It starts at the range's line-left edge (newHighlightPainter) and is as
 // long as the range's own visual width, not the distance to its line-right
 // edge: the spacing between its characters is covered and the spacing after
-// the last one is not (measureSegmentVisualWidth,
-// measureSegmentVisualWidthWithTabs; selection-intercharacter-011/-012).
+// the last one is not (measureSegmentVisualWidth;
+// selection-intercharacter-011/-012). Tabs are covered up to that edge: their
+// spacing is in the distance between the tab stops.
 func (p *highlightPainter) backgroundRect(startOffset, endOffset int, selectsSoftLineBreak bool) (x, y, w, h float64) {
 	r, layer, box := p.r, p.layer, p.layer.Box
 	lineLeft, lineRight := p.lineLeftAndRightForOffsets(startOffset, endOffset)
-	covered := box.Text[lineLeft.visual:lineRight.visual]
-	var inlineSize float64
-	if strings.Contains(covered, "\t") {
-		// A tab's stop is counted from where the range starts.
-		inlineSize = r.measureSegmentVisualWidthWithTabs(p.rangeBox(lineLeft, lineRight), p.fontID, layer)
-	} else {
-		inlineSize = r.measureSegmentVisualWidth(covered, p.fontID, layer)
+	inlineSize := lineRight.x - lineLeft.x
+	if !isFlowControl(box) {
+		inlineSize = r.measureSegmentVisualWidth(box.Text[lineLeft.visual:lineRight.visual], p.fontID, layer)
 	}
 	inlineStart := lineLeft.x
 	if selectsSoftLineBreak {
@@ -5955,10 +5958,25 @@ func highlightPartDecorations(originating, layers []css.AppliedTextDecoration, o
 	return decorations
 }
 
+// isFlowControl reports whether box is the text fragment of a run of tabs, the
+// flow control that is painted, where it is selected
+// (FragmentItem::IsFlowControl, core/layout/inline/fragment_item.h:421-425 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Of other text only an ellipsis
+// can hold a tab.
+func isFlowControl(box *layout.Box) bool {
+	return box.Text != "" && !box.IsEllipsis && strings.Trim(box.Text, "\t") == ""
+}
+
 // drawnText is the fragment's text as paint draws it: as layout transformed
 // it (text-transform), but for the stopgap of hasFirstLineTextTransform,
-// which transforms each fragment as if it followed a space.
+// which transforms each fragment as if it followed a space. A tab is drawn as
+// a space (ShapeResult::CreateForTabulationCharacters, platform/fonts/shaping/
+// shape_result.cc:1930-1931 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :2128 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (layer *PaintLayer) drawnText() string {
+	if isFlowControl(layer.Box) {
+		return strings.Repeat(" ", len(layer.Box.Text))
+	}
 	if layer.HasFirstLineTextTransform {
 		return layer.Box.Style.ApplyTextTransform(layer.Box.Text, ' ', nil)
 	}
@@ -6823,9 +6841,8 @@ func (r *Renderer) drawTextSmallCaps(layer *PaintLayer, text string, box *layout
 // tabStopIntervalPx computes the tab stop interval in pixels for layer:
 // tab-size as an explicit length uses that length directly; tab-size as a
 // bare number is that many space-character widths (CSS Text 3 §4.2).
-// Factored out of drawTextWithTabs so measureSegmentVisualWidthWithTabs
-// (the ::selection highlight-rect sizing path) computes the SAME interval
-// rather than re-deriving it and risking drift (CLAUDE.md §4 dedup).
+// Only an ellipsis is drawn with it: other tabs are fragments of their own, as
+// wide as layout made them (Box.TabStopInterval).
 func (r *Renderer) tabStopIntervalPx(layer *PaintLayer, fontID int32) float64 {
 	tabSizeVal := layer.TabSize
 	var tabStopPx float64
@@ -6846,9 +6863,7 @@ func (r *Renderer) tabStopIntervalPx(layer *PaintLayer, fontID int32) float64 {
 
 // tabAdvance returns the width a tab character occupies: the distance from
 // posFromLineStart forward to the next tab stop, or a full tabStopPx when
-// already exactly on one. Shared by drawTextWithTabs and
-// measureSegmentVisualWidthWithTabs so the painted glyph advance and the
-// ::selection highlight-rect width stay identical (CLAUDE.md §4 dedup).
+// already exactly on one.
 func tabAdvance(posFromLineStart, tabStopPx float64) float64 {
 	rem := math.Mod(posFromLineStart, tabStopPx)
 	if rem < 1e-9 {
@@ -6869,74 +6884,6 @@ func lineStartX(box *layout.Box) float64 {
 		}
 	}
 	return lineStart
-}
-
-// measureSegmentVisualWidthWithTabs is measureSegmentVisualWidth's tab-
-// aware counterpart: text containing a tab character expands each tab to
-// its tab stop (CSS Text 3 §4.2), exactly mirroring drawTextWithTabs'
-// advance math, so the ::selection highlight rect covers the SAME width
-// the glyphs (or, for a bare tab, the expanded blank run) actually occupy
-// — plain measureSegmentVisualWidth measures "\t" as an ordinary glyph
-// advance (a few px), which left the highlight rect far narrower than the
-// real tab-stop-wide gap (active-selection-063.html: a lone tab's
-// highlight covered ~1 character cell instead of the full 4-character
-// tab-size span). segBox supplies X/Parent for the line-start-relative
-// tab-stop phase calculation; only the FINAL trailing tab-stop expansion
-// after the last non-tab segment is included (matching
-// measureSegmentVisualWidth's no-trailing-gap contract — there is no
-// "next character" to leave a gap before when this is the last/only
-// segment, which is the only shape LOU-344's target tests exercise).
-func (r *Renderer) measureSegmentVisualWidthWithTabs(segBox *layout.Box, fontID int32, layer *PaintLayer) float64 {
-	return r.measureTabAwareAdvance(segBox.Text, segBox, fontID, layer, false)
-}
-
-// measureSegmentAdvanceWithTabs is measureSegmentVisualWidthWithTabs'
-// counterpart for prefix positioning: measures the tab-aware advance of
-// text (typically box.Text[:n], everything BEFORE a later segment) so a
-// segment positioned after a tab lands at the tab-stop-expanded X, not the
-// tab's raw (much narrower) glyph advance — drawText's prefix-positioning
-// call previously used the plain (non-tab-aware) measureSegmentAdvance
-// unconditionally, which mispositioned any segment following a tab even
-// though the SELECTED segment's own width was already tab-stop-correct
-// (CodeRabbit review, LOU-344 PR #148).
-func (r *Renderer) measureSegmentAdvanceWithTabs(text string, refBox *layout.Box, fontID int32, layer *PaintLayer) float64 {
-	return r.measureTabAwareAdvance(text, refBox, fontID, layer, true)
-}
-
-// measureTabAwareAdvance is the shared implementation behind
-// measureSegmentVisualWidthWithTabs (text == refBox.Text, the selected
-// segment's own already-sliced box, refBox.X is where THAT segment starts)
-// and measureSegmentAdvanceWithTabs (text is a PREFIX of the original,
-// un-sliced box.Text, so refBox must be the ORIGINAL box — refBox.X is
-// where the prefix starts, i.e. the line's text-run start). Either way
-// refBox.X anchors the tab-stop phase calculation relative to the line
-// start; only Parent/X are read, never refBox.Text itself. The text between
-// the tabs advances as measureSegmentAdvanceTrailing has it, includeTrailing
-// saying whether the last character of text keeps its spacing. A vertical
-// line's tabs are painted as characters, with no tab stop (drawTextWithTabs
-// is the horizontal painter's), and measure as such.
-func (r *Renderer) measureTabAwareAdvance(text string, refBox *layout.Box, fontID int32, layer *PaintLayer, includeTrailing bool) float64 {
-	if layer.IsVerticalText || !strings.Contains(text, "\t") {
-		return r.measureSegmentAdvanceTrailing(text, fontID, layer, includeTrailing)
-	}
-	tabStopPx := r.tabStopIntervalPx(layer, fontID)
-	startX := lineStartX(refBox)
-	posFromLineStart := refBox.X - startX
-	total := 0.0
-	segments := strings.Split(text, "\t")
-	for i, seg := range segments {
-		if seg != "" {
-			segW := r.measureSegmentAdvanceTrailing(seg, fontID, layer, includeTrailing || i < len(segments)-1)
-			total += segW
-			posFromLineStart += segW
-		}
-		if i < len(segments)-1 {
-			tabW := tabAdvance(posFromLineStart, tabStopPx)
-			total += tabW
-			posFromLineStart += tabW
-		}
-	}
-	return total
 }
 
 // drawTextWithTabs renders text containing tab characters. Tab characters
@@ -7173,7 +7120,7 @@ func (r *Renderer) computeSpaceSkipWidths(layer *PaintLayer) spaceSkipWidths {
 	left, right := layer.decorationInlineSize(), layer.decorationInlineSize()
 	if leading < len(str) {
 		advanceTo := func(end int) float64 {
-			return r.measureSegmentAdvanceWithTabs(str[:end], box, fontID, layer)
+			return r.measureSegmentAdvance(str[:end], fontID, layer)
 		}
 		left, right = 0, 0
 		if leading > 0 {

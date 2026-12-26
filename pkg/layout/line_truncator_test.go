@@ -7,6 +7,9 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"louis14/pkg/css"
+	"louis14/pkg/text"
 )
 
 // paintedTextBoxes returns the text boxes under b that paint, in physical x
@@ -286,5 +289,84 @@ func TestLineTruncator_EllipsisBidiRuns(t *testing.T) {
 				t.Errorf("ellipsis width %g does not fill the free space %g: %s", sum, free, paintedTextRuns(div))
 			}
 		})
+	}
+}
+
+// TestLineTruncator_Tabs checks where the ellipsis goes in a line with tabs: a
+// tab is a child of its own, which stays whole unless it is one of a run. The
+// tabs that stay keep their stops, whatever the text-align, text-indent and
+// direction. The positions are Chrome 159's.
+func TestLineTruncator_Tabs(t *testing.T) {
+	const block = "white-space:pre;overflow:hidden;text-overflow:ellipsis;"
+	for _, c := range []struct{ style, content, want string }{
+		{"width:60px", "XX\tXXXX", `"XX"@0+20 "…"@20+10 ellipsis`},
+		{"width:100px", "XX\tXXXX", `"XX"@0+20 "\t"@20+60 "X"@80+10 "…"@90+10 ellipsis`},
+		{"width:120px", "X\t\tXXXX", `"X"@0+10 "\t"@10+70 "…"@80+10 ellipsis`},
+		{"width:120px;tab-size:30px", "X\t\t\t\tXXXX", `"X"@0+10 "\t\t\t"@10+80 "…"@90+10 ellipsis`},
+		{"width:120px", "\t\tXXXX", `"\t"@0+80 "…"@80+10 ellipsis`},
+
+		{"width:100px;text-align:center", "XX\tXXXX", `"XX"@0+20 "\t"@20+60 "X"@80+10 "…"@90+10 ellipsis`},
+		{"width:85px;text-align:center", "XX\tXXXX", `"XX"@0+20 "…"@20+10 ellipsis`},
+		{"width:110px;text-indent:15px", "XX\t\tXXXX", `"XX"@15+20 "\t"@35+45 "…"@80+10 ellipsis`},
+		{"width:100px;direction:rtl", "XX\tXXXX", `"…"@0+10 ellipsis "X"@10+10 "\t"@20+60 "XX"@80+20`},
+		{"width:60px;direction:rtl", "XX\tXXXX", `"…"@30+10 ellipsis "XX"@40+20`},
+		// Of tabs the leftmost is the one that goes to the next stop, the
+		// others are as wide as the stops are apart (ShapeResult::
+		// CreateForTabulationCharacters).
+		{"width:120px;direction:rtl", "X\t\tXXXX", `"…"@20+10 ellipsis "\t"@30+80 "X"@110+10`},
+		{"width:120px;direction:rtl;text-indent:15px", "X\t\tXXXX", `"…"@5+10 ellipsis "\t"@15+80 "X"@95+10`},
+		{"width:120px", `X<bdo dir="rtl">` + "\t\t</bdo>XXXX", `"X"@0+10 "\t"@10+70 "…"@80+10 ellipsis`},
+
+		// The first of them is wider than that where the next stop is less than
+		// half a space away.
+		{"width:100px;tab-size:33px", "XXX\t\tXXXX", `"XXX"@0+30 "\t"@30+36 "…"@66+10 ellipsis`},
+		{"width:100px;tab-size:33px;direction:rtl", "XXX\t\tXXXX", `"…"@27+10 ellipsis "\t"@37+33 "XXX"@70+30`},
+
+		// The stops are counted in spaces of the block (InlineNode::FontForTab).
+		{"width:200px", `<b style="letter-spacing:4px">X` + "\t\tX\tX</b>XXXX", `"X"@0+14 "\t\t"@14+146 "X"@160+14 "…"@174+10 ellipsis`},
+		{"width:120px", `X<b style="letter-spacing:4px">` + "\t\t</b>XXXX", `"X"@0+10 "\t"@10+70 "…"@80+10 ellipsis`},
+		{"width:120px;direction:rtl", `X<b style="letter-spacing:4px">` + "\t\t</b>XXXX", `"…"@20+10 ellipsis "\t"@30+80 "X"@110+10`},
+		{"width:120px;letter-spacing:2px", `X<b style="letter-spacing:0">` + "\t\t</b>XXXX", `"X"@0+12 "\t"@12+84 "…"@96+10 ellipsis`},
+
+		// A tab that starts the line stays, and the ellipsis after it is
+		// clipped.
+		{"width:60px", "\tXXXX", `"\t"@0+80 "…"@80+10 ellipsis`},
+		{"width:60px", "<b>\t</b>XXXX", `"\t"@0+80 "…"@80+10 ellipsis`},
+		{"width:60px", "<b>\tX</b>XXXX", `"\t"@0+80 "…"@80+10 ellipsis`},
+	} {
+		if got := describeLayout(t, ahemBlockPage(block+c.style, c.content), paintedTextRuns); got != c.want {
+			t.Errorf("%q, %s:\n got %s\nwant %s", c.content, c.style, got, c.want)
+		}
+	}
+}
+
+// TestTruncateChild_FirstChildOfOneCluster checks that the first child of a
+// line, which is ellipsized one cluster before its end where all of it is found
+// to fit (LineTruncator::TruncateChild, core/layout/inline/
+// line_truncator.cc:603-608 @ feb46ee808abee961e9321277b70b55697d3f8ad), keeps
+// nothing where it is of one cluster, and no text at all where it has none. No
+// page without a tab was found that gets here: other text is as wide in the
+// truncator as in the line.
+func TestTruncateChild_FirstChildOfOneCluster(t *testing.T) {
+	style := css.NewStyle()
+	style.Set("font-size", "10px")
+	style.Set("font-family", "Ahem")
+	for _, dir := range []Direction{DirectionLTR, DirectionRTL} {
+		for _, content := range []string{"X", ""} {
+			truncator := NewLineTruncator(style, 20, dir, text.FontConfig{})
+			child := LogicalLineItem{
+				Fragment:   &PhysicalFragment{Style: style, TextContent: content, Size: oldSizeToGeom(PhysicalSize{Width: 30, Height: 10})},
+				InlineItem: &InlineItem{Type: InlineItemText, Style: style},
+				InlineSize: 30,
+			}
+			ok, truncated := truncator.TruncateChild(20, true, &child, LineBoxPlacement{})
+			if !ok || truncated == nil {
+				t.Errorf("%q, %v: not truncated", content, dir)
+				continue
+			}
+			if got := truncated.Fragment.TextContent; got != "" || truncated.InlineSize != 0 {
+				t.Errorf("%q, %v: keeps %q, %v wide; want nothing", content, dir, got, truncated.InlineSize)
+			}
+		}
 	}
 }

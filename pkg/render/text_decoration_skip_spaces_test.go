@@ -248,9 +248,9 @@ func TestTextDecorationSkipSpaces_Vertical(t *testing.T) {
 		{"sideways line-through", "writing-mode: vertical-rl; text-decoration-line: line-through",
 			body, 0, 40, [][2]int{{60, 120}}},
 		{"upright underline", "writing-mode: vertical-rl; text-orientation: upright", body, 0, 8, [][2]int{{60, 120}}},
-		// louis14 gives a vertical line's tab no tab stop: it paints one
-		// character, 20px here, and that is what the trim takes off.
-		{"a leading tab of a vertical line", "writing-mode: vertical-rl", "&#9;XXX", 0, 8, [][2]int{{20, 80}}},
+		// A vertical line's tab goes to its tab stop too, eight spaces from the
+		// line's start here.
+		{"a leading tab of a vertical line", "writing-mode: vertical-rl", "&#9;XXX", 0, 8, [][2]int{{160, 220}}},
 		{"a trailing tab of an upright line", "writing-mode: vertical-rl; text-orientation: upright",
 			"XXX&#9;", 0, 8, [][2]int{{0, 60}}},
 		{"sideways-lr start", "writing-mode: sideways-lr; text-decoration-skip-spaces: start",

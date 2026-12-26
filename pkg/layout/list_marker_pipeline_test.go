@@ -320,19 +320,12 @@ func TestMarkerAnimatedStyleFiltered(t *testing.T) {
 // "ab" at inline-size 0 renders "a" / "b" on two lines.
 //
 // The plain-span equivalent (TestInlineLayout_OverflowWrapAnywhereAfterOpenTag)
-// already passes; what fails is the marker shape: breakTextAtWord's
-// remaining<=0 short-circuit keys off len(line.Results)>0, which the ::marker
-// box's zero-width open tag satisfies, ending the line before the char-break
-// dispatch is ever consulted (the dispatch itself also keys off
-// len(line.Results)==0 instead of !line.HasContent). Blink keys both off
-// placed content, and overflow-wrap:anywhere re-breaks the overflowing line
+// has no box around the text; the ::marker's open tag is a result of no width,
+// which must not count as content before the text. overflow-wrap:anywhere
+// re-breaks the overflowing line
 // with LineBreakType::kBreakCharacter (LineBreaker::SetCurrentStyleForce,
 // line_breaker.cc:4601-4616, RewindOverflow :4241-4341 @
 // 43cee02dc59fdad798675a735737510ecf0c9064).
-//
-// BLOCKED-ON-COORDINATOR (LOU-358): the fix lives in pkg/layout/
-// line_breaker.go, which is owned by in-flight LOU-346. Red until the gated
-// change lands.
 func TestInsideMarkerTextBreaksPerOverflowWrapAnywhere(t *testing.T) {
 	ol := &html.Node{Type: html.ElementNode, TagName: "ol"}
 	li := &html.Node{Type: html.ElementNode, TagName: "li", Parent: ol}

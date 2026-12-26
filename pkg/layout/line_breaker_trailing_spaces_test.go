@@ -168,7 +168,11 @@ func TestBreakSpacesHaveToFit(t *testing.T) {
 		{"manual", "", "XX YY ZZ", 5, []string{"XX ", "YY ZZ"}},
 		{"manual", "", "XX YY ZZ", 6, []string{"XX YY ", "ZZ"}},
 		{"manual", "", "XX <b>YY </b>ZZ", 5.5, []string{"XX ", "YY ZZ"}},
-		{"manual", "", " XX YY", 3, []string{" ", "XX ", "YY"}},
+		// The leading space's line also has the opportunity generated after it
+		// (InsertBreakOpportunityAfterLeadingPreservedSpaces, core/layout/
+		// inline/inline_items_builder.cc:1033-1054 @ a9f50e52, :1038-1059 @
+		// feb46ee8).
+		{"manual", "", " XX YY", 3, []string{" \u200b", "XX ", "YY"}},
 		{"manual", "overflow-wrap:anywhere", "X XX YY", 4, []string{"X ", "XX ", "YY"}},
 		// Text with soft hyphens.
 		{"manual", "", "XX~XX YY", 4, []string{"XX~", "XX ", "YY"}},

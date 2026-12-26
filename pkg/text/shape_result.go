@@ -152,6 +152,12 @@ func isCursiveScript(script language.Script) bool {
 	return false
 }
 
+// IsCursiveScriptCharacter reports whether c is a letter of a script whose
+// letters letter-spacing does not part.
+func IsCursiveScriptCharacter(c rune) bool {
+	return isCursiveScript(language.LookupScript(c))
+}
+
 // ApplySpacing adds spacing to the advance of the last glyph of each
 // cluster, in visual order, and adds up the widths again. The spacing's
 // text has a glyph's character at its CharacterIndex plus textStartOffset.

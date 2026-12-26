@@ -87,7 +87,9 @@ type rubyColumnEmitter struct {
 	// textContent is the outer InlineItemsData.TextContent: the sub-line
 	// breaker (CreateSubLineInfo) shares the same backing buffer, so item
 	// TextStart/TextEnd offsets index directly into it.
-	textContent     string
+	textContent string
+	// blockStyle is the outer InlineItemsData.ContainerStyle.
+	blockStyle      *css.Style
 	wdm             WritingDirectionMode
 	fonts           text.FontConfig
 	centralBaseline bool
@@ -355,10 +357,10 @@ func (e subLineEmitter) emitSubLineTextFragments(subLine *LineInfo, inlineOrigin
 	firstItemRelativeOffset, hasFirstItem := e.relativeOffset, false
 	for i := range subLine.Results {
 		r := subLine.Results[i]
-		if t := r.Item.Type; !hasFirstItem && (t == InlineItemText || t == InlineItemAtomicInline) {
+		if t := r.Item.fragmentItemType(); !hasFirstItem && (t == InlineItemText || t == InlineItemAtomicInline) {
 			firstItemRelativeOffset, hasFirstItem = e.relativeOffset, true
 		}
-		switch r.Item.Type {
+		switch r.Item.fragmentItemType() {
 		case InlineItemText:
 			start := len(*e.lineBox)
 			inlinePos = e.emitTextItem(r, inlinePos)
@@ -512,6 +514,7 @@ func (e subLineEmitter) addText(r InlineItemResult, content string, size, textHe
 	style := r.EffectiveStyle()
 	// Those of the whole item, whichever part content is.
 	annotationMetrics := textEmphasisAnnotationMetrics(style, e.wdm, e.fonts, e.textContent[r.TextStart:r.TextEnd], e.emphasisColumn)
+	tabInterval := tabStopInterval(&r, e.blockStyle, e.fonts, e.wdm)
 	for _, segment := range segmentFontOrientation(content, size, style, e.wdm, r.Item.BidiLevel, e.fonts) {
 		e.lineBox.AddChild(LogicalLineItem{Fragment: &PhysicalFragment{
 			Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
@@ -527,6 +530,7 @@ func (e subLineEmitter) addText(r InlineItemResult, content string, size, textHe
 			Style:             segment.style,
 			WritingDirection:  e.wdm,
 			AnnotationMetrics: annotationMetrics,
+			TabStopInterval:   tabInterval,
 		}, InlineItem: e.lineItem(r.Item), Offset: LogicalOffset{InlineOffset: offset.InlineOffset + segment.offset, BlockOffset: offset.BlockOffset}, RelativeOffset: e.relativeOffset, InlineSize: segment.size})
 	}
 }

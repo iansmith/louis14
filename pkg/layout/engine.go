@@ -662,6 +662,7 @@ func fragmentToBox(frag *PhysicalFragment, parent *Box, absX, absY float64) *Box
 		AppliedTextDecorations:        frag.AppliedTextDecorations,
 		IsFirstTextOnLine:             frag.IsFirstTextOnLine,
 		IsLastTextOnLine:              frag.IsLastTextOnLine,
+		TabStopInterval:               frag.TabStopInterval,
 		OutOfFlowContainer:            frag.OutOfFlowContainingNode,
 		HasCollapsedBorders:           frag.HasCollapsedBorders,
 		TableGridRect:                 frag.TableGridRect,

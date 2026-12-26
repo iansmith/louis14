@@ -121,7 +121,7 @@ func TestLineBreaker_StartsAfterBreakOpportunity_ControlSpace(t *testing.T) {
 // Text/UAX#14 there is no break opportunity between <span>p</span>,
 // <span>ppp</span>, <span>p</span> (no whitespace anywhere in the run), so
 // the whole "ppppp" run must overflow the container as ONE line rather
-// than wrap at a span boundary. LOU-346's breakTextAtWord fix (Checkpoint
+// than wrap at a span boundary. LOU-346's fix (Checkpoint
 // 2) applies in both LineBreakerContent and LineBreakerMinContent modes
 // (same code path, line_breaker.go's overflow-detection branch runs in
 // both) — this test confirms normal-mode wrapping specifically, not just
