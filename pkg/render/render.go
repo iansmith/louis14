@@ -141,6 +141,9 @@ type Renderer struct {
 	// unculledBelow memoizes hasUnculledDescendant per layer for one paint.
 	unculledBelow map[*PaintLayer]bool
 
+	// inlineNodesBelow memoizes inlineElementNodes per block for one paint.
+	inlineNodesBelow map[*layout.LayoutInputNode]map[*html.Node]*layout.LayoutInputNode
+
 	// LOU-344: ::selection highlight painting. selectionRange carries the
 	// document's current DOM Selection/Range (html.Document.Selection,
 	// populated by pkg/js's Selection/Range API bindings);
@@ -618,6 +621,7 @@ func (r *Renderer) beginPaintPass(viewportW, viewportH float64) {
 	r.embeddedViewport.W = viewportW
 	r.embeddedViewport.H = viewportH
 	r.svgImagesForContainer = nil
+	r.inlineNodesBelow = nil
 	r.tempFontIDs = r.tempFontIDs[:0]
 	r.externalSVG = newExternalSVGCache(r.externalSVGFetcher)
 }
@@ -6906,9 +6910,11 @@ func (r *Renderer) measureSegmentAdvanceWithTabs(text string, refBox *layout.Box
 // refBox.X anchors the tab-stop phase calculation relative to the line
 // start; only Parent/X are read, never refBox.Text itself. The text between
 // the tabs advances as measureSegmentAdvanceTrailing has it, includeTrailing
-// saying whether the last character of text keeps its spacing.
+// saying whether the last character of text keeps its spacing. A vertical
+// line's tabs are painted as characters, with no tab stop (drawTextWithTabs
+// is the horizontal painter's), and measure as such.
 func (r *Renderer) measureTabAwareAdvance(text string, refBox *layout.Box, fontID int32, layer *PaintLayer, includeTrailing bool) float64 {
-	if !strings.Contains(text, "\t") {
+	if layer.IsVerticalText || !strings.Contains(text, "\t") {
 		return r.measureSegmentAdvanceTrailing(text, fontID, layer, includeTrailing)
 	}
 	tabStopPx := r.tabStopIntervalPx(layer, fontID)
@@ -7148,7 +7154,7 @@ func (r *Renderer) computeSpaceSkipWidths(layer *PaintLayer) spaceSkipWidths {
 	if line == nil {
 		return widths
 	}
-	atLineLeft, atLineRight := spaceSkipLineEnds(line, box)
+	atLineLeft, atLineRight := r.spaceSkipLineEnds(line, box)
 	atLineLeft = atLineLeft && skip.SkipStart
 	atLineRight = atLineRight && skip.SkipEnd
 	if !atLineLeft && !atLineRight {
@@ -7204,13 +7210,13 @@ func (r *Renderer) computeSpaceSkipWidths(layer *PaintLayer) spaceSkipWidths {
 // inside an inline box fragment the walk is of that box's items alone
 // (spaceSkipScope), and, as Chrome 159 does, from inside an annotation of
 // that annotation's.
-func spaceSkipLineEnds(line, textBox *layout.Box) (left, right bool) {
+func (r *Renderer) spaceSkipLineEnds(line, textBox *layout.Box) (left, right bool) {
 	at := slices.Index(line.Children, textBox)
 	block := containingLayoutNode(textBox)
 	if at < 0 || block == nil {
 		return false, false
 	}
-	scope := spaceSkipScope(line, textBox, block)
+	scope := r.spaceSkipScope(line, textBox, block)
 	// stops reports whether the walk ends at item: an inline leaf in scope
 	// that is not text of skip spaces.
 	stops := func(item *layout.Box) bool {
@@ -7223,15 +7229,10 @@ func spaceSkipLineEnds(line, textBox *layout.Box) (left, right bool) {
 		}
 		return scope == nil || isInclusiveAncestor(scope, item.Node)
 	}
-	rubyTexts := sync.OnceValue(func() map[*html.Node]bool {
-		groups := inlinePaintGroups{rubyTexts: map[*html.Node]bool{}}
-		groups.addRubyTexts(block)
-		return groups.rubyTexts
-	})
 	// rubyTextOf returns the ruby annotation box is in, or nil.
 	rubyTextOf := func(box *layout.Box) *html.Node {
 		for n := box.Node; n != nil && n != block.DOMNode; n = html.LayoutTreeBuilderTraversalParent(n) {
-			if rubyTexts()[n] {
+			if node := r.inlineElementNodes(block)[n]; node != nil && node.Style() != nil && node.Style().IsInlineRubyText() {
 				return n
 			}
 		}
@@ -7259,23 +7260,44 @@ func spaceSkipLineEnds(line, textBox *layout.Box) (left, right bool) {
 // whole line, as it does through culled inlines. The boxes are those with a
 // fragment on line, and those Blink makes one for where louis14 makes none
 // (hasBoxFragmentInBlink).
-func spaceSkipScope(line, textBox *layout.Box, block *layout.LayoutInputNode) *html.Node {
-	var node *layout.LayoutInputNode // of the element last looked at
+func (r *Renderer) spaceSkipScope(line, textBox *layout.Box, block *layout.LayoutInputNode) *html.Node {
 	for n := textBox.Node; n != nil && n != block.DOMNode; n = html.LayoutTreeBuilderTraversalParent(n) {
 		if slices.ContainsFunc(line.Children, func(c *layout.Box) bool { return c.Node == n && isInlineBoxFragment(c) }) {
 			return n
 		}
-		// The layout tree is searched once, then climbed with the elements.
-		if node != nil && node.Parent() != nil && node.Parent().DOMNode == n {
-			node = node.Parent()
-		} else {
-			node = inlineBoxNode(block, n)
-		}
-		if node != nil && hasBoxFragmentInBlink(node) {
+		if node := r.inlineElementNodes(block)[n]; node != nil && hasBoxFragmentInBlink(node) {
 			return n
 		}
 	}
 	return nil
+}
+
+// inlineElementNodes returns the layout node of each element of block's
+// inline formatting context, made once a paint: every text box of a
+// paragraph asks.
+func (r *Renderer) inlineElementNodes(block *layout.LayoutInputNode) map[*html.Node]*layout.LayoutInputNode {
+	if nodes, ok := r.inlineNodesBelow[block]; ok {
+		return nodes
+	}
+	nodes := map[*html.Node]*layout.LayoutInputNode{}
+	var add func(*layout.LayoutInputNode)
+	add = func(parent *layout.LayoutInputNode) {
+		for _, child := range parent.Children() {
+			if child.DOMNode != nil && nodes[child.DOMNode] == nil {
+				nodes[child.DOMNode] = child
+			}
+			// What a block or an atomic inline holds is no part of it.
+			if child.IsAnonymous() || layout.IsLayoutInline(child.Style(), child.DOMNode) {
+				add(child)
+			}
+		}
+	}
+	add(block)
+	if r.inlineNodesBelow == nil {
+		r.inlineNodesBelow = map[*layout.LayoutInputNode]map[*html.Node]*layout.LayoutInputNode{}
+	}
+	r.inlineNodesBelow[block] = nodes
+	return nodes
 }
 
 // hasBoxFragmentInBlink reports whether Blink gives the inline node a box
