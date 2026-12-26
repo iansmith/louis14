@@ -134,7 +134,7 @@ func splitBase(base string) baseURL {
 	}
 	var path string
 	path, b.query, _ = parsePath(fullPath)
-	b.path = string(doPath(nil, path))
+	b.path = string(doPath(nil, path, canonSpecialURL))
 	return b
 }
 
@@ -331,7 +331,7 @@ func doResolveAbsoluteFile(relative string) string {
 // fullPath.
 func canonicalizeAfterAuthority(prefix, fullPath string) string {
 	path, query, ref := parsePath(fullPath)
-	out := doPath([]byte(prefix), path)
+	out := doPath([]byte(prefix), path, canonSpecialURL)
 	return string(appendQueryAndRef(out, query, ref))
 }
 
@@ -373,7 +373,7 @@ func doResolveRelativePath(base baseURL, relative string) string {
 	}
 	out := []byte(base.prefix)
 	pathBegin := len(out)
-	out, above := doPartialPathInternal(out, pathBegin, path, fixture)
+	out, above := doPartialPathInternal(out, pathBegin, path, canonSpecialURL, fixture)
 	if fixture {
 		dir := strings.Repeat("../", above) + string(out[pathBegin+1:])
 		if dir == "" || IsAbsoluteURL(dir) {
@@ -396,27 +396,37 @@ func copyToLastSlash(path string) string {
 	return path[:strings.LastIndexAny(path, `/\`)+1]
 }
 
-// doPath appends the canonical form of a whole path to out: "/" for an
-// empty one, and with a slash in front when it has none. Mirrors DoPath
-// (url/url_canon_path.cc:319-367 @ feb46ee8) for a special URL.
-func doPath(out []byte, path string) []byte {
+// doPath appends the canonical form of a whole path to out, with a slash in
+// front when it has none. An empty one is "/" in a special URL and stays
+// empty in any other, where a backslash is no slash either
+// (kNonSpecialLeadingSlashHandling is on, url/url_features.cc:35-36). Mirrors
+// DoPath (url/url_canon_path.cc:319-367 @ feb46ee8).
+func doPath(out []byte, path string, mode canonMode) []byte {
 	pathBegin := len(out)
-	if path == "" || !isSlashOrBackslash(path[0]) {
+	special := mode != canonNonSpecialURL
+	if path == "" {
+		if special {
+			out = append(out, '/')
+		}
+		return out
+	}
+	if path[0] != '/' && !(special && path[0] == '\\') {
 		out = append(out, '/')
 	}
-	out, _ = doPartialPathInternal(out, pathBegin, path, false)
+	out, _ = doPartialPathInternal(out, pathBegin, path, mode, false)
 	return out
 }
 
 // doPartialPathInternal appends the canonical form of path to out, whose
 // path begins at pathBegin. Mirrors DoPartialPathInternal
-// (url/url_canon_path.cc:181-300 @ feb46ee8) for a special URL:
+// (url/url_canon_path.cc:181-300 @ feb46ee8):
 //
 //   - a single-dot segment is skipped and a double-dot one takes the
 //     segment before it away, "%2e" being a dot in either (:211-248); any
 //     other dot is copied, "%2e" as written (:226-235, :249-258;
 //     kPreservePercentEncodedDotInPath is on, url/url_features.cc:45-46);
-//   - a backslash is a slash (:260-272);
+//   - a backslash is a slash in a special URL, and itself in any other
+//     (:260-272);
 //   - a "%" is copied, whether or not it escapes anything (:273-288);
 //   - the characters of kPathCharLookup's ESCAPE (:54-79) are
 //     percent-encoded, a byte at a time (:289-291).
@@ -425,7 +435,7 @@ func doPath(out []byte, path string) []byte {
 // file path, which louis14 leaves as written but for the dots and the
 // backslashes; above counts its double-dot segments that had no segment to
 // take, the output being at its root.
-func doPartialPathInternal(out []byte, pathBegin int, path string, fixture bool) (canonical []byte, above int) {
+func doPartialPathInternal(out []byte, pathBegin int, path string, mode canonMode, fixture bool) (canonical []byte, above int) {
 	for i := 0; i < len(path); i++ {
 		if dotLen := isDot(path[i:]); dotLen > 0 {
 			disposition, consumed := notADirectory, 0
@@ -446,7 +456,7 @@ func doPartialPathInternal(out []byte, pathBegin int, path string, fixture bool)
 			continue
 		}
 		switch c := path[i]; {
-		case c == '\\':
+		case c == '\\' && mode != canonNonSpecialURL:
 			out = append(out, '/')
 		case !fixture && shouldEscapeInPath(c):
 			out = appendEscapedChar(out, c)

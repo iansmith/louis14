@@ -479,6 +479,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 	}
 
 	e.registerImageConstructor(ctx)
+	registerURL(ctx)
 	e.registerXMLSerializer(ctx)
 	registerWindowViewportSize(e.vm, ctx)
 	registerWindowScroll(ctx, e.vm.GlobalObject(), doc)

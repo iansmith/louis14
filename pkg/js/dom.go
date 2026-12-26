@@ -72,6 +72,9 @@ type domContext struct {
 	// (canvas_rendering_context_2d.go).
 	canvasContexts map[*html.Node]*canvasRenderingContext2D
 
+	// urlType is the URL interface (url.go).
+	urlType *wrapperTypeInfo[domURL]
+
 	// ranges maps each JS Range proxy (from document.createRange() or `new
 	// Range()`) back to its Go-side *html.Range, the same
 	// proxy-identity-to-Go-state pattern the node cache above uses (and

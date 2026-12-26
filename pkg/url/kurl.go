@@ -1,0 +1,391 @@
+package url
+
+import (
+	"strconv"
+	"strings"
+)
+
+// KURL is a URL in canonical form with its parts, or what is left of a text
+// that is no URL. Mirrors Blink's KURL
+// (third_party/blink/renderer/platform/weborigin/kurl.h @ feb46ee8), whose
+// members named here are the same at the pin a9f50e52 (kurl.cc is the same
+// file at both).
+//
+// The zero KURL is Blink's null URL. Not ported: the inner URL of a
+// filesystem: one, a query's character encoding (every query is UTF-8), and
+// the members script's URL classes do not use.
+type KURL struct {
+	// spec is the canonical text: string_.
+	spec    string
+	isValid bool
+	parsed  parsed
+}
+
+// NewKURL returns the URL a text that is an absolute URL gives. Mirrors
+// KURL::KURL(const StringView&) (kurl.cc:240 @ feb46ee8).
+func NewKURL(url string) KURL {
+	return NewKURLWithBase(KURL{}, url)
+}
+
+// NewKURLWithBase resolves relative against base. Mirrors KURL::KURL(const
+// KURL&, const StringView&) (kurl.cc:262 @ feb46ee8) with KURL::Init
+// (:893-943) and url::ResolveRelative (DoResolveRelative,
+// url/url_util.cc:321-389 @ feb46ee8): the tabs and new lines of relative are
+// removed; what has a scheme of its own, other than base's with fewer than
+// two slashes after it, is canonicalized alone; anything else is resolved
+// against base, which is not possible when base has an opaque path, a bare
+// fragment aside.
+func NewKURLWithBase(base KURL, relative string) KURL {
+	relative = doRemoveURLWhitespace(relative)
+	b := baseURL{}
+	if base.parsed.scheme.isNonempty() {
+		b = splitBase(base.spec)
+		b.hierarchical = !base.parsed.hasOpaquePath
+	}
+	trimmed := trimURL(relative)
+	// A bare fragment resolves against any base that has a scheme
+	// (DoIsRelativeUrl, url/url_canon_relative.cc:148-151, :163-166 @
+	// feb46ee8): it replaces base's own (DoResolveRelativePath, :444-466).
+	if strings.HasPrefix(trimmed, "#") && base.parsed.scheme.isNonempty() {
+		source := base.parsed
+		source.ref = some(trimmed[1:])
+		return newCanonicalKURL(canonicalizeParsed(source))
+	}
+	component, isRelative, ok := doIsRelativeURL(b, trimmed)
+	switch {
+	case !ok:
+		return KURL{}
+	case !isRelative:
+		return newCanonicalKURL(doCanonicalize(relative))
+	}
+	// The resolver canonicalizes the path, the query and the fragment; the
+	// authority of a reference that has one is canonicalized here, with the
+	// parts read off the result.
+	return newCanonicalKURL(doCanonicalize(doResolveRelativeURL(b, component)))
+}
+
+func newCanonicalKURL(spec string, p parsed, ok bool) KURL {
+	return KURL{spec: spec, isValid: ok, parsed: p}
+}
+
+// IsNull mirrors KURL::IsNull (kurl.cc:316 @ feb46ee8) for the zero KURL; a
+// text that gave nothing is null here too, where Blink's is empty.
+func (u KURL) IsNull() bool { return u.spec == "" && !u.isValid }
+
+// IsEmpty mirrors KURL::IsEmpty (kurl.cc:320 @ feb46ee8).
+func (u KURL) IsEmpty() bool { return u.spec == "" }
+
+// IsValid mirrors KURL::IsValid (kurl.cc:324 @ feb46ee8).
+func (u KURL) IsValid() bool { return u.isValid }
+
+// GetString returns the canonical text. Mirrors KURL::GetString (kurl.h @
+// feb46ee8).
+func (u KURL) GetString() string { return u.spec }
+
+// Protocol returns the scheme, without its ":". Mirrors KURL::Protocol
+// (kurl.cc:374 @ feb46ee8).
+func (u KURL) Protocol() string { return u.parsed.scheme.text }
+
+// ProtocolIs mirrors KURL::ProtocolIs (kurl.cc @ feb46ee8).
+func (u KURL) ProtocolIs(protocol string) bool {
+	return u.isValid && u.parsed.scheme.text == protocol
+}
+
+// Host mirrors KURL::Host (kurl.cc:379 @ feb46ee8).
+func (u KURL) Host() string { return u.parsed.host.text }
+
+// HasPort mirrors KURL::HasPort (kurl.cc:328 @ feb46ee8).
+func (u KURL) HasPort() bool { return u.parsed.port.valid }
+
+// Port returns the port, and 0 for none: a default port is none. Mirrors
+// KURL::Port (kurl.cc:383 @ feb46ee8).
+func (u KURL) Port() uint16 {
+	if !u.isValid || u.parsed.port.text == "" {
+		return 0
+	}
+	return uint16(parsePort(u.parsed.port.text))
+}
+
+// User mirrors KURL::User (kurl.cc:404 @ feb46ee8).
+func (u KURL) User() string { return u.parsed.username.text }
+
+// Pass mirrors KURL::Pass (kurl.cc:396 @ feb46ee8).
+func (u KURL) Pass() string { return u.parsed.password.text }
+
+// GetPath mirrors KURL::GetPath (kurl.cc:457 @ feb46ee8).
+func (u KURL) GetPath() string { return u.parsed.path.text }
+
+// Query returns the query without its "?". Mirrors KURL::Query (kurl.cc:439
+// @ feb46ee8).
+func (u KURL) Query() string { return u.parsed.query.text }
+
+// QueryWithLeadingQuestionMark returns the query with its "?", and "" for
+// none or an empty one. Mirrors KURL::QueryWithLeadingQuestionMark
+// (kurl.cc:446 @ feb46ee8).
+func (u KURL) QueryWithLeadingQuestionMark() string {
+	return withLeading('?', u.isValid, u.parsed.query)
+}
+
+// HasFragmentIdentifier mirrors KURL::HasFragmentIdentifier (kurl.cc:431 @
+// feb46ee8).
+func (u KURL) HasFragmentIdentifier() bool { return u.parsed.ref.valid }
+
+// FragmentIdentifier returns the fragment without its "#". Mirrors
+// KURL::FragmentIdentifier (kurl.cc:411 @ feb46ee8).
+func (u KURL) FragmentIdentifier() string { return u.parsed.ref.text }
+
+// FragmentIdentifierWithLeadingNumberSign returns the fragment with its "#",
+// and "" for none or an empty one. Mirrors
+// KURL::FragmentIdentifierWithLeadingNumberSign (kurl.cc:421 @ feb46ee8).
+func (u KURL) FragmentIdentifierWithLeadingNumberSign() string {
+	return withLeading('#', u.isValid, u.parsed.ref)
+}
+
+func withLeading(delimiter byte, isValid bool, c component) string {
+	if !isValid || c.text == "" {
+		return ""
+	}
+	return string(delimiter) + c.text
+}
+
+// HasOpaquePath mirrors KURL::HasOpaquePath (kurl.h @ feb46ee8).
+func (u KURL) HasOpaquePath() bool { return u.parsed.hasOpaquePath }
+
+// IncludesCredentials mirrors KURL::IncludesCredentials (kurl.h @ feb46ee8).
+func (u KURL) IncludesCredentials() bool {
+	return u.parsed.username.text != "" || u.parsed.password.text != ""
+}
+
+// IsStandard reports whether the scheme is special. Mirrors KURL::IsStandard
+// (kurl.cc:816 @ feb46ee8).
+func (u KURL) IsStandard() bool {
+	return u.parsed.scheme.text != "" && isStandardScheme(u.parsed.scheme.text+":")
+}
+
+// IsHierarchical mirrors KURL::IsHierarchical (kurl.cc:812 @ feb46ee8).
+func (u KURL) IsHierarchical() bool {
+	return u.IsStandard() || (u.isValid && !u.parsed.hasOpaquePath)
+}
+
+// CanSetHostOrPort mirrors KURL::CanSetHostOrPort (kurl.cc:800 @ feb46ee8).
+func (u KURL) CanSetHostOrPort() bool { return u.IsHierarchical() }
+
+// CanSetPathname mirrors KURL::CanSetPathname (kurl.cc:804 @ feb46ee8).
+func (u KURL) CanSetPathname() bool { return u.IsHierarchical() }
+
+// CanRemoveHost mirrors KURL::CanRemoveHost (kurl.cc:808 @ feb46ee8).
+func (u KURL) CanRemoveHost() bool {
+	return u.IsHierarchical() && !u.IncludesCredentials() && !u.HasPort()
+}
+
+// replaceComponents canonicalizes the URL anew from source, its own parts
+// with some replaced, and keeps the result; with preserveValidity only when
+// that is a valid URL. Mirrors KURL::ReplaceComponents (kurl.cc:1034-1054 @
+// feb46ee8) with url::ReplaceComponents for parts other than the scheme
+// (DoReplaceComponents, url/url_util.cc:470-488 @ feb46ee8).
+func (u *KURL) replaceComponents(source parsed, preserveValidity bool) {
+	spec, np, ok := canonicalizeParsed(source)
+	if ok || !preserveValidity {
+		*u = newCanonicalKURL(spec, np, ok)
+	}
+}
+
+// SetProtocol sets the scheme to what protocol has before its first ":", and
+// reports whether that is a scheme. It changes nothing where the URL would
+// stop or begin to be special, or would be a file: URL with credentials or a
+// port, or a special one without a host. Mirrors KURL::SetProtocol
+// (kurl.cc:477-547 @ feb46ee8); the URL with the new scheme is canonicalized
+// whole, as DoReplaceComponents does (url/url_util.cc:398-437 @ feb46ee8).
+func (u *KURL) SetProtocol(protocol string) bool {
+	newProtocol, _, _ := strings.Cut(protocol, ":")
+	_, canon, ok := doScheme(nil, some(newProtocol))
+	if !ok || canon == "" {
+		return false
+	}
+	if isStandardScheme(u.Protocol() + ":") {
+		if !isStandardScheme(canon + ":") {
+			return true
+		}
+		const file = "file"
+		newIsFile, oldIsFile := canon == file, u.ProtocolIs(file)
+		if newIsFile && !oldIsFile && (u.HasPort() || u.IncludesCredentials()) {
+			return true
+		}
+		if !newIsFile && oldIsFile && u.parsed.host.text == "" {
+			return true
+		}
+	}
+	afterColon := ""
+	if n := len(u.parsed.scheme.text) + 1; len(u.spec) > n {
+		afterColon = u.spec[n:]
+	}
+	_, recanonicalized, _ := doCanonicalize(doRemoveURLWhitespace(canon + ":" + afterColon))
+	u.replaceComponents(recanonicalized, false)
+	return true
+}
+
+// parsePortFromString returns the digits value begins with, without the
+// zeros in front but for one. Mirrors ParsePortFromString (kurl.cc:551-569 @
+// feb46ee8).
+func parsePortFromString(value string) string {
+	digits := 0
+	for digits < len(value) && '0' <= value[digits] && value[digits] <= '9' {
+		digits++
+	}
+	zeros := 0
+	for zeros < digits && value[zeros] == '0' {
+		zeros++
+	}
+	if zeros == digits && zeros > 0 {
+		zeros--
+	}
+	return value[zeros:digits]
+}
+
+// findHostPart returns host up to what ends a host: a "/", "?" or "#", and a
+// backslash in a special URL. Mirrors FindHostPart (kurl.cc:581 @ feb46ee8).
+func findHostPart(host string, isSpecial bool) string {
+	terminators := "/?#"
+	if isSpecial {
+		terminators = `/?#\`
+	}
+	if end := strings.IndexAny(host, terminators); end >= 0 {
+		return host[:end]
+	}
+	return host
+}
+
+// SetHost mirrors KURL::SetHost (kurl.cc:588 @ feb46ee8).
+func (u *KURL) SetHost(input string) {
+	source := u.parsed
+	source.host = some(findHostPart(doRemoveURLWhitespace(input), u.IsStandard()))
+	u.replaceComponents(source, false)
+}
+
+// SetHostAndPort sets the host, and the port when input has one after the
+// host that leaves the URL valid. Mirrors KURL::SetHostAndPort
+// (kurl.cc:597-648 @ feb46ee8).
+func (u *KURL) SetHostAndPort(input string) {
+	hostAndPort := findHostPart(doRemoveURLWhitespace(input), u.IsStandard())
+	ipv6Terminator := strings.LastIndexByte(hostAndPort, ']')
+	if ipv6Terminator < 0 {
+		ipv6Terminator = 0
+		if strings.HasPrefix(hostAndPort, "[") {
+			ipv6Terminator = len(hostAndPort)
+		}
+	}
+	host, port := hostAndPort, ""
+	switch colon := strings.IndexByte(hostAndPort[ipv6Terminator:], ':'); {
+	case colon == 0 && ipv6Terminator == 0:
+		return
+	case colon >= 0:
+		colon += ipv6Terminator
+		host, port = hostAndPort[:colon], parsePortFromString(hostAndPort[colon+1:])
+	}
+	source := u.parsed
+	source.host = some(host)
+	u.replaceComponents(source, false)
+	if u.isValid && port != "" {
+		source = u.parsed
+		source.port = some(port)
+		u.replaceComponents(source, true)
+	}
+}
+
+// RemovePort mirrors KURL::RemovePort (kurl.cc:650 @ feb46ee8).
+func (u *KURL) RemovePort() {
+	if !u.HasPort() {
+		return
+	}
+	source := u.parsed
+	source.port = component{}
+	u.replaceComponents(source, false)
+}
+
+// SetPort sets the port to the number input begins with, and reports whether
+// it begins with one that a port can be. Mirrors KURL::SetPort(const String&)
+// (kurl.cc:658 @ feb46ee8) with KURL::SetPort(uint16_t) (:672), where the
+// scheme's default port is no port.
+func (u *KURL) SetPort(input string) bool {
+	parsedPort := parsePortFromString(doRemoveURLWhitespace(input))
+	if parsedPort == "" {
+		return false
+	}
+	port, err := strconv.ParseUint(parsedPort, 10, 16)
+	if err != nil {
+		return false
+	}
+	if int(port) == defaultPortForScheme(u.Protocol()) {
+		u.RemovePort()
+		return true
+	}
+	source := u.parsed
+	source.port = some(strconv.FormatUint(port, 10))
+	u.replaceComponents(source, false)
+	return true
+}
+
+// SetUser mirrors KURL::SetUser (kurl.cc:686 @ feb46ee8).
+func (u *KURL) SetUser(user string) {
+	if user == "" && !u.parsed.username.valid {
+		return
+	}
+	source := u.parsed
+	source.username = some(user)
+	u.replaceComponents(source, false)
+}
+
+// SetPass mirrors KURL::SetPass (kurl.cc:703 @ feb46ee8).
+func (u *KURL) SetPass(pass string) {
+	if pass == "" && !u.parsed.password.valid {
+		return
+	}
+	source := u.parsed
+	source.password = some(pass)
+	u.replaceComponents(source, false)
+}
+
+// SetFragmentIdentifier sets the fragment, be it empty. Mirrors
+// KURL::SetFragmentIdentifier (kurl.cc:720 @ feb46ee8) for a string that is
+// not null; RemoveFragmentIdentifier is the null one.
+func (u *KURL) SetFragmentIdentifier(input string) {
+	source := u.parsed
+	source.ref = some(doRemoveURLWhitespace(input))
+	u.replaceComponents(source, false)
+}
+
+// RemoveFragmentIdentifier mirrors KURL::RemoveFragmentIdentifier
+// (kurl.cc:738 @ feb46ee8).
+func (u *KURL) RemoveFragmentIdentifier() {
+	if !u.HasFragmentIdentifier() {
+		return
+	}
+	source := u.parsed
+	source.ref = component{}
+	u.replaceComponents(source, false)
+}
+
+// SetQuery sets the query, be it empty, to input without the "?" it may
+// begin with. Mirrors KURL::SetQuery (kurl.cc:747 @ feb46ee8) for a string
+// that is not null; ClearQuery is the null one.
+func (u *KURL) SetQuery(input string) {
+	source := u.parsed
+	source.query = some(strings.TrimPrefix(doRemoveURLWhitespace(input), "?"))
+	u.replaceComponents(source, false)
+}
+
+// ClearQuery takes the query away with its "?": KURL::SetQuery of a null
+// string, which is url::Replacements::ClearQuery (kurl.cc:751-752 @
+// feb46ee8). Go has no null string to pass SetQuery.
+func (u *KURL) ClearQuery() {
+	source := u.parsed
+	source.query = component{}
+	u.replaceComponents(source, false)
+}
+
+// SetPath mirrors KURL::SetPath (kurl.cc:770 @ feb46ee8).
+func (u *KURL) SetPath(input string) {
+	source := u.parsed
+	source.path = some(doRemoveURLWhitespace(input))
+	u.replaceComponents(source, false)
+}
