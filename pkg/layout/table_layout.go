@@ -1388,14 +1388,24 @@ func (tla *TableLayoutAlgorithm) collectColumns(columns []*LayoutInputNode) (wid
 	wdm := tla.space.WritingDirection
 	isFixedLayout := tla.isFixedTableLayout()
 	columnIndex := 0
-	// visitColumn adds a column or a childless group. A column with no width
-	// of its own has that of group, the group it is in.
+	// visitColumn adds a column or a childless group; group is the spec of the
+	// group the column is in, if any.
 	visitColumn := func(column *LayoutInputNode, group tableColWidth) {
 		span := tableColumnSpan(column)
 		spec := extractColWidthSpec(column.Style(), wdm)
 		spec.colIndex, spec.span = columnIndex, span
-		if !spec.hasWidth && group.hasWidth {
-			spec.width, spec.hasWidth = group.constrainedWidth(), true
+		if group.hasWidth {
+			// Blink reads a column's max-width but never applies it
+			// (CreateColumn, core/layout/table/
+			// table_layout_algorithm_types.cc:86-115 @ same SHA). Here that
+			// holds for the columns of a group with a width; the group
+			// itself and other columns are still clamped.
+			spec.hasMax = false
+			// In auto layout a column with no width takes the group's
+			// (VisitCol, table_layout_utils.cc:343-348 @ same SHA).
+			if !spec.hasWidth && !isFixedLayout {
+				spec.width, spec.hasWidth = group.constrainedWidth(), true
+			}
 		}
 		if spec.hasWidth || spec.hasMin || spec.hasMax || spec.hasPercent {
 			widths = append(widths, spec)
@@ -1413,10 +1423,7 @@ func (tla *TableLayoutAlgorithm) collectColumns(columns []*LayoutInputNode) (wid
 			visitColumn(column, tableColWidth{})
 			continue
 		}
-		var group tableColWidth
-		if !isFixedLayout {
-			group = extractColWidthSpec(column.Style(), wdm)
-		}
+		group := extractColWidthSpec(column.Style(), wdm)
 		start := columnIndex
 		for _, child := range column.Children() {
 			visitColumn(child, group)
