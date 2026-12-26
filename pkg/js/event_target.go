@@ -42,10 +42,10 @@ const (
 // (a Boolean wrapper object too, as WebIDL converts any object in the union
 // to the dictionary); anything else converts to the boolean `capture`
 // (EventTarget::addEventListener overloads, core/dom/events/event_target.cc:
-// 528-583). A `passive` left out is false: the default that is true for the
-// touch and wheel events of the window, the document and <body>
-// (SetDefaultAddEventListenerOptions, :471-524 @
-// feb46ee808abee961e9321277b70b55697d3f8ad) is not ported.
+// 547-599 @ feb46ee808abee961e9321277b70b55697d3f8ad). A `passive` left out
+// is false: the default that is true for the touch and wheel events of the
+// window, the document and <body> (SetDefaultAddEventListenerOptions,
+// :471-524 there) is not ported.
 func eventListenerOption(options goja.Value, name string) bool {
 	if dictionary, ok := options.(*goja.Object); ok {
 		options = dictionary.Get(name)
@@ -364,7 +364,8 @@ func (ctx *domContext) eventTargetValue(node *html.Node) goja.Value {
 }
 
 // domEvent is an event being dispatched: its JS object, and the state Blink's
-// Event has for it (core/dom/events/event.h).
+// Event has for it (core/dom/events/event.h:374-401 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 type domEvent struct {
 	obj                 *goja.Object
 	typ                 string
@@ -381,6 +382,7 @@ func (ctx *domContext) newDOMEvent(typ string, bubbles, cancelable bool, target 
 	_ = ev.obj.Set("type", typ)
 	_ = ev.obj.Set("bubbles", bubbles)
 	_ = ev.obj.Set("cancelable", cancelable)
+	_ = ev.obj.Set("composed", false)
 	_ = ev.obj.Set("target", target)
 	_ = ev.obj.DefineAccessorProperty("defaultPrevented", ctx.vm.ToValue(func(goja.FunctionCall) goja.Value {
 		return ctx.vm.ToValue(ev.defaultPrevented)
@@ -498,8 +500,8 @@ func (ctx *domContext) dispatchDOMEvent(target *html.Node, ev *domEvent) {
 // listener removed while the event is dispatched does not run; a once
 // listener is removed before it runs; an exception in one listener is
 // reported and does not stop the others. Mirrors
-// EventTarget::FireEventListeners (event_target.cc:1002-1080, :1091 and :1110
-// @ feb46ee808abee961e9321277b70b55697d3f8ad for passive listeners).
+// EventTarget::FireEventListeners (event_target.cc:977-1113 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 //
 // An event handler, unlike a listener, cancels the event by returning false
 // (JSEventHandler::InvokeInternal, bindings/core/v8/js_event_handler.cc:

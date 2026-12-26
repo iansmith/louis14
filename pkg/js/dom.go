@@ -915,7 +915,9 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 			return goja.Null()
 		}
 	case "onload", "onerror", "onbeforetoggle", "ontoggle":
-		return e.ctx.eventHandler(e.node, key)
+		if e.hasInterfaceMember(key) {
+			return e.ctx.eventHandler(e.node, key)
+		}
 	case "showPopover", "hidePopover", "togglePopover":
 		if e.hasInterfaceMember(key) {
 			return e.ctx.popoverOperations[key]
@@ -1552,8 +1554,10 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		// list (setAttributeEventListener). The engine dispatches an
 		// <img>'s load / error from its ImageLoader and other elements'
 		// load after the window load event (Engine.Execute).
-		e.ctx.setAttributeEventListener(e.node, key[len("on"):], val)
-		return true
+		if e.hasInterfaceMember(key) {
+			e.ctx.setAttributeEventListener(e.node, key[len("on"):], val)
+			return true
+		}
 	}
 	if e.Has(key) {
 		return false // read only, or not ported
@@ -1630,7 +1634,6 @@ func (e *elementAccessor) Has(key string) bool {
 		"remove", "append", "prepend", "before", "after", "replaceChild", "replaceWith", "replaceChildren",
 		"cloneNode", "contains", "hasChildNodes",
 		"getElementsByTagName", "getElementsByClassName",
-		"onload", "onerror", "onbeforetoggle", "ontoggle",
 		"focus", "blur",
 		"scrollLeft", "scrollTop", "scrollTo", "scrollIntoView", "scrollIntoViewIfNeeded", "scrollWidth", "scrollHeight",
 		"getBoundingClientRect", "getClientRects",
@@ -1646,6 +1649,12 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 	switch key {
 	case "dataset", "computedStyleMap":
 		return true, e.node.Type == html.ElementNode
+	case "onload", "onerror", "onbeforetoggle", "ontoggle":
+		// The interfaces that include GlobalEventHandlers (core/html/
+		// html_element.idl:93, core/svg/svg_element.idl:33, core/mathml/
+		// mathml_element.idl:9 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+		return true, e.isHTMLElement() || e.node.IsSVGElement() ||
+			e.node.Type == html.ElementNode && e.node.NamespaceURI() == html.MathMLNamespaceURI
 	case "select":
 		return true, hasSelectMethod(e.node)
 	case "transform":
@@ -1928,7 +1937,6 @@ func (e *elementAccessor) Keys() []string {
 		"remove", "append", "prepend", "before", "after", "replaceChild", "replaceWith", "replaceChildren",
 		"cloneNode", "contains", "hasChildNodes",
 		"getElementsByTagName", "getElementsByClassName",
-		"onload", "onerror", "onbeforetoggle", "ontoggle",
 		"focus", "blur",
 		"getBoundingClientRect", "getClientRects",
 		"animate", "getAnimations", "addEventListener", "removeEventListener",
@@ -1936,7 +1944,7 @@ func (e *elementAccessor) Keys() []string {
 	keys = append(keys, shadowMembers(e.node)...)
 	// The members Has reports for one interface only.
 	for _, key := range []string{"data", "src", "type", "value", "checked", "defaultChecked", "indeterminate", "length", "splitText", "substringData", "appendData", "insertData", "deleteData", "replaceData", "content", "contentDocument", "contentWindow", "name",
-		"tabIndex", "contentEditable", "inert", "popover", "showPopover", "hidePopover", "togglePopover", "controls", "href", "disabled", "open",
+		"onload", "onerror", "onbeforetoggle", "ontoggle", "tabIndex", "contentEditable", "inert", "popover", "showPopover", "hidePopover", "togglePopover", "controls", "href", "disabled", "open",
 		"currentSrc", "crossOrigin", "naturalWidth", "naturalHeight", "complete", "width", "height"} {
 		if e.hasInterfaceMember(key) {
 			keys = append(keys, key)
