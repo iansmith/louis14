@@ -27,9 +27,9 @@ type gridLayoutTrackCollection struct {
 	// trackSizes are the track sizing functions, as they resolved at the
 	// size the tracks were sized at (TrackSpanProperties in Blink,
 	// grid_track_collection.h:35 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Set for the rows of a grid
-	// in a fragmentation context, and for the tracks its subgrids take from
-	// them.
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Set in a grid with
+	// subgrids and in those, and for the rows of any grid in a fragmentation
+	// context.
 	trackSizes []gridTrackSize
 	// extra is set for the tracks a subgrid takes from its parent grid.
 	extra subgridExtraMargins
@@ -78,6 +78,16 @@ func (c *gridLayoutTrackCollection) gutter() float64 {
 	return c.gap
 }
 
+// hasNonDefiniteTrack reports whether one of the tracks has no fixed size.
+// Mirrors GridLayoutTrackCollection::HasNonDefiniteTrack
+// (grid_track_collection.cc:954 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *gridLayoutTrackCollection) hasNonDefiniteTrack() bool {
+	return slices.ContainsFunc(c.trackSizes, func(trackSize gridTrackSize) bool {
+		_, definite := trackSize.definiteSize()
+		return !definite
+	})
+}
+
 // subgridTrackSpan is where a subgrid takes the tracks of one of its axes
 // from: the tracks from begin to end (exclusive) of its parent grid, in
 // reverse order when isOppositeDirection. outerStart and outerEnd are the
@@ -112,9 +122,7 @@ func (c *gridLayoutTrackCollection) createSubgridTrackCollection(span subgridTra
 		},
 	}
 	sub.sizes = slices.Clone(c.sizes[span.begin:span.end])
-	if c.trackSizes != nil {
-		sub.trackSizes = slices.Clone(c.trackSizes[span.begin:span.end])
-	}
+	sub.trackSizes = slices.Clone(c.trackSizes[span.begin:span.end])
 	if span.isOppositeDirection {
 		slices.Reverse(sub.sizes)
 		slices.Reverse(sub.trackSizes)
