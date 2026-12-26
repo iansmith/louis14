@@ -194,6 +194,23 @@ test("dialog", function () {
 	states.push(display(d));
 	return states.join();
 });
+test("summary", function () {
+	host.innerHTML = "<details><summary popover></summary><summary popover></summary></details>" +
+		"<details open><p></p><summary popover></summary></details><div><summary popover></summary></div>";
+	return [].map.call(host.querySelectorAll("summary"), function (s) {
+		var states = [styles(s, ["display", "position"])], main = display(s) == "list-item";
+		function logMarker() {
+			if (main) states.push(styles(s, ["listStyleType", "listStylePosition", "counterIncrement"]));
+		}
+		logMarker();
+		s.showPopover();
+		states.push(display(s));
+		logMarker();
+		s.hidePopover();
+		states.push(display(s));
+		return states.join();
+	}).join(" / ");
+});
 test("svg", function () {
 	var s = document.createElementNS(svgNS, "svg");
 	s.setAttribute("popover", "");

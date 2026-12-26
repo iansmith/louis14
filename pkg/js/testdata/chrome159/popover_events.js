@@ -122,6 +122,32 @@ step("cancel showing", [function () {
 	a.showPopover();
 	logOpen(a) + " " + a.togglePopover();
 }]);
+step("values event handlers return", [function () {
+	[false, undefined, true, 0].forEach(function (value) {
+		["set", "listener"].forEach(function (kind) {
+			a = add("manual");
+			function f() { return value; }
+			if (kind == "set") a.onbeforetoggle = f; else a.addEventListener("beforetoggle", f);
+			a.showPopover();
+			log([" " + kind, value, open(a)].join(" "));
+		});
+	});
+}]);
+step("an event handler returning false as it hides", [
+	function () {
+		a = add("manual"); a.showPopover();
+		a.onbeforetoggle = a.ontoggle = function () { return false; };
+		a.addEventListener("beforetoggle", function (event) { log(" " + event.type + " " + event.defaultPrevented); });
+		a.addEventListener("toggle", function (event) { log(" " + event.type + " " + event.defaultPrevented); });
+		a.hidePopover();
+		logOpen(a);
+	}]);
+step("cancel showing in a passive listener", [function () {
+	a = add("manual");
+	a.addEventListener("beforetoggle", prevent, {passive: true});
+	a.showPopover();
+	logOpen(a);
+}]);
 step("cancel hiding", [
 	function () { a = add("manual"); a.showPopover(); },
 	function () {
