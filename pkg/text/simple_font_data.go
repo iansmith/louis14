@@ -155,6 +155,12 @@ func (d simpleFontData) IdeographicInlineSize() (float64, bool) {
 	return d.IdeographicAdvanceHeight()
 }
 
+// TextAutoSpaceInlineSize is not written yet (LOU-1519).
+func (d simpleFontData) TextAutoSpaceInlineSize() float64 { return 0 }
+
+// TextAutoSpaceInlineSize is not written yet (LOU-1519).
+func (f *Font) TextAutoSpaceInlineSize(description FontDescription) float64 { return 0 }
+
 // HasXHeight reports that the font has a usable x-height. Mirrors
 // FontMetrics::HasXHeight, has_x_height_ && x_height_ > 0
 // (platform/fonts/font_metrics.h:107 @

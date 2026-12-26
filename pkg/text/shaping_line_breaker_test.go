@@ -24,6 +24,8 @@ import (
 // (ShapingLineBreakerTest::SetUp, shaping_line_breaker_test.cc:85).
 const breakerFontSize = 12
 
+var breakerDescription = FontDescription{Size: breakerFontSize}
+
 // breakerCall is a call of a breaker's shape function.
 type breakerCall struct {
 	start, end int
@@ -43,7 +45,7 @@ type testBreaker struct {
 // newTestBreaker returns a breaker of shape's result of start to end.
 func newTestBreaker(t *testing.T, shape func(start, end int) *ShapeResult, iterator *LazyLineBreakIterator, hyphenation *Hyphenation, start, end int) *testBreaker {
 	b := &testBreaker{t: t, result: shape(start, end)}
-	b.ShapingLineBreaker = NewShapingLineBreaker(b.result, iterator, hyphenation, func(start, end int, options ShapeOptions) *ShapeResult {
+	b.ShapingLineBreaker = NewShapingLineBreaker(b.result, iterator, hyphenation, latinFont(), breakerDescription, func(start, end int, options ShapeOptions) *ShapeResult {
 		b.calls = append(b.calls, breakerCall{start, end, options})
 		return shape(start, end)
 	})
@@ -108,7 +110,7 @@ func (b *testBreaker) checkGlyphs(name string, line *ShapeResultView, want *Shap
 func fontShaper(font *Font, text string, direction geometry.Direction) func(start, end int) *ShapeResult {
 	shaper := NewHarfBuzzShaper(text)
 	return func(start, end int) *ShapeResult {
-		return shaper.Shape(font, FontDescription{Size: breakerFontSize}, direction, start, end)
+		return shaper.Shape(font, breakerDescription, direction, start, end)
 	}
 }
 
@@ -940,6 +942,7 @@ func TestShapingLineBreakerInvariants(t *testing.T) {
 		}
 	}
 	rightToLeft := []geometry.Direction{geometry.DirectionRTL}
+	font := latinFont()
 	for _, source := range []struct {
 		name       string
 		tokens     []string
@@ -950,8 +953,8 @@ func TestShapingLineBreakerInvariants(t *testing.T) {
 		{"sticky", []string{"a", "b", "C", "D", "E", " ", " ", "é", "a\u0301", "\u00AD", "-", "あ", "\u3000", ")", "example", "hyphenation"},
 			bothDirections, stickyShaper, 3000},
 		{"Latin", []string{"A", "V", "T", "o", "W", "e", "f", "i", " ", " ", "é", "\u00AD", "-", "office", "hyphenation"},
-			[]geometry.Direction{geometry.DirectionLTR}, ofFont(latinFont()), 200},
-		{"Hebrew", []string{"ש", "ל", "ו", "ם", "ע", "ט", "ב", " ", " "}, rightToLeft, ofFont(latinFont()), 100},
+			[]geometry.Direction{geometry.DirectionLTR}, ofFont(font), 200},
+		{"Hebrew", []string{"ש", "ל", "ו", "ם", "ע", "ט", "ב", " ", " "}, rightToLeft, ofFont(font), 100},
 		{"Arabic", []string{"ع", "ا", "ئ", "ل", "ة", "ك", "ب", "ي", "ر", "ج", "د", " ", " "}, rightToLeft, ofFont(naskhFont(t)), 200},
 	} {
 		for round := range source.rounds {
@@ -996,7 +999,7 @@ func TestShapingLineBreakerInvariants(t *testing.T) {
 			shapeRange := source.shaper(text, direction)
 			result := shapeRange(rangeStart, rangeEnd)
 			start, startReshaped := rangeStart, false
-			breaker := NewShapingLineBreaker(result, iterator, hyphenation, func(from, to int, options ShapeOptions) *ShapeResult {
+			breaker := NewShapingLineBreaker(result, iterator, hyphenation, font, breakerDescription, func(from, to int, options ShapeOptions) *ShapeResult {
 				if from < start || to > rangeEnd || from >= to || !isBoundary(from) || !isBoundary(to) {
 					t.Fatalf("%s: line from %d: shapes %d-%d", name, start, from, to)
 				}

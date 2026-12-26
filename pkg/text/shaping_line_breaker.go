@@ -54,13 +54,14 @@ type ShapingLineBreakerResult struct {
 // there it scans back to a valid break opportunity. Unless that is at a
 // safe-to-break boundary, the start or the end of the line is shaped again for
 // what the break changes (ShapingLineBreaker, shaping_line_breaker.h:26-170).
-//
-// Blink's breaker also takes the font, for the auto-spacing hooks only, which
-// are not ported yet (see ShapeLine).
 type ShapingLineBreaker struct {
 	result        *ShapeResult
 	breakIterator *LazyLineBreakIterator
 	hyphenation   *Hyphenation
+	// font and description are Blink's font_, for the width of the
+	// auto-spacing in result.
+	font        *Font
+	description FontDescription
 	// shape is Blink's virtual Shape (shaping_line_breaker.h:92-94): the
 	// shape result of start to end of the text, shaped by itself.
 	shape func(start, end int, options ShapeOptions) *ShapeResult
@@ -72,10 +73,11 @@ type ShapingLineBreaker struct {
 }
 
 // NewShapingLineBreaker returns a breaker of result, the shape result of a
-// range of breakIterator's text. hyphenation may be nil
+// range of breakIterator's text. hyphenation may be nil. font and description
+// are what the text is set in
 // (ShapingLineBreaker::ShapingLineBreaker, shaping_line_breaker.h:41-44).
-func NewShapingLineBreaker(result *ShapeResult, breakIterator *LazyLineBreakIterator, hyphenation *Hyphenation, shape func(start, end int, options ShapeOptions) *ShapeResult) *ShapingLineBreaker {
-	return &ShapingLineBreaker{result: result, breakIterator: breakIterator, hyphenation: hyphenation, shape: shape}
+func NewShapingLineBreaker(result *ShapeResult, breakIterator *LazyLineBreakIterator, hyphenation *Hyphenation, font *Font, description FontDescription, shape func(start, end int, options ShapeOptions) *ShapeResult) *ShapingLineBreaker {
+	return &ShapingLineBreaker{result: result, breakIterator: breakIterator, hyphenation: hyphenation, font: font, description: description, shape: shape}
 }
 
 // SetLineStart sets the start of the current line (shaping_line_breaker.h:70).
