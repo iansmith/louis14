@@ -2,9 +2,10 @@
 <div id="log"></div>
 <iframe id="frame" name="named" srcdoc='<!DOCTYPE html><body><script>
 function log(s) { parent.document.getElementById("log").textContent += s + ";"; }
-log("frame: parent===top " + (parent === top) + ", parent===window " + (parent === window) + ", self " + (self === window) + ", length " + length +
+log("frame: parent===top " + (parent === top) + ", parent===window " + (parent === window) + ", self " + (self === window) +
   ", frames===window " + (frames === window) + ", frameElement " + frameElement.id + ", origin " + origin + ", closed " + closed);
 log("frame: parent.parent===parent " + (parent.parent === parent) + ", parent[0]===window " + (parent[0] === window) + ", parent.named===window " + (parent.named === window));
+onload = () => log("frame load: length " + length);
 </script>
 <iframe srcdoc="<!DOCTYPE html><script>
 top.document.getElementById(&apos;log&apos;).textContent += &apos;nested: parent===top &apos; + (parent === top) + &apos;, parent.parent===top &apos; + (parent.parent === top) +

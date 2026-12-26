@@ -38,15 +38,15 @@ func TestAttachShadow(t *testing.T) {
 		var root = host.attachShadow({mode: "open"});
 		check(host.shadowRoot, root, "shadowRoot");
 		throws(() => host.attachShadow({mode: "open"}), "NotSupportedError", "second root");
-		var closed = other.attachShadow({mode: "closed", delegatesFocus: true, slotAssignment: "manual", serializable: true, clonable: true});
+		var closedRoot = other.attachShadow({mode: "closed", delegatesFocus: true, slotAssignment: "manual", serializable: true, clonable: true});
 		check(other.shadowRoot, null, "closed shadowRoot");
-		check(closed.mode, "closed", "closed mode");
+		check(closedRoot.mode, "closed", "closed mode");
 		for (const name of ["delegatesFocus", "serializable", "clonable"]) {
 			check(root[name], false, "default " + name);
-			check(closed[name], true, name);
+			check(closedRoot[name], true, name);
 		}
 		check(root.slotAssignment, "named", "default slotAssignment");
-		check(closed.slotAssignment, "manual", "slotAssignment");
+		check(closedRoot.slotAssignment, "manual", "slotAssignment");
 		check("attachShadow" in host, true, "in an element");
 		check("attachShadow" in text, false, "in a text node");
 	`)
@@ -121,11 +121,11 @@ func TestSlotMembers(t *testing.T) {
 		check(b.assignedSlot, null, "assignedSlot after name changed");
 		check(root.assignedSlot, undefined, "assignedSlot of the root");
 
-		var closed = other.attachShadow({mode: "closed"});
-		closed.innerHTML = "<slot></slot>";
+		var closedRoot = other.attachShadow({mode: "closed"});
+		closedRoot.innerHTML = "<slot></slot>";
 		other.appendChild(b);
 		b.slot = "";
-		same(closed.firstChild.assignedNodes(), [b], "assignedNodes in a closed tree");
+		same(closedRoot.firstChild.assignedNodes(), [b], "assignedNodes in a closed tree");
 		check(b.assignedSlot, null, "assignedSlot in a closed tree");
 	`)
 }

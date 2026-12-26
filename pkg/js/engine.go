@@ -20,6 +20,9 @@ import (
 // Engine executes JavaScript against an HTML document's DOM.
 type Engine struct {
 	vm *goja.Runtime
+	// eventLoop is the event loop of the page the engine's document is in,
+	// one for the page's top-level document and its frames' (event_loop.go).
+	*eventLoop
 	// imageFetcher loads the images script asks for (img.src); nil serves
 	// only data: URLs, and blob: URLs to script (fetcherForURL). See
 	// SetImageFetcher.
@@ -46,6 +49,11 @@ type Engine struct {
 	// publicURLs holds the blob: URLs script registered
 	// (URL.createObjectURL).
 	publicURLs publicURLManager
+	// messageEvents is the MessageEvent interface (registerMessageEvent),
+	// and cloneIntrinsics the built-in functions a structured clone uses in
+	// this runtime (intrinsicsForClone).
+	messageEvents   *wrapperTypeInfo[messageEvent]
+	cloneIntrinsics *cloneIntrinsics
 
 	// Layout snapshot from the most recent layout pass, used to back
 	// getComputedStyle. Set via SetLayoutSnapshot before Execute, and again
@@ -70,14 +78,8 @@ type Engine struct {
 	// isChildFrame is true for the engine of a child frame's document
 	// (loadChildFrame).
 	isChildFrame bool
-
-	// needsLayoutTreeUpdate is true when script has run since the frame
-	// lifecycle last updated style, so the next lifecycle update must
-	// (updateAllLifecyclePhases). It stands in for
-	// Document::NeedsLayoutTreeUpdate (core/dom/document.h @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which reads the style dirty
-	// bits louis14 does not have.
-	needsLayoutTreeUpdate bool
+	// destroyed is true once that frame is gone (isContextDestroyed).
+	destroyed bool
 
 	// frameCallbacks are the requestAnimationFrame callbacks waiting for
 	// their frame, callbacksToInvoke the ones the frame in progress is
@@ -90,24 +92,11 @@ type Engine struct {
 	callbacksToInvoke []*frameCallback
 	nextCallbackID    int64
 
-	// The event loop's state (event_loop.go): its time, the time of its
-	// latest animation frame, the timers and the wait for the screenshot.
-	now           time.Duration
-	lastFrameTime time.Duration
-	deadline      time.Duration
-	timers        domTimerCoordinator
-	screenshot    screenshotWait
-	// taskBudget is the wall-clock time one task may take (SetTaskBudget),
-	// and watchdog what enforces it for the document Execute runs
-	// (guardTask, givenUp). firstErr is that document's first uncaught
-	// exception (reportException).
+	// timers are the document's timers (event_loop.go).
+	timers domTimerCoordinator
+	// taskBudget is the wall-clock time one task of the page may take
+	// (SetTaskBudget): the engine of its top-level document has it.
 	taskBudget time.Duration
-	watchdog   *taskWatchdog
-	firstErr   error
-	// timeOrigin is the wall-clock time, in ms since the Unix epoch, that
-	// the loop's time 0 stands for: the document's html.Document.TimeOrigin
-	// (registerScriptClocks).
-	timeOrigin int64
 
 	// doc is the document most recently passed to Execute, retained so
 	// CurrentSelection() can read doc.Selection after scripts finish
@@ -134,7 +123,9 @@ func New() *Engine {
 	e := &Engine{
 		vm:           vm,
 		imageLoaders: make(map[*html.Node]*imageLoader),
+		taskBudget:   defaultTaskBudget,
 	}
+	e.eventLoop = newEventLoop(e, 0, time.Now().UnixMilli())
 
 	// Register console API
 	c := &consoleAPI{}
@@ -147,6 +138,7 @@ func New() *Engine {
 	// feb46ee808abee961e9321277b70b55697d3f8ad and @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	vm.Set("self", vm.GlobalObject())
+	e.registerGlobalWindow()
 
 	// requestAnimationFrame and cancelAnimationFrame: see
 	// Engine.requestAnimationFrame for when the frame runs. A first argument
@@ -186,14 +178,12 @@ func New() *Engine {
 	vm.Set("setTimeout", timerFn(true))
 	vm.Set("setInterval", timerFn(false))
 	clearTimer := func(call goja.FunctionCall) goja.Value {
-		e.timers.removeByID(int64(toWebIDLLong(call.Argument(0))))
+		e.clearTimer(int64(toWebIDLLong(call.Argument(0))))
 		return goja.Undefined()
 	}
 	vm.Set("clearTimeout", clearTimer)
 	vm.Set("clearInterval", clearTimer)
 
-	e.taskBudget = defaultTaskBudget
-	e.watchdog = &taskWatchdog{}
 	e.registerScriptClocks()
 
 	// WPT reftest helpers. Tests load these via external
@@ -265,7 +255,6 @@ func toWebIDLLong(v goja.Value) int32 {
 // Performance::now (core/timing/performance.cc:1318-1320) read. louis14 does
 // not coarsen the time as Performance::now does (ClampTimeResolution).
 func (e *Engine) registerScriptClocks() {
-	e.timeOrigin = time.Now().UnixMilli()
 	performance := e.vm.NewObject()
 	_ = performance.Set("now", func() float64 { return frameTimeMs(e.now) })
 	_ = performance.DefineAccessorProperty("timeOrigin", e.vm.ToValue(func() float64 {
@@ -353,10 +342,11 @@ func (e *Engine) postTask(fn func()) *postedTask {
 }
 
 // runPostedTasks runs the queued tasks in order, including any they post. An
-// image a style requested in one task has loaded in the next.
+// image a style requested in one task has loaded in the next. The tasks of a
+// document whose frame is gone do not run.
 func (e *Engine) runPostedTasks() {
 	e.finishStyleImageLoads()
-	for len(e.tasks) > 0 {
+	for len(e.tasks) > 0 && !e.isContextDestroyed() {
 		t := e.tasks[0]
 		e.tasks = e.tasks[1:]
 		if !t.canceled {
@@ -476,14 +466,38 @@ func bodyOnloadHandler(doc *html.Document) string {
 	return ""
 }
 
-// Execute runs all scripts from the document against the DOM.
-// Scripts are executed in order. An uncaught error does not stop the page:
-// the first one is returned when the page is done, for the caller to log.
-// After all scripts run, any onload handler registered on the global
-// scope (window.onload = ... or just onload = ...) is called.
-// Then <body onload="..."> attribute is fired, and finally any
-// element-level onload callbacks (e.g. iframe.onload) are fired.
+// Execute runs all scripts from the document against the DOM (load), and
+// then the page's event loop until the screenshot would be taken: the timers,
+// messages and animation frames of the document and of the documents in its
+// frames. An uncaught error does not stop the page: the first one is returned
+// when the page is done, for the caller to log.
 func (e *Engine) Execute(doc *html.Document) error {
+	if doc.TimeOrigin == 0 {
+		doc.TimeOrigin = time.Now().UnixMilli()
+	}
+	// The event loop starts at the document's time, 0 for a new document,
+	// with nothing of an earlier document.
+	e.eventLoop = newEventLoop(e, doc.AnimationClock.CurrentTime(), doc.TimeOrigin)
+	defer e.shutdown()
+	e.noteFrames(doc)
+	e.load(doc)
+	// The page has loaded: the wait for the screenshot begins, and the
+	// event loop runs the page's timers and animation frames until it ends.
+	e.waitLoad()
+	e.runEventLoop()
+	// The caller's last layout pass paints what the loop left.
+	e.updateAllLifecyclePhases()
+
+	return e.firstErr
+}
+
+// load runs the scripts of doc, the page's top-level document or a frame's,
+// in order, loads its child frames and dispatches its load event: any onload
+// handler registered on the global scope (window.onload = ... or just
+// onload = ...) is called, then the <body onload="..."> attribute, and
+// finally any element-level onload callbacks (e.g. iframe.onload). What the
+// scripts left waiting is the event loop's.
+func (e *Engine) load(doc *html.Document) {
 	e.doc = doc
 	// The document starts with nothing of the document an earlier Execute
 	// ran: an ImageLoader belongs to its element, a document's destruction
@@ -493,7 +507,12 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the list of available
 	// images is the engine's own (no Blink analog: the memory cache is the
 	// renderer's and holds a resource weakly), so that what a page loads
-	// does not depend on the page before it.
+	// does not depend on the page before it. The timers and frame callbacks
+	// are the document's too, and count their ids from 1
+	// (DOMTimerCoordinator, FrameRequestCallbackCollection).
+	e.tasks = nil
+	e.frameCallbacks, e.callbacksToInvoke, e.nextCallbackID = nil, nil, 0
+	e.timers = domTimerCoordinator{}
 	clear(e.imageLoaders)
 	e.availableImages = nil
 	e.publicURLs = publicURLManager{}
@@ -505,6 +524,9 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// can set event handlers and start image requests.
 	ctx.engine = e
 	e.ctx = ctx
+	if e.isChildFrame {
+		e.engines = append(e.engines, e)
+	}
 	ctx.layoutStyles = e.layoutStyles
 	ctx.layoutBoxes = e.layoutBoxes
 	// The images of the parsed document load while its first script runs.
@@ -513,23 +535,8 @@ func (e *Engine) Execute(doc *html.Document) error {
 	if doc.Root != nil {
 		ctx.parseEventHandlerAttributes(doc.Root)
 	}
-	// Script mutations of <style>/<link> elements (insert, remove, text
-	// change) must reach the derived doc.Stylesheets before anything reads
-	// the cascade: before each layout flush a script forces, and once more
-	// when Execute returns (on every path, including a script error) for
-	// the caller's post-script layout. Mirrors Document::
-	// UpdateStyleAndLayoutTree → StyleEngine::UpdateActiveStyleSheets
-	// (core/css/style_engine.cc:674 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	defer doc.UpdateActiveStyleSheets()
-	if update := e.updateLayout; update != nil {
-		ctx.updateLayout = func() map[*html.Node]*layout.Box {
-			doc.UpdateActiveStyleSheets()
-			boxes := update()
-			ctx.layoutStyles, ctx.layoutBoxes = e.layoutStyles, boxes
-			e.loadPendingStyleImages(ctx)
-			return boxes
-		}
+	if e.page.updateLayout != nil {
+		ctx.updateLayout = e.updateStyleAndLayout
 	}
 
 	e.registerImageConstructor(ctx)
@@ -547,27 +554,19 @@ func (e *Engine) Execute(doc *html.Document) error {
 	e.registerXMLSerializer(ctx)
 	registerWindowViewportSize(e.vm, ctx)
 	registerWindowScroll(ctx, e.vm.GlobalObject(), doc)
+	registerDOMWindow(ctx, e.vm.GlobalObject(), doc)
+	registerNamedFrames(ctx)
+	registerMessageEvent(ctx)
+	registerOnMessage(ctx)
 
 	// Animations notify a finished state in a microtask.
 	doc.EnqueueMicrotask = e.enqueueMicrotask
-	defer func() { doc.EnqueueMicrotask = nil }()
 	// Transitions queue an event only when a listener for it exists.
 	doc.HasListenerType = ctx.hasListenerType
-	defer func() { doc.HasListenerType = nil }()
-	// The event loop starts at the document's time, 0 for a new document,
-	// with nothing of an earlier document, and the animation clock follows
-	// it between frames.
+	// The animation clock follows the event loop's time between frames.
 	clock := &doc.AnimationClock
-	if doc.TimeOrigin == 0 {
-		doc.TimeOrigin = time.Now().UnixMilli()
-	}
-	e.resetEventLoop(clock.CurrentTime())
-	// A page given up for a task that did not return keeps its script
-	// stopped until Execute returns (givenUp).
-	defer e.vm.ClearInterrupt()
 	clock.SetTickClock(func() time.Duration { return e.now })
 	clock.SetAllowedToDynamicallyUpdateTime(true)
-	defer clock.SetAllowedToDynamicallyUpdateTime(false)
 
 	// The caller's first layout pass was frame 0: the animations its style
 	// started become ready at timeline time 0.
@@ -576,9 +575,10 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// Each step below is a task of the page's load. They run at time 0, in
 	// the frame the first layout pass was: each ends with the rendering
 	// update (updateAllLifecyclePhases). An uncaught exception is reported
-	// and the page goes on (reportException).
+	// and the page goes on (reportException). A script that removes the
+	// frame it runs in ends the load.
 	runLoadTask := func(step func() error) {
-		if e.givenUp() {
+		if e.givenUp() || e.isContextDestroyed() {
 			return
 		}
 		e.reportException(e.runTask(step))
@@ -611,12 +611,15 @@ func (e *Engine) Execute(doc *html.Document) error {
 	}
 	if ctx.hasListenerType(eventTypeDOMContentLoaded) || ctx.hasListenerType(eventTypeReadystatechange) {
 		runLoadTask(parserDone)
-	} else {
+	} else if !e.isContextDestroyed() {
 		e.reportException(e.runTask(parserDone))
 	}
-	// The timers the scripts set with no delay were queued before the load
-	// event's task.
-	e.runReadyTimers()
+	// The timers the page's scripts set with no delay were queued before the
+	// load event's task. A frame's wait for the page's load event: Chrome
+	// 159 runs them after it (testdata/chrome159/frame_message_order.txt).
+	if !e.isChildFrame {
+		e.runReadyTasks()
+	}
 	// The document's images finish loading before the window load event.
 	runLoadTask(func() error {
 		e.startParsedImageLoads(ctx)
@@ -626,10 +629,8 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// The document's child frames load before it completes
 	// (loadChildFrames); each frame's tasks are its own, with their own
 	// budgets.
-	if !e.givenUp() && e.loadChildFrames(doc) {
-		// The frames' scripts changed what this document renders.
-		e.needsLayoutTreeUpdate = true
-		e.updateAllLifecyclePhases()
+	if !e.isContextDestroyed() {
+		e.loadChildFrames(doc)
 	}
 
 	// The document is complete (Document::CheckCompletedInternal,
@@ -679,20 +680,24 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// The load event has finished, so the layout that followed it signals
 	// document.fonts.ready.
 	ctx.fonts.signalReady(runLoadTask)
+}
 
-	if e.isChildFrame {
-		// The page's event loop is its top-level document's
-		// (loadChildFrame).
-		return e.firstErr
-	}
-	// The page has loaded: the wait for the screenshot begins, and the
-	// event loop runs the page's timers and animation frames until it ends.
-	e.waitLoad()
-	e.runEventLoop()
-	// The caller's last layout pass paints what the loop left.
-	e.updateAllLifecyclePhases()
-
-	return e.firstErr
+// contextDestroyed ends the script context of the engine's document: Execute
+// has returned, or the document's frame is gone. Mirrors
+// ExecutionContext::NotifyContextDestroyed (core/execution_context/
+// execution_context.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), after
+// which no task, timer or callback of the context runs.
+func (e *Engine) contextDestroyed() {
+	// The tick clock is the event loop's.
+	e.doc.AnimationClock.SetAllowedToDynamicallyUpdateTime(false)
+	// A page given up for a task that did not return keeps its script
+	// stopped until Execute returns (givenUp).
+	e.vm.ClearInterrupt()
+	e.doc.HasListenerType = nil
+	e.doc.EnqueueMicrotask = nil
+	// For the caller's post-script layout (updateStyleAndLayout), on every
+	// path, including a script error.
+	e.doc.UpdateActiveStyleSheets()
 }
 
 // eventTypeDOMContentLoaded and eventTypeReadystatechange mirror
@@ -707,9 +712,11 @@ const (
 // https://html.spec.whatwg.org/#report-an-exception): Execute returns the
 // first one when the page is done, for the caller to log. An exception a
 // listener of a dispatched event throws is not reported (fireEventListeners).
+//
+// An exception of a frame's document names the frame.
 func (e *Engine) reportException(err error) {
-	if e.firstErr == nil {
-		e.firstErr = err
+	if err != nil && e.firstErr == nil {
+		e.firstErr = e.nameFrame(err)
 	}
 }
 
@@ -758,14 +765,14 @@ func registerWindowViewportSize(vm *goja.Runtime, ctx *domContext) {
 		return int(view.Width), int(view.Height)
 	}
 	window := vm.GlobalObject()
-	_ = window.DefineAccessorProperty("innerWidth", vm.ToValue(func(goja.FunctionCall) goja.Value {
+	defineReadOnlyAttribute(vm, window, goja.FLAG_TRUE, "innerWidth", func() goja.Value {
 		w, _ := viewportSize()
 		return vm.ToValue(w)
-	}), nil, goja.FLAG_TRUE, goja.FLAG_TRUE)
-	_ = window.DefineAccessorProperty("innerHeight", vm.ToValue(func(goja.FunctionCall) goja.Value {
+	})
+	defineReadOnlyAttribute(vm, window, goja.FLAG_TRUE, "innerHeight", func() goja.Value {
 		_, h := viewportSize()
 		return vm.ToValue(h)
-	}), nil, goja.FLAG_TRUE, goja.FLAG_TRUE)
+	})
 }
 
 // registerWindowScroll defines on window, the window of doc, its viewport
@@ -791,12 +798,9 @@ func registerWindowViewportSize(vm *goja.Runtime, ctx *domContext) {
 func registerWindowScroll(ctx *domContext, window *goja.Object, doc *html.Document) {
 	vm := ctx.vm
 	accessor := func(name string, axis func(html.ScrollOffset) float64) {
-		_ = window.DefineAccessorProperty(name, vm.ToValue(func(goja.FunctionCall) goja.Value {
+		defineReplaceableAttribute(vm, window, name, func() goja.Value {
 			return vm.ToValue(axis(ctx.viewportScrollOffset(doc.Root)))
-		}), vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			_ = window.DefineDataProperty(name, call.Argument(0), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE)
-			return goja.Undefined()
-		}), goja.FLAG_TRUE, goja.FLAG_TRUE)
+		})
 	}
 	x := func(o html.ScrollOffset) float64 { return o.X }
 	y := func(o html.ScrollOffset) float64 { return o.Y }

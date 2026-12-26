@@ -16,6 +16,9 @@ func TestPostMessageErrors(t *testing.T) {
 // The clone each kind of value arrives as.
 func TestPostMessageClone(t *testing.T) { runChrome159Scenario(t, "post_message_clone") }
 
+// The array buffers a message takes along, and those it cannot.
+func TestPostMessageTransfer(t *testing.T) { runChrome159Scenario(t, "post_message_transfer") }
+
 // MessageEvent: its constructor, the event postMessage dispatches at the
 // window, window.onmessage.
 func TestMessageEvent(t *testing.T) { runChrome159Scenario(t, "message_event") }

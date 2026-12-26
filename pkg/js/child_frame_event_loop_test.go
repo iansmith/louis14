@@ -51,13 +51,14 @@ func expectBodyAttr(t *testing.T, doc *html.Document, name, want string) {
 // feb46ee808abee961e9321277b70b55697d3f8ad and @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestChildFrame_LivesOnPageEventLoop(t *testing.T) {
-	_, frame, err := executePageWithFrame(t, New(), waitingPage("100"), framePrologue+`<script>
+	_, frame, err := executePageWithFrame(t, New(), waitingPage("100"), framePrologue+`<style>
+@keyframes fade { from { opacity: 0 } } body { animation: fade 30ms }</style><script>
 setTimeout(() => note("timer at " + performance.now()), 20);
 var cleared = setTimeout(() => note("NO, cleared"), 25);
 clearTimeout(cleared);
 var runs = 0, interval = setInterval(() => { note("interval " + ++runs); if (runs == 2) clearInterval(interval); }, 30);
 requestAnimationFrame(time => note("frame callback, time is now " + (Math.abs(time - performance.now()) < 1e-6)));
-document.body.animate([{opacity: 0}, {opacity: 1}], 30).finished.then(() => note("animation finished"));
+addEventListener("animationend", () => note("animation finished"));
 </script>`)
 	if err != nil {
 		t.Fatal(err)

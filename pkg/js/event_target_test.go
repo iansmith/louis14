@@ -223,3 +223,10 @@ func TestWhichEventsCanBeCanceled(t *testing.T) {
 		t.Errorf("type, cancelable, defaultPrevented before and after preventDefault() =\n%q, want\n%q", got, want)
 	}
 }
+
+// At an event target that is no node, the window or a FileReader, listeners
+// run in the order they were added, whether they capture or not (EventTarget::
+// DispatchEventInternal, core/dom/events/event_target.cc:890-901, and
+// LocalDOMWindow::DispatchEvent, core/frame/local_dom_window.cc:2342-2357 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestEventTargetOrder(t *testing.T) { runChrome159Scenario(t, "event_target_order") }

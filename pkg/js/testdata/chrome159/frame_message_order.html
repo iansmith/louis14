@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<html class="reftest-wait">
 <div id="log"></div>
 <script>
 function log(s) { document.getElementById("log").textContent += s + ";"; }
@@ -33,5 +34,6 @@ onload = function () {
   w.postMessage({n: 2, map: new Map}, "/");
   w.postMessage({n: 3, map: new Map}, "http://example.com");
   postMessage("self", "*");
+  setTimeout(() => document.documentElement.classList.remove("reftest-wait"), 100);
 };
 </script>
