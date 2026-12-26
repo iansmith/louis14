@@ -3,6 +3,7 @@ package text
 import (
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -10,6 +11,7 @@ import (
 	"louis14/pkg/geometry"
 
 	"github.com/go-text/typesetting/language"
+	"golang.org/x/text/unicode/norm"
 
 	"mazarin/textshape"
 )
@@ -801,10 +803,12 @@ func harfBuzzPositionToFloat(value int32) float64 { return float64(value) / 64 }
 // uprightVerticalGlyphShaper shapes upright text of a vertical writing mode
 // top to bottom with the style's features; a glyph advances by its font's
 // vertical advance (UprightVerticalAdvances) and is offset by its font's
-// vertical origin (GetVerticalTranslationsForGlyph; paint does not read the
-// x, half the glyph's advance width: it centres the cluster's measured width
-// on the central baseline). Blink adds no vertical
-// feature of its own: it sets the buffer direction (RangeContext::
+// vertical origin (GetVerticalTranslationsForGlyph). A mark keeps the place
+// HarfBuzz gave it on its base: it sets the mark's offset from the base's,
+// so the mark moves as far as the base does when the base's origin and
+// advance, which mazarin takes from its own tables, become Blink's. A mark
+// the font does not place has its own origin, as a base has. Blink adds no
+// vertical feature of its own: it sets the buffer direction (RangeContext::
 // HarfBuzzDirection, platform/fonts/shaping/harfbuzz_shaper.cc:250-260;
 // hb_buffer_set_direction, :341) and hands the description's features to
 // hb_shape_full (:324-352 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -830,6 +834,30 @@ func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeatu
 			return translationX, -translationY
 		}
 	}
+	// shapedAlone reports whether mark, a glyph HarfBuzz gave no advance,
+	// is where HarfBuzz puts it in a text of its character alone: the font
+	// has no place for it on its base. HarfBuzz composes and decomposes
+	// the characters it shapes, so the character may be a part of one of
+	// the cluster's.
+	shapedAlone := func(fontPath string, params textshape.ShapingParams, characters func() []rune, mark ShapeResultGlyph) bool {
+		cluster := characters()[mark.CharacterIndex:]
+		end := 1
+		for end < len(cluster) && unicode.Is(unicode.M, cluster[end]) {
+			end++
+		}
+		params.ItemOffset, params.ItemLength = 0, 0
+		for _, c := range norm.NFD.String(string(cluster[:end])) {
+			if !unicode.Is(unicode.M, c) {
+				continue
+			}
+			params.Text = string(c)
+			alone, ok := shapeItem(fontPath, fontSize, features, params)
+			if ok && len(alone) == 1 && alone[0].Glyph == mark.Glyph {
+				return alone[0].OffsetX == mark.OffsetX && alone[0].OffsetY == mark.OffsetY
+			}
+		}
+		return false
+	}
 	return glyphShaper{unopenedAdvance: func(fontPath string, _ rune) float64 {
 		return face(fontPath).VerticalData().AdvanceHeight(0)
 	}, notdefOffset: func(fontPath string) (x, y float64) {
@@ -846,15 +874,33 @@ func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeatu
 		f := face(fontPath)
 		vd := f.VerticalData()
 		offset := glyphOffset(f, vd)
-		for i := range glyphs {
+		// The glyphs in the order of the text: a mark follows its base.
+		// HarfBuzz sets the advance of a mark and of a default-ignorable
+		// character to zero after it has asked the font for it.
+		order := slices.All(glyphs)
+		if params.Direction == textshape.BTT {
+			order = slices.Backward(glyphs)
+		}
+		characters := sync.OnceValue(func() []rune { return []rune(params.Text) })
+		base, shapedBase := -1, ShapeResultGlyph{}
+		for i, shaped := range order {
 			g := &glyphs[i]
-			// HarfBuzz sets the advance of a mark and of a
-			// default-ignorable character to zero after it has asked the
-			// font for it.
-			if g.Advance != 0 {
-				g.Advance = vd.AdvanceHeight(Glyph(g.Glyph))
+			switch {
+			case shaped.Advance != 0 || base < 0 || shaped.CharacterIndex != shapedBase.CharacterIndex:
+				if shaped.Advance != 0 {
+					g.Advance = vd.AdvanceHeight(Glyph(g.Glyph))
+				}
+				g.OffsetX, g.OffsetY = offset(Glyph(g.Glyph))
+				base, shapedBase = i, shaped
+			case shapedAlone(fontPath, params, characters, shaped):
+				g.OffsetX, g.OffsetY = offset(Glyph(g.Glyph))
+			default:
+				g.OffsetX += glyphs[base].OffsetX - shapedBase.OffsetX
+				g.OffsetY += glyphs[base].OffsetY - shapedBase.OffsetY
+				if base < i {
+					g.OffsetY += shapedBase.Advance - glyphs[base].Advance
+				}
 			}
-			g.OffsetX, g.OffsetY = offset(Glyph(g.Glyph))
 		}
 		return glyphs, true
 	}}

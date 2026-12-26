@@ -274,11 +274,13 @@ var emphasisMarkFontPaths sync.Map
 // ShapeResultCluster is a cluster of a shape result: the smallest group of
 // characters and glyphs that shaping does not break down further. Start and
 // End are byte offsets of the shaped text, Advance the sum of the glyphs'
-// advances, OffsetY the first glyph's (ShapeResultGlyph.OffsetY).
+// advances, OffsetY the first glyph's (ShapeResultGlyph.OffsetY), FontPath
+// the font of the run the cluster is in.
 type ShapeResultCluster struct {
 	Start, End int
 	Advance    float64
 	OffsetY    float64
+	FontPath   string
 }
 
 // Clusters returns the result's clusters in the text's order, whatever the
@@ -305,7 +307,7 @@ func (r *ShapeResult) Clusters() []ShapeResultCluster {
 				}
 				clusters[n-1].End = g.CharacterIndex
 			}
-			clusters = append(clusters, ShapeResultCluster{Start: g.CharacterIndex, End: run.EndIndex(), Advance: g.Advance, OffsetY: g.OffsetY})
+			clusters = append(clusters, ShapeResultCluster{Start: g.CharacterIndex, End: run.EndIndex(), Advance: g.Advance, OffsetY: g.OffsetY, FontPath: run.FontPath})
 		}
 	}
 	return clusters

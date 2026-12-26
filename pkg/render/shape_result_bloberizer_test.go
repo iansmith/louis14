@@ -132,9 +132,9 @@ func TestFillGlyphs_OneRunPerFont(t *testing.T) {
 	first, second := result.Runs[0], result.Runs[1]
 	want := []blobRun{
 		{fontPath: first.FontPath, glyphs: []uint32{first.Glyphs[0].Glyph, first.Glyphs[1].Glyph},
-			positions: []textshape.Point{{X: 0}, {X: first.Glyphs[0].Advance}}},
+			positions: []textshape.Point{{X: 0}, {X: first.Glyphs[0].Advance}}, isHorizontal: true},
 		{fontPath: second.FontPath, glyphs: []uint32{second.Glyphs[0].Glyph, second.Glyphs[1].Glyph},
-			positions: []textshape.Point{{X: first.Width}, {X: first.Width + second.Glyphs[0].Advance}}},
+			positions: []textshape.Point{{X: first.Width}, {X: first.Width + second.Glyphs[0].Advance}}, isHorizontal: true},
 	}
 	b := fillGlyphs(result.View(), 0, len(twoFonts))
 	if got := b.blobs(); !reflect.DeepEqual(got, want) {

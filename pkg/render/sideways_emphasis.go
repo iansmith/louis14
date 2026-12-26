@@ -7,9 +7,9 @@ import (
 )
 
 // sidewaysEmphasisGeometry is what places a sideways text fragment's
-// emphasis mark buffer: the fragment's physical left edge and width, the
-// side the marks are on, and the mark font's ascent, descent and buffer
-// height.
+// emphasis marks: the fragment's physical left edge and width, the side the
+// marks are on, and the mark font's ascent and descent and the height of the
+// marks' line, which holds a mark with its baseline markAscent below its top.
 type sidewaysEmphasisGeometry struct {
 	boxLeft, boxWidth float64
 	under             bool
@@ -28,7 +28,7 @@ type sidewaysEmphasisGeometry struct {
 	annotH                  int
 }
 
-// screenX returns the physical X of the mark buffer's left column, in a
+// screenX returns the physical X of the left edge of the marks' line, in a
 // clockwise (every vertical writing mode but sideways-lr) or
 // counter-clockwise rotation.
 //
@@ -41,8 +41,8 @@ type sidewaysEmphasisGeometry struct {
 // LineRelativeRect::ComputeRelativeToPhysicalTransform
 // (core/paint/line_relative_rect.cc:19-75: x = -ly + L + O + B clockwise,
 // x = ly + L - O counter-clockwise), all @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. The buffer holds the mark with
-// its baseline markAscent below its top, so its left column is
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. The mark's baseline is
+// markAscent below the top of the marks' line, so the line's left edge is
 // L + B - rel + markAscent - annotH clockwise and L + rel - markAscent
 // counter-clockwise, rel being the mark baseline less the fragment top.
 // The over offset also takes the text item's annotation ascent: with
@@ -56,7 +56,7 @@ type sidewaysEmphasisGeometry struct {
 // fragment is boxWidth in the line's block direction, so
 // rel = boxWidth + ceil(annotation + markAscent).
 //
-// On the central baseline the buffer is put where a ruby annotation of the
+// On the central baseline the marks' line is put where a ruby annotation of the
 // mark's size is: past the fragment's em height on the marks' side of the
 // baseline, which is CentralBaselineUnderSide from the fragment's left. That
 // is the layout TextEmphasisAsRuby gives the marks
