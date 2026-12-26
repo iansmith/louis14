@@ -179,7 +179,7 @@ func (v *ShapeResultView) Width() float64 { return v.width }
 // SnappedWidth is the view's width as layout uses it
 // (ShapeResultView::SnappedWidth, shape_result_view.h:124 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (v *ShapeResultView) SnappedWidth() layoutunit.LayoutUnit { return layoutunit.Zero }
+func (v *ShapeResultView) SnappedWidth() layoutunit.LayoutUnit { return shapeWidthSnap(v.width) }
 
 // Direction is the direction of the view's runs.
 func (v *ShapeResultView) Direction() geometry.Direction { return v.direction }

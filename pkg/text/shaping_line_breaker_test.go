@@ -384,6 +384,7 @@ func TestShapingLineBreakerShapeLine(t *testing.T) {
 		wrapped              bool // SetLineStart(start)
 		afterForcedBreak     bool
 		dontReshapeEnd       bool
+		noResultIfOverflow   bool
 		available            layoutunit.LayoutUnit
 		want                 result
 		width                float64
@@ -399,6 +400,10 @@ func TestShapingLineBreakerShapeLine(t *testing.T) {
 		{name: "a reshaped line end one unit too wide (:566-572)",
 			text: "abcDEf", breakType: LineBreakBreakCharacter, available: raw(40, 1),
 			want: result{BreakOffset: 3}, width: 30, calls: []breakerCall{{3, 4, ShapeOptions{}}}},
+		// "É" is two bytes: 10, 10, 10, 8, 9 (unsafe), 10.
+		{name: "the break moves back by a character, not by a byte (:577)",
+			text: "abcÉEf", breakType: LineBreakBreakCharacter, available: layoutunit.New(38),
+			want: result{BreakOffset: 3}, width: 30, calls: []breakerCall{{3, 5, ShapeOptions{}}}},
 
 		// "abCDefgh" is 10, 10, 8, 9 (unsafe), 10, 10, 10, 10.
 		{name: "the start of a wrapped line is reshaped (:310-327)",
@@ -407,6 +412,9 @@ func TestShapingLineBreakerShapeLine(t *testing.T) {
 		{name: "the available space shrinks by what the reshaped start grew (:322-326)",
 			text: "abCDefgh", breakType: LineBreakBreakCharacter, start: 3, wrapped: true, available: raw(30, 1),
 			want: result{BreakOffset: 5}, width: 20, calls: []breakerCall{{3, 4, lineStartOptions}}},
+		{name: "a break at the first safe offset reshapes the line whole (:513)",
+			text: "abCDefgh", breakType: LineBreakBreakCharacter, start: 3, wrapped: true, available: layoutunit.New(15),
+			want: result{BreakOffset: 4}, width: 10, calls: []breakerCall{{3, 4, lineStartOptions}, {3, 4, lineStartOptions}}},
 		{name: "a start that is not the line's is not reshaped (:93-97)",
 			text: "abCDefgh", breakType: LineBreakBreakCharacter, start: 3, available: layoutunit.New(29),
 			want: result{BreakOffset: 6}, width: 29},
@@ -423,6 +431,10 @@ func TestShapingLineBreakerShapeLine(t *testing.T) {
 			want: result{BreakOffset: 4}, width: 10, calls: []breakerCall{{3, 4, ShapeOptions{}}}},
 		{name: "nothing fits: the line overflows (:587-600)",
 			text: "abCDEf", breakType: LineBreakBreakCharacter, start: 3, available: layoutunit.New(9),
+			want: result{BreakOffset: 4, IsOverflow: true}, width: 10, calls: []breakerCall{{3, 4, ShapeOptions{}}, {3, 4, ShapeOptions{}}}},
+		// As in Blink: the line end is shaped by then.
+		{name: "an overflow that only shaping the line end again shows gives a line with SetNoResultIfOverflow too (:587)",
+			text: "abCDEf", breakType: LineBreakBreakCharacter, start: 3, noResultIfOverflow: true, available: layoutunit.New(9),
 			want: result{BreakOffset: 4, IsOverflow: true}, width: 10, calls: []breakerCall{{3, 4, ShapeOptions{}}, {3, 4, ShapeOptions{}}}},
 
 		// "zAB CdE FGh" is 10, 8, 7 (unsafe), 7 (unsafe), 9 (unsafe), 10, 8,
@@ -470,6 +482,14 @@ func TestShapingLineBreakerShapeLine(t *testing.T) {
 		{name: "spaces at the end of the result hang (:472-492)",
 			text: "abc  def", rangeEnd: 5, available: layoutunit.New(35),
 			want: result{BreakOffset: 3}, width: 30},
+		// "abC  " is 10, 10, 8, 7 (unsafe), 9 (unsafe).
+		{name: "a line that ends where the result ends is not reshaped there (:478-483, :503-508)",
+			text: "abC  def", rangeEnd: 5, available: layoutunit.New(35),
+			want: result{BreakOffset: 3}, width: 28},
+		// "abCDE" is 10, 10, 8, 7 (unsafe), 9 (unsafe).
+		{name: "no safe offset from the reshaped start to the end of the result (:378-391, :685-687)",
+			text: "abCDE", start: 3, wrapped: true, available: layoutunit.New(100),
+			want: result{BreakOffset: 5}, width: 17, calls: []breakerCall{{3, 5, lineStartOptions}}},
 
 		// No break is allowed between the ideographic space and ")".
 		{name: "no opportunity at the candidate space nor before it: overflow (:434-447)",
@@ -478,6 +498,9 @@ func TestShapingLineBreakerShapeLine(t *testing.T) {
 		{name: "no opportunity at the candidate space: the previous one (:434-447)",
 			text: "x ab\u3000)cd ef", available: layoutunit.New(45),
 			want: result{BreakOffset: 1}, width: 10},
+		{name: "the next opportunity is not looked for after the end of the result (:420-425)",
+			text: "ab\u3000)cd ef", rangeEnd: 5, available: layoutunit.New(25),
+			want: result{BreakOffset: 2}, width: 20},
 
 		{name: "a break after a soft hyphen is hyphenated (:221-228)",
 			text: "abc\u00ADdef ghi", available: layoutunit.New(65),
@@ -504,7 +527,34 @@ func TestShapingLineBreakerShapeLine(t *testing.T) {
 			if c.dontReshapeEnd {
 				b.SetDontReshapeEndIfAtSpace()
 			}
+			if c.noResultIfOverflow {
+				b.SetNoResultIfOverflow()
+			}
 			b.checkLine(fmt.Sprintf("%s, %v", c.name, direction), c.start, c.available, c.want, c.width, c.calls)
+		}
+	}
+}
+
+// A result whose start is not safe to break at, as one shaped in the context
+// of the text before it: the start of a wrapped line is shaped again, also
+// when the result fits (:286-291), and the start of the text never is
+// (IsStartOfWrappedLine, shaping_line_breaker.h:105-107).
+func TestShapingLineBreakerUnsafeResultStart(t *testing.T) {
+	const text = "abcdef"
+	for _, c := range []struct {
+		name  string
+		start int
+		width float64
+		calls []breakerCall
+	}{
+		{name: "the start of the text", start: 0, width: 60},
+		{name: "the start of a wrapped line", start: 2, width: 40, calls: []breakerCall{{2, 3, lineStartOptions}}},
+	} {
+		for _, direction := range bothDirections {
+			b := stickyBreaker(t, text, direction, NewLazyLineBreakIterator(text, "", LineBreakNormal), nil, c.start, 0)
+			b.result.AddUnsafeToBreak([]int{c.start})
+			b.SetLineStart(c.start)
+			b.checkLine(fmt.Sprintf("%s, %v", c.name, direction), c.start, layoutunit.New(100), ShapingLineBreakerResult{BreakOffset: len(text)}, c.width, c.calls)
 		}
 	}
 }
@@ -522,8 +572,9 @@ func TestShapingLineBreakerWholeResult(t *testing.T) {
 	}
 }
 
-// With SetNoResultIfOverflow a line that overflows is not shaped, at each of
-// the three places that find the overflow (:412-415, :441-444, :591-594).
+// With SetNoResultIfOverflow a line that overflows is not shaped, at both
+// places that find the overflow before the line end is shaped again
+// (:413-418 and :442-445).
 func TestShapingLineBreakerNoResultIfOverflow(t *testing.T) {
 	for _, c := range []struct {
 		text      string
@@ -533,7 +584,6 @@ func TestShapingLineBreakerNoResultIfOverflow(t *testing.T) {
 	}{
 		{"abcdef ghi", LineBreakNormal, 0, 30},
 		{"ab\u3000)cd ef", LineBreakNormal, 0, 25},
-		{"abCDEf", LineBreakBreakCharacter, 3, 9},
 	} {
 		for _, direction := range bothDirections {
 			b := stickyBreaker(t, c.text, direction, NewLazyLineBreakIterator(c.text, "", c.breakType), nil, 0, 0)
@@ -573,6 +623,9 @@ func TestShapingLineBreakerShapeLineAt(t *testing.T) {
 			calls: []breakerCall{{2, 3, lineStartOptions}, {4, 5, ShapeOptions{}}}},
 		{name: "no safe offset inside", text: "aBCdEFg", start: 2, end: 3, wrapped: true, width: 10,
 			calls: []breakerCall{{2, 3, lineStartOptions}}},
+		// "abCDEf" is 10, 10, 8, 7 (unsafe), 9 (unsafe), 10.
+		{name: "no safe offset before the end (:707-710)", text: "abCDEf", start: 3, end: 4, wrapped: true, width: 10,
+			calls: []breakerCall{{3, 4, lineStartOptions}}},
 		// "abC De" is 10, 10, 8, 7 (unsafe), 9 (unsafe), 10.
 		{name: "end at a space", text: "abC De", end: 4, width: 37, calls: []breakerCall{{2, 4, ShapeOptions{}}}},
 		{name: "end at a space, not to be reshaped", text: "abC De", end: 4, dontReshapeEnd: true, width: 35},
@@ -631,9 +684,7 @@ func TestShapingLineBreakerArabicJoining(t *testing.T) {
 	want := fontShaper(font, reference, geometry.DirectionRTL)(0, len(reference))
 
 	line := b.checkLine("first line", 0, want.SnappedWidth(), ShapingLineBreakerResult{BreakOffset: 8}, want.Width, []breakerCall{{4, 8, ShapeOptions{}}})
-	if got, want := glyphIDs(line.CreateShapeResult()), glyphIDs(want); !slices.Equal(got, want) {
-		t.Errorf("first line: glyphs %v, want those of the reference, %v", got, want)
-	}
+	b.checkGlyphs("first line, against the reference", line, want)
 	b.checkGlyphs("first line, against the line shaped alone", line, shape(0, 8))
 
 	b.SetLineStart(8)
