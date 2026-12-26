@@ -1482,6 +1482,18 @@ func IsReplacedElement(n *Node) bool {
 		!(n.TagName == "img" && n.LayoutDisposition == LayoutDispositionFallbackContent)
 }
 
+// NeverScrolls reports whether n's box is no scroll container whatever its
+// overflow: that of a replaced element, but for a textarea. Blink asks
+// IsLayoutReplaced() (LayoutObject::IsScrollContainer, core/layout/
+// layout_object.h:1550-1561 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :1590-1601 @ feb46ee808abee961e9321277b70b55697d3f8ad), which a textarea's
+// box is not: LayoutTextControlMultiLine is a block container (core/layout/
+// forms/layout_text_control_multi_line.h:13 @ both). louis14 counts a
+// textarea as replaced for its sizing (IsReplacedElement).
+func NeverScrolls(n *Node) bool {
+	return IsReplacedElement(n) && !n.HasHTMLTagName("textarea")
+}
+
 // HasHTMLTagName reports whether n is the HTML element named tag, in the
 // HTML namespace (Node::HasTagName with an HTML qualified name).
 func (n *Node) HasHTMLTagName(tag string) bool {
