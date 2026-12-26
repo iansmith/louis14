@@ -2,6 +2,7 @@ package render
 
 import (
 	"image"
+	"image/color"
 	"image/draw"
 
 	"louis14/pkg/css"
@@ -48,56 +49,62 @@ func paintSVGForeignObject(pctx *svgPaintContext, foreignObject *svg.SVGForeignO
 	})
 }
 
-// paintUnderSVGMask paints an SVG element under masker, over the pixels around
-// box, the element's reference box for effects. paint draws the element with
-// its other effects. It paints onto the canvas, where a mix-blend-mode or a
-// backdrop-filter finds its backdrop, and then takes back what the mask hides:
-// a pixel goes from its color before to its color after by the mask's value.
+// paintUnderSVGMask paints an SVG element under masker and the mask clip, the
+// pixels around box, the element's reference box for effects. paint draws the
+// element with its other effects. It paints onto the canvas, where a
+// mix-blend-mode or a backdrop-filter finds its backdrop; the canvas then ends
+// with its colors before, moved to the painted ones by the mask's value, so
+// nothing paint draws past the box stays.
 //
 // no Blink analog: Blink's mask is an effect node in the element's effect,
 // which blends the content after it is masked (FragmentPaintPropertyTreeBuilder
-// ::UpdateEffect). Opacity, blending and backdrop-filter are linear in that
-// mask, so the result is the same.
+// ::UpdateEffect, core/paint/paint_property_tree_builder.cc:2120-2139 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Opacity, blending and
+// backdrop-filter are linear in that mask, so the result is the same.
 func paintUnderSVGMask(pctx *svgPaintContext, masker *svg.SVGResourceMasker, box geometry.RectF, paint func()) {
-	canvas := pctx.Renderer.target
 	maskClip := rectFFromRect(geometry.ToEnclosingRect(box))
-	type maskedRegion struct{ before, mask *image.RGBA }
+	if maskClip.IsEmpty() {
+		return
+	}
+	// The alpha of each region's buffer is the mask's value in the clip.
+	type maskedRegion struct {
+		bounds image.Rectangle
+		mask   *image.RGBA
+	}
 	var regions []maskedRegion
 	forEachSVGEffectBuffer(pctx, maskClip, func(toDevice geometry.Transform, bounds image.Rectangle) {
-		before := image.NewRGBA(bounds)
-		draw.Draw(before, bounds, canvas, bounds.Min, draw.Src)
-		mask := pctx.Renderer.rasterizeSVGElementMask(masker, box, pctx.viewport.Size,
-			bounds.Dx(), bounds.Dy(), bounds.Min.X, bounds.Min.Y, toDevice)
-		regions = append(regions, maskedRegion{before, mask})
+		clip, clipCtx := newSVGEffectSource(pctx, bounds, toDevice)
+		clipCtx.dc.SetColor(color.White)
+		clipCtx.dc.DrawRectangle(maskClip.X(), maskClip.Y(), maskClip.Width(), maskClip.Height())
+		clipCtx.dc.Fill()
+		applySVGMaskToBuffer(clip, pctx.Renderer.rasterizeSVGElementMask(masker, box, pctx.viewport.Size,
+			bounds.Dx(), bounds.Dy(), bounds.Min.X, bounds.Min.Y, toDevice), masker.MaskType)
+		regions = append(regions, maskedRegion{bounds, clip})
 	})
 	if len(regions) == 0 {
 		return
 	}
 
-	clip := pushScopedSVGTransform(pctx, geometry.Identity(), maskClip)
+	canvas := pctx.Renderer.target
+	result := image.NewRGBA(canvas.Rect)
+	draw.Draw(result, result.Rect, canvas, canvas.Rect.Min, draw.Src)
 	paint()
-	clip.Close()
-
-	maskValue := luminanceAlpha
-	if masker.MaskType == svg.SVGMaskTypeAlpha {
-		maskValue = alphaAlpha
-	}
 	for _, region := range regions {
-		bounds := region.before.Rect
-		for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-			for x := bounds.Min.X; x < bounds.Max.X; x++ {
-				from := region.before.Pix[region.before.PixOffset(x, y):][:4]
+		for y := region.bounds.Min.Y; y < region.bounds.Max.Y; y++ {
+			for x := region.bounds.Min.X; x < region.bounds.Max.X; x++ {
+				from := result.Pix[result.PixOffset(x, y):][:4]
 				to := canvas.Pix[canvas.PixOffset(x, y):][:4]
 				if [4]uint8(from) == [4]uint8(to) {
 					continue
 				}
-				t := float64(maskValue(region.mask, x-bounds.Min.X, y-bounds.Min.Y)) / 255
-				for i := range to {
-					to[i] = lerpU8(from[i], to[i], t)
+				t := float64(alphaAlpha(region.mask, x-region.bounds.Min.X, y-region.bounds.Min.Y)) / 255
+				for i := range from {
+					from[i] = lerpU8(from[i], to[i], t)
 				}
 			}
 		}
 	}
+	draw.Draw(canvas, canvas.Rect, result, canvas.Rect.Min, draw.Src)
 }
 
 // paintSVGForeignObjectLayer paints a <foreignObject>'s layer in pctx's
@@ -134,7 +141,9 @@ func (layer *PaintLayer) svgForeignObjectLayer(foreignObject *svg.SVGForeignObje
 }
 
 // isSVGForeignObjectBox reports whether box is the box of an SVG
-// <foreignObject> (LayoutObject::IsSVGForeignObject), not text in it.
+// <foreignObject> (LayoutObject::IsSVGForeignObject, core/layout/
+// layout_object.h:1230 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), not text
+// in it.
 func isSVGForeignObjectBox(box *layout.Box) bool {
 	return box != nil && box.Text == "" && box.Node.HasSVGTagName("foreignobject")
 }
