@@ -311,20 +311,21 @@ var fallbackFonts = []scriptFontFamilies{
 	// bundled Liberation Serif stands for.
 	{scripts: []string{kScriptCommon}, standard: css.StandardFontFamily},
 	// The wpt.fyi runners have Noto Sans CJK from fonts-noto (wpt
-	// tools/docker/Dockerfile). The Simplified Chinese faces alone are
-	// bundled (notoSansCJKPath), so the content language has nothing to
-	// choose among the CJK faces here, but it puts them before Liberation:
-	// each of them has the characters of Japanese, Korean and Chinese, and
-	// is a font of those languages to fontconfig, and of the Chinese
-	// languages fontconfig has an orthography for: cmn, hak and lzh
-	// have zh_tw's, yue has zh_hk's and nan has zh_tw's and en's
-	// (third_party/fontconfig/src/fc-lang/*.orth @ fontconfig d62c2ab2).
-	// The bundled faces have every character of ja.orth, ko.orth,
+	// tools/docker/Dockerfile). This row has the Simplified Chinese face
+	// for every content language: choosing the fallback face by the
+	// content language is not done (LOU-1275), though the faces of the
+	// other regions are bundled and found by their names. The content
+	// language does put the row before Liberation: the face has the
+	// characters of Japanese, Korean and Chinese, and is a font of those
+	// languages to fontconfig, and of the Chinese languages fontconfig has
+	// an orthography for: cmn, hak and lzh have zh_tw's, yue has zh_hk's
+	// and nan has zh_tw's and en's (third_party/fontconfig/src/fc-lang/*.orth
+	// @ fontconfig d62c2ab2). It has every character of ja.orth, ko.orth,
 	// zh_cn.orth, zh_tw.orth, zh_hk.orth and en.orth (checked with
-	// fontCoverage), and their OS/2 table names more than one CJK code
-	// page, so fontconfig holds them to no single one of these languages
-	// (FcLangSetFromCharSet, src/fclang.c:95-170;
-	// FcLangIsExclusiveFromOs2, :1028-1058, @ the same revision).
+	// fontCoverage), and its OS/2 table names more than one CJK code page,
+	// so fontconfig holds it to no single one of these languages
+	// (FcLangSetFromCharSet, src/fclang.c:95-170; FcLangIsExclusiveFromOs2,
+	// :1028-1058, @ the same revision).
 	{
 		scripts:   []string{"Han", "Hiragana", "Katakana", "Hangul"},
 		languages: []string{"ja", "ko", "zh", "cmn", "hak", "lzh", "nan", "yue"},

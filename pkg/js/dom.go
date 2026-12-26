@@ -76,13 +76,28 @@ type domContext struct {
 	// urlType is the URL interface (url.go), blobType Blob (blob.go),
 	// responseType Response (response.go), domMatrixReadOnlyType and
 	// domMatrixType DOMMatrixReadOnly and DOMMatrix (dom_matrix_read_only.go,
-	// dom_matrix.go), canvasPatternType CanvasPattern (canvas_pattern.go).
+	// dom_matrix.go), canvasPatternType CanvasPattern (canvas_pattern.go),
+	// stylePropertyMapReadOnlyType StylePropertyMapReadOnly
+	// (style_property_map_read_only.go), cssStyleValueType and
+	// cssImageValueType CSSStyleValue and CSSImageValue (css_style_value.go)
+	// and cssKeywordValueType CSSKeywordValue (css_keyword_value.go).
 	urlType               *wrapperTypeInfo[domURL]
 	blobType              *wrapperTypeInfo[blob]
 	responseType          *wrapperTypeInfo[response]
 	domMatrixReadOnlyType *wrapperTypeInfo[domMatrix]
 	domMatrixType         *wrapperTypeInfo[domMatrix]
 	canvasPatternType     *wrapperTypeInfo[canvasPattern]
+
+	stylePropertyMapReadOnlyType *wrapperTypeInfo[computedStylePropertyMap]
+	cssStyleValueType            *wrapperTypeInfo[cssStyleValue]
+	cssImageValueType            *wrapperTypeInfo[cssStyleValue]
+	cssKeywordValueType          *wrapperTypeInfo[cssStyleValue]
+
+	// computedStyleMapFunction is Element's computedStyleMap
+	// and computedStyleMaps the map of each element script has asked for one
+	// (computed_style_property_map.go).
+	computedStyleMapFunction *goja.Object
+	computedStyleMaps        map[*html.Node]*goja.Object
 
 	// ranges maps each JS Range proxy (from document.createRange() or `new
 	// Range()`) back to its Go-side *html.Range, the same
@@ -126,6 +141,8 @@ func newDOMContext(vm *goja.Runtime, doc *html.Document) *domContext {
 		vm:    vm,
 		doc:   doc,
 		cache: make(map[*html.Node]goja.Value),
+
+		computedStyleMaps: make(map[*html.Node]*goja.Object),
 
 		url:    documentURL(doc),
 		window: &html.Node{TagName: "#window"},
@@ -857,6 +874,11 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 			return goja.Undefined()
 		}
 		return e.datasetMap()
+	case "computedStyleMap":
+		if e.node.Type != html.ElementNode {
+			return goja.Undefined()
+		}
+		return e.ctx.computedStyleMapFunction
 	case "transform":
 		if !hasSVGTransformAttribute(e.node) {
 			return goja.Undefined()
@@ -1576,7 +1598,7 @@ func (e *elementAccessor) Has(key string) bool {
 // and not of every node's, and whether this node's is one of them.
 func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 	switch key {
-	case "dataset":
+	case "dataset", "computedStyleMap":
 		return true, e.node.Type == html.ElementNode
 	case "select":
 		return true, hasSelectMethod(e.node)
@@ -1873,7 +1895,7 @@ func (e *elementAccessor) Keys() []string {
 		}
 	}
 	if e.node.Type == html.ElementNode {
-		keys = append(keys, "dataset")
+		keys = append(keys, "dataset", "computedStyleMap")
 	}
 	if hasSVGTransformAttribute(e.node) {
 		keys = append(keys, "transform")

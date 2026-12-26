@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"louis14/pkg/html"
-	"louis14/pkg/layout"
 )
 
 // LOU-1082: script runs in an event loop in virtual time. Timers are tasks
@@ -232,13 +231,7 @@ func TestExecuteStartsWithNothingOfThePreviousDocument(t *testing.T) {
 	eng := New()
 	run := func(markup string, scripts ...string) *html.Document {
 		doc := parseHTML(t, markup)
-		layoutPass := func() *layout.LayoutEngine {
-			e := layout.NewLayoutEngine(800, 600)
-			e.Layout(doc)
-			return e
-		}
-		first := layoutPass()
-		eng.setLayoutPasses(first, layoutPass)
+		setTestLayout(eng, doc)
 		doc.Scripts = append(doc.Scripts, scripts...)
 		if err := eng.Execute(doc); err != nil {
 			t.Fatal(err)
@@ -1023,15 +1016,9 @@ func TestPageGivenUpInAnAnimationFrameStaysGivenUp(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			doc := parseHTML(t, `<html class="reftest-wait"><style>@keyframes fade { to { opacity: 0; } } #target { animation: fade 1s; }</style><body><div id="target"></div></body></html>`)
-			layoutPass := func() *layout.LayoutEngine {
-				e := layout.NewLayoutEngine(800, 600)
-				e.Layout(doc)
-				return e
-			}
-			first := layoutPass()
 			eng := New()
 			eng.SetTaskBudget(100 * time.Millisecond)
-			eng.setLayoutPasses(first, layoutPass)
+			setTestLayout(eng, doc)
 			doc.Scripts = append(doc.Scripts, script)
 			if err := executeWithin(t, eng, doc, 5*time.Second); !errors.Is(err, ErrTaskDidNotReturn) {
 				t.Errorf("Execute error = %v, want ErrTaskDidNotReturn", err)

@@ -20,7 +20,10 @@ func TestStandardFontByContentLanguage(t *testing.T) {
 	const (
 		serif = "LiberationSerif-Regular.ttf"
 		sans  = "LiberationSans-Regular.ttf"
-		cjk   = "NotoSansCJKsc-Regular.otf"
+		// Stands for every CJK face here: they have one x-height, so
+		// which region's it is, TestGenericFamilyCJKFaceByContentLanguage
+		// checks.
+		cjk = "NotoSansCJKsc-Regular.otf"
 	)
 	mono := fc.FontPathForFamily("monospace", weightRequest(false), true, false)
 	for _, tc := range []struct {
