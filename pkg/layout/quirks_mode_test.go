@@ -458,6 +458,81 @@ var quirksGridRowRows = []quirksRow{
 		`html=0,0 800x400 body=0,0 800x400 t=0,0 100x205`},
 }
 
+// quirksEmptyTableRows: in quirks mode a table without a header, a body or a
+// footer ignores its block size, the specified one and the one a parent
+// stretches it to (TableLayoutAlgorithm::ComputeRows, is_empty_quirks_mode_table,
+// core/layout/table/table_layout_algorithm.cc:844-850 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :810-816 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+var quirksEmptyTableRows = []quirksRow{
+	{`<body style="margin:0"><table id=t cellspacing=0 cellpadding=0 style="height:50%;width:5px"></table>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 5x0`,
+		`html=0,0 800x0 body=0,0 800x0 t=0,0 5x0`},
+	{`<body style="margin:0"><div style="height:200px"><div id=a><table id=t cellspacing=0 cellpadding=0 style="height:50%;width:5px"></table></div></div>`,
+		`html=0,0 800x600 body=0,0 800x600 a=0,0 800x0 t=0,0 5x0`,
+		`html=0,0 800x200 body=0,0 800x200 a=0,0 800x0 t=0,0 5x0`},
+	{`<body style="margin:0"><table id=t cellspacing=0 cellpadding=0 style="height:50px;width:5px"></table>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 5x0`,
+		`html=0,0 800x50 body=0,0 800x50 t=0,0 5x50`},
+	{`<body style="margin:0"><table id=t cellspacing=0 cellpadding=0 height=50 width=5></table>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 5x0`,
+		`html=0,0 800x50 body=0,0 800x50 t=0,0 5x50`},
+	{`<body style="margin:0"><table id=t cellspacing=0 cellpadding=0 style="min-height:50px;width:5px"></table>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 5x0`,
+		`html=0,0 800x50 body=0,0 800x50 t=0,0 5x50`},
+	{`<body style="margin:0"><div id=t style="display:table;height:50px;width:5px"></div>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 5x0`,
+		`html=0,0 800x50 body=0,0 800x50 t=0,0 5x50`},
+	// Its border and padding stay.
+	{`<body style="margin:0"><table id=t cellspacing=0 cellpadding=0 style="height:50px;width:5px;border:3px solid;padding:2px"></table>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 10x10`,
+		`html=0,0 800x50 body=0,0 800x50 t=0,0 10x50`},
+	{`<body style="margin:0"><table id=t cellspacing=0 cellpadding=0 style="height:50px;width:5px;border-collapse:collapse;border:4px solid"></table>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 5x0`,
+		`html=0,0 800x50 body=0,0 800x50 t=0,0 5x50`},
+	// A block size the grid stretches it to is ignored as well. One the
+	// parent fixes, a column flexbox's main size, is the fragment's all the
+	// same (TableLayoutAlgorithm::GenerateFragment, :1654-1655 @ feb46ee8,
+	// :1612-1613 @ a9f50e52).
+	{`<body style="margin:0"><div style="display:grid;height:100px"><table id=t cellspacing=0 cellpadding=0 style="width:5px"></table></div>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 5x0`,
+		`html=0,0 800x100 body=0,0 800x100 t=0,0 5x100`},
+	{`<body style="margin:0"><div style="display:flex;flex-direction:column;height:100px;width:50px"><table id=t cellspacing=0 cellpadding=0 style="flex:1;width:5px"></table><div id=a style="height:10px"></div></div>`,
+		`html=0,0 800x600 body=0,0 800x600 a=0,90 50x10 t=0,0 5x90`,
+		`html=0,0 800x100 body=0,0 800x100 a=0,90 50x10 t=0,0 5x90`},
+	// Captions and columns are not sections, and a section that makes no box
+	// is not there.
+	{`<body style="margin:0"><table id=t cellspacing=0 cellpadding=0 style="height:50px;width:20px"><caption style="height:7px"></caption></table>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 20x7`,
+		`html=0,0 800x57 body=0,0 800x57 t=0,0 20x57`},
+	{`<body style="margin:0"><table id=t cellspacing=0 cellpadding=0 style="height:50px;width:20px"><caption style="caption-side:bottom;height:7px"></caption></table><div id=a style="height:5px"></div>`,
+		`html=0,0 800x600 body=0,0 800x600 a=0,7 800x5 t=0,0 20x7`,
+		`html=0,0 800x62 body=0,0 800x62 a=0,57 800x5 t=0,0 20x57`},
+	{`<body style="margin:0"><table id=t cellspacing=0 cellpadding=0 style="height:50px;width:20px"><col style="width:20px"></table>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 20x0`,
+		`html=0,0 800x50 body=0,0 800x50 t=0,0 20x50`},
+	{`<body style="margin:0"><table id=t cellspacing=0 cellpadding=0 style="height:50px;width:5px"><tbody style="display:none"><tr><td>x</td></tr></tbody></table>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 5x0`,
+		`html=0,0 800x50 body=0,0 800x50 t=0,0 5x50`},
+	// A table with a section is not empty, even when the section is: it takes
+	// its block size in both modes.
+	{`<body style="margin:0"><table id=t cellspacing=0 cellpadding=0 style="height:50px;width:5px"><tbody></tbody></table>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 5x50`,
+		`html=0,0 800x50 body=0,0 800x50 t=0,0 5x50`},
+	{`<body style="margin:0"><table id=t cellspacing=0 cellpadding=0 style="height:50px;width:5px"><thead></thead></table>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 5x50`,
+		`html=0,0 800x50 body=0,0 800x50 t=0,0 5x50`},
+	{`<body style="margin:0"><table id=t cellspacing=0 cellpadding=0 style="height:50px;width:5px"><tr><td></td></tr></table>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 5x50`,
+		`html=0,0 800x50 body=0,0 800x50 t=0,0 5x50`},
+	{`<body style="margin:0"><table id=t cellspacing=0 cellpadding=0 style="height:50%;width:5px"><tr><td></td></tr></table>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 5x300`,
+		`html=0,0 800x0 body=0,0 800x0 t=0,0 5x0`},
+	{`<body style="margin:0"><div id=t style="display:table;height:50px;width:5px"><div></div></div>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 5x50`,
+		`html=0,0 800x50 body=0,0 800x50 t=0,0 5x50`},
+}
+
 // quirksPageRects lays src out in an 800x600 viewport and returns the border
 // boxes of <html>, <body>, #a (where a page has one) and #t in the form of a
 // quirksRow.
@@ -513,11 +588,15 @@ func TestQuirksModeGridRowContribution(t *testing.T) {
 	testQuirksRows(t, quirksGridRowRows)
 }
 
+func TestQuirksModeEmptyTableBlockSize(t *testing.T) {
+	testQuirksRows(t, quirksEmptyTableRows)
+}
+
 // Limited-quirks mode has only the line-height quirk: percentages and the
 // viewport fill are those of no-quirks mode (both ask Document::InQuirksMode).
 func TestLimitedQuirksModeLaysOutAsNoQuirks(t *testing.T) {
 	const doctype = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">`
-	for _, rows := range [][]quirksRow{quirksViewportFillRows, quirksListItemMarginRows, quirksPercentageRows, quirksLinePercentageRows, quirksGridRowRows} {
+	for _, rows := range [][]quirksRow{quirksViewportFillRows, quirksListItemMarginRows, quirksPercentageRows, quirksLinePercentageRows, quirksGridRowRows, quirksEmptyTableRows} {
 		for _, row := range rows {
 			checkQuirksPage(t, "limited-quirks", doctype, row.page, row.noQuirks)
 		}
