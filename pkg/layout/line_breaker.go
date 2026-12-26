@@ -3439,14 +3439,17 @@ func (lb *LineBreaker) measureItemTextAt(item *InlineItem, position float64, sta
 	return stops.tabsWidth(position, end-start)
 }
 
-// letterSpacingBeforeControl returns the letter-spacing after the last
-// character of the text of item from offset start to end where a tab or a break
-// opportunity follows it, and 0 elsewhere. Blink spaces every character,
-// whatever follows it (ShapeResultSpacing::ComputeSpacing, platform/fonts/
-// shaping/shape_result_spacing.cc:103-139 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :104-140 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). measureTextContent leaves the
-// last character's out, which is still wrong where an element ends the item.
+// letterSpacingBeforeControl returns the letter-spacing that measureTextContent
+// leaves out of the text of item from offset start to end where a tab or a break
+// opportunity follows it, and 0 elsewhere. Blink spaces every cluster, whatever
+// follows it, but no zero-width character and no letter of a cursive script
+// (ShapeResult::ApplySpacingOrExpansion, platform/fonts/shaping/
+// shape_result.cc:992-1045 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :1116-1169 @ feb46ee808abee961e9321277b70b55697d3f8ad; ShapeResultSpacing::
+// ComputeSpacing, shape_result_spacing.cc:103-139, :104-140 @ same SHAs).
+// measureTextContent spaces every character but the last, so nothing is left
+// out of a text with a character that gets no spacing. It still leaves the last
+// one's out where an element ends the item.
 func (lb *LineBreaker) letterSpacingBeforeControl(item *InlineItem, start, end int) float64 {
 	content := lb.itemsData.TextContent
 	next, _ := utf8.DecodeRuneInString(content[end:])
@@ -3454,7 +3457,12 @@ func (lb *LineBreaker) letterSpacingBeforeControl(item *InlineItem, start, end i
 		return 0
 	}
 	style := lb.measuringStyle(item)
-	if style == nil || strings.Trim(content[start:end], string(text.SoftHyphen)) == "" {
+	if style == nil || style.GetLetterSpacing() == 0 {
+		return 0
+	}
+	visible := strings.ReplaceAll(content[start:end], string(text.SoftHyphen), "")
+	unspaced := func(c rune) bool { return text.TreatAsZeroWidthSpace(c) || text.IsCursiveScriptCharacter(c) }
+	if visible == "" || strings.ContainsFunc(visible, unspaced) || len(text.GraphemeClusterEnds(visible)) < runeLen(visible) {
 		return 0
 	}
 	return style.GetLetterSpacing()
