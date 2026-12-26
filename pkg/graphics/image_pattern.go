@@ -61,15 +61,21 @@ func CreateImagePattern(tileImage image.Image, repeatMode RepeatMode) *ImagePatt
 				copy(d[4*x:4*x+4], palette[i:i+4])
 			}
 		}
-	case *image.NRGBA64, *image.NYCbCrA:
-		// The other images whose colours are not premultiplied, a PNG of 16
-		// bits a channel among them: brought to 8 bits first, then
-		// premultiplied in place.
-		straight := &image.NRGBA{Pix: p.tile.Pix, Stride: p.tile.Stride, Rect: p.tile.Rect}
-		draw.Draw(straight, straight.Rect, tileImage, b.Min, draw.Src)
-		skPremultiplyRow(p.tile.Pix, p.tile.Pix)
+	case *image.NRGBA64:
+		// A PNG of 16 bits a channel with alpha. Chrome 159 takes the high
+		// byte of each channel (canvas_pattern_pixels: rgba16), which is the
+		// first of the two in Pix.
+		for y := range b.Dy() {
+			s := src.Pix[src.PixOffset(b.Min.X, b.Min.Y+y):]
+			d := p.tile.Pix[p.tile.PixOffset(0, y):][:4*b.Dx()]
+			for i := range d {
+				d[i] = s[2*i]
+			}
+			skPremultiplyRow(d, d)
+		}
 	default:
-		// Premultiplied already, or opaque.
+		// Premultiplied already, or opaque. (An image.NYCbCrA is neither, but
+		// no decoder louis14 has makes one.)
 		draw.Draw(p.tile, p.tile.Bounds(), tileImage, b.Min, draw.Src)
 	}
 	return p

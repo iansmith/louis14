@@ -450,7 +450,8 @@ func parseTransformValue(text string) (value transformValue, ok bool) {
 		stream.ConsumeWhitespace()
 	}
 	style := css.NewStyle()
-	style.Set("transform", text)
+	// The builder does not know comments, so it is given the text without.
+	style.Set("transform", css.StripComments(text))
 	value.operations = style.Transform()
 	return value, functions > 0 && len(value.operations.Operations) == functions
 }
@@ -462,7 +463,8 @@ var transformAbsoluteUnits = []string{"px", "cm", "mm", "q", "in", "pt", "pc", "
 // transformArguments is what the tokens of one transform function's
 // arguments say that pkg/css's builder does not.
 type transformArguments struct {
-	// percentageIsNumber: the function takes a percentage as a number.
+	// percentageIsNumber: the function takes a percentage as a number, but
+	// not one within a math function.
 	percentageIsNumber bool
 
 	// hasRelativeUnit: at any depth (calc() included) there is a dimension
@@ -491,7 +493,7 @@ func (a *transformArguments) consume(stream *css.CSSParserTokenStream, argument 
 		switch token.GetType() {
 		case css.NumberToken, css.CommaToken, css.WhitespaceToken, css.CommentToken:
 		case css.PercentageToken:
-			a.hasRelativeUnit = a.hasRelativeUnit || !a.percentageIsNumber
+			a.hasRelativeUnit = a.hasRelativeUnit || !(argument && a.percentageIsNumber)
 		case css.DimensionToken:
 			if slices.Contains(transformAbsoluteUnits, token.Unit()) {
 				break
