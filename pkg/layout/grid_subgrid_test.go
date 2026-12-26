@@ -1649,6 +1649,44 @@ func TestSubgridGeometry(t *testing.T) {
 				"s": {{0, 0, 400, 200}},
 			},
 		},
+		// While it is measured, a size-contained subgrid takes the size of its own
+		// rows for the available one: nothing, for percentages.
+		{
+			name: "sizing: percentage rows of a size-contained subgrid with an aspect ratio",
+			src: `<div class=grid id=g style="width:400px; grid-template-columns:auto">
+					<div class=sc id=s style="align-self:start; grid-template-rows:25% 75%; width:120px; aspect-ratio:2; contain:size">
+					<div id=a></div><div id=b></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 400, 15}},
+				"b": {{0, 15, 400, 45}},
+				"g": {{0, 0, 400, 200}},
+				"s": {{0, 0, 400, 200}},
+			},
+		},
+		{
+			name: "sizing: end-aligned rows of a size-contained subgrid with an aspect ratio",
+			src: `<div class=grid id=g style="width:400px; grid-template-columns:auto">
+					<div class=sc id=s style="align-self:start; grid-template-rows:10px 25%; width:120px; aspect-ratio:2; contain:size; align-content:end">
+					<div id=a></div><div id=b></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 35, 400, 10}},
+				"b": {{0, 45, 400, 15}},
+				"g": {{0, 0, 400, 200}},
+				"s": {{0, 0, 400, 200}},
+			},
+		},
+		{
+			name: "sizing: a percentage row gap of a size-contained subgrid with an aspect ratio",
+			src: `<div class=grid id=g style="width:400px; grid-template-columns:auto">
+					<div class=sc id=s style="align-self:start; grid-template-rows:10px 20px; row-gap:10%; width:120px; aspect-ratio:2; contain:size">
+					<div id=a></div><div id=b></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 400, 13}},
+				"b": {{0, 16, 400, 23}},
+				"g": {{0, 0, 400, 200}},
+				"s": {{0, 0, 400, 200}},
+			},
+		},
 		// The rows of a subgrid that are all of a fixed size keep their offsets,
 		// but lose the gap or the space between them, once Chrome 159 has measured
 		// the subgrid for its parent: an item ends where the next one starts.
@@ -1674,6 +1712,77 @@ func TestSubgridGeometry(t *testing.T) {
 				"b": {{0, 30, 400, 30}},
 				"g": {{0, 0, 400, 60}},
 				"s": {{0, 0, 400, 60}},
+			},
+		},
+		{
+			name: "sizing: a percentage row gap of a subgrid with one row",
+			src: `<div class=grid id=g style="width:400px; grid-template-columns:auto">
+					<div class=sc id=s style="align-self:start; grid-template-rows:10px; row-gap:10%; width:120px; aspect-ratio:2">
+					<div id=a></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 400, 16}},
+				"g": {{0, 0, 400, 200}},
+				"s": {{0, 0, 400, 200}},
+			},
+		},
+		{
+			name: "sizing: distributed space of a subgrid with one row and a height",
+			src: `<div class=grid id=g style="width:400px; grid-template-columns:auto">
+					<div class=sc id=s style="align-self:start; grid-template-rows:10px; align-content:space-evenly; height:60px">
+					<div id=a></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 25, 400, 35}},
+				"g": {{0, 0, 400, 60}},
+				"s": {{0, 0, 400, 60}},
+			},
+		},
+		// The gap is a percentage of the subgrid's width, which is not known while
+		// a min-content grid is measured. Chrome 159 keeps that size of the
+		// subgrid and does not lay its column out again with the gap of 4px.
+		{
+			name: "sizing: a percentage gap of a subgrid in a grid with a width",
+			src: `<div class=grid id=g style="width:400px; grid-template-columns:minmax(auto,40px)">
+					<div class=sr id=s style="grid-template-columns:30px; column-gap:10%">
+					<div id=a></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 34, 0}},
+				"g": {{0, 0, 400, 0}},
+				"s": {{0, 0, 40, 0}},
+			},
+		},
+		{
+			name: "sizing: a percentage gap of a subgrid that a min-content grid has measured",
+			src: `<div class=grid id=g style="width:min-content; grid-template-columns:minmax(auto,40px)">
+					<div class=sr id=s style="grid-template-columns:30px; column-gap:10%">
+					<div id=a></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 30, 0}},
+				"g": {{0, 0, 30, 0}},
+				"s": {{0, 0, 30, 0}},
+			},
+		},
+		{
+			name: "sizing: the scrollbar of a subgrid",
+			src: `<div class=grid id=g style="width:400px; grid-template-columns:auto auto">
+					<div class=sc id=s style="overflow-y:scroll">
+					<div id=x style="width:30px; height:40px"></div></div><div id=y style="width:10px"></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 400, 40}},
+				"s": {{0, 0, 217.5, 40}},
+				"x": {{0, 0, 30, 40}},
+				"y": {{217.5, 0, 10, 40}},
+			},
+		},
+		{
+			name: "sizing: an auto scrollbar of a subgrid in a min-content grid",
+			src: `<div class=grid id=g style="width:min-content; grid-template-columns:auto auto">
+					<div class=sc id=s style="overflow-y:auto; height:20px">
+					<div id=x style="width:30px; height:40px"></div></div><div id=y style="width:10px"></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 55, 20}},
+				"s": {{0, 0, 45, 20}},
+				"x": {{0, 0, 30, 40}},
+				"y": {{45, 0, 10, 20}},
 			},
 		},
 		{
