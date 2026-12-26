@@ -134,7 +134,7 @@ func (bla *BlockLayoutAlgorithm) SetBoxType(t BoxType) {
 // An anonymous space (a fragmentainer's) gives its children its available
 // block-size (CalculateChildAvailableSize, length_utils.cc:1781-1785 @
 // a9f50e522efa; CreateConstraintSpaceForFragmentainer sets IsAnonymous,
-// fragmentation_utils.cc:1393).
+// fragmentation_utils.cc:1393 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (bla *BlockLayoutAlgorithm) childAvailableBlockSize(wdm WritingDirectionMode, geom FragmentGeometry, explicitBlockSize float64, hasExplicitBlock bool) float64 {
 	if bla.space.IsAnonymous {
 		return bla.space.AvailableSize.BlockSize.Float64()

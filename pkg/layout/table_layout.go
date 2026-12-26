@@ -2160,6 +2160,13 @@ type captionResult struct {
 // An auto-width caption stretches to the available size minus its inline
 // margins: Blink's kStretchImplicit (:73) feeds the kStretch inline size,
 // which subtracts the box's own margins (length_utils.cc:46-62).
+//
+// A caption's percentage resolution block size is indefinite, like its
+// available block size: CreateCaptionConstraintSpace sets both from the one
+// available size, {table inline size, kIndefiniteSize}
+// (table/table_layout_algorithm.cc:102-103 with :169 and :1273-1274 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :71-72 with :139 and :1230-1231 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (tla *TableLayoutAlgorithm) layoutCaption(cap tableCaption, wdm WritingDirectionMode, tableInline float64) captionResult {
 	margins := ResolveMargins(cap.style, wdm, tableInline)
 	capWDM := wdm
@@ -2177,7 +2184,7 @@ func (tla *TableLayoutAlgorithm) layoutCaption(cap tableCaption, wdm WritingDire
 		}).
 		SetPercentageResolutionSize(LogicalSize{
 			InlineSize: tableInline,
-			BlockSize:  0,
+			BlockSize:  Indefinite,
 		}).
 		SetPercentageResolutionInlineSize(tableInline).
 		Build()
