@@ -1098,6 +1098,307 @@ func TestSubgridGeometry(t *testing.T) {
 				"c": {{0, -3, 800, 30}},
 			},
 		},
+		{
+			name: "containment: contain-intrinsic-size of a row subgrid",
+			src: `<div class=grid id=g style="grid-template-rows:20px 30px">
+					<div class=sr id=s style="grid-row:1/3; contain:size; contain-intrinsic-size:20px 70px">
+					<div id=a><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 20}},
+				"g": {{0, 0, 800, 50}},
+				"s": {{0, 0, 800, 70}},
+			},
+		},
+		// The outer row is 10px and 50% of the 70px.
+		{
+			name: "containment: contain-intrinsic-size of a column subgrid with a percentage row",
+			src: `<div class=grid id=g style="grid-template-columns:20px 30px">
+					<div class=sc id=s style="align-self:start; grid-column:1/3; contain:size; contain-intrinsic-size:20px 70px; grid-template-rows:10px 50%">
+					<div id=a><i></i></div><div id=b></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 20, 10}},
+				"b": {{20, 0, 30, 10}},
+				"g": {{0, 0, 800, 45}},
+				"s": {{0, 0, 50, 70}},
+			},
+		},
+		{
+			name: "containment: a zero contain-intrinsic-size",
+			src: `<div class=grid id=g style="grid-template-columns:20px 30px">
+					<div class=sc id=s style="align-self:start; grid-column:1/3; contain:size; contain-intrinsic-size:0px; grid-template-rows:10px">
+					<div id=a><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 20, 10}},
+				"g": {{0, 0, 800, 10}},
+				"s": {{0, 0, 50, 0}},
+			},
+		},
+		{
+			name: "containment: contain-intrinsic-size of an orthogonal subgrid",
+			src: `<div class=grid id=g style="grid-template-columns:20px 30px; width:100px">
+					<div class=sr id=s style="writing-mode:vertical-rl; padding:3px; grid-column:1/3; contain:size; contain-intrinsic-size:70px 20px">
+					<div id=a><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{46, 3, 27, 10}},
+				"g": {{0, 0, 100, 16}},
+				"s": {{0, 0, 76, 16}},
+			},
+		},
+		{
+			name: "containment: contain-intrinsic-size and max-height",
+			src: `<div class=grid id=g style="grid-template-columns:20px 30px">
+					<div class=sc id=s style="align-self:start; max-height:40px; grid-column:1/3; contain:size; contain-intrinsic-size:20px 70px; grid-template-rows:100%">
+					<div id=a><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 20, 40}},
+				"g": {{0, 0, 800, 40}},
+				"s": {{0, 0, 50, 40}},
+			},
+		},
+		{
+			name: "containment: container-type of two keywords stops a subgrid",
+			src: `<div class=grid id=g style="grid-template-columns:50px 60px">
+					<div class=sc id=s style="grid-column:1/3; container-type:size scroll-state; height:30px">
+					<div id=a><i></i></div><div id=b><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 110, 15}},
+				"b": {{0, 15, 110, 15}},
+				"g": {{0, 0, 800, 30}},
+				"s": {{0, 0, 110, 30}},
+			},
+		},
+		{
+			name: "containment: container-type in capitals stops a subgrid",
+			src: `<div class=grid id=g style="grid-template-columns:50px 60px">
+					<div class=sc id=s style="grid-column:1/3; container-type:INLINE-SIZE"><div id=a><i></i></div>
+					<div id=b><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 110, 10}},
+				"b": {{0, 10, 110, 10}},
+				"g": {{0, 0, 800, 20}},
+				"s": {{0, 0, 110, 20}},
+			},
+		},
+		{
+			name: "layout: an item stretches to an area of no block size",
+			src: `<div class=grid id=g style="grid-template-rows:20px"><div class=sr id=s style="padding:15px 0">
+					<div id=a><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 15, 800, 0}},
+				"g": {{0, 0, 800, 20}},
+				"s": {{0, 0, 800, 30}},
+			},
+		},
+		{
+			name: "layout: an item stretches to an area of no block size, vertical",
+			src: `<div class=grid id=g style="writing-mode:vertical-rl; grid-template-rows:20px">
+					<div class=sr id=s style="padding:0 10px"><div id=a><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{10, 0, 0, 10}},
+				"g": {{0, 0, 20, 10}},
+				"s": {{0, 0, 20, 10}},
+			},
+		},
+		{
+			name: "layout: an item stretches to an area of no block size, orthogonal subgrid",
+			src: `<div class=grid id=g style="grid-template-columns:20px">
+					<div class=sr id=s style="writing-mode:vertical-rl; padding:0 10px">
+					<div id=a><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{10, 0, 0, 10}},
+				"g": {{0, 0, 800, 10}},
+				"s": {{0, 0, 20, 10}},
+			},
+		},
+		{
+			name: "layout: an item with margins in an area of no block size",
+			src: `<div class=grid id=g style="grid-template-rows:20px"><div class=sr id=s style="padding:10px 0">
+					<div id=a style="margin:2px 0; border:1px solid"><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 12, 800, 2}},
+				"g": {{0, 0, 800, 20}},
+				"s": {{0, 0, 800, 20}},
+			},
+		},
+		{
+			name: "layout: an item stretches to a 0px row of a column subgrid",
+			src: `<div class=grid id=g style="grid-template-columns:50px">
+					<div class=sc id=s style="grid-template-rows:0px 10px"><div id=a><i></i></div>
+					<div id=b><i style="width:5px;height:20px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 50, 0}},
+				"b": {{0, 0, 50, 10}},
+				"g": {{0, 0, 800, 10}},
+				"s": {{0, 0, 50, 10}},
+			},
+		},
+		{
+			name: "layout: an item stretches to an area of no block size, fragmented",
+			src: `<div id=m style="columns:2; height:40px; column-fill:auto">
+					<div class=grid id=g style="grid-template-rows:20px 30px">
+					<div class=sr id=s style="grid-row:1/3; padding:20px 0 0"><div id=a><i></i></div>
+					<div id=b><i></i></div></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 20, 400, 0}},
+				"b": {{0, 20, 400, 20}, {400, 0, 400, 10}},
+				"g": {{0, 0, 400, 40}, {400, 0, 400, 10}},
+				"m": {{0, 0, 800, 40}},
+				"s": {{0, 0, 400, 40}, {400, 0, 400, 10}},
+			},
+		},
+		// A percentage inline size that can't be resolved yet is treated as no
+		// size, not as auto, when the subgrid's tracks are initialized, and its
+		// percentage columns resolve against that. An item that spans only such
+		// columns adds nothing to the subgrid's min and max sizes.
+		{
+			name: "sizing: percentage width and column",
+			src: `<div class=grid id=g style="width:min-content">
+					<div class=sr id=s style="width:50%; grid-template-columns:25%">
+					<div id=a><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 0, 10}},
+				"g": {{0, 0, 0, 10}},
+				"s": {{0, 0, 0, 10}},
+			},
+		},
+		{
+			name: "sizing: percentage width, percentage and auto columns",
+			src: `<div class=grid id=g style="width:min-content">
+					<div class=sr id=s style="width:50%; grid-template-columns:25% auto"><div id=a><i></i></div>
+					<div id=b><i style="width:7px;height:10px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 0.875, 10}},
+				"b": {{0.875, 0, 7, 10}},
+				"g": {{0, 0, 7, 10}},
+				"s": {{0, 0, 3.5, 10}},
+			},
+		},
+		{
+			name: "sizing: calc() width and percentage column",
+			src: `<div class=grid id=g style="width:min-content">
+					<div class=sr id=s style="width:calc(50% + 20px); grid-template-columns:25%">
+					<div id=a><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 0, 10}},
+				"g": {{0, 0, 0, 10}},
+				"s": {{0, 0, 20, 10}},
+			},
+		},
+		{
+			name: "sizing: percentage width and calc() gap",
+			src: `<div class=grid id=g style="width:min-content">
+					<div class=sr id=s style="width:50%; column-gap:calc(10% + 4px); grid-template-columns:25% 25%">
+					<div id=a><i></i></div><div id=b><i style="width:7px;height:10px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 0, 10}},
+				"b": {{4, 0, 0, 10}},
+				"g": {{0, 0, 4, 10}},
+				"s": {{0, 0, 2, 10}},
+			},
+		},
+		{
+			name: "sizing: percentage width and minmax() columns",
+			src: `<div class=grid id=g style="width:min-content">
+					<div class=sr id=s style="width:50%; grid-template-columns:minmax(25%,auto) minmax(auto,25%) minmax(10px,25%)">
+					<div id=a><i style="width:25px;height:10px"></i></div>
+					<div id=b><i style="width:8px;height:10px"></i></div>
+					<div id=c><i style="width:13px;height:10px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 1.25, 10}},
+				"b": {{1.25, 0, 0, 10}},
+				"c": {{1.25, 0, 10, 10}},
+				"g": {{0, 0, 10, 10}},
+				"s": {{0, 0, 5, 10}},
+			},
+		},
+		{
+			name: "sizing: percentage width and auto-fill percentage columns",
+			src: `<div class=grid id=g style="width:min-content">
+					<div class=sr id=s style="width:50%; grid-template-columns:repeat(auto-fill,25%)">
+					<div id=a><i style="width:25px;height:10px"></i></div>
+					<div id=b><i style="width:8px;height:10px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 0, 10}},
+				"b": {{0, 0, 0, 10}},
+				"g": {{0, 0, 0, 10}},
+				"s": {{0, 0, 0, 10}},
+			},
+		},
+		{
+			name: "sizing: percentage width around a nested subgrid",
+			src: `<div class=grid id=g style="width:min-content">
+					<div class=sr id=s style="width:50%; grid-template-columns:25% auto">
+					<div class=s id=t style="grid-column:1/3; padding:0 4px">
+					<div id=a><i style="width:25px;height:10px"></i></div>
+					<div id=b><i style="width:8px;height:10px"></i></div></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{4, 0, 0, 10}},
+				"b": {{2, 0, 8, 10}},
+				"g": {{0, 0, 16, 10}},
+				"s": {{0, 0, 8, 10}},
+				"t": {{0, 0, 14, 10}},
+			},
+		},
+		{
+			name: "sizing: percentage width, margins and padding",
+			src: `<div class=grid id=g style="width:min-content">
+					<div class=sr id=s style="width:50%; margin:0 6px; padding:0 3px; grid-template-columns:25% auto">
+					<div id=a><i style="width:25px;height:10px"></i></div>
+					<div id=b><i style="width:8px;height:10px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{9, 0, 3.25, 10}},
+				"b": {{12.25, 0, 9.75, 10}},
+				"g": {{0, 0, 26, 10}},
+				"s": {{6, 0, 19, 10}},
+			},
+		},
+		{
+			name: "sizing: percentage height of an orthogonal row subgrid",
+			src: `<div class=grid id=g>
+					<div class=sr id=s style="writing-mode:vertical-rl; height:50%; grid-template-columns:25% auto">
+					<div id=a><i style="width:25px;height:10px"></i></div>
+					<div id=b><i style="width:8px;height:10px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 800, 1.25}},
+				"b": {{0, 1.25, 800, 10}},
+				"g": {{0, 0, 800, 10}},
+				"s": {{0, 0, 800, 5}},
+			},
+		},
+		{
+			name: "sizing: percentage max-width and column",
+			src: `<div class=grid id=g style="width:min-content">
+					<div class=sr id=s style="max-width:50%; grid-template-columns:25%">
+					<div id=a><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 0.625, 10}},
+				"g": {{0, 0, 5, 10}},
+				"s": {{0, 0, 2.5, 10}},
+			},
+		},
+		{
+			name: "sizing: percentage max-width and fixed column",
+			src: `<div class=grid id=g style="width:min-content">
+					<div class=sr id=s style="max-width:50%; grid-template-columns:40px">
+					<div id=a><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 40, 10}},
+				"g": {{0, 0, 40, 10}},
+				"s": {{0, 0, 20, 10}},
+			},
+		},
+		{
+			name: "sizing: percentage width and max-width",
+			src: `<div class=grid id=g style="width:min-content">
+					<div class=sr id=s style="width:50%; max-width:50%; grid-template-columns:25% auto">
+					<div id=a><i></i></div><div id=b><i style="width:27px;height:10px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 3.375, 10}},
+				"b": {{3.375, 0, 27, 10}},
+				"g": {{0, 0, 27, 10}},
+				"s": {{0, 0, 13.5, 10}},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

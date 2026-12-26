@@ -64,6 +64,25 @@ func TestGetGridTemplateLineNames(t *testing.T) {
 			AutoRepeatInsertionPoint: 5, AutoRepeatTrackCount: 2,
 			NonAutoRepeatLineCount: 6, IsSubgriddedAxis: true,
 		},
+		// A calculated number of repetitions is at least 1 and rounds to the
+		// nearest integer (ConsumeInteger).
+		"subgrid repeat(calc(1 + 1), [a]) [b]": {
+			NamedGridLines:         names{"a": {0, 1}, "b": {2}},
+			NonAutoRepeatLineCount: 3, IsSubgriddedAxis: true,
+		},
+		"subgrid repeat(calc(0), [a]) [b]": {
+			NamedGridLines:         names{"a": {0}, "b": {1}},
+			NonAutoRepeatLineCount: 2, IsSubgriddedAxis: true,
+		},
+		"subgrid repeat(calc(1.5), [a]) [b]": {
+			NamedGridLines:         names{"a": {0, 1}, "b": {2}},
+			NonAutoRepeatLineCount: 3, IsSubgriddedAxis: true,
+		},
+		// The repetitions are clamped to GridMaxTracks.
+		"subgrid repeat(9000000, [] []) [a]": {
+			NamedGridLines:         names{"a": {GridMaxTracks}},
+			NonAutoRepeatLineCount: GridMaxTracks + 1, IsSubgriddedAxis: true,
+		},
 	} {
 		for prop, columns := range map[string]bool{"grid-template-columns": true, "grid-template-rows": false} {
 			s := NewStyle()
