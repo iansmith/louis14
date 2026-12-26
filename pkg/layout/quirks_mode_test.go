@@ -399,6 +399,23 @@ var quirksLinePercentageRows = []quirksRow{
 	{`<body><div>x<span id=t style="float:left;height:50%;width:5px"></span></div>`,
 		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x292`,
 		`html=0,0 800x34 body=8,8 784x18 t=8,8 5x0`},
+	// A percentage block size of 0 is a size: an anonymous block passes it
+	// on to its line as it is, and so does the block-in-inline's.
+	{`<body><div style="height:0"><span id=t style="display:inline-block;height:50%;width:5px;vertical-align:top">x</span><div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x0`,
+		`html=0,0 800x16 body=8,8 784x0 t=8,8 5x0`},
+	{`<body><div style="height:0"><canvas id=t width=10 height=10 style="height:50%;vertical-align:top"></canvas><div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 0x0`,
+		`html=0,0 800x16 body=8,8 784x0 t=8,8 0x0`},
+	{`<body><div style="max-height:0;height:100px"><span id=t style="display:inline-block;height:50%;width:5px;vertical-align:top">x</span><div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x0`,
+		`html=0,0 800x16 body=8,8 784x0 t=8,8 5x0`},
+	{`<body><div style="height:0"><span><div id=t style="height:50%;width:5px">x</div></span><div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x0`,
+		`html=0,0 800x16 body=8,8 784x0 t=8,8 5x0`},
+	{`<body><div style="height:0"><span id=t style="float:left;height:50%;width:5px">x</span><div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x0`,
+		`html=0,0 800x8 body=8,8 784x0 t=8,8 5x0`},
 }
 
 // quirksGridRowRows: a grid measures an item's row contribution with the
