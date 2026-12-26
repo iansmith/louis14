@@ -31,10 +31,9 @@ func hyphenString(style *css.Style, font *text.Font) string {
 	if s, ok := style.GetHyphenationString(); ok {
 		return s
 	}
-	const hyphen = '\u2010'
 	fontSize, _, _, _, _ := fontPropsFromStyle(style)
-	if text.GlyphForCharacter(font.PrimaryFontPath(), fontSize, hyphen) != 0 {
-		return string(hyphen)
+	if text.GlyphForCharacter(font.PrimaryFontPath(), fontSize, text.Hyphen) != 0 {
+		return string(text.Hyphen)
 	}
 	return "-"
 }

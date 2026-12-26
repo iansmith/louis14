@@ -2,6 +2,8 @@ package render
 
 import (
 	"math"
+	"strings"
+	"unicode/utf8"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -131,21 +133,44 @@ func lastTextNode(n *html.Node) *html.Node {
 // OffsetMapping, which louis14 lacks, so collapsed white space shifts the
 // offset. The text boxes hold the text as text-transform made it, so the
 // offset goes through the offset map of the transform first, and back to
-// the start of the character the map put it in (characterStart).
+// the start of the character the map put it in (characterStart). An offset
+// that ends one box and starts the next is the next one's, except beside a
+// soft hyphen a line breaks at (holdsCaret).
 func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	// The root editable element's box holds every text box of its text.
 	var boxes []*layout.Box
+	boxOffset := offset // in the boxes' text
 	if root := r.nodeBoxIndex[html.RootEditableElementOf(t)]; root != nil {
 		collectTextBoxesForNode(root, t, &boxes)
-		offset = transformedTextOffset(textOffsetMap(layoutViewOf(root), t), offset)
+		boxOffset = transformedTextOffset(textOffsetMap(layoutViewOf(root), t), offset)
+	}
+	// The offsets either side of a soft hyphen are one offset in the boxes'
+	// text, which leaves it out. Where a line breaks there, Chrome 159 paints
+	// the caret before the soft hyphen on the broken line, and after it there
+	// too, unless the next line's text runs against the block's direction and
+	// no white space follows. Its bidi adjustment (core/layout/inline/
+	// inline_caret_position.cc) is not ported.
+	holdsCaret := func(b, next *layout.Box) bool {
+		nextLine := containingLineBox(next)
+		if containingLineBox(b) == nextLine {
+			return false
+		}
+		if strings.HasPrefix(t.Text[offset:], string(text.SoftHyphen)) {
+			return true
+		}
+		if !strings.HasSuffix(t.Text[:offset], string(text.SoftHyphen)) {
+			return false
+		}
+		following, _ := utf8.DecodeRuneInString(t.Text[offset:])
+		return text.IsASCIISpace(following) || runsInBaseDirection(next, nextLine)
 	}
 	var tb *layout.Box
 	local := 0
 	consumed := 0
 	for i, b := range boxes {
 		n := len(b.Text)
-		if offset < consumed+n || (offset == consumed+n && i == len(boxes)-1) {
-			tb, local = b, offset-consumed
+		if boxOffset < consumed+n || (boxOffset == consumed+n && (i == len(boxes)-1 || holdsCaret(b, boxes[i+1]))) {
+			tb, local = b, boxOffset-consumed
 			break
 		}
 		consumed += n

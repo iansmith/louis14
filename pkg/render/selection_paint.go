@@ -1129,8 +1129,7 @@ func containingLineBox(textBox *layout.Box) *layout.Box {
 // the same band. louis14 emits no fragment for the break, so widening the
 // text stands in for it.
 func isBeforeSoftLineBreak(textBox, line *layout.Box) bool {
-	block := line.Parent
-	lineRTL := block != nil && block.Style != nil && block.Style.GetDirection() == css.DirectionRTL
+	lineRTL := isLineRTL(line)
 	leaf := line
 	for len(leaf.Children) > 0 && (leaf == line || leaf.Style == nil || !leaf.Style.IsAtomicInlineDisplay()) {
 		if lineRTL {
@@ -1139,7 +1138,20 @@ func isBeforeSoftLineBreak(textBox, line *layout.Box) bool {
 			leaf = leaf.Children[len(leaf.Children)-1]
 		}
 	}
-	return leaf == textBox && lineRTL == (layout.DirectionFromLevel(textBox.BidiLevel) == layout.DirectionRTL)
+	return leaf == textBox && runsInBaseDirection(textBox, line)
+}
+
+// isLineRTL reports whether line's base direction, its block's direction, is
+// right to left.
+func isLineRTL(line *layout.Box) bool {
+	block := line.Parent
+	return block != nil && block.Style != nil && block.Style.GetDirection() == css.DirectionRTL
+}
+
+// runsInBaseDirection reports whether textBox's resolved direction is the
+// base direction of line, its line box.
+func runsInBaseDirection(textBox, line *layout.Box) bool {
+	return isLineRTL(line) == (layout.DirectionFromLevel(textBox.BidiLevel) == layout.DirectionRTL)
 }
 
 // isLastLineInBlock reports whether no line box follows line among its

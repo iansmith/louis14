@@ -18,8 +18,8 @@ import (
 // Where on its line Chrome paints the caret after a soft hyphen in left to
 // right text of a right to left block turns on Blink's bidi adjustment,
 // which louis14 does not have, so those rows check the line alone. X may be a
-// pixel off: a justified line's positions are fractions, which the two round
-// differently.
+// pixel off: the bar straddles the offset, and the two can round it to
+// different pixels.
 func TestFrameCaret_OffsetAtSoftHyphen(t *testing.T) {
 	// Chrome's UA style for contenteditable changes where lines break, which
 	// louis14 does not have: the page sets the two properties back.
