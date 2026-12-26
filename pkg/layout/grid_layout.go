@@ -27,26 +27,16 @@ type GridLayoutAlgorithm struct {
 	// and ComputeMinMaxSizes.
 	gridAvailableSize         LogicalSize
 	gridMinAvailableBlockSize float64
-
-	// subgridMeasures are the subgrids measured so far while the shared
-	// baselines are computed for sizing (completeTrackSizes); for a subgrid
-	// measured as a grid of its own, those of the grid that measures it, for
-	// all of its layout (layoutSubgridForBaseline).
-	subgridMeasures subgridMeasureCache
 }
 
 // NewGridLayoutAlgorithm creates a grid layout algorithm for the given node.
 func NewGridLayoutAlgorithm(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace) *GridLayoutAlgorithm {
-	gla := &GridLayoutAlgorithm{
+	return &GridLayoutAlgorithm{
 		ctx:   ctx,
 		node:  node,
 		style: node.Style(),
 		space: space,
 	}
-	if subtree := space.GridLayoutSubtree; subtree != nil && subtree.node == nil {
-		gla.subgridMeasures, gla.space.GridLayoutSubtree = subtree.measures, nil
-	}
-	return gla
 }
 
 // gridItem represents a grid item with its placement info and layout result.
@@ -2017,7 +2007,9 @@ func (gla *GridLayoutAlgorithm) layoutItemsAtColumns(node *gridSizingNode) {
 func (gla *GridLayoutAlgorithm) layoutItemAtColumns(item *gridItem, itemInline, blockSize float64) {
 	size := LogicalSize{InlineSize: itemInline, BlockSize: blockSize}
 	item.measuredInlineSize, item.availableBlockSize = itemInline, blockSize
+	resumeKeeping := gla.ctx.dropSubgridMeasures()
 	item.result = layoutElement(gla.ctx, item.node, gla.itemSpaceBuilder(item, size, size).Build())
+	resumeKeeping()
 	item.margins = ResolveMargins(item.style, gla.space.WritingDirection, itemInline)
 }
 

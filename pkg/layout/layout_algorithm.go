@@ -117,6 +117,10 @@ type LayoutContext struct {
 	// layout.
 	orthogonalContributions map[*LayoutInputNode]orthogonalContribution
 
+	// subgridMeasures caches the measures of subgrids while a grid computes
+	// baselines from them (keepSubgridMeasures); nil otherwise.
+	subgridMeasures map[subgridMeasure]*LayoutResult
+
 	// layoutSideEffectsDisabled counts the open DisableLayoutSideEffects
 	// scopes (layout_box.go).
 	layoutSideEffectsDisabled int

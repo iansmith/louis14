@@ -17,9 +17,6 @@ import (
 type gridLayoutSubtree struct {
 	node  *gridSizingNode
 	stage gridSubtreeStage
-	// measures is, without a node, all that a subgrid gets that is measured as
-	// a grid of its own (NewGridLayoutAlgorithm takes it off the space).
-	measures subgridMeasureCache
 	// needsMinMaxSizes is set when the subgrid's intrinsic inline size was
 	// asked for when it has none (minMaxSizes)
 	// (needs_to_compute_min_max_sizes in
@@ -42,23 +39,49 @@ const (
 // isBeingSized reports whether subtree is a subgrid's whose tree has no final
 // tracks yet.
 func (subtree *gridLayoutSubtree) isBeingSized() bool {
-	return subtree != nil && subtree.node != nil && subtree.stage != gridSubtreeFinal
+	return subtree != nil && subtree.stage != gridSubtreeFinal
 }
 
-// subgridMeasureCache holds the layouts of subgrids as grids of their own for
-// one computation of baselines (layoutSubgridForBaseline), by the space each
-// has. A subgrid in such a subgrid is measured for each of the grids around it,
-// mostly in the same space, which without the cache doubles the layouts at
-// every level. It stands in for Blink's measure cache on the box
-// (LayoutBox::CachedLayoutResult, layout_box.cc @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which louis14 does not have.
-// Unlike that, it goes from a grid to its subgrids only, so where grids that are
-// not subgrids lie between them the layouts still double.
-type subgridMeasureCache map[subgridMeasure]*LayoutResult
-
+// subgridMeasure keys the layout of a subgrid as a grid of its own by all that
+// it depends on: the space has no subgrid's subtree, so no tracks of the parent.
 type subgridMeasure struct {
 	node  *LayoutInputNode
 	space ConstraintSpace
+}
+
+// keepSubgridMeasures starts a scope in which the measures of subgrids
+// (layoutSubgridForBaseline) are kept, unless one is open, and returns the
+// function that ends it. A subgrid in a measured subgrid is measured again for
+// each of the grids around it, mostly in the same space, which would double the
+// layouts at every level. Stands in for the measure cache that Blink has on the
+// box and keeps until the box needs layout (LayoutBox::measure_cache_,
+// layout_box.h:1332, filled and cleared at layout_box.cc:2595-2616 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); here they last while no box stores
+// a layout (dropSubgridMeasures).
+//
+// The layouts still double where an item is laid out to size its rows and again
+// in them: at every other level for ordinary grids in subgrids that take their
+// rows from their parent, and at every level for stretched items of ordinary
+// grids in auto rows.
+func (ctx *LayoutContext) keepSubgridMeasures() func() {
+	if ctx.subgridMeasures != nil {
+		return func() {}
+	}
+	ctx.subgridMeasures = map[subgridMeasure]*LayoutResult{}
+	return func() { ctx.subgridMeasures = nil }
+}
+
+// dropSubgridMeasures drops the measures kept so far when the layout that
+// follows stores its results, scrollbars included, on the boxes that they were
+// measured from, and returns the function to call after it.
+func (ctx *LayoutContext) dropSubgridMeasures() func() {
+	if ctx.subgridMeasures == nil || ctx.LayoutSideEffectsDisabled() {
+		return func() {}
+	}
+	kept := ctx.subgridMeasures
+	clear(kept)
+	ctx.subgridMeasures = nil
+	return func() { ctx.subgridMeasures = kept }
 }
 
 // subgriddedAreaInParent is the area of its parent grid whose tracks and
@@ -688,7 +711,7 @@ func (node *gridSizingNode) measureSizingItems(sets []gridSet, forColumns bool, 
 				c := gla.ownInlineContribution(item, item.layoutSubtree(gridSubtreeSizing))
 				return c.minContent(), c.maxContent(), c.edges
 			}
-			return gla.columnContribution(item)
+			return node.ordinaryColumnContribution(item)
 		})
 	} else {
 		measured = gla.rowSizingItems(sets, items, func(item *gridItem) (float64, LogicalEdges) {
@@ -708,6 +731,38 @@ func (node *gridSizingNode) measureSizingItems(sets []gridSet, forColumns bool, 
 		it.minimumSize = max(0, it.minimumSize+it.extraMargin)
 	}
 	return measured
+}
+
+// columnContributionMeasure keys the contribution of an ordinary item to the
+// columns of a grid by the grid's space.
+type columnContributionMeasure struct {
+	item  *gridItem
+	space ConstraintSpace
+}
+
+type gridColumnContribution struct{ minContent, maxContent, edges float64 }
+
+// ordinaryColumnContribution is columnContribution for a sizing item of node.
+// While the tree is only measured (gridSizingTree.minMaxSizes) it is measured
+// once per space for all passes and constraints, so that grids nested in
+// subgrids are not measured twice as often at every other level. The subtree is
+// no part of the space: it is a new one for every pass, and an ordinary item's
+// contribution does not read it. Blink keeps the sizes on the item's box
+// (LayoutBox::intrinsic_logical_widths_ and min_max_sizes_cache_,
+// layout_box.h:1329-1330 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (node *gridSizingNode) ordinaryColumnContribution(item *gridItem) (minContent, maxContent, edges float64) {
+	kept := node.root().columnContributions
+	if kept == nil {
+		return node.algorithm.columnContribution(item)
+	}
+	key := columnContributionMeasure{item, node.algorithm.space}
+	key.space.GridLayoutSubtree = nil
+	c, ok := kept[key]
+	if !ok {
+		c.minContent, c.maxContent, c.edges = node.algorithm.columnContribution(item)
+		kept[key] = c
+	}
+	return c.minContent, c.maxContent, c.edges
 }
 
 // blockContribution is the block size of a sizing item of node whose block
@@ -821,7 +876,7 @@ func (node *gridSizingNode) layoutAtColumns(item *gridItem) {
 	gla, blockSize := node.algorithm, node.layoutData.explicitBlockSize
 	inlineSize := node.layoutData.columns.calculateSetSpanSize(item.colStart, item.colEnd)
 	if math.IsNaN(inlineSize) {
-		_, inlineSize, _ = gla.columnContribution(item)
+		_, inlineSize, _ = node.ordinaryColumnContribution(item)
 	}
 	if item.result != nil && item.measuredInlineSize == inlineSize && item.availableBlockSize == blockSize {
 		return
@@ -996,12 +1051,11 @@ func (node *gridSizingNode) measureRowBaseline(item *gridItem, constraint gridSi
 // columns of node, forColumns, or its rows), and returns its margins in node's
 // writing direction. Like Blink's, the space has no subgrid's subtree, so the
 // subgrid is laid out as a grid of its own, with implicit tracks for the ones it
-// takes from its parent; the space only hands the measures on
-// (NewGridLayoutAlgorithm). The layout is nil when not all tracks of the subgrid, or of
-// a subgrid in it, are known (HasUnresolvedGeometry in
+// takes from its parent. The layout is nil when not all tracks of the subgrid,
+// or of a subgrid in it, are known (HasUnresolvedGeometry in
 // ComputeGridItemBaselines, grid_layout_algorithm.cc:958-1052, with
 // CreateConstraintSpaceForMeasure, :1507-1547 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
+// feb46ee808abee961e9321277b70b55697d3f8ad). keepSubgridMeasures keeps it.
 func (node *gridSizingNode) layoutSubgridForBaseline(item *gridItem, forColumns bool) (*LayoutResult, LogicalEdges) {
 	owner, own, ownColumns := node.ownerOf(item, forColumns)
 	if own.subgrid.hasUnresolvedGeometry() {
@@ -1010,14 +1064,13 @@ func (node *gridSizingNode) layoutSubgridForBaseline(item *gridItem, forColumns 
 	}
 	area := owner.layoutData.subgridArea(own)
 	*area.axis(ownColumns) = Indefinite
-	gla, measures := owner.algorithm, node.root().algorithm.subgridMeasures
+	gla := owner.algorithm
 	space := gla.subgridSpaceBuilder(own, area, 0, gridSubtreeSizing).SetGridLayoutSubtree(nil).Build()
 	key := subgridMeasure{own.node, space}
-	result, cached := measures[key]
+	result, cached := gla.ctx.subgridMeasures[key]
 	if !cached {
-		space.GridLayoutSubtree = &gridLayoutSubtree{measures: measures}
 		result = gla.layoutForMeasure(own.node, space)
-		measures[key] = result
+		gla.ctx.subgridMeasures[key] = result
 	}
 	return result, LogicalToLogical(own.margins, own.wdm, item.wdm)
 }
@@ -1051,13 +1104,9 @@ func (t *gridSizingTree) completeTrackSizes(forColumns bool, constraint gridSizi
 	root := t.at(0)
 	root.validateMinMaxSizesCache(forColumns)
 	if t.hasBaselines() {
-		gla := root.algorithm
-		given := gla.subgridMeasures
-		if given == nil {
-			gla.subgridMeasures = subgridMeasureCache{}
-		}
+		stopKeeping := root.algorithm.ctx.keepSubgridMeasures()
 		root.computeSizingBaselines(forColumns, constraint)
-		gla.subgridMeasures = given
+		stopKeeping()
 	}
 	root.completeTrackSizes(forColumns, constraint, needsAdditionalPass)
 }
@@ -1282,6 +1331,7 @@ func (t *gridSizingTree) minMaxSizes() MinMaxSizes {
 	root := t.at(0)
 	enableSideEffects := root.algorithm.ctx.DisableLayoutSideEffects()
 	defer enableSideEffects()
+	root.columnContributions = map[columnContributionMeasure]gridColumnContribution{}
 	size := func(constraint gridSizingConstraint) float64 {
 		root.initializeTracks(true)
 		root.initializeTracks(false)

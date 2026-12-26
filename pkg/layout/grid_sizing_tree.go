@@ -57,6 +57,9 @@ type gridSizingNode struct {
 	// minMaxCache is a subgrid's intrinsic size in the axis that has tracks of
 	// its own, nil when it must be computed.
 	minMaxCache *subgridMinMaxSizesCache
+	// columnContributions are, on the root of a tree that is only measured, the
+	// contributions of ordinary items to columns (ordinaryColumnContribution).
+	columnContributions map[columnContributionMeasure]gridColumnContribution
 	// layoutData outlives the tree: it is what the grid's items and
 	// fragments are placed from.
 	layoutData *gridTrackGeometry
