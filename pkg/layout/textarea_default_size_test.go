@@ -31,6 +31,14 @@ func wantTextareaAloneSize(t *testing.T, style string, width, height float64) {
 	}
 }
 
+// textareaInParentSize is the border-box size of a textarea with style, alone
+// in a div with the style parent.
+func textareaInParentSize(t *testing.T, parent, style string) (width, height float64) {
+	t.Helper()
+	box := mustFindBox(t, layoutBody(t, `<div style="`+parent+`"><textarea id="t" style="`+style+`">a</textarea></div>`), "t")
+	return box.Width, box.Height
+}
+
 const verticalRL = "writing-mode:vertical-rl;"
 
 // TestTextareaDefaultSizeHoldsItsScrollbar: the default size adds the
@@ -101,9 +109,35 @@ func TestTextareaSizeFromItsContainer(t *testing.T) {
 			if tc.height != 0 {
 				wantHeight = tc.height
 			}
-			box := mustFindBox(t, layoutBody(t, `<div style="`+tc.parent+`"><textarea id="t" style="`+style+`">a</textarea></div>`), "t")
-			if box.Width != wantWidth || box.Height != wantHeight {
-				t.Errorf("%s, %s: %gx%g, want %gx%g", tc.name, style, box.Width, box.Height, wantWidth, wantHeight)
+			if w, h := textareaInParentSize(t, tc.parent, style); w != wantWidth || h != wantHeight {
+				t.Errorf("%s, %s: %gx%g, want %gx%g", tc.name, style, w, h, wantWidth, wantHeight)
+			}
+		}
+	}
+}
+
+// TestTextareaStretchedInGridKeepsItsLimits: a grid stretches a textarea only
+// as far as its min and max sizes let it.
+func TestTextareaStretchedInGridKeepsItsLimits(t *testing.T) {
+	for _, overflow := range []string{"overflow:hidden", "overflow:auto", "overflow:scroll"} {
+		for _, tc := range []struct {
+			style         string
+			width, height float64
+		}{
+			{"max-width:100px", 106, 200},
+			{"min-width:300px", 306, 200},
+			{"max-width:50%", 106, 200},
+			{"min-width:300px;max-width:100px", 306, 200},
+			{"max-height:30px", 200, 36},
+			{"min-height:300px", 200, 306},
+			{"max-height:50%", 200, 106},
+			{"max-width:100px;max-height:30px", 106, 36},
+			{verticalRL + "max-width:100px", 106, 200},
+			{verticalRL + "max-height:30px", 200, 36},
+		} {
+			style := overflow + ";" + tc.style
+			if w, h := textareaInParentSize(t, "display:grid;grid-template-columns:200px;grid-template-rows:200px", style); w != tc.width || h != tc.height {
+				t.Errorf("%s: %gx%g, want %gx%g", style, w, h, tc.width, tc.height)
 			}
 		}
 	}
