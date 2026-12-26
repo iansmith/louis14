@@ -123,6 +123,10 @@ func TestGeneratedBreakOpportunityPositions(t *testing.T) {
 		{"30px", "", `<n>XX </><PW> XX</>`, "30x20 |0:@0XX |10:@0XX"},
 		{"30px", "", `<n>XX </><n> XX</> XX`, "30x20 |0:@0XX@30XX |10:@0XX"},
 		{"30px", "", `<n>XX<br></> XX`, "30x20 |0:@0XX |10:@0XX"},
+
+		// The spaces before it keep the letter spacing after the last of them.
+		{"200px", "white-space:pre-wrap;letter-spacing:10px", `  X`, "200x10 |0:@40X"},
+		{"200px", "white-space:pre-wrap;letter-spacing:10px", `X<br>  X`, "200x20 |0:@0X |10:@40X"},
 	})
 }
 
@@ -177,6 +181,14 @@ func TestTabItemPositions(t *testing.T) {
 		{"max-content", "white-space:pre-wrap;tab-size:0", `XX&#9;XX`, "40x10 |0:@0XXXX"},
 		{"max-content", "white-space:pre-wrap;tab-size:0px", `XX&#9;&#9;XX`, "40x10 |0:@0XXXX"},
 		{"200px", "white-space:pre-wrap;tab-size:0;letter-spacing:3px", `&#9;&#9;X`, "200x10 |0:@9X"},
+		// The text before a tab keeps the letter spacing after its last
+		// character.
+		{"200px", "white-space:pre-wrap;tab-size:20px;letter-spacing:10px", `X&#9;X`, "200x10 |0:@0X@40X"},
+		{"200px", "white-space:pre-wrap;tab-size:40px;letter-spacing:10px", `X &#9;X`, "200x10 |0:@0X@80X"},
+		{"200px", "white-space:pre;tab-size:20px;letter-spacing:10px", `X&shy;&#9;X`, "200x10 |0:@0X@40X"},
+		{"200px", "white-space:pre;tab-size:20px;letter-spacing:10px;direction:rtl", `X&#9;X`, "200x10 |0:@140X@180X"},
+		{"max-content", "white-space:pre;tab-size:20px;letter-spacing:10px", `X&#9;`, "40x10 |0:@0X"},
+		{"200px", "white-space:pre-wrap;tab-size:0;letter-spacing:5px", `X&#9;X`, "200x10 |0:@0X@20X"},
 		// Tabs of no width make a line box too.
 		{"200px", "white-space:pre-wrap;tab-size:0", `&#9;`, "200x10"},
 		{"200px", "white-space:break-spaces;tab-size:0", `X<br><b>&#9;</b>`, "200x20 |0:@0X"},

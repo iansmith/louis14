@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"slices"
 	"testing"
 
 	"louis14/pkg/html"
@@ -288,9 +289,13 @@ func TestHighlightRangeRect_SidewaysLineThroughWithoutHighlight(t *testing.T) {
 	}
 }
 
-// A vertical line's tab is painted as one character, with no tab stop, so
-// a highlight over it and over the text after it is where they are painted.
-func TestHighlightRangeRect_VerticalTabHasNoTabStop(t *testing.T) {
+// A vertical line's tab goes to its tab stop, as a horizontal one's does, and
+// so does the text after it. The selection covers the tab. ::highlight() and
+// ::target-text do not, though the tab is in their range: Blink paints a flow
+// control only where it is selected (TextFragmentPainter::Paint,
+// core/paint/text_fragment_painter.cc:399-407 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The values are Chrome 159's.
+func TestHighlightRangeRect_VerticalTabGoesToItsTabStop(t *testing.T) {
 	// The line starts below the page's top, so that nothing painted past
 	// its line-right end is clipped there.
 	const cell, top = rangeRectCellSize, 10 * rangeRectCellSize
@@ -300,9 +305,11 @@ func TestHighlightRangeRect_VerticalTabHasNoTabStop(t *testing.T) {
 		{"sideways-rl", ""},
 		{"sideways-lr", ""},
 	} {
-		// The text is three cells, as rangeRectCharacters is.
+		// The text is three cells long, as rangeRectCharacters is, without
+		// the tab; the tab's stop is eight from the line's start.
 		c := rangeRectCase{writingMode: mode.writingMode, direction: "ltr"}
 		cellRect := func(i int) image.Rectangle { return c.cellRect(c.cell(i)).Add(image.Pt(0, top)) }
+		last := cellRect(8)
 		for _, kind := range highlightKinds {
 			for _, start := range []int{1, 2} { // from the tab, from the text after it
 				t.Run(fmt.Sprintf("%s %s/%s/from %d", mode.writingMode, mode.rules, kind, start), func(t *testing.T) {
@@ -311,13 +318,14 @@ func TestHighlightRangeRect_VerticalTabHasNoTabStop(t *testing.T) {
 	div { font: %[1]dpx/%[1]dpx Ahem; color: black; white-space: pre; inline-size: %[2]dpx; writing-mode: %[3]s; %[6]s }
 	div::%[4]s { background-color: lime; color: lime }
 </style><div id="d">X&#9;X</div>`, cell, 3*cell, mode.writingMode, kind, top, mode.rules))
-					// The text after the tab is painted a cell after it.
 					plain, _ := render.RenderDocument(t, doc, cell, 2*top)
-					last := cellRect(2)
 					wantPixel(t, plain, last.Min.X+cell/2, last.Min.Y+cell/2, black, "the text after the tab")
 					highlightRange(doc, kind, doc.Root.ElementByID("d").Children[0], start, 3)
 					img, _ := render.RenderDocument(t, doc, cell, 2*top, render.WithEditingState())
-					want := cellRect(start).Union(last)
+					want := last
+					if start == 1 && kind == "selection" {
+						want = cellRect(1).Union(last)
+					}
 					got := pixelBounds(img, func(p color.RGBA) bool { return p == inlineLayerLime })
 					if got != want {
 						t.Errorf("the highlight is at %v, want %v", got, want)
@@ -325,6 +333,91 @@ func TestHighlightRangeRect_VerticalTabHasNoTabStop(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// The selection covers a tab from where the tab starts to its tab stop, and a
+// part of a run of tabs where layout has those tabs: only the leftmost of a run
+// can have another width than the stops are apart (ShapeResult::
+// CreateForTabulationCharacters, platform/fonts/shaping/shape_result.cc:
+// 1897-1943 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2093-2139 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Unlike other text, it covers the
+// letter spacing at a tab's end, which is in the tab's width. The rectangles
+// are Chrome 159's.
+func TestHighlightRangeRect_SelectedTabs(t *testing.T) {
+	for _, tt := range []struct {
+		style, text string
+		start, end  int
+		want        image.Rectangle
+	}{
+		{"tab-size: 45px", "pp&#9;pp", 2, 3, image.Rect(40, 0, 90, 20)},
+		{"tab-size: 100px; letter-spacing: 5px", "pp&#9;&#9;pp", 2, 4, image.Rect(50, 0, 200, 20)},
+		{"tab-size: 100px; letter-spacing: 5px", "pp&#9;&#9;pp", 2, 3, image.Rect(50, 0, 100, 20)},
+		{"tab-size: 100px; letter-spacing: 5px", "pp&#9;&#9;pp", 3, 4, image.Rect(100, 0, 200, 20)},
+		// Stops of no size, and the letter spacing apart.
+		{"tab-size: 0", "pp&#9;pp", 1, 4, image.Rect(20, 0, 60, 20)},
+		{"tab-size: 0; letter-spacing: 5px", "pp&#9;pp", 2, 3, image.Rect(50, 0, 60, 20)},
+		// Stops counted in spaces, with their spacing.
+		{"tab-size: 4; letter-spacing: 5px", "p&#9;p", 1, 2, image.Rect(25, 0, 100, 20)},
+		{"tab-size: 4; letter-spacing: 5px; word-spacing: 10px", "p&#9;&#9;p", 2, 3, image.Rect(140, 0, 280, 20)},
+		{"tab-size: 4; padding-left: 30px", "p&#9;&#9;p", 1, 2, image.Rect(50, 0, 110, 20)},
+		{"tab-size: 4; padding-left: 30px", "p&#9;&#9;p", 2, 3, image.Rect(110, 0, 190, 20)},
+		// The leftmost tab of right-to-left text is its last.
+		{"tab-size: 100px; direction: rtl; unicode-bidi: bidi-override; width: 400px", "pp&#9;&#9;pp", 2, 3, image.Rect(260, 0, 360, 20)},
+		{"tab-size: 100px; direction: rtl; unicode-bidi: bidi-override; width: 400px", "pp&#9;&#9;pp", 3, 4, image.Rect(200, 0, 260, 20)},
+		{"tab-size: 100px; writing-mode: vertical-rl; letter-spacing: 5px", "pp&#9;&#9;pp", 3, 4, image.Rect(0, 100, 20, 200)},
+		{"tab-size: 4; writing-mode: vertical-rl; text-orientation: upright; letter-spacing: 5px", "pp&#9;&#9;pp", 3, 4, image.Rect(0, 100, 20, 200)},
+		{"tab-size: 4; writing-mode: sideways-lr; height: 400px", "pp&#9;&#9;pp", 2, 3, image.Rect(0, 320, 20, 360)},
+	} {
+		t.Run(fmt.Sprintf("%s/%d-%d", tt.style, tt.start, tt.end), func(t *testing.T) {
+			doc := render.ParsePage(t, `<!DOCTYPE html><style>
+	body { margin: 0 }
+	div { font: 20px/20px Ahem; white-space: pre; `+tt.style+` }
+	div::selection { background-color: lime; color: lime }
+</style><div id="d">`+tt.text+`</div>`)
+			highlightRange(doc, "selection", doc.Root.ElementByID("d").Children[0], tt.start, tt.end)
+			img, _ := render.RenderDocument(t, doc, 500, 500, render.WithEditingState())
+			if got := pixelBounds(img, func(p color.RGBA) bool { return p == inlineLayerLime }); got != tt.want {
+				t.Errorf("the selection is at %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// A tab that is not selected paints nothing, its decorations included, whatever
+// text-decoration-skip-spaces says (TextFragmentPainter::Paint, core/paint/
+// text_fragment_painter.cc:399-407 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Selected, it has them in the
+// selection's color. The spans are Chrome 159's.
+func TestHighlightRangeRect_TabDecorations(t *testing.T) {
+	beside := [][2]int{{0, 40}, {160, 200}}
+	for _, tt := range []struct {
+		name, line string
+		selected   bool
+		blue       [][2]int
+	}{
+		{"underline", "underline", false, nil},
+		{"line-through", "line-through", false, nil},
+		{"line-through of a selected tab", "line-through", true, [][2]int{{40, 160}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := render.ParsePage(t, `<!DOCTYPE html><style>
+	body { margin: 0 }
+	div { font: 20px/40px Ahem; white-space: pre; text-decoration: `+tt.line+` red 2px;
+	      text-underline-offset: 8px; text-decoration-skip-ink: none; text-decoration-skip-spaces: none }
+	div::selection { background-color: transparent; color: blue }
+</style><div id="d">pp&#9;pp</div>`)
+			if tt.selected {
+				highlightRange(doc, "selection", doc.Root.ElementByID("d").Children[0], 2, 3)
+			}
+			img, _ := render.RenderDocument(t, doc, 300, 40, render.WithEditingState())
+			if got := colorSpans(img, canvasRed, false, 0, 40); !slices.Equal(got, beside) {
+				t.Errorf("the text's %s = %v, want %v", tt.line, got, beside)
+			}
+			if got := colorSpans(img, gutterTestBlue, false, 0, 40); !slices.Equal(got, tt.blue) {
+				t.Errorf("the tab's %s = %v, want %v", tt.line, got, tt.blue)
+			}
+		})
 	}
 }
 
