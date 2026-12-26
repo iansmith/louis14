@@ -86,6 +86,14 @@ type SVGResourceMasker struct {
 	// order, rasterized at paint time to produce the mask buffer.
 	Children []SVGNode
 
+	// Viewport is the size of the mask element's nearest viewport, in user
+	// units, which the userSpaceOnUse percentages of the mask region are of
+	// (LayoutSVGResourceContainer::ResolveRectangle's SVGViewportResolver
+	// (*this), core/layout/svg/layout_svg_resource_container.cc:163-174 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), wherever the masked element
+	// is.
+	Viewport geometry.SizeF
+
 	// elementStyle is the mask element's resolved style.
 	elementStyle *css.Style
 
@@ -199,6 +207,7 @@ func NewSVGResourceMasker(elt ElementAdapter, parentCtx SVGLengthContext, styleR
 		MaskUnits:        SVGUnitObjectBoundingBox, // SVG 1.1 §14.4 default
 		MaskContentUnits: SVGUnitUserSpaceOnUse,    // SVG 1.1 §14.4 default
 		MaskType:         SVGMaskTypeLuminance,     // SVG 1.1 §14.4 default
+		Viewport:         parentCtx.ViewportSize(),
 	}
 	if id, ok := elt.Attribute("id"); ok {
 		m.ResourceID = strings.TrimSpace(id)

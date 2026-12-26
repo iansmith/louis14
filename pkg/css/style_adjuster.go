@@ -38,21 +38,25 @@ func (s *Style) OriginalDisplay() DisplayType {
 	return s.GetDisplay()
 }
 
-// IsOriginalDisplayInlineType mirrors ComputedStyle::
-// IsOriginalDisplayInlineType: IsDisplayInlineType (core/style/
-// computed_style.h:2756-2759 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
-// applied to OriginalDisplay:
-// an out-of-flow box that was inline-level before blockification takes
-// its static position beside the inline cursor
-// (inline_layout_algorithm.cc:807, block_layout_algorithm.cc:1663).
-func (s *Style) IsOriginalDisplayInlineType() bool {
-	switch s.OriginalDisplay() {
+// isDisplayInlineType mirrors ComputedStyle::IsDisplayInlineType (core/style/
+// computed_style.h:2756-2759 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isDisplayInlineType(d DisplayType) bool {
+	switch d {
 	case DisplayInline, DisplayInlineBlock, DisplayInlineFlex, DisplayInlineGrid,
 		DisplayInlineTable, DisplayInlineListItem, DisplayRuby, DisplayRubyText,
 		DisplayMath:
 		return true
 	}
 	return false
+}
+
+// IsOriginalDisplayInlineType mirrors ComputedStyle::
+// IsOriginalDisplayInlineType, isDisplayInlineType of OriginalDisplay:
+// an out-of-flow box that was inline-level before blockification takes
+// its static position beside the inline cursor
+// (inline_layout_algorithm.cc:807, block_layout_algorithm.cc:1663).
+func (s *Style) IsOriginalDisplayInlineType() bool {
+	return isDisplayInlineType(s.OriginalDisplay())
 }
 
 // BlockifiesChildren mirrors ComputedStyle::BlockifiesChildren
@@ -256,20 +260,26 @@ func isFieldSetOrMediaElement(element *html.Node) bool {
 }
 
 // AdjustStyleForSvgElement mirrors the display and position parts of
-// StyleAdjuster::AdjustStyleForSvgElement (style_adjuster.cc:176-216 @
+// StyleAdjuster::AdjustStyleForSvgElement (style_adjuster.cc:176-225 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): only the outermost <svg>
 // honors CSS position, and display:contents computes to none on the
 // outermost <svg> and on every SVG element except nested <svg>, <g>, <use>
 // and <tspan>, whose children are hoisted (css-display "Unboxing in SVG").
-// The text-decoration resets and foreignObject / text blockification are
-// not ported.
+// A <foreignObject> with an inline display computes to block. The
+// text-decoration resets and the same blockification of <text> are not
+// ported.
 func AdjustStyleForSvgElement(element *html.Node, style *Style) {
 	// SVGElement::IsOutermostSVGSVGElement (core/svg/svg_element.cc:116-140 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a copy in the shadow tree of
-	// a <use> has that as its parent.
-	isSVGRoot := element.TagName == "svg" && !element.ParentOrShadowHostElement().IsSVGElement()
+	// a <use> has that as its parent, and a direct child of a
+	// <foreignObject> is an outermost <svg>.
+	parent := element.ParentOrShadowHostElement()
+	isSVGRoot := element.TagName == "svg" && (!parent.IsSVGElement() || parent.HasSVGTagName("foreignobject"))
 	if !isSVGRoot {
 		style.Set("position", "static")
+	}
+	if element.TagName == "foreignobject" && isDisplayInlineType(style.GetDisplay()) {
+		setDisplay(style, DisplayBlock)
 	}
 	if style.GetDisplay() != DisplayContents {
 		return

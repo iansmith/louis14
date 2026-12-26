@@ -2,6 +2,7 @@ package layout
 
 import (
 	"cmp"
+	"iter"
 	"math"
 	"slices"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
+	"louis14/pkg/layout/svg"
 	"louis14/pkg/text"
 )
 
@@ -216,13 +218,19 @@ func isLineBreakElement(node *html.Node) bool {
 // CreateLayoutObject, core/html/html_image_element.cc:517;
 // HTMLButtonElement::CreateLayoutObject, core/html/forms/
 // html_button_element.cc:59-74; HTMLFieldSetElement::CreateLayoutObject,
-// core/html/forms/html_field_set_element.cc:223-225), all @
+// core/html/forms/html_field_set_element.cc:223-225).
+//
+// A <foreignObject> always makes a LayoutSVGForeignObject, a block
+// (SVGForeignObjectElement::CreateLayoutObject, core/svg/
+// svg_foreign_object_element.cc:86-107). All @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 func layoutObjectDisplay(node *html.Node, style *css.Style) css.DisplayType {
 	display := style.GetDisplay()
 	switch {
 	case isLineBreakElement(node):
 		return css.DisplayInline
+	case node.HasSVGTagName("foreignobject"):
+		return css.DisplayBlock
 	case !isTableColumnDisplay(display):
 		return display
 	case isThemedFormControl(node, style):
@@ -241,6 +249,21 @@ func layoutObjectStyle(node *html.Node, style *css.Style) *css.Style {
 	}
 	style = style.Clone()
 	style.Set("display", string(display))
+	return style
+}
+
+// withoutSizingProperties returns the style of a <foreignObject> without its
+// sizing properties: the box is the one the SVG layout gives it
+// (SVGRootAlgorithm.foreignObjectLayout), which Blink's layout takes as it is
+// (ComputeInlineSizeForFragment and ComputeInitialBlockSizeForFragment return
+// the constraint space's fixed size, core/layout/length_utils.cc:601-607,
+// 929-938 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and louis14's still
+// limits.
+func withoutSizingProperties(style *css.Style) *css.Style {
+	style = style.Clone()
+	for _, property := range []string{"width", "height", "min-width", "min-height", "max-width", "max-height"} {
+		delete(style.Properties, property)
+	}
 	return style
 }
 
@@ -419,6 +442,9 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 	style := b.styles[node]
 	if style != nil {
 		style = layoutObjectStyle(node, style)
+		if node.HasSVGTagName("foreignobject") {
+			style = withoutSizingProperties(style)
+		}
 	}
 
 	lin := &LayoutInputNode{
@@ -539,6 +565,7 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 	// core/dom/element.cc:4706-4718, and HTMLSlotElement::
 	// AttachLayoutTreeForSlotChildren, core/html/html_slot_element.cc:
 	// 410-414, both @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	filter := newSVGChildFilter(node, computedStyleResolver(b.styles))
 	for _, child := range html.FlatTreeTraversalChildrenOf(node) {
 		if isListBoxSelect && !html.CanAssignToSelectSlot(child) && !html.CanAssignToCustomizableSelectSlot(child) {
 			continue
@@ -555,11 +582,8 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 			})
 
 		case html.ElementNode:
-			childStyle := b.styles[child]
+			childStyle := b.layoutChildStyle(&filter, node, child)
 			if childStyle == nil {
-				continue
-			}
-			if childStyle.GetDisplay() == css.DisplayNone {
 				continue
 			}
 			// CSS Display 3 §3.2 `display: contents`: the element generates
@@ -774,6 +798,7 @@ func (b *LayoutTreeBuilder) expandContentsChildren(contents *html.Node, layoutPa
 		out = append(out, unboxPseudoIfContents(beforeNode)...)
 	}
 
+	filter := newSVGChildFilter(contents, computedStyleResolver(b.styles))
 	for _, child := range html.FlatTreeTraversalChildrenOf(contents) {
 		switch child.Type {
 		case html.TextNode:
@@ -782,11 +807,8 @@ func (b *LayoutTreeBuilder) expandContentsChildren(contents *html.Node, layoutPa
 			}
 			out = append(out, createTextLayoutObjectForDisplayContents(child, contentsStyle, layoutParentStyle))
 		case html.ElementNode:
-			childStyle := b.styles[child]
+			childStyle := b.layoutChildStyle(&filter, contents, child)
 			if childStyle == nil {
-				continue
-			}
-			if childStyle.GetDisplay() == css.DisplayNone {
 				continue
 			}
 			if childStyle.GetDisplay() == css.DisplayContents {
@@ -809,6 +831,46 @@ func (b *LayoutTreeBuilder) expandContentsChildren(contents *html.Node, layoutPa
 	}
 
 	return out
+}
+
+// isSVGChildAllowed reports whether child, when it is an SVG element, can have
+// a layout object under its flat-tree parent. One other than <svg> needs an SVG
+// parent (SVGElement::LayoutObjectIsNeeded, core/svg/svg_element.cc:873-880 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) that takes SVG children. A child
+// that is not allowed has no layout object, and neither does its content.
+func isSVGChildAllowed(parent, child *html.Node) bool {
+	return !child.IsSVGElement() || child.TagName == "svg" ||
+		(parent.IsSVGElement() && svg.TakesSVGChildren(parent.TagName))
+}
+
+// layoutChildStyle returns the style of the element child, the next one of
+// parent in the flat tree, or nil if neither it nor its content has a layout
+// object there: conditional processing or its parent leaves it out
+// (allowsChildNode, isSVGChildAllowed), or it is display: none. A display:
+// contents child has none itself, but its children may: its style is returned.
+func (b *LayoutTreeBuilder) layoutChildStyle(filter *svg.ChildFilter, parent, child *html.Node) *css.Style {
+	allowed := allowsChildNode(filter, child) && isSVGChildAllowed(parent, child)
+	if style := b.styles[child]; allowed && style != nil && style.GetDisplay() != css.DisplayNone {
+		return style
+	}
+	return nil
+}
+
+// layoutElementChildren yields the element children of parent in the flat tree
+// that layoutChildStyle does not leave out, with their styles, for what counts
+// elements without building them.
+func (b *LayoutTreeBuilder) layoutElementChildren(parent *html.Node) iter.Seq2[*html.Node, *css.Style] {
+	return func(yield func(*html.Node, *css.Style) bool) {
+		filter := newSVGChildFilter(parent, computedStyleResolver(b.styles))
+		for _, child := range html.FlatTreeTraversalChildrenOf(parent) {
+			if child.Type != html.ElementNode {
+				continue
+			}
+			if style := b.layoutChildStyle(&filter, parent, child); style != nil && !yield(child, style) {
+				return
+			}
+		}
+	}
 }
 
 // createTextLayoutObjectForDisplayContents returns the layout node for a
@@ -1860,14 +1922,14 @@ func (b *LayoutTreeBuilder) getListItemCounterValue(node *html.Node) int {
 		}
 	}
 	idx := start
-	for _, sibling := range html.FlatTreeTraversalChildrenOf(parent) {
+	for sibling, siblingStyle := range b.layoutElementChildren(parent) {
 		if sibling == node {
 			break
 		}
 		// Every list-item display counts toward the ordinal — Blink's
 		// ListItemOrdinal walks IsListItem() siblings, which covers inline
 		// list items too (list_marker.cc:90-98 @ 4883d11f).
-		if s := b.styles[sibling]; s != nil && s.IsListItemDisplay() {
+		if siblingStyle.IsListItemDisplay() {
 			idx++
 		}
 	}
@@ -1977,22 +2039,15 @@ func (b *LayoutTreeBuilder) computeReversedCounterInitial(resetNode *html.Node, 
 	// <ol>/<ul>/<menu> lists entirely (an <ol>'s list-item count over its
 	// own descendants). Returns true if a hard stop (counter-set) was hit
 	// and the entire walk must end.
-	var visit func(n *html.Node, skipListOwners bool) bool
-	visit = func(n *html.Node, skipListOwners bool) bool {
-		if n == nil || n.Type != html.ElementNode {
-			return false
-		}
-		st := b.styles[n]
-
-		// display:none elements generate no box and do not participate
-		// in counter scoping (CSS Lists 3 §counters-without-boxes).
-		if st != nil && st.GetDisplay() == css.DisplayNone {
-			return false
-		}
-
+	//
+	// n and its style st come from layoutElementChildren, which leaves out
+	// elements that generate no box: they do not participate in counter
+	// scoping (CSS Lists 3 §counters-without-boxes).
+	var visit func(n *html.Node, st *css.Style, skipListOwners bool) bool
+	visit = func(n *html.Node, st *css.Style, skipListOwners bool) bool {
 		// Nor do elements their layout parent allows no layout object.
 		// display: contents makes none itself: its children are checked.
-		if st != nil && st.GetDisplay() != css.DisplayContents &&
+		if st.GetDisplay() != css.DisplayContents &&
 			!isChildAllowed(b.layoutParentObjectStyle(html.LayoutTreeBuilderTraversalParent(n)), layoutObjectDisplay(n, st)) {
 			return false
 		}
@@ -2027,7 +2082,7 @@ func (b *LayoutTreeBuilder) computeReversedCounterInitial(resetNode *html.Node, 
 		// css/counters_attachment_context.cc:252-256; UpdateCounterValue
 		// :622-627 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Outside an
 		// <ol>'s list-item count, the element's own step above still counts.
-		if st != nil && st.ShouldApplyStyleContainment() {
+		if st.ShouldApplyStyleContainment() {
 			return false
 		}
 
@@ -2040,11 +2095,9 @@ func (b *LayoutTreeBuilder) computeReversedCounterInitial(resetNode *html.Node, 
 		}
 
 		// The flat tree children, in order.
-		for _, child := range html.FlatTreeTraversalChildrenOf(n) {
-			if child.Type == html.ElementNode {
-				if visit(child, skipListOwners) {
-					return true
-				}
+		for child, childStyle := range b.layoutElementChildren(n) {
+			if visit(child, childStyle, skipListOwners) {
+				return true
 			}
 		}
 
@@ -2092,12 +2145,10 @@ func (b *LayoutTreeBuilder) computeReversedCounterInitial(resetNode *html.Node, 
 	// count walks just these descendants, never the following siblings.
 	if !stopped {
 		skipListOwners := name == "list-item" && resetNode.TagName == "ol"
-		for _, child := range html.FlatTreeTraversalChildrenOf(resetNode) {
-			if child.Type == html.ElementNode {
-				if visit(child, skipListOwners) {
-					stopped = true
-					break
-				}
+		for child, childStyle := range b.layoutElementChildren(resetNode) {
+			if visit(child, childStyle, skipListOwners) {
+				stopped = true
+				break
 			}
 		}
 	}
@@ -2118,7 +2169,7 @@ func (b *LayoutTreeBuilder) computeReversedCounterInitial(resetNode *html.Node, 
 	// by a counter-reset on a later sibling").
 	if parent := html.LayoutTreeBuilderTraversalParent(resetNode); !stopped && parent != nil {
 		seenReset := false
-		for _, sib := range html.FlatTreeTraversalChildrenOf(parent) {
+		for sib, sibSt := range b.layoutElementChildren(parent) {
 			if sib == resetNode {
 				seenReset = true
 				continue
@@ -2126,17 +2177,10 @@ func (b *LayoutTreeBuilder) computeReversedCounterInitial(resetNode *html.Node, 
 			if !seenReset {
 				continue
 			}
-			if sib.Type != html.ElementNode {
-				continue
-			}
-			sibSt := b.styles[sib]
-			if sibSt != nil && sibSt.GetDisplay() == css.DisplayNone {
-				continue
-			}
 			if hasCounterReset(sibSt, name) {
 				break
 			}
-			if visit(sib, false) {
+			if visit(sib, sibSt, false) {
 				stopped = true
 				break
 			}
@@ -2812,9 +2856,9 @@ type listItemTraversalChild struct {
 }
 
 // listItemTraversalChildren returns parent's ::before, its element children
-// and its ::after, leaving out those with no style or display: none, which
-// have no box and so no ordinal (ListItemOrdinal::Get, html/
-// list_item_ordinal.cc:66-74 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// and its ::after, leaving out those that have no box and so no ordinal
+// (ListItemOrdinal::Get, html/list_item_ordinal.cc:66-74 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (b *LayoutTreeBuilder) listItemTraversalChildren(parent *html.Node) []listItemTraversalChild {
 	b.listItemTraversals++
 	parentStyle := b.styles[parent]
@@ -2825,13 +2869,8 @@ func (b *LayoutTreeBuilder) listItemTraversalChildren(parent *html.Node) []listI
 		}
 	}
 	addPseudo("before")
-	for _, child := range html.FlatTreeTraversalChildrenOf(parent) {
-		if child.Type != html.ElementNode {
-			continue
-		}
-		if style := b.styles[child]; style != nil && style.GetDisplay() != css.DisplayNone {
-			children = append(children, listItemTraversalChild{node: child, style: style})
-		}
+	for child, style := range b.layoutElementChildren(parent) {
+		children = append(children, listItemTraversalChild{node: child, style: style})
 	}
 	addPseudo("after")
 	return children

@@ -78,6 +78,14 @@ type PaintLayer struct {
 	// Floats are separated from FlowChildren so they paint above block backgrounds.
 	FloatChildren []*PaintLayer
 
+	// SVGForeignObjects are the layers of the <foreignObject>s in an <svg>'s
+	// content. Each paints at its element's place in the SVG tree
+	// (paintSVGForeignObject), never in the <svg>'s z-order: Blink's
+	// PaintLayer::IsReplacedNormalFlowStackingContext (paint_layer.cc:
+	// 1885-1903 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
+	// PaintLayerPainter::PaintChildren skips (paint_layer_painter.cc:648-657).
+	SVGForeignObjects []*PaintLayer
+
 	// inlinePaintGroup is the OpenTag item of the inline paint group this
 	// layer is (see layout.IsInlinePaintGroup and ensureInlinePaintGroup), nil
 	// for every other layer. Its Box is synthesized, with no geometry and no
@@ -518,6 +526,12 @@ func (l *PaintLayer) outlineRects() []geometry.RectF {
 	return rects
 }
 
+// childLists returns the lists of layer's child layers, z-ordered ones first.
+func (layer *PaintLayer) childLists() [6][]*PaintLayer {
+	return [...][]*PaintLayer{layer.NegativeZ, layer.AutoZero, layer.PositiveZ,
+		layer.FlowChildren, layer.FloatChildren, layer.SVGForeignObjects}
+}
+
 // layerIndex maps a node to its layers in paint tree order: one per box
 // fragment, or the one layer of a self-painting inline (inlinePaintGroup).
 type layerIndex map[*html.Node][]*PaintLayer
@@ -540,20 +554,10 @@ func buildLayerIndex(root *PaintLayer) layerIndex {
 				idx[l.Box.Node] = append(fragments, l)
 			}
 		}
-		for _, c := range l.NegativeZ {
-			collect(c)
-		}
-		for _, c := range l.AutoZero {
-			collect(c)
-		}
-		for _, c := range l.PositiveZ {
-			collect(c)
-		}
-		for _, c := range l.FlowChildren {
-			collect(c)
-		}
-		for _, c := range l.FloatChildren {
-			collect(c)
+		for _, list := range l.childLists() {
+			for _, c := range list {
+				collect(c)
+			}
 		}
 	}
 	collect(root)
@@ -606,6 +610,9 @@ func reparentZOrderByAncestorSC(root *PaintLayer) {
 			reparent(c)
 		}
 		for _, c := range parent.FloatChildren {
+			reparent(c)
+		}
+		for _, c := range parent.SVGForeignObjects {
 			reparent(c)
 		}
 	}
@@ -672,7 +679,7 @@ func ancestorStackingContext(node *html.Node, idx layerIndex, ancestorSCs ancest
 	if ok {
 		return found
 	}
-	if layers := idx[parent]; len(layers) > 0 && layers[0].Box.CreatesStackingContext() {
+	if layers := idx[parent]; len(layers) > 0 && createsStackingContext(layers[0].Box) {
 		found.fragments = layers
 	} else {
 		found = ancestorStackingContext(parent, idx, ancestorSCs)
@@ -819,20 +826,10 @@ func consolidateInlineOutlines(root *PaintLayer) {
 		}
 
 		// Recurse into all children.
-		for _, child := range parent.FlowChildren {
-			walk(child)
-		}
-		for _, child := range parent.FloatChildren {
-			walk(child)
-		}
-		for _, child := range parent.NegativeZ {
-			walk(child)
-		}
-		for _, child := range parent.AutoZero {
-			walk(child)
-		}
-		for _, child := range parent.PositiveZ {
-			walk(child)
+		for _, list := range parent.childLists() {
+			for _, child := range list {
+				walk(child)
+			}
 		}
 	}
 	walk(root)
@@ -1382,8 +1379,9 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 		// ComputedStyle::ApplyTransform without the origin: the translate,
 		// rotate and scale properties, then the transform list, with
 		// percentages against the border box.
+		// A <foreignObject>'s is an SVG transform, which its painter applies.
 		if s.HasTransform() {
-			layer.HasTransform = true
+			layer.HasTransform = !isSVGForeignObjectBox(box)
 			layer.HasTransformPaint = true
 		}
 	}
@@ -1437,7 +1435,7 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	layer.ClipPath = s.GetClipPath()
 
 	// CSS mask-image.
-	if s.HasMask() {
+	if s.HasMask() && !hasSVGMask(box) {
 		layer.MaskImage = s.GetMaskImage()
 		layer.HasMaskImage = true
 	}
@@ -2152,7 +2150,15 @@ func paintsAsLayer(c *PaintLayer) bool {
 // feb46ee808abee961e9321277b70b55697d3f8ad; :651-658 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func hasStackingContextLayer(box *layout.Box) bool {
-	return !isInlineFragment(box) && box.CreatesStackingContext()
+	return !isInlineFragment(box) && createsStackingContext(box)
+}
+
+// createsStackingContext reports whether box's element is a stacking context.
+// A <foreignObject> always is one (StyleAdjuster::AdjustComputedStyle,
+// core/css/resolver/style_adjuster.cc:1239-1271 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func createsStackingContext(box *layout.Box) bool {
+	return isSVGForeignObjectBox(box) || box.CreatesStackingContext()
 }
 
 // isLayoutInline reports whether the layer is a non-atomic inline's
@@ -2306,8 +2312,16 @@ func noteCompositingDescendants(childLayer, enclosingSC, currentBackdropRoot *Pa
 }
 
 func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropRoot *PaintLayer, groups *inlinePaintGroups) {
+	alignSVGForeignObjects(box)
 	firstLine := firstLineGroup(box)
 	for _, child := range paintOrderChildren(box) {
+		if isSVGForeignObjectBox(child) {
+			childLayer := newPaintLayer(child)
+			parentLayer.SVGForeignObjects = append(parentLayer.SVGForeignObjects, childLayer)
+			childBackdropRoot := noteCompositingDescendants(childLayer, currentSC, currentBackdropRoot)
+			buildPaintSubtree(child, childLayer, childLayer, childBackdropRoot, groups)
+			continue
+		}
 		if child.Style == nil {
 			// Unstyled box (line box, text run) — no PaintLayer.
 			// Recurse to find any styled descendants.
@@ -2865,20 +2879,10 @@ func (layer *PaintLayer) sortZLists() {
 	sort.SliceStable(layer.PositiveZ, func(i, j int) bool {
 		return layer.PositiveZ[i].ZIndex < layer.PositiveZ[j].ZIndex
 	})
-	for _, child := range layer.NegativeZ {
-		child.sortZLists()
-	}
-	for _, child := range layer.AutoZero {
-		child.sortZLists()
-	}
-	for _, child := range layer.PositiveZ {
-		child.sortZLists()
-	}
-	for _, child := range layer.FlowChildren {
-		child.sortZLists()
-	}
-	for _, child := range layer.FloatChildren {
-		child.sortZLists()
+	for _, list := range layer.childLists() {
+		for _, child := range list {
+			child.sortZLists()
+		}
 	}
 }
 
@@ -2916,7 +2920,7 @@ func (layer *PaintLayer) forEachChild(f func(c *PaintLayer, selfPainting bool)) 
 	for _, c := range layer.FlowChildren {
 		f(c, paintsAsLayer(c))
 	}
-	for _, list := range [][]*PaintLayer{layer.FloatChildren, layer.AutoZero, layer.PositiveZ} {
+	for _, list := range [][]*PaintLayer{layer.FloatChildren, layer.SVGForeignObjects, layer.AutoZero, layer.PositiveZ} {
 		for _, c := range list {
 			f(c, true)
 		}

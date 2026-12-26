@@ -72,11 +72,7 @@ func newClipTreeBuilder(root *PaintLayer) *clipTreeBuilder {
 				b.layerByBox[l.Box] = l
 			}
 		}
-		for _, list := range [][]*PaintLayer{l.NegativeZ, l.FlowChildren, l.FloatChildren, l.AutoZero, l.PositiveZ} {
-			for _, c := range list {
-				index(c)
-			}
-		}
+		l.forEachChild(func(c *PaintLayer, _ bool) { index(c) })
 	}
 	index(root)
 	return b

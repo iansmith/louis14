@@ -42,3 +42,36 @@ func TestUserAgentSVGOverflowAxis(t *testing.T) {
 		t.Errorf("overflow-y = %v, want hidden", got)
 	}
 }
+
+// The x, y, width and height attributes of a <foreignObject> are the CSS
+// properties (SVGForeignObjectElement, core/svg/
+// svg_foreign_object_element.cc:33-60 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which a declaration overrides.
+func TestSVGForeignObjectGeometryAttributes(t *testing.T) {
+	styles := cascadeHTML(t, `<svg><foreignObject id="fo" x="-5" y="10%" width="50" height="20" style="height:30px"></foreignObject></svg>`, nil)
+	fo := styleByID(t, styles, "fo")
+	for property, want := range map[string]string{"x": "-5px", "y": "10%", "width": "50px", "height": "30px"} {
+		if got, _ := fo.Get(property); got != want {
+			t.Errorf("%s = %q, want %q", property, got, want)
+		}
+	}
+}
+
+// The display attribute of an SVG element is the CSS property, over the user
+// agent's value and below any rule; an invalid value is dropped. An HTML
+// element has no such attribute.
+func TestSVGDisplayAttribute(t *testing.T) {
+	styles := cascadeHTML(t, `<style>.show { display: block }</style><span id="html" display="none"></span>
+	<svg><rect id="none" display="none"/><rect id="upper" display=" NONE "/><rect id="rule" display="none" class="show"/>
+	<rect id="bogus" display="bogus"/><rect id="important" display="none !important"/>
+	<foreignObject id="fo" display="none"></foreignObject><g id="contents" display="contents"/>
+	<g display="none"><g id="inherit" display="inherit"/></g></svg>`, nil)
+	for id, want := range map[string]DisplayType{
+		"html": DisplayInline, "none": DisplayNone, "upper": DisplayNone, "rule": DisplayBlock, "bogus": DisplayInline,
+		"important": DisplayInline, "fo": DisplayNone, "contents": DisplayContents, "inherit": DisplayNone,
+	} {
+		if got := styleByID(t, styles, id).GetDisplay(); got != want {
+			t.Errorf("#%s: display = %v, want %v", id, got, want)
+		}
+	}
+}

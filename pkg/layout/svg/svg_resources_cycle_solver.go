@@ -209,10 +209,10 @@ func appendStyleRefs(refs []string, style *css.Style) []string {
 
 // appendNodeRefs walks an SVGNode subtree and accumulates references
 // from each descendant's style. Container types recurse into their
-// Children; leaf types (SVGShape, SVGImage) contribute their own style. Resource
-// elements (clipper/masker/pattern/gradient) don't appear as descendants
-// of other resources via Children — they live in the registry — so
-// the recursion terminates at the existing svg-tree boundary.
+// Children; leaf types (SVGShape, SVGImage, SVGForeignObject) contribute
+// their own style. Resource elements (clipper/masker/pattern/gradient) don't
+// appear as descendants of other resources via Children — they live in the
+// registry — so the recursion terminates at the existing svg-tree boundary.
 func appendNodeRefs(refs []string, node SVGNode) []string {
 	if node == nil {
 		return refs
@@ -221,6 +221,8 @@ func appendNodeRefs(refs []string, node SVGNode) []string {
 	case *SVGShape:
 		refs = appendStyleRefs(refs, n.Style)
 	case *SVGImage:
+		refs = appendStyleRefs(refs, n.Style)
+	case *SVGForeignObject:
 		refs = appendStyleRefs(refs, n.Style)
 	case *SVGContainer:
 		refs = appendStyleRefs(refs, n.Style)

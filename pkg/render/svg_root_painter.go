@@ -1,6 +1,8 @@
 package render
 
 import (
+	"image"
+
 	"louis14/pkg/geometry"
 	"louis14/pkg/layout"
 	"louis14/pkg/layout/svg"
@@ -21,11 +23,11 @@ import (
 // outer treatment (background, border, outline, stacking-context
 // promotion); only the *content* paint is replaced.
 func (r *Renderer) paintSVGRoot(layer *PaintLayer) {
-	if layer == nil || layer.Box == nil || layer.Box.LayoutNode == nil {
+	if layer == nil {
 		return
 	}
-	root, ok := layer.Box.LayoutNode.SVGRoot.(*svg.SVGRoot)
-	if !ok || root == nil {
+	root := svgRootOf(layer.Box)
+	if root == nil {
 		return
 	}
 
@@ -54,31 +56,30 @@ func (r *Renderer) paintSVGRoot(layer *PaintLayer) {
 	isDocumentElement := box.LayoutNode.IsDocumentElement()
 	contentToDevice := transformToPixelSnappedBorderBox(box, isDocumentElement)
 
-	// DeviceFromUser at the root paint scope is contentToDevice ·
-	// LocalToBorderBoxTransform: maps a point in the outermost SVG's
-	// user-space coords into device (page-pixel) coords. Each
-	// scopedSVGTransformState composes its own transform on top as the
-	// paint walk descends. Paint servers use this when fill is `url(#…)`
-	// to know the device rect they need to iterate.
-	deviceFromUser := contentToDevice.Compose(root.LocalToBorderBoxTransform)
+	// Push a scope so the translation + viewBox transform pop cleanly.
+	r.dc.Push()
+	defer r.dc.Pop()
+
+	t := contentToDevice.Compose(root.LocalToBorderBoxTransform)
+	r.dc.MultiplyMatrix(t.A, t.B, t.C, t.D, t.E, t.F)
+
+	// Paint servers and masks write pixels straight to the target, which an
+	// opacity group of the draw context (PushGroup) leaves behind.
+	outerTarget := r.target
+	r.target = r.dc.Image().(*image.RGBA)
+	defer func() { r.target = outerTarget }()
 
 	pctx := &svgPaintContext{
 		dc: r.dc,
 		viewport: geometry.NewRectF(0, 0,
 			root.ContainerSize.Width, root.ContainerSize.Height),
 		CurrentTransform:  geometry.Identity(),
-		DeviceFromUser:    deviceFromUser,
+		DeviceFromUser:    geometry.AffineTransformFromTransform(drawContextTransform(r.dc)),
 		Resources:         root.Resources,
 		Renderer:          r,
 		SelectionRenderer: r,
+		rootLayer:         layer,
 	}
-
-	// Push a scope so the translation + viewBox transform pop cleanly.
-	r.dc.Push()
-	defer r.dc.Pop()
-
-	t := deviceFromUser
-	r.dc.MultiplyMatrix(t.A, t.B, t.C, t.D, t.E, t.F)
 
 	// Recurse children.
 	for _, child := range root.Children {
@@ -100,6 +101,8 @@ func paintSVGNode(ctx *svgPaintContext, node svg.SVGNode) {
 		sp.paint()
 	case *svg.SVGImage:
 		paintSVGImageElement(ctx, n)
+	case *svg.SVGForeignObject:
+		paintSVGForeignObject(ctx, n)
 	case *svg.SVGText:
 		tp := &svgTextPainter{ctx: ctx, text: n}
 		tp.paint()
@@ -124,14 +127,17 @@ func isInlineSVGLayer(layer *PaintLayer) bool {
 	if layer == nil || layer.Box == nil || layer.Box.Node == nil {
 		return false
 	}
-	if !layer.Box.Node.HasSVGTagName("svg") {
-		return false
+	return layer.Box.Node.HasSVGTagName("svg") && svgRootOf(layer.Box) != nil
+}
+
+// svgRootOf returns the SVG layout tree of box, an outermost <svg>'s, nil for
+// any other box.
+func svgRootOf(box *layout.Box) *svg.SVGRoot {
+	if box == nil || box.LayoutNode == nil {
+		return nil
 	}
-	if layer.Box.LayoutNode == nil {
-		return false
-	}
-	root, ok := layer.Box.LayoutNode.SVGRoot.(*svg.SVGRoot)
-	return ok && root != nil
+	root, _ := box.LayoutNode.SVGRoot.(*svg.SVGRoot)
+	return root
 }
 
 // isSVGContentBox reports whether the given box represents an SVG content
@@ -140,7 +146,9 @@ func isInlineSVGLayer(layer *PaintLayer) bool {
 // replaced element and participates in normal CSS layer dispatch.
 //
 // Walks Box.Parent → Box.Parent.Parent → … looking for an SVG `<svg>`
-// ancestor; one of another namespace is an ordinary element.
+// ancestor; one of another namespace is an ordinary element. A
+// <foreignObject> and the content in it are CSS boxes with layers of their
+// own.
 // Cheap (SVG nesting is typically shallow) and avoids reaching into the
 // layout tree's SVGRoot model. Used by paint_layer.go to suppress
 // CSS-layer-side filter / mask / mix-blend dispatch on SVG content,
@@ -156,10 +164,10 @@ func isSVGContentBox(box *layout.Box) bool {
 	// The <svg> root itself is not "SVG content" — its paint dispatch
 	// uses the standard CSS-replaced-element path until paintSelfForeground
 	// hands off to paintSVGRoot.
-	if box.Node.HasSVGTagName("svg") {
+	if box.Node.HasSVGTagName("svg") || isSVGForeignObjectBox(box) {
 		return false
 	}
-	for p := box.Parent; p != nil; p = p.Parent {
+	for p := box.Parent; p != nil && !isSVGForeignObjectBox(p); p = p.Parent {
 		if p.Node != nil && p.Node.HasSVGTagName("svg") {
 			return true
 		}

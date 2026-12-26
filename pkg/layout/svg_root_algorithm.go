@@ -80,8 +80,13 @@ func (sra *SVGRootAlgorithm) Layout() *LayoutResult {
 	root := svg.BuildSVGRoot(newSVGElementAdapter(sra.node.DOMNode), containerSize, computedStyleResolver(sra.ctx.ComputedStyles))
 
 	// Step 4: run the SVG layout pass: containers unite their children's
-	// boxes, and an <image> loads its image and sizes its box from it.
-	root.UpdateSVGLayout(svg.SVGLayoutInfo{ForceLayout: true, ImageResources: svgImageResources(sra.ctx.ImageFetcher)})
+	// boxes, an <image> loads its image and sizes its box from it, and a
+	// <foreignObject> lays out its content.
+	root.UpdateSVGLayout(svg.SVGLayoutInfo{
+		ForceLayout:         true,
+		ImageResources:      svgImageResources(sra.ctx.ImageFetcher),
+		LayoutForeignObject: sra.foreignObjectLayout(frag),
+	})
 
 	// Step 5: stash the SVGRoot on the LayoutInputNode for the painter.
 	sra.node.SVGRoot = root
@@ -95,12 +100,76 @@ func (sra *SVGRootAlgorithm) Layout() *LayoutResult {
 	return result
 }
 
+// foreignObjectLayout returns the function that lays out the content of the
+// <foreignObject>s in the <svg>, each as a block of its box's size, and makes
+// the block a child of frag, the <svg>'s fragment. Mirrors the content part of
+// LayoutSVGForeignObject::UpdateSVGLayout (core/layout/svg/
+// layout_svg_foreign_object.cc:127-155 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// The child's offset is the box's x and y (Blink's overridden_location_) from
+// the <svg>'s content box, with no transform: the painter applies those of the
+// <svg> and of the SVG elements between the two.
+func (sra *SVGRootAlgorithm) foreignObjectLayout(frag *PhysicalFragment) func(*svg.SVGForeignObject) {
+	var nodes map[*html.Node]*LayoutInputNode
+	return func(foreignObject *svg.SVGForeignObject) {
+		if nodes == nil {
+			nodes = make(map[*html.Node]*LayoutInputNode)
+			collectForeignObjects(sra.node, nodes)
+		}
+		node := nodes[SVGElementDOMNode(foreignObject.Element)]
+		if node == nil {
+			return
+		}
+		viewport := foreignObject.ObjectBoundingBox().Size
+		wdm := NewWritingDirectionMode(node.Style())
+		size := ToLogicalSize(geomSizeToOld(geometry.PhysicalSizeFromF64Floor(viewport.Width, viewport.Height)), wdm.WM)
+		space := NewConstraintSpaceBuilder(wdm, wdm, true).
+			SetAvailableSize(size).
+			SetPercentageResolutionSize(size).
+			SetIsFixedInlineSize(true).
+			SetIsFixedBlockSize(true).
+			SetIsBlockSizeOverride(true).
+			Build()
+		result := layoutElement(sra.ctx, node, space)
+		if result == nil || result.Fragment == nil {
+			return
+		}
+		frag.Children = append(frag.Children, ChildLink{
+			Offset:   foreignObject.PaintOffset(),
+			Fragment: result.Fragment,
+		})
+	}
+}
+
+// MoveBoxTo moves box, with everything in it, so that its border box starts at
+// (x, y).
+func MoveBoxTo(box *Box, x, y float64) {
+	if box.X != x || box.Y != y {
+		shiftBox(box, x-box.X, y-box.Y)
+	}
+}
+
+// collectForeignObjects adds the box of each <foreignObject> under node to
+// nodes, by element, but for those in another <foreignObject>, whose <svg>
+// lays them out.
+func collectForeignObjects(node *LayoutInputNode, nodes map[*html.Node]*LayoutInputNode) {
+	for _, child := range node.children {
+		if child.DOMNode.HasSVGTagName("foreignobject") {
+			nodes[child.DOMNode] = child
+			continue
+		}
+		collectForeignObjects(child, nodes)
+	}
+}
+
 // IsInlineSVG reports whether a layout node is an outermost inline
 // <svg> element — the trigger for SVGRootAlgorithm dispatch in
 // layoutElement. Nested <svg> elements (an <svg> with an SVG ancestor)
 // are NOT outermost — they live inside the parent SVG's subtree as
 // SVGViewportContainers and must not become their own SVGRoot or CSS
-// replaced-element box. Mirrors Blink's
+// replaced-element box. One in the content of a <foreignObject> is outermost
+// again. Mirrors Blink's
 // LayoutSVGRoot::IsLayoutSVGRootForSVGElement check, which only flags
 // the root <svg> as a CSS box; nested <svg>'s LayoutObject is a
 // LayoutSVGViewportContainer.
@@ -112,6 +181,9 @@ func IsInlineSVG(node *LayoutInputNode) bool {
 	// this <svg> is nested and is handled by the outer SVG's
 	// SVGViewportContainer path.
 	for p := node.DOMNode.Parent; p != nil; p = p.Parent {
+		if p.HasSVGTagName("foreignobject") {
+			return true
+		}
 		if p.HasSVGTagName("svg") {
 			return false
 		}
@@ -166,7 +238,7 @@ func treeScopeSVGResources(root *html.Node, styles map[*html.Node]*css.Style, ro
 		if !ok && hasSVGElement(scopeRoot) {
 			registry = svg.NewSVGResourceRegistry()
 			w := treeScopeWalker{reg: registry, resolve: computedStyleResolver(styles), roots: roots}
-			w.walk(scopeRoot, treeScopeState{})
+			w.walk(scopeRoot, treeScopeState{}, true)
 		}
 		registries[scopeRoot] = registry
 		return registry
@@ -201,8 +273,8 @@ type treeScopeWalker struct {
 }
 
 // walk visits the elements under n in tree order and registers the first
-// element with each id.
-func (w *treeScopeWalker) walk(n *html.Node, parent treeScopeState) {
+// element with each id. allowed is allowsChildNode's answer for n.
+func (w *treeScopeWalker) walk(n *html.Node, parent treeScopeState, allowed bool) {
 	st := parent
 	if n.Type == html.ElementNode {
 		elt := svgElementAdapter{node: n}
@@ -219,7 +291,7 @@ func (w *treeScopeWalker) walk(n *html.Node, parent treeScopeState) {
 			// core/layout/svg/svg_content_container.cc:136 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :137 @
 			// feb46ee808abee961e9321277b70b55697d3f8ad).
-			st.hasLayoutObject = parent.hasLayoutObject && parent.takesChildren && n.IsSVGElement() && svg.CreatesLayoutObject(elt, w.resolve)
+			st.hasLayoutObject = parent.hasLayoutObject && parent.takesChildren && allowed && n.IsSVGElement() && svg.CreatesLayoutObject(elt, w.resolve)
 			st.takesChildren = svg.TakesSVGChildren(n.TagName)
 		}
 		// The first element with its id only (RegisterElement is
@@ -233,9 +305,38 @@ func (w *treeScopeWalker) walk(n *html.Node, parent treeScopeState) {
 			st.hasLayoutObject, st.takesChildren = false, false
 		}
 	}
+	filter := newSVGChildFilter(n, w.resolve)
 	for _, c := range n.Children {
-		w.walk(c, st)
+		w.walk(c, st, allowsChildNode(&filter, c))
 	}
+}
+
+// newSVGChildFilter returns the filter for the SVG children of parent. An <a>
+// asks its parent, and the children of a display:contents element are those of
+// its layout parent.
+func newSVGChildFilter(parent *html.Node, resolve svg.StyleResolver) svg.ChildFilter {
+	filter := svg.ChildFilter{StyleResolver: resolve}
+	for p := parent; p != nil && p.IsSVGElement(); p = html.FlatTreeTraversalParent(p) {
+		if svg.DisplayContents(svgElementAdapter{node: p}, resolve) {
+			continue
+		}
+		if p.TagName != "a" {
+			filter.InSwitch = p.TagName == "switch"
+			break
+		}
+		// An <a> in it is in no layout object, so p is the layout parent.
+		filter.InAnchor = true
+	}
+	return filter
+}
+
+// allowsChildNode is filter.Allows for the next child node of any kind: what
+// is no SVG element passes, and so does the document element, which always has
+// a layout object (SVGSVGElement::LayoutObjectIsNeeded, core/svg/
+// svg_svg_element.cc:504-515 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func allowsChildNode(filter *svg.ChildFilter, child *html.Node) bool {
+	return !child.IsSVGElement() || child.Parent != nil && child.Parent.TagName == "document" ||
+		filter.Allows(svgElementAdapter{node: child})
 }
 
 // hasSVGElement reports whether there is an <svg> element under n.
@@ -301,6 +402,17 @@ func (a svgElementAdapter) SVGChildren() []svg.ElementAdapter {
 // IsAtShadowBoundary implements svg.ElementAdapter.
 func (a svgElementAdapter) IsAtShadowBoundary() bool {
 	return a.node.Parent != nil && a.node.Parent.IsShadowRoot()
+}
+
+// SVGAncestor returns the nearest ancestor that is an SVG element, nil if
+// there is none below the document or the shadow root the element is in.
+func (a svgElementAdapter) SVGAncestor() svg.ElementAdapter {
+	for p := a.node.Parent; p != nil; p = p.Parent {
+		if p.IsSVGElement() {
+			return svgElementAdapter{node: p}
+		}
+	}
+	return nil
 }
 
 // ChildNodes implements svg.ElementAdapter: the SVG element and text node

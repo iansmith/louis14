@@ -18,6 +18,13 @@ type SVGLayoutInfo struct {
 	// the document, so the layout pass hands the loader down.
 	ImageResources func(image *SVGImage) LayoutImageResource
 
+	// LayoutForeignObject lays out the CSS boxes of a <foreignObject>; nil
+	// when the pass lays out none.
+	//
+	// no Blink analog: a LayoutSVGForeignObject is itself the block it lays
+	// out; louis14's SVG tree does not reach the CSS box tree.
+	LayoutForeignObject func(foreignObject *SVGForeignObject)
+
 	// ForceLayout requests that every node re-run UpdateSVGLayout even if
 	// its inputs (geometry attrs, viewport, scale) appear unchanged. Mirrors
 	// Blink's force_layout. Phase 1: always true at root, propagated as-is.

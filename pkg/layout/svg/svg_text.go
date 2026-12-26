@@ -247,21 +247,19 @@ func (b *svgInlineItemsBuilder) collectInlines(elt ElementAdapter, style *css.St
 		if b.styleResolver != nil {
 			childStyle = b.styleResolver(child.Element)
 		}
-		if childStyle != nil {
-			switch childStyle.GetDisplay() {
-			case css.DisplayNone:
-				// No layout object, and none below it.
-				continue
-			case css.DisplayContents:
-				// No layout object and so no items: its children are the
-				// layout parent's (LayoutTreeBuilderTraversal::
-				// LayoutParent, dom/layout_tree_builder_traversal.cc:
-				// 65-80), and its positioning attributes are never read.
-				if !b.collectInlines(child.Element, childStyle, layoutParent, previousInFlow) {
-					return false
-				}
-				continue
+		if DisplayContents(child.Element, b.styleResolver) {
+			// No layout object and so no items: its children are the
+			// layout parent's (LayoutTreeBuilderTraversal::
+			// LayoutParent, dom/layout_tree_builder_traversal.cc:
+			// 65-80), and its positioning attributes are never read.
+			if !b.collectInlines(child.Element, childStyle, layoutParent, previousInFlow) {
+				return false
 			}
+			continue
+		}
+		if !layoutObjectIsNeeded(child.Element, b.styleResolver) {
+			// No layout object, and none below it.
+			continue
 		}
 		// elt may also be a display:contents <g>, <svg> or <use>.
 		switch parentTag := elt.TagName(); tag {
