@@ -54,7 +54,8 @@ func TestSVGConditionalProcessing_Paint(t *testing.T) {
 		{"use", `<defs><g id=t>` + svgGreenRect + `</g></defs><switch><use href="#t"/>` + svgBlueRect + `</switch>`, "gg"},
 		{"nested svg", `<switch><svg X>` + svgBlueRect + `</svg><svg>` + svgGreenRect + `</svg><svg>` + svgBlueRect + `</svg></switch>`, "gg"},
 		// A child that renders nothing still counts as the first valid child.
-		// Conditional attributes are ignored on title and mask, but not on defs.
+		// Conditional attributes are ignored on title and mask, but not on
+		// animate and defs.
 		{"title first", `<switch><title>t</title>` + svgBlueRect + `</switch>`, ".."},
 		{"desc first", `<switch><desc>t</desc>` + svgBlueRect + `</switch>`, ".."},
 		{"defs first", `<switch><defs></defs>` + svgBlueRect + `</switch>`, ".."},
@@ -63,6 +64,8 @@ func TestSVGConditionalProcessing_Paint(t *testing.T) {
 		{"display:none first", `<switch><g display="none"/>` + svgBlueRect + `</switch>`, ".."},
 		{"title that fails first", `<switch><title X>t</title>` + svgBlueRect + `</switch>`, ".."},
 		{"mask that fails first", `<switch><mask X></mask>` + svgBlueRect + `</switch>`, ".."},
+		{"animate first", `<switch><animate/>` + svgBlueRect + `</switch>`, ".."},
+		{"animate that fails first", `<switch><animate X/>` + svgGreenRect + `</switch>`, "gg"},
 		{"defs that fails first", `<switch><defs X></defs>` + svgGreenRect + `</switch>`, "gg"},
 		// A display:contents child is replaced by its children. It still blocks
 		// later siblings, and its own conditional attributes are ignored.
@@ -75,6 +78,15 @@ func TestSVGConditionalProcessing_Paint(t *testing.T) {
 		{"contents svg", `<switch><svg style="display:contents">` + svgGreenRect + svgBlueRect + `</svg></switch>`, "gg"},
 		{"contents child that fails in a g", `<g X style="display:contents">` + svgGreenRect + `</g>`, "gg"},
 		{"FO that fails in a contents g", `<g style="display:contents"><foreignObject X width=20 height=20><div class=b></div></foreignObject></g>`, ".."},
+		// The children of an <a> in a <switch> are those of the <switch> too,
+		// but not what is in one of them.
+		{"a with two rects", `<switch><a>` + svgGreenRect + svgBlueRect + `</a></switch>`, "gg"},
+		{"a with a title and a rect", `<switch><a><title>t</title>` + svgBlueRect + `</a></switch>`, ".."},
+		{"a with two FOs", `<switch><a>` + svgGreenFO + svgBlueFO + `</a></switch>`, "gg"},
+		{"a in a contents child", `<switch><g style="display:contents"><a>` + svgGreenRect + svgBlueRect + `</a></g></switch>`, "gg"},
+		{"contents child of an a", `<switch><a><g style="display:contents">` + svgGreenRect + svgBlueRect + `</g></a></switch>`, "gg"},
+		{"g in an a", `<switch><a><g>` + svgBlueRect + svgGreenRect + `</g></a></switch>`, "gg"},
+		{"gradient second in an a", `<switch><a><g/><linearGradient id=t>` + svgBlueStop + `</linearGradient></a></switch>` + svgFillOrGreen, "gg"},
 		// The elements whose attributes count.
 		{"switch", `<switch X>` + svgBlueRect + `</switch>`, ".."},
 		{"g", `<g X>` + svgBlueRect + `</g>`, ".."},
@@ -102,14 +114,15 @@ func TestSVGConditionalProcessing_Paint(t *testing.T) {
 		{"contents child of a mask", `<mask id=t><g style="display:contents">` + svgHalfRect + `</g></mask><rect width=20 height=20 fill="blue" mask="url(#t)"/>`, ".."},
 		{"contents child of a pattern", `<pattern id=t width=1 height=1><g style="display:contents">` + svgGreenRect + `</g></pattern>` + svgFillOrBlue, "gg"},
 		// A resource in content that is not laid out does not resolve: a paint
-		// falls back, a clip or a mask is ignored, and an element with a missing
-		// filter is not painted.
+		// falls back, and a clip or a mask is ignored.
 		{"gradient in a g that fails", `<g X><linearGradient id=t>` + svgBlueStop + `</linearGradient></g>` + svgFillOrGreen, "gg"},
 		{"gradient in a defs that fails", `<defs X><linearGradient id=t>` + svgBlueStop + `</linearGradient></defs>` + svgFillOrGreen, "gg"},
 		{"pattern in a g that fails", `<g X><pattern id=t width=1 height=1>` + svgBlueRect + `</pattern></g>` + svgFillOrGreen, "gg"},
 		{"clipPath in a g that fails", `<g X><clipPath id=t>` + svgHalfRect + `</clipPath></g>` + svgGreenClipped, "gg"},
 		{"mask in a g that fails", `<g X><mask id=t>` + svgHalfRect + `</mask></g>` + svgGreenMasked, "gg"},
-		{"filter in a g that fails", `<g X><filter id=t><feFlood flood-color="blue"/></filter></g><rect width=20 height=20 fill="blue" filter="url(#t)"/>`, ".."},
+		// The filter still applies, but with no layout object it runs in sRGB
+		// (in linearRGB this green would be 188).
+		{"filter in a g that fails", `<g X><filter id=t><feColorMatrix values="0 0 0 0 0 0 0 .502 0 0 0 0 0 0 0 0 0 0 1 0"/></filter></g><rect width=20 height=20 fill="blue" filter="url(#t)"/>`, "gg"},
 		{"marker in a g that fails", `<g X><marker id=t markerWidth=20 markerHeight=20 markerUnits=userSpaceOnUse overflow=visible>` + svgBlueRect + `</marker></g><path d="M0 0L1 0" marker-start="url(#t)"/>`, ".."},
 		{"gradient in the second child of a switch", `<switch><g/><g><linearGradient id=t>` + svgBlueStop + `</linearGradient></g></switch>` + svgFillOrGreen, "gg"},
 		{"gradient second in a switch", `<switch><g/><linearGradient id=t>` + svgBlueStop + `</linearGradient></switch>` + svgFillOrGreen, "gg"},

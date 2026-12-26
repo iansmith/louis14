@@ -564,6 +564,7 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 	// core/dom/element.cc:4706-4718, and HTMLSlotElement::
 	// AttachLayoutTreeForSlotChildren, core/html/html_slot_element.cc:
 	// 410-414, both @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	filter := newSVGChildFilter(node, computedStyleResolver(b.styles))
 	for _, child := range html.FlatTreeTraversalChildrenOf(node) {
 		if isListBoxSelect && !html.CanAssignToSelectSlot(child) && !html.CanAssignToCustomizableSelectSlot(child) {
 			continue
@@ -581,7 +582,7 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 
 		case html.ElementNode:
 			childStyle := b.styles[child]
-			if childStyle == nil || !isSVGChildAllowed(node, child) {
+			if !allowsChildNode(&filter, child) || childStyle == nil || !isSVGChildAllowed(node, child) {
 				continue
 			}
 			if childStyle.GetDisplay() == css.DisplayNone {
@@ -799,6 +800,7 @@ func (b *LayoutTreeBuilder) expandContentsChildren(contents *html.Node, layoutPa
 		out = append(out, unboxPseudoIfContents(beforeNode)...)
 	}
 
+	filter := newSVGChildFilter(contents, computedStyleResolver(b.styles))
 	for _, child := range html.FlatTreeTraversalChildrenOf(contents) {
 		switch child.Type {
 		case html.TextNode:
@@ -808,7 +810,7 @@ func (b *LayoutTreeBuilder) expandContentsChildren(contents *html.Node, layoutPa
 			out = append(out, createTextLayoutObjectForDisplayContents(child, contentsStyle, layoutParentStyle))
 		case html.ElementNode:
 			childStyle := b.styles[child]
-			if childStyle == nil || !isSVGChildAllowed(contents, child) {
+			if !allowsChildNode(&filter, child) || childStyle == nil || !isSVGChildAllowed(contents, child) {
 				continue
 			}
 			if childStyle.GetDisplay() == css.DisplayNone {

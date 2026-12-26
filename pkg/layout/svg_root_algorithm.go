@@ -238,7 +238,7 @@ func treeScopeSVGResources(root *html.Node, styles map[*html.Node]*css.Style, ro
 		if !ok && hasSVGElement(scopeRoot) {
 			registry = svg.NewSVGResourceRegistry()
 			w := treeScopeWalker{reg: registry, resolve: computedStyleResolver(styles), roots: roots}
-			w.walk(scopeRoot, treeScopeState{})
+			w.walk(scopeRoot, treeScopeState{}, true)
 		}
 		registries[scopeRoot] = registry
 		return registry
@@ -273,8 +273,8 @@ type treeScopeWalker struct {
 }
 
 // walk visits the elements under n in tree order and registers the first
-// element with each id.
-func (w *treeScopeWalker) walk(n *html.Node, parent treeScopeState) {
+// element with each id. allowed is allowsChildNode's answer for n.
+func (w *treeScopeWalker) walk(n *html.Node, parent treeScopeState, allowed bool) {
 	st := parent
 	if n.Type == html.ElementNode {
 		elt := svgElementAdapter{node: n}
@@ -291,7 +291,7 @@ func (w *treeScopeWalker) walk(n *html.Node, parent treeScopeState) {
 			// core/layout/svg/svg_content_container.cc:136 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :137 @
 			// feb46ee808abee961e9321277b70b55697d3f8ad).
-			st.hasLayoutObject = parent.hasLayoutObject && parent.takesChildren && n.IsSVGElement() && svg.CreatesLayoutObject(elt, w.resolve)
+			st.hasLayoutObject = parent.hasLayoutObject && parent.takesChildren && allowed && n.IsSVGElement() && svg.CreatesLayoutObject(elt, w.resolve)
 			st.takesChildren = svg.TakesSVGChildren(n.TagName)
 		}
 		// The first element with its id only (RegisterElement is
@@ -305,9 +305,36 @@ func (w *treeScopeWalker) walk(n *html.Node, parent treeScopeState) {
 			st.hasLayoutObject, st.takesChildren = false, false
 		}
 	}
+	filter := newSVGChildFilter(n, w.resolve)
 	for _, c := range n.Children {
-		w.walk(c, st)
+		w.walk(c, st, allowsChildNode(&filter, c))
 	}
+}
+
+// newSVGChildFilter returns the filter for the SVG children of parent. An <a>
+// asks its parent, and the children of a display:contents element are those of
+// its layout parent.
+func newSVGChildFilter(parent *html.Node, resolve svg.StyleResolver) svg.ChildFilter {
+	filter := svg.ChildFilter{StyleResolver: resolve}
+	for p := parent; p != nil && p.IsSVGElement(); p = html.FlatTreeTraversalParent(p) {
+		if p.TagName == "switch" {
+			filter.InSwitch = true
+			break
+		}
+		if p.TagName != "a" && !svg.DisplayContents(svgElementAdapter{node: p}, resolve) {
+			break
+		}
+	}
+	return filter
+}
+
+// allowsChildNode is filter.Allows for the next child node of any kind: what
+// is no SVG element passes, and so does the document element, which always has
+// a layout object (SVGSVGElement::LayoutObjectIsNeeded, core/svg/
+// svg_svg_element.cc:504-515 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func allowsChildNode(filter *svg.ChildFilter, child *html.Node) bool {
+	return !child.IsSVGElement() || child.Parent != nil && child.Parent.TagName == "document" ||
+		filter.Allows(svgElementAdapter{node: child})
 }
 
 // hasSVGElement reports whether there is an <svg> element under n.

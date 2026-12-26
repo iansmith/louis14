@@ -493,7 +493,8 @@ func NewSVGPattern(elt ElementAdapter, parentCtx SVGLengthContext, styleResolver
 	// switch to the tile's length context once the tile size is known
 	// (so percent lengths inside the pattern's children resolve
 	// against the tile when patternContentUnits=objectBoundingBox).
-	for _, child := range elt.SVGChildren() {
+	children, _ := layoutChildren(elt, false, styleResolver)
+	for _, child := range children {
 		if c := BuildSVGTree(child, parentCtx, styleResolver); c != nil {
 			p.Children = append(p.Children, c)
 		}

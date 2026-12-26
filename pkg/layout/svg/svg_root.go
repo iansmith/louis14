@@ -239,8 +239,9 @@ func BuildSVGRoot(svgElement ElementAdapter, containerSize geometry.SizeF, style
 	// svg_length_functions.cc:55-60 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	lengthCtx := NewSVGLengthContext(root.ViewBox.viewportSizeOr(containerSize))
-	for _, child := range svgElement.SVGChildren() {
-		node := buildSVGTreeWithResources(child, lengthCtx, styleResolver, root.Resources)
+	children, _ := layoutChildren(svgElement, false, styleResolver)
+	for _, child := range children {
+		node := buildSVGTreeWithResources(child, false, lengthCtx, styleResolver, root.Resources)
 		if node != nil {
 			root.Children = append(root.Children, node)
 			setBoxParent(node, root)
@@ -251,16 +252,19 @@ func BuildSVGRoot(svgElement ElementAdapter, containerSize geometry.SizeF, style
 }
 
 // layoutObjectIsNeeded reports whether elt gets a node of its own in the
-// SVG paint tree: false when its resolved style has display:none or
-// display:contents. A nil resolver or nil style (geometry-only callers)
-// counts as displayed. Mirrors Blink SVGElement::LayoutObjectIsNeeded
-// (core/svg/svg_element.cc:873-875 @
-// d4ecdfed88f962439247c2ad36b8fe47805b1520), which defers to
-// Element::LayoutObjectIsNeeded (core/dom/element.cc:4226-4229 @
+// SVG paint tree: false when it fails its conditional processing attributes
+// (isValid) or its resolved style has display:none or display:contents. A
+// nil resolver or nil style (geometry-only callers) counts as displayed.
+// Mirrors Blink SVGElement::LayoutObjectIsNeeded (core/svg/
+// svg_element.cc:873-875), which defers to Element::LayoutObjectIsNeeded
+// (core/dom/element.cc:4226-4229, both @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The only SVG elements whose
 // display can still be contents here are nested <svg>, <g>, <use> and
 // <tspan> (css.AdjustStyleForSvgElement); see DisplayContents.
 func layoutObjectIsNeeded(elt ElementAdapter, styleResolver StyleResolver) bool {
+	if !isValid(elt) {
+		return false
+	}
 	if styleResolver == nil {
 		return true
 	}
@@ -301,15 +305,15 @@ var svgShapeTags = map[string]bool{
 }
 
 // CreatesLayoutObject reports whether the SVG element elt, under a parent
-// whose layout object takes children (TakesSVGChildren), creates a layout
-// object: <defs> and <g> always do, as hidden containers when not rendered
-// (SVGDefsElement::CreateLayoutObject, svg_defs_element.cc:31-33;
-// SVGGElement, svg_g_element.cc:32-50 @
+// whose layout object takes children (TakesSVGChildren) and may take elt
+// (ChildFilter.Allows), creates a layout object: <defs> and <g> always do, as
+// hidden containers when not rendered (SVGDefsElement::CreateLayoutObject,
+// svg_defs_element.cc:31-33; SVGGElement, svg_g_element.cc:32-50 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); an element that creates an SVG
 // layout object (svgLayoutObjectTags; a filter primitive's is
 // LayoutSVGFilterPrimitive) does unless layoutObjectIsNeeded says not; any
-// other never. A display:contents element creates none, and its children
-// are its parent's (DisplayContents).
+// other never. A display:contents element creates none, and its children are
+// its parent's (DisplayContents).
 func CreatesLayoutObject(elt ElementAdapter, styleResolver StyleResolver) bool {
 	tag := elt.TagName()
 	if tag == "defs" || tag == "g" {
@@ -342,21 +346,6 @@ func DisplayContents(elt ElementAdapter, styleResolver StyleResolver) bool {
 	return style != nil && style.GetDisplay() == css.DisplayContents
 }
 
-// buildSVGHoistedChildren builds the children of a display:contents
-// element into a style-less, transform-less SVGContainer, so they paint as
-// if they were children of its parent. No Blink analog: Blink parents the
-// children's layout objects directly; louis14's builder returns one node
-// per element, and a container without style or transform is transparent.
-func buildSVGHoistedChildren(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver StyleResolver, resources *SVGResourceRegistry) SVGNode {
-	container := NewSVGContainer("")
-	for _, child := range elt.SVGChildren() {
-		if c := buildSVGTreeWithResources(child, lengthCtx, styleResolver, resources); c != nil {
-			container.AppendChild(c)
-		}
-	}
-	return container
-}
-
 // buildSVGHiddenContainer walks elt's children only to register the
 // resources among them; nothing is painted. Mirrors Blink's
 // LayoutSVGHiddenContainer, used for <defs> (SVGDefsElement::
@@ -364,8 +353,9 @@ func buildSVGHoistedChildren(elt ElementAdapter, lengthCtx SVGLengthContext, sty
 // display:none <g> (core/svg/svg_g_element.cc:38-39 @
 // d4ecdfed88f962439247c2ad36b8fe47805b1520).
 func buildSVGHiddenContainer(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver StyleResolver, resources *SVGResourceRegistry) {
-	for _, child := range elt.SVGChildren() {
-		_ = buildSVGTreeWithResources(child, lengthCtx, styleResolver, resources)
+	children, _ := layoutChildren(elt, false, styleResolver)
+	for _, child := range children {
+		_ = buildSVGTreeWithResources(child, false, lengthCtx, styleResolver, resources)
 	}
 }
 
@@ -376,7 +366,8 @@ func buildSVGHiddenContainer(elt ElementAdapter, lengthCtx SVGLengthContext, sty
 // always go through this entry point so resource elements buried deep
 // inside `<g>`/`<defs>`/nested-`<svg>` are still discovered. A
 // display:none element produces no paint node (layoutObjectIsNeeded).
-func buildSVGTreeWithResources(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver StyleResolver, resources *SVGResourceRegistry) SVGNode {
+// inSwitch reports whether elt is in a <switch> (ChildFilter.InSwitch).
+func buildSVGTreeWithResources(elt ElementAdapter, inSwitch bool, lengthCtx SVGLengthContext, styleResolver StyleResolver, resources *SVGResourceRegistry) SVGNode {
 	if elt == nil {
 		return nil
 	}
@@ -425,9 +416,6 @@ func buildSVGTreeWithResources(elt ElementAdapter, lengthCtx SVGLengthContext, s
 	// LayoutSVGHiddenContainer for display:none,
 	// core/svg/svg_g_element.cc:32-50 @
 	// d4ecdfed88f962439247c2ad36b8fe47805b1520).
-	if DisplayContents(elt, styleResolver) {
-		return buildSVGHoistedChildren(elt, lengthCtx, styleResolver, resources)
-	}
 	if !layoutObjectIsNeeded(elt, styleResolver) {
 		if tag == "g" {
 			buildSVGHiddenContainer(elt, lengthCtx, styleResolver, resources)
@@ -467,16 +455,18 @@ func buildSVGTreeWithResources(elt ElementAdapter, lengthCtx SVGLengthContext, s
 			vc.Style = styleResolver(elt)
 		}
 		childCtx := vc.ChildLengthContext()
-		for _, child := range elt.SVGChildren() {
-			if c := buildSVGTreeWithResources(child, childCtx, styleResolver, resources); c != nil {
+		children, _ := layoutChildren(elt, false, styleResolver)
+		for _, child := range children {
+			if c := buildSVGTreeWithResources(child, false, childCtx, styleResolver, resources); c != nil {
 				vc.AppendChild(c)
 			}
 		}
 		return vc
 	}
 	container := newSVGElementContainer(elt, lengthCtx, styleResolver)
-	for _, child := range elt.SVGChildren() {
-		if c := buildSVGTreeWithResources(child, lengthCtx, styleResolver, resources); c != nil {
+	children, inSwitch := layoutChildren(elt, inSwitch, styleResolver)
+	for _, child := range children {
+		if c := buildSVGTreeWithResources(child, inSwitch, lengthCtx, styleResolver, resources); c != nil {
 			container.AppendChild(c)
 		}
 	}
@@ -540,6 +530,12 @@ func svgTextHasUnsupportedFilter(style *css.Style) bool {
 // CreateLayoutObject impl on SVGGeometryElement subclasses). A
 // display:none element produces no node (layoutObjectIsNeeded).
 func BuildSVGTree(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver StyleResolver) SVGNode {
+	return buildSVGTree(elt, false, lengthCtx, styleResolver)
+}
+
+// buildSVGTree is BuildSVGTree for an element that may be in a <switch>
+// (ChildFilter.InSwitch).
+func buildSVGTree(elt ElementAdapter, inSwitch bool, lengthCtx SVGLengthContext, styleResolver StyleResolver) SVGNode {
 	if elt == nil || !layoutObjectIsNeeded(elt, styleResolver) {
 		return nil
 	}
@@ -591,7 +587,8 @@ func BuildSVGTree(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver 
 			vc.Style = styleResolver(elt)
 		}
 		childCtx := vc.ChildLengthContext()
-		for _, child := range elt.SVGChildren() {
+		children, _ := layoutChildren(elt, false, styleResolver)
+		for _, child := range children {
 			if c := BuildSVGTree(child, childCtx, styleResolver); c != nil {
 				vc.AppendChild(c)
 			}
@@ -601,8 +598,9 @@ func BuildSVGTree(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver 
 	// Default: a plain SVG container (covers <g> and <use>, and falls back
 	// to the structural shell for any tag we don't yet recognize).
 	container := newSVGElementContainer(elt, lengthCtx, styleResolver)
-	for _, child := range elt.SVGChildren() {
-		if c := BuildSVGTree(child, lengthCtx, styleResolver); c != nil {
+	children, inSwitch := layoutChildren(elt, inSwitch, styleResolver)
+	for _, child := range children {
+		if c := buildSVGTree(child, inSwitch, lengthCtx, styleResolver); c != nil {
 			container.AppendChild(c)
 		}
 	}
