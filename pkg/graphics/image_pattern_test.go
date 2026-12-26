@@ -35,7 +35,9 @@ func testTile(width, height int, translucent bool) *image.NRGBA {
 // and a general matrix, over tiles that are opaque and not, one pixel large
 // and wider than a span, on a canvas of 260 pixels a row, which Skia shades
 // in several spans. On an axis the pattern does not repeat on, the script
-// moves the tile to where the rect is.
+// moves the tile to where the rect is. Then tiles one pixel wide and one
+// pixel high, which Skia clamps on that axis where the pattern repeats: a
+// pattern repeating on both axes is then sampled as one repeating on one.
 func TestFillRectPattern_Chrome159(t *testing.T) {
 	data, err := os.ReadFile("testdata/chrome159/image_pattern.txt")
 	if err != nil {
@@ -45,8 +47,8 @@ func TestFillRectPattern_Chrome159(t *testing.T) {
 		"repeat": RepeatModeXY, "repeat-x": RepeatModeX, "repeat-y": RepeatModeY, "no-repeat": RepeatModeNone,
 	}
 	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
-	if len(lines) != 40 {
-		t.Fatalf("%d cases, image_pattern.js makes 40", len(lines))
+	if len(lines) != 72 {
+		t.Fatalf("%d cases, image_pattern.js makes 72", len(lines))
 	}
 	for _, line := range lines {
 		var (
