@@ -836,6 +836,10 @@ type PhysicalFragment struct {
 	// text-decoration-skip-spaces reads it (markTextOnLineEnds).
 	IsFirstTextOnLine, IsLastTextOnLine bool
 
+	// itemResult is the item result a text or atomic inline fragment was
+	// placed for, set from its placing to markTextOnLineEnds.
+	itemResult *InlineItemResult
+
 	// HasCollapsedBorders is set on a border-collapse:collapse table's
 	// fragment and its cells' fragments, which paint no border of their own
 	// (PhysicalFragment::HasCollapsedBorders; BoxDecorationData,

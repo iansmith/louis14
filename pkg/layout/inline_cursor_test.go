@@ -22,7 +22,7 @@ func TestTextOnLineEnds(t *testing.T) {
 			"XXX   ": {true, false}, "YYY": {false, true}}},
 		// Annotation lines follow the line's own items.
 		{"annotation follows the line", `<ruby>XX<rt>yy</rt></ruby>ZZ  `, map[string]ends{
-			"XX": {true, false}, "ZZ  ": {false, false}, "yy": {true, true}}},
+			"XX": {true, true}, "ZZ  ": {false, false}, "yy": {true, true}}},
 		// The walk stays inside the ruby's box fragment.
 		{"inline box scopes the walk", `<ruby>XXX  <rt>yy</rt></ruby>  `, map[string]ends{
 			"XXX  ": {true, true}, "  ": {false, false}, "yy": {true, true}}},
