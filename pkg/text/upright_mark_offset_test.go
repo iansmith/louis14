@@ -2,6 +2,7 @@ package text
 
 import (
 	"math"
+	"slices"
 	"testing"
 
 	"mazarin/textshape"
@@ -20,6 +21,7 @@ func TestShapeUprightVertical_MarkOffset(t *testing.T) {
 	const (
 		size       = 40
 		serif      = "LiberationSerif-Regular.ttf"
+		sans       = "LiberationSans-Regular.ttf"
 		devanagari = "NotoSansDevanagari-Regular.ttf"
 		khmer      = "NotoSansKhmer-Regular.ttf"
 	)
@@ -29,6 +31,8 @@ func TestShapeUprightVertical_MarkOffset(t *testing.T) {
 		placed           bool
 	}{
 		{"placed", serif, "x\u0323", 2, true},
+		// This font has no glyph class for its dot below.
+		{"placed, not classed as a mark", sans, "x\u0323", 2, true},
 		// The base is the one glyph of U+1E8D, which has no anchor.
 		{"not placed", serif, "x\u0323\u0308", 2, false},
 		// The base is U+1EA1, and the mark is a part of U+00E4.
@@ -72,5 +76,28 @@ func TestShapeUprightVertical_MarkOffset(t *testing.T) {
 				t.Errorf("the mark is at (%v, %v) from its base, want (%v, %v)", gotX, gotY, wantX, wantY)
 			}
 		})
+	}
+}
+
+// A mark is in the same place on its base bottom to top as top to bottom:
+// HarfBuzz reverses the clusters of such a text and shapes it top to bottom,
+// so in both a mark follows its base.
+func TestShapeUprightVertical_MarkOffsetBottomToTop(t *testing.T) {
+	for _, tc := range []struct{ font, text string }{
+		{"LiberationSerif-Regular.ttf", "x\u0323"},
+		{"NotoSansDevanagari-Regular.ttf", "\u0915\u0902"},
+	} {
+		shape := func(direction textshape.Direction) []ShapeResultGlyph {
+			t.Helper()
+			glyphs, ok := uprightVerticalGlyphShaper(40, nil).shapeItem(bundled(tc.font),
+				textshape.ShapingParams{Text: tc.text, Direction: direction})
+			if !ok || len(glyphs) != 2 {
+				t.Fatalf("%+q: glyphs %+v, want a base and a mark", tc.text, glyphs)
+			}
+			return glyphs
+		}
+		if got, want := shape(textshape.BTT), shape(textshape.TTB); !slices.Equal(got, want) {
+			t.Errorf("%+q bottom to top: %+v, want one cluster as top to bottom: %+v", tc.text, got, want)
+		}
 	}
 }
