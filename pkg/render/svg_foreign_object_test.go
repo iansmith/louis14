@@ -96,6 +96,17 @@ func TestSVGForeignObject_Paint(t *testing.T) {
 			`<div style="opacity:.5"><svg width=200 height=200><mask id=h><rect width=200 height=200 fill="#808080"/></mask>` +
 				`<foreignObject width=30 height=30 mask="url(#h)"><div class=b style="height:30px"></div></foreignObject></svg></div>`,
 			[]px{{15, 15, color.RGBA{191, 191, 255, 255}}, {35, 15, w}}},
+		{"mask of an empty box with content past it", "",
+			`<svg width=200 height=200><mask id=m><rect width=200 height=200 fill="white"/></mask><foreignObject x=20 y=20 mask="url(#m)" style="overflow:visible"><div class=g style="width:50px;height:50px"></div></foreignObject></svg>`,
+			[]px{{20, 20, w}, {45, 45, w}, {68, 68, w}}},
+		{"mask over a gradient past the box", "",
+			`<svg width=200 height=200><linearGradient id=g><stop stop-color="green"/></linearGradient><mask id=m><rect width=200 height=200 fill="white"/></mask>` +
+				`<foreignObject x=20 y=20 width=50 height=50 mask="url(#m)" style="overflow:visible"><svg width=100 height=100><rect width=100 height=100 fill="url(#g)"/></svg></foreignObject></svg>`,
+			[]px{{22, 22, g}, {67, 67, g}, {73, 45, w}, {45, 73, w}, {110, 110, w}}},
+		{"mask of a rotated blended box with content past it", "",
+			`<svg width=200 height=200 style="background:yellow"><mask id=m><rect x=-100 y=-100 width=400 height=400 fill="white"/></mask><g transform="translate(100 60) rotate(45)">` +
+				`<foreignObject width=50 height=50 mask="url(#m)" style="overflow:visible;mix-blend-mode:multiply"><div style="width:90px;height:90px;margin:-20px;background:cyan"></div></foreignObject></g></svg>`,
+			[]px{{100, 95, color.RGBA{0, 255, 0, 255}}, {100, 64, color.RGBA{0, 255, 0, 255}}, {80, 74, y}, {120, 74, y}, {80, 117, y}, {120, 117, y}}},
 		{"mask of a hidden element with visible content", "",
 			`<svg width=200 height=200><mask id=m maskUnits=userSpaceOnUse x=0 y=0 width=100 height=100><rect width=40 height=40 fill="white"/></mask><foreignObject x=10 y=10 width=50 height=50 mask="url(#m)" visibility=hidden><div class=g style="height:50px;visibility:visible"></div></foreignObject></svg>`,
 			[]px{{12, 12, g}, {38, 38, g}, {42, 20, w}, {20, 42, w}}},
