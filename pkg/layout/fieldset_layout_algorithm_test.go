@@ -89,20 +89,27 @@ func TestFieldsetUAStyle(t *testing.T) {
 	checkFieldsetRect(t, rects, "f", fragRect{2, 0, 134, 33.5})
 }
 
-// TestFieldsetFragmentation pins, against Chrome 159, how a fieldset of a
-// fixed block-size is broken over 30px columns. The content that overflows it
-// goes on in a flow of its own, so the fieldset ends where it fits and what
-// follows it stays there, also with cloned decorations, which then do not
-// repeat past its end. Where the fieldset itself breaks, its cloned block-end
+// TestFieldsetFragmentation pins, against Chrome 159, how a fieldset is
+// broken over columns, 30px high or balanced. The content that overflows a
+// fixed block-size goes on in a flow of its own, so the fieldset ends where it
+// fits and what follows it stays there, also with cloned decorations, which
+// then do not repeat past its end. Where the fieldset itself breaks, its cloned block-end
 // border stays with every fragment, and a break right before that border is a
 // last resort. Blink's FinishFragmentation reads and sets all this on the
 // builder of any box (fragmentation_utils.cc:676, :746-749, :776, :796, :813 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// What the legend and the content report about breaks, the fieldset reports
+// too: forced breaks, how bad the best break is, and how much space was lacking,
+// which is what balanced columns stretch by (AddResult, box_fragment_builder.cc:
+// 180-233, and AttemptSoftBreak, fragmentation_utils.cc:1334-1340, same commit).
 func TestFieldsetFragmentation(t *testing.T) {
 	const next = `<div id="n" style="inline-size:4px;block-size:5px"></div>`
 	for _, tc := range []struct {
-		name, before, style, inner, after string
-		horizontal, verticalRL            map[string][]fragRect
+		name                        string
+		balance                     bool // balanced columns, as tall as needed; 30px ones otherwise
+		before, style, inner, after string
+		horizontal, verticalRL      map[string][]fragRect
 	}{
 		{name: "the content overflows the fixed block-size",
 			style: `block-size:10px`,
@@ -166,14 +173,115 @@ func TestFieldsetFragmentation(t *testing.T) {
 				"s": {{1, 40, 29, 40}, {25, 80, 5, 40}},
 				"a": {{21, 42, 4, 4}},
 				"n": {{20, 80, 5, 4}}}},
+		{name: "a forced break inside the content satisfies break-inside:avoid",
+			before: `<div id="p" style="inline-size:4px;block-size:4px"></div>`,
+			style:  `break-inside:avoid`,
+			inner: `<div id="a" style="inline-size:4px;block-size:4px"></div>` +
+				`<div id="b" style="inline-size:4px;block-size:4px;break-before:column"></div>`,
+			after: next,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 4, 40, 26}, {40, 0, 40, 6}},
+				"a": {{2, 6, 4, 4}},
+				"b": {{42, 0, 4, 4}},
+				"n": {{40, 6, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{0, 0, 26, 40}, {24, 40, 6, 40}},
+				"a": {{20, 2, 4, 4}},
+				"b": {{26, 42, 4, 4}},
+				"n": {{19, 40, 5, 4}}}},
+		{name: "a forced break before the legend is one before the fieldset",
+			before: `<div id="p" style="inline-size:4px;block-size:4px"></div>`,
+			inner: `<legend id="l" style="padding:0;inline-size:4px;block-size:4px;break-before:column"></legend>` +
+				`<div id="a" style="inline-size:4px;block-size:10px"></div>`,
+			after: next,
+			horizontal: map[string][]fragRect{
+				"s": {{40, 0, 40, 16}},
+				"l": {{42, 0, 4, 4}},
+				"a": {{42, 4, 4, 10}},
+				"n": {{40, 16, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{14, 40, 16, 40}},
+				"l": {{26, 42, 4, 4}},
+				"a": {{16, 42, 10, 4}},
+				"n": {{9, 40, 5, 4}}}},
+		{name: "a forced break inside the legend does not break it",
+			before: `<div id="p" style="inline-size:4px;block-size:4px"></div>`,
+			inner: `<legend id="l" style="padding:0;inline-size:10px"><div id="x" style="inline-size:4px;block-size:4px"></div>` +
+				`<div id="y" style="inline-size:4px;block-size:4px;break-before:column"></div></legend>` +
+				`<div id="a" style="inline-size:4px;block-size:10px"></div>`,
+			after: next,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 4, 40, 20}},
+				"l": {{2, 4, 10, 8}},
+				"x": {{2, 4, 4, 4}},
+				"y": {{2, 8, 4, 4}},
+				"a": {{2, 12, 4, 10}},
+				"n": {{0, 24, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{6, 0, 20, 40}},
+				"l": {{18, 2, 8, 10}},
+				"x": {{22, 2, 4, 4}},
+				"y": {{18, 2, 4, 4}},
+				"a": {{8, 2, 10, 4}},
+				"n": {{1, 0, 5, 4}}}},
+		{name: "balanced columns stretch by what the content moved to the next one lacked",
+			balance: true,
+			before:  `<div id="p" style="inline-size:4px;block-size:13px"></div>`,
+			style:   `box-decoration-break:clone`,
+			inner:   `<div id="a" style="inline-size:4px;block-size:24px;margin-block:2px"></div>`,
+			after:   next,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 13, 40, 9.328125}, {40, 0, 40, 22.328125}, {80, 0, 40, 8.34375}},
+				"a": {{2, 17, 4, 3.328125}, {42, 2, 4, 18.328125}, {82, 2, 4, 2.34375}},
+				"n": {{80, 8.34375, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{277.671875, 0, 9.328125, 40}, {277.671875, 40, 22.328125, 40}, {291.65625, 80, 8.34375, 40}},
+				"a": {{279.671875, 2, 3.328125, 4}, {279.671875, 42, 18.328125, 4}, {295.65625, 82, 2.34375, 4}},
+				"n": {{286.65625, 80, 5, 4}}}},
+		{name: "balanced columns stretch to a legend taller than they are",
+			balance: true,
+			before:  `<div id="p" style="inline-size:4px;block-size:4px"></div>`,
+			inner: `<legend id="l" style="padding:0;inline-size:10px;block-size:40px"></legend>` +
+				`<div id="a" style="inline-size:4px;block-size:10px"></div>`,
+			after: next,
+			horizontal: map[string][]fragRect{
+				"s": {{40, 0, 40, 40.34375}, {80, 0, 40, 11.65625}},
+				"l": {{42, 0, 10, 40}},
+				"a": {{42, 40, 4, 0.34375}, {82, 0, 4, 9.65625}},
+				"n": {{80, 11.65625, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{259.65625, 40, 40.34375, 40}, {288.34375, 80, 11.65625, 40}},
+				"l": {{260, 42, 40, 10}},
+				"a": {{259.65625, 42, 0.34375, 4}, {290.34375, 82, 9.65625, 4}},
+				"n": {{283.34375, 80, 5, 4}}}},
+		{name: "balanced columns stretch rather than break at a bad place in the content",
+			balance: true,
+			before:  `<div id="p" style="inline-size:4px;block-size:4px"></div>`,
+			inner: `<div id="a" style="inline-size:4px;block-size:10px"></div>` +
+				`<div id="b" style="inline-size:4px;block-size:20px;break-before:avoid;break-inside:avoid"></div>`,
+			after: next,
+			horizontal: map[string][]fragRect{
+				"s": {{40, 0, 40, 32}, {80, 0, 40, 22}},
+				"a": {{42, 2, 4, 10}},
+				"b": {{82, 0, 4, 20}},
+				"n": {{80, 22, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{268, 40, 32, 40}, {278, 80, 22, 40}},
+				"a": {{288, 42, 10, 4}},
+				"b": {{280, 82, 20, 4}},
+				"n": {{273, 80, 5, 4}}}},
 	} {
 		src := tc.before + `<fieldset id="s" style="margin:0;padding:0;border:2px solid;box-sizing:border-box;` +
 			tc.style + `">` + tc.inner + `</fieldset>` + tc.after
+		columns := inLogicalColumns
+		if tc.balance {
+			columns = inBalancedLogicalColumns
+		}
 		t.Run(tc.name+"/horizontal-tb", func(t *testing.T) {
-			expectFragmentsFrom(t, inLogicalColumns("horizontal-tb", src), tc.horizontal, "Chrome 159")
+			expectFragmentsFrom(t, columns("horizontal-tb", src), tc.horizontal, "Chrome 159")
 		})
 		t.Run(tc.name+"/vertical-rl", func(t *testing.T) {
-			expectFragmentsFrom(t, inLogicalColumns("vertical-rl", src), tc.verticalRL, "Chrome 159")
+			expectFragmentsFrom(t, columns("vertical-rl", src), tc.verticalRL, "Chrome 159")
 		})
 	}
 }
