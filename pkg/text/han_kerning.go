@@ -1,6 +1,7 @@
 package text
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -150,7 +151,8 @@ var exclusiveFeatures = [][4]byte{
 // for each character to set at half its width. own is the features the text has
 // already. The features are for this stretch only, and only the ones to add,
 // where Blink appends them to own. They may be none; it is false if the stretch
-// is not to be kerned at all, with nothing for PrepareFallback to keep
+// is not to be kerned at all, with nothing for PrepareFallback to keep. With
+// ApplyEnd the last character may have its feature twice, as in Blink
 // (HanKerning::AppendFontFeatures, fonts/shaping/han_kerning.cc:221).
 func (k *HanKerning) AppendFontFeatures(start, end int, font simpleFontData, locale string, options HanKerningOptions, own []textshape.FontFeature) ([]FontFeatureRange, bool) {
 	if (start != k.segmentStart || end != k.segmentEnd) && !HanKerningMayApply(k.text[start:end]) {
@@ -397,17 +399,24 @@ func newHanKerningFontData(font simpleFontData, locale string, isHorizontal bool
 	if len(shaped) != utf8.RuneCountInString(hanKerningProbe) {
 		return data, true
 	}
+	scale := font.openedScale()
 	glyphs := make([]hanKerningGlyph, len(shaped))
 	for i, g := range shaped {
 		if g.CharacterIndex != i {
 			return data, true
 		}
 		bounds := font.BoundsForGlyph(Glyph(g.Glyph))
-		start, length := bounds.Y+g.OffsetY, bounds.Height
+		start, length, advance := bounds.Y+g.OffsetY, bounds.Height, g.Advance
 		if isHorizontal {
-			start, length = bounds.X+g.OffsetX, bounds.Width
+			start, length = bounds.X+g.OffsetX*scale, bounds.Width
+			// A whole number of pixels, as the box is
+			// (SkFontGetGlyphWidthForHarfBuzz, fonts/skia/
+			// skia_text_metrics.cc:32 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			// horizontalGlyphShaper does not round it.
+			advance = math.Round(g.Advance * scale)
 		}
-		glyphs[i] = hanKerningGlyph{glyph: Glyph(g.Glyph), advance: g.Advance, start: start, end: start + length}
+		glyphs[i] = hanKerningGlyph{glyph: Glyph(g.Glyph), advance: advance, start: start, end: start + length}
 	}
 	data.hasAlternateSpacing = true
 	data.typeForDot = hanKerningCharTypeFromBounds(glyphs[:4])

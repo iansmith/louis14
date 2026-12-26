@@ -218,21 +218,14 @@ func (d simpleFontData) ZeroInlineSize() float64 {
 // positioning (platform/fonts/skia/skia_text_metrics.cc:177-196 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), as Chrome has it on Linux at a
 // device scale of 1. FreeType has the outline's points in 1/64 of a pixel.
-// harfBuzzFace.glyphBoundsY has the top alone, without that 1/64. At a size
-// that is opened as 0 pixels the box is empty.
+// harfBuzzFace.glyphBoundsY has the top alone, without that 1/64.
 //
 // Chrome's boxes are those of the hinted glyphs, and these are not: the tops and
 // bottoms differ, and with them HanKerning's types in vertical text at some
 // sizes up to 11px (TestHanKerningFontData_Sizes).
 func (d simpleFontData) BoundsForGlyph(g Glyph) textshape.RectF {
-	fontPath, size := d.platformData.fontPath, d.platformData.size
-	effectiveSize := EffectiveFontSize(fontPath, size)
-	openedSize := math.Round(effectiveSize)
-	if openedSize == 0 {
-		return textshape.RectF{}
-	}
-	scale := effectiveSize / openedSize
-	bounds := getLayout().GlyphBounds(openFontAtSize(fontPath, effectiveSize).FontID, uint32(g))
+	scale := d.openedScale()
+	bounds := getLayout().GlyphBounds(openFont(d.platformData.fontPath, d.platformData.size).FontID, uint32(g))
 	roundOut := func(start, length float64) (float64, float64) {
 		end := math.Ceil(math.Round((start+length)*scale*64) / 64)
 		start = math.Floor(math.Round(start*scale*64) / 64)
@@ -241,6 +234,18 @@ func (d simpleFontData) BoundsForGlyph(g Glyph) textshape.RectF {
 	bounds.X, bounds.Width = roundOut(bounds.X, bounds.Width)
 	bounds.Y, bounds.Height = roundOut(bounds.Y, bounds.Height)
 	return bounds
+}
+
+// openedScale is the ratio of the font's effective size to the whole number of
+// pixels it is opened at (openFontAtSize), for a length measured in the opened
+// font. It is 0 for a font that is opened at 0 pixels: all is empty in it.
+func (d simpleFontData) openedScale() float64 {
+	effectiveSize := EffectiveFontSize(d.platformData.fontPath, d.platformData.size)
+	openedSize := math.Round(effectiveSize)
+	if openedSize == 0 {
+		return 0
+	}
+	return effectiveSize / openedSize
 }
 
 // hanKerningDataKey is what a hanKerningFontData depends on
@@ -265,7 +270,8 @@ var hanKerningDataByFont sync.Map
 // the language locale (SimpleFontData::HanKerningData, platform/fonts/
 // simple_font_data.cc:480 @ feb46ee808abee961e9321277b70b55697d3f8ad). The
 // answer is kept, unless the font did not open or SetTextLayout changed the
-// layout while it was read: then it is none, and the next call reads again.
+// layout while it was read: then it is none, and the next call reads again. A
+// change that was undone by the end of the read is not noticed.
 func (d simpleFontData) HanKerningData(locale string, isHorizontal bool) *hanKerningFontData {
 	key := hanKerningDataKey{d.platformData.fontPath, d.platformData.size, locale, isHorizontal}
 	if data, ok := hanKerningDataByFont.Load(key); ok {

@@ -2,6 +2,7 @@ package text
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"slices"
@@ -29,20 +30,47 @@ func notoCJKData(t *testing.T, name string, size float64) simpleFontData {
 	return fontDataAt(font.PrimaryFontPath(), size)
 }
 
+// patchedHaltFontPath is the path of the font "halt" after patch changed it.
+func patchedHaltFontPath(t *testing.T, family string, patch func(font []byte)) string {
+	t.Helper()
+	return registerTestFace(t, NewFontRegistry(), family, "noto/cjk/NotoSansCJKjp-Regular-subset-halt.otf", func(url string) ([]byte, error) {
+		data, err := os.ReadFile("../visualtest/testdata/wpt-css3/fonts/" + url)
+		if err == nil {
+			patch(data)
+		}
+		return data, err
+	})
+}
+
 // contextualSpacingData is the font "halt" with its feature palt renamed to
 // feature, chws or vchw. What the feature does is wrong then: it only counts
 // that the font has it.
 func contextualSpacingData(t *testing.T, feature string) simpleFontData {
 	t.Helper()
-	fr := NewFontRegistry()
-	path := registerTestFace(t, fr, "Noto Sans CJK "+feature, "noto/cjk/NotoSansCJKjp-Regular-subset-halt.otf", func(url string) ([]byte, error) {
-		data, err := os.ReadFile("../visualtest/testdata/wpt-css3/fonts/" + url)
-		if err == nil && bytes.Count(data, []byte("palt")) != 1 {
+	return fontDataAt(patchedHaltFontPath(t, "Noto Sans CJK "+feature, func(font []byte) {
+		if bytes.Count(font, []byte("palt")) != 1 {
 			t.Fatal("palt is not in the font once")
 		}
-		return bytes.Replace(data, []byte("palt"), []byte(feature), 1), err
+		copy(font[bytes.Index(font, []byte("palt")):], feature)
+	}), testFontSize)
+}
+
+// narrowDotsFontPath is the font "halt" with the horizontal advances of 、。，．
+// three quarters of an em, set in its hmtx table.
+func narrowDotsFontPath(t *testing.T) string {
+	t.Helper()
+	halt := notoCJKData(t, "halt", testFontSize).platformData.fontPath
+	return patchedHaltFontPath(t, "Noto Sans CJK narrow dots", func(font []byte) {
+		// A table's record is its tag, checksum, offset and length.
+		hmtx := binary.BigEndian.Uint32(font[bytes.Index(font, []byte("hmtx"))+8:])
+		for _, c := range "、。，．" {
+			advance := font[hmtx+sizeofLongMetricsEntry*uint32(GlyphForCharacter(halt, testFontSize, c)):]
+			if got := binary.BigEndian.Uint16(advance); got != 1000 {
+				t.Fatalf("%c is %d units wide", c, got)
+			}
+			binary.BigEndian.PutUint16(advance, 750)
+		}
 	})
-	return fontDataAt(path, testFontSize)
 }
 
 func fontDataAt(fontPath string, size float64) simpleFontData {
@@ -278,6 +306,31 @@ func TestHanKerningFontData_Sizes(t *testing.T) {
 			if got != want {
 				t.Errorf("%s, horizontal %v, %vpx: %s, want %s", tc.locale, tc.horizontal, size, got, want)
 			}
+		}
+	}
+}
+
+// A horizontal advance is a whole number of pixels, as the box is: the types
+// Chrome 159.0.8154.59 on Linux gives dots that are three quarters of an em
+// wide, read as in TestHanKerningFontData_Sizes. At 18px the advance is just
+// below 13.5 pixels in Chrome, for the same reason as the one of 4.5 there, and
+// is 13 pixels, not 14.
+func TestHanKerningFontData_NarrowDots(t *testing.T) {
+	fontPath := narrowDotsFontPath(t)
+	// Where the type changes from HanKerningOther, that of 4px, to
+	// HanKerningClose and back.
+	chromeChanges := []float64{4.75, 6, 7.5, 8.75, 10, 11.75, 12.75, 14.5, 15.5, 17.5, 18.25, 20.25, 20.75, 23.25, 23.5}
+	closed := false
+	for size := 4.0; size <= 40; size += 0.25 {
+		if slices.Contains(chromeChanges, size) {
+			closed = !closed
+		}
+		want := HanKerningOther
+		if closed || size == 18 {
+			want = HanKerningClose
+		}
+		if got := fontDataAt(fontPath, size).HanKerningData("ja", true).typeForDot; got != want {
+			t.Errorf("%vpx: %v, want %v", size, got, want)
 		}
 	}
 }
