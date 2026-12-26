@@ -507,7 +507,7 @@ func fontFamiliesOf(entries []string) []string {
 
 func (fc FontConfig) resolveBuiltinFamily(family string, bold, italic bool) string {
 	dir := defaultFontsDir()
-	switch strings.ToLower(family) {
+	switch name := strings.ToLower(family); name {
 	case "helvetica", "helvetica neue", "arial",
 		"liberation sans", "nimbus sans", "sans-serif":
 		// Chrome's Linux sans-serif is Arial (IDS_SANS_SERIF_FONT_FAMILY,
@@ -521,9 +521,10 @@ func (fc FontConfig) resolveBuiltinFamily(family string, bold, italic bool) stri
 	case "times", "times new roman", "liberation serif", "serif":
 		return liberationPath(dir, "Serif", bold, italic)
 	case "noto sans cjk jp", "noto sans cjk kr", "noto sans cjk sc", "noto sans cjk tc":
-		// The Simplified Chinese faces are bundled, which have the
-		// characters of the others.
-		return notoSansCJKPath(dir, bold)
+		// Each region's face has its own glyph shapes, and places
+		// punctuation and emphasis marks its own way.
+		region := strings.TrimPrefix(name, "noto sans cjk ")
+		return notoPath(dir, "SansCJK"+region, ".otf", bold)
 	// A family for each script: those fontconfig finds for the script on the
 	// wpt.fyi runners, which have fonts-noto (see fallbackFonts). Some
 	// have no row there yet: these names still find them.
@@ -573,11 +574,6 @@ func (fc FontConfig) resolveBuiltinFamily(family string, bold, italic bool) stri
 		}
 	}
 	return ""
-}
-
-// notoSansCJKPath names a Noto Sans CJK face file.
-func notoSansCJKPath(dir string, bold bool) string {
-	return notoPath(dir, "SansCJKsc", ".otf", bold)
 }
 
 // notoPath names a face file of the Noto family whose files are called name
