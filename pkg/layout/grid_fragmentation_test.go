@@ -25,6 +25,13 @@ func inColumns(n int, inner string) string {
 		n, n*100, inner)
 }
 
+// inLogicalColumns is inColumns in any writing mode: three 40px columns of
+// 30px, sized by logical properties.
+func inLogicalColumns(writingMode, inner string) string {
+	return `<div style="writing-mode:` + writingMode + `;inline-size:120px;block-size:30px;columns:3;column-gap:0;column-fill:auto">` +
+		inner + `</div>`
+}
+
 // gridPage is a page with src in a body without margins or font size.
 func gridPage(src string) string {
 	return `<!DOCTYPE html><body style="margin:0; font-size:0">` + src + `</body>`

@@ -1,6 +1,9 @@
 package layout
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // fieldsetRect lays src out and returns the single box rect of id.
 func fieldsetRect(t *testing.T, rects map[string][]fragRect, id string) fragRect {
@@ -84,4 +87,92 @@ func TestFieldsetUAStyle(t *testing.T) {
 	checkFieldsetRect(t, rects, "c", fragRect{19, 9, 100, 10})
 	// 100 + 30 + 4 wide; 10 + 7 + 12.5 + 4 tall.
 	checkFieldsetRect(t, rects, "f", fragRect{2, 0, 134, 33.5})
+}
+
+// TestFieldsetFragmentation pins, against Chrome 159, how a fieldset of a
+// fixed block-size is broken over 30px columns. The content that overflows it
+// goes on in a flow of its own, so the fieldset ends where it fits and what
+// follows it stays there, also with cloned decorations, which then do not
+// repeat past its end. Where the fieldset itself breaks, its cloned block-end
+// border stays with every fragment. Blink's FinishFragmentation reads all this
+// off the builder of any box (fragmentation_utils.cc:676, :746-749, :776 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFieldsetFragmentation(t *testing.T) {
+	const next = `<div id="n" style="inline-size:4px;block-size:5px"></div>`
+	for _, tc := range []struct {
+		name, style, inner, after string
+		horizontal, verticalRL    map[string][]fragRect
+	}{
+		{name: "the content overflows the fixed block-size",
+			style: `block-size:10px`,
+			inner: `<div id="a" style="inline-size:4px;block-size:40px"></div>`,
+			after: next,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 0, 40, 10}, {40, 0, 40, 0}},
+				"a": {{2, 2, 4, 28}, {42, 0, 4, 12}},
+				"n": {{0, 10, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{20, 0, 10, 40}, {30, 40, 0, 40}},
+				"a": {{0, 2, 28, 4}, {18, 42, 12, 4}},
+				"n": {{15, 0, 5, 4}}}},
+		{name: "cloned decorations do not repeat past the end",
+			style: `block-size:10px;box-decoration-break:clone`,
+			inner: `<div id="a" style="inline-size:4px;block-size:40px"></div>` +
+				`<div id="b" style="inline-size:20px;block-size:28px;break-inside:avoid"></div>`,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 0, 40, 10}, {40, 0, 40, 0}, {80, 0, 40, 0}},
+				"a": {{2, 2, 4, 28}, {42, 0, 4, 12}},
+				"b": {{82, 0, 20, 28}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{20, 0, 10, 40}, {30, 40, 0, 40}, {30, 80, 0, 40}},
+				"a": {{0, 2, 28, 4}, {18, 42, 12, 4}},
+				"b": {{2, 82, 28, 20}}}},
+		{name: "no break before the cloned block-end border",
+			style: `block-size:32px;border-block-end-width:5px;box-decoration-break:clone`,
+			inner: `<div id="a" style="inline-size:4px;block-size:4px"></div>`,
+			after: next,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 0, 40, 30}, {40, 0, 40, 2}},
+				"a": {{2, 2, 4, 4}},
+				"n": {{40, 2, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{0, 0, 30, 40}, {28, 40, 2, 40}},
+				"a": {{24, 2, 4, 4}},
+				"n": {{23, 40, 5, 4}}}},
+	} {
+		src := `<fieldset id="s" style="margin:0;padding:0;border:2px solid;box-sizing:border-box;` +
+			tc.style + `">` + tc.inner + `</fieldset>` + tc.after
+		t.Run(tc.name+"/horizontal-tb", func(t *testing.T) {
+			expectFragmentsFrom(t, inLogicalColumns("horizontal-tb", src), tc.horizontal, "Chrome 159")
+		})
+		t.Run(tc.name+"/vertical-rl", func(t *testing.T) {
+			expectFragmentsFrom(t, inLogicalColumns("vertical-rl", src), tc.verticalRL, "Chrome 159")
+		})
+	}
+}
+
+// TestFieldsetFragmentation_BlockEndBorder: with cloned decorations every
+// fragment of a broken fieldset paints the block-end border, sliced ones leave
+// it to the last (the painted pixels of Chrome 159).
+func TestFieldsetFragmentation_BlockEndBorder(t *testing.T) {
+	for _, tc := range []struct {
+		decorationBreak string
+		want            []float64
+	}{
+		{"slice", []float64{0, 5}},
+		{"clone", []float64{5, 5}},
+	} {
+		t.Run(tc.decorationBreak, func(t *testing.T) {
+			boxes := oofPageBoxes(t, gridPage(inLogicalColumns("horizontal-tb",
+				`<fieldset id="s" style="margin:0;padding:0;border:2px solid;border-bottom-width:5px;box-sizing:border-box;`+
+					`block-size:40px;box-decoration-break:`+tc.decorationBreak+`"><div style="block-size:4px"></div></fieldset>`)))["s"]
+			var got []float64
+			for _, b := range boxes {
+				got = append(got, b.Border.Bottom)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("block-end borders = %v, want %v (Chrome 159)", got, tc.want)
+			}
+		})
+	}
 }
