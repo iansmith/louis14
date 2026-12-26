@@ -6773,6 +6773,11 @@ func (r *Renderer) drawTextSmallCaps(layer *PaintLayer, text string, box *layout
 	x := box.X
 
 	for _, ch := range text {
+		// A tab advances to its stop, as drawTextWithTabs has it.
+		if ch == '\t' {
+			x += tabAdvance(x-lineStartX(box), r.tabStopIntervalPx(layer, fontID))
+			continue
+		}
 		s := string(ch)
 
 		// Determine if this character should be drawn as a small cap.

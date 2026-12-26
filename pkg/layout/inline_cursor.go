@@ -266,7 +266,7 @@ func isInLayoutSubtree(node, root *html.Node) bool {
 
 // boxHasFragment reports whether Blink gives box a box fragment: where
 // louis14 makes one, and where Blink makes one and louis14, with nothing of
-// it to paint, does not. Those are for its padding or margin
+// it to paint, does not. Those are for its padding, margin or anchor name
 // (LayoutInline::ComputeInitialShouldCreateBoxFragment,
 // core/layout/layout_inline.cc:179-227), a block or an atomic inline in it
 // (InlineItemsBuilder's AppendBlockInInline and AppendAtomicInline), or an
@@ -277,10 +277,10 @@ func isInLayoutSubtree(node, root *html.Node) bool {
 // ascents and descents (GetFontHeight, :249), this their sums.
 func (c *lineCursor) boxHasFragment(box inlineBox) bool {
 	if inlineBoxPaintsOrContains(box.style, box.item.Node) ||
-		hasMargin(box.style) || hasPadding(box.style) {
+		hasMargin(box.style) || hasPadding(box.style) || hasAnchorName(box.style) {
 		return true
 	}
-	open := slices.Index(c.itemsData.Items, box.item)
+	open := itemIndex(c.itemsData.Items, box.item)
 	if open < 0 {
 		return false
 	}
@@ -308,6 +308,26 @@ func (c *lineCursor) boxHasFragment(box inlineBox) bool {
 		}
 	}
 	return false
+}
+
+// itemIndex is slices.Index, looking first from where item's text starts: the
+// items are in the order of their text. Were one out of order, the second
+// search finds item all the same.
+func itemIndex(items []*InlineItem, item *InlineItem) int {
+	from, _ := slices.BinarySearchFunc(items, item.StartOffset, func(other *InlineItem, offset int) int {
+		return cmp.Compare(other.StartOffset, offset)
+	})
+	if i := slices.Index(items[from:], item); i >= 0 {
+		return from + i
+	}
+	return slices.Index(items, item)
+}
+
+// hasAnchorName reports an anchor-name other than none
+// (ComputedStyle::AnchorName).
+func hasAnchorName(style *css.Style) bool {
+	name, ok := style.Get("anchor-name")
+	return ok && !strings.EqualFold(name, "none")
 }
 
 // hasMargin reports that a margin of style is non-zero, a percentage
