@@ -254,41 +254,38 @@ func (s *itemShaper) fontOf(style *css.Style) styleFont {
 
 // shape shapes the characters from start to before end with the font,
 // direction and segments of item, which has the first of them, in the context
-// of the whole text (ReusingTextShaper::Reshape, :298/:298). itemIndex is the
-// index of item or of one before it.
+// of the whole text, each segment of them with its script, orientation and
+// choice of fonts, into one result (ReusingTextShaper::Reshape, :298/:298;
+// InlineItemSegments::ShapeText, inline_item_segment.cc:246/:255). itemIndex is
+// the index of item or of one before it.
 func (s *itemShaper) shape(item *InlineItem, itemIndex, start, end int) *text.ShapeResult {
-	if s.controls == nil {
-		return s.shapeRange(item, itemIndex, start, end, 0)
-	}
-	rangeEnd, delta := s.controls.nextRange(start, end)
-	result := s.shapeRange(item, itemIndex, start, rangeEnd, delta)
-	for rangeEnd < end {
-		// Controls in the text of an item. Each is an item in Blink, and the
-		// text on its sides is shaped apart.
-		rangeStart := rangeEnd
-		rangeEnd, delta = s.controls.nextRange(rangeStart, end)
-		s.shapeRange(item, itemIndex, rangeStart, rangeEnd, delta).CopyRange(rangeStart+delta, rangeEnd+delta, result)
-	}
-	return result.CopyAdjustedOffset(start)
-}
-
-// shapeRange shapes the characters from start to before end, which are delta
-// further on in the shaper's text and have there no bidi control between them,
-// each segment of them with its script, orientation and choice of fonts, into
-// one result (InlineItemSegments::ShapeText, inline_item_segment.cc:246/:255).
-func (s *itemShaper) shapeRange(item *InlineItem, itemIndex, start, end, delta int) *text.ShapeResult {
 	var segments []text.RunSegmenterRange
 	if s.segments != nil {
 		segments = s.segments.Ranges(start, end, itemIndex)
 	} else {
 		segments = []text.RunSegmenterRange{item.segmentData.toRunSegmenterRange(start, end)}
 	}
-	for i := range segments {
-		segments[i].Start += delta
-		segments[i].End += delta
+	shapeStart, shapeEnd := start, end
+	if s.controls != nil {
+		shapeStart, shapeEnd = s.controls.offsetWithControls(start), s.controls.offsetWithControls(end-1)+1
+		for i := range segments {
+			segments[i].Start, segments[i].End = s.controls.offsetWithControls(segments[i].Start), shapeEnd
+			if i > 0 {
+				segments[i-1].End = segments[i].Start
+			}
+		}
 	}
 	f := s.fontOf(item.Style)
-	return s.shaper.ShapeSegments(f.font, f.description, geometry.Direction(item.Direction()), start+delta, end+delta, segments)
+	result := s.shaper.ShapeSegments(f.font, f.description, geometry.Direction(item.Direction()), shapeStart, shapeEnd, segments)
+	switch {
+	case shapeStart == start && shapeEnd == end:
+		return result
+	case shapeEnd-shapeStart == end-start:
+		return result.CopyAdjustedOffset(start)
+	}
+	// The controls that are characters of the text are shaped with it, as in
+	// Blink, whose text keeps them.
+	return result.CopyMappedOffsets(s.controls.offsetWithoutControls)
 }
 
 // shapeText sets the TextShapeResult of each text item, nil where it has no

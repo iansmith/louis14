@@ -4,6 +4,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"louis14/pkg/geometry"
@@ -227,6 +228,47 @@ func TestShapeResultCopyAdjustedOffset(t *testing.T) {
 			if back := moved.CopyAdjustedOffset(0); !reflect.DeepEqual(back, whole) {
 				t.Errorf("%q moved to %d and back: %+v, want %+v", tc.text, start, back, whole)
 			}
+		}
+	}
+}
+
+// TestShapeResultCopyMappedOffsets: taking the bidi controls out of the result of
+// a text that has them leaves the shapes the letters have beside them. A mark
+// after a control, which HarfBuzz puts in one cluster with it, stays.
+func TestShapeResultCopyMappedOffsets(t *testing.T) {
+	arab := arabicFont(t)
+	without := strings.NewReplacer("\u202A", "", "\u202B", "", "\u202C", "", "\u2066", "", "\u2069", "").Replace
+	for _, tc := range []struct {
+		text      string
+		direction geometry.Direction
+		starts    []int // of the clusters, in logical order
+	}{
+		{"A\u202AB\u202CC", geometry.DirectionLTR, []int{0, 1, 2}},
+		{"\u202AAB\u202C", geometry.DirectionLTR, []int{0, 1}},
+		{"A\u2066\u0301B", geometry.DirectionLTR, []int{0, 1, 3}},
+		{"\u0648\u202B\u0628\u202C\u062A", geometry.DirectionRTL, []int{0, 2, 4}},
+		{"\u65E5\u2066Hello\u2069\u65E5", geometry.DirectionLTR, []int{0, 3, 4, 5, 6, 7, 8}},
+	} {
+		whole := shapeText(arab, tc.text, tc.direction, 0, -1)
+		mapped := whole.CopyMappedOffsets(func(offset int) int { return len(without(tc.text[:offset])) })
+		checkConsistency(t, mapped)
+		if want := len(without(tc.text)); mapped.StartIndex() != 0 || mapped.EndIndex() != want || !nearlyEqual(mapped.Width, whole.Width) {
+			t.Errorf("%q: characters %d to %d, %v wide, want 0 to %d, %v wide",
+				tc.text, mapped.StartIndex(), mapped.EndIndex(), mapped.Width, want, whole.Width)
+		}
+		end := 0
+		for _, run := range mapped.Runs {
+			if run.StartIndex != end {
+				t.Errorf("%q: a run from %d, want %d", tc.text, run.StartIndex, end)
+			}
+			end = run.EndIndex()
+		}
+		var starts []int
+		for _, cluster := range mapped.Clusters() {
+			starts = append(starts, cluster.Start)
+		}
+		if end != mapped.EndIndex() || !slices.Equal(starts, tc.starts) {
+			t.Errorf("%q: runs to %d with clusters at %v, want to %d at %v", tc.text, end, starts, mapped.EndIndex(), tc.starts)
 		}
 	}
 }

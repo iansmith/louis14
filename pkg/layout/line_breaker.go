@@ -3502,10 +3502,15 @@ func (lb *LineBreaker) lastLetterSpacing(item *InlineItem, start, end int) float
 
 // hasLastLetterSpacing reports whether the size of a text of item that ends at end
 // has the letter-spacing after its last letter: whether the text ends in a soft
-// hyphen, or at the item's end with a tab or a break opportunity after it.
+// hyphen, or at the item's end with a tab or a break opportunity after it,
+// also behind the bidi control of a box, which only the text of
+// prepareInlineSizing has.
 func hasLastLetterSpacing(textContent string, item *InlineItem, end int) bool {
-	next, _ := utf8.DecodeRuneInString(textContent[end:])
-	return endsInSoftHyphen(textContent[:end]) || end == item.EndOffset && (next == '\t' || next == zeroWidthSpace)
+	if end != item.EndOffset || endsInSoftHyphen(textContent[:end]) {
+		return endsInSoftHyphen(textContent[:end])
+	}
+	next, _ := utf8.DecodeRuneInString(strings.TrimLeftFunc(textContent[end:], isBidiControlChar))
+	return next == '\t' || next == zeroWidthSpace
 }
 
 // leftOutLetterSpacing returns the letter-spacing after the last character of

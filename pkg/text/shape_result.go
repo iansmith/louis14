@@ -730,6 +730,40 @@ func (r *ShapeResult) CopyAdjustedOffset(startIndex int) *ShapeResult {
 	return &adjusted
 }
 
+// CopyMappedOffsets returns a copy of the result for a text without some of its
+// characters: mapOffset returns the offset there of a character, or of the next
+// one left if it is gone. The glyphs of a cluster that has no character left go
+// with it. No Blink analog: its text keeps the bidi controls.
+func (r *ShapeResult) CopyMappedOffsets(mapOffset func(offset int) int) *ShapeResult {
+	mapped := *r
+	mapped.startIndex, mapped.characterPosition = mapOffset(r.startIndex), nil
+	mapped.numCharacters = mapOffset(r.EndIndex()) - mapped.startIndex
+	mapped.Runs, mapped.Width = nil, 0
+	var gone []int // the clusters without a character left
+	for _, cluster := range r.Clusters() {
+		if mapOffset(cluster.Start) == mapOffset(cluster.End) {
+			gone = append(gone, cluster.Start)
+		}
+	}
+	for _, run := range r.Runs {
+		run.Glyphs = slices.DeleteFunc(slices.Clone(run.Glyphs), func(g ShapeResultGlyph) bool {
+			_, found := slices.BinarySearch(gone, g.CharacterIndex)
+			return found
+		})
+		if len(run.Glyphs) == 0 {
+			continue
+		}
+		for i := range run.Glyphs {
+			run.Glyphs[i].CharacterIndex = mapOffset(run.Glyphs[i].CharacterIndex)
+		}
+		end := mapOffset(run.EndIndex())
+		run.StartIndex = mapOffset(run.StartIndex)
+		run.NumCharacters = end - run.StartIndex
+		mapped.insertRun(run)
+	}
+	return &mapped
+}
+
 // EnsurePositionData computes what the functions named Cached read, Width too
 // (ShapeResult::EnsurePositionData and ComputePositionData, shaping/
 // shape_result.cc:2505 and :2294 @
