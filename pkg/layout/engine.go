@@ -676,6 +676,7 @@ func fragmentToBox(frag *PhysicalFragment, parent *Box, absX, absY float64) *Box
 		TextNode:                      frag.TextNode,
 		BidiLevel:                     frag.BidiLevel,
 		TextOffset:                    frag.TextOffset,
+		LeftOutSpacing:                frag.LeftOutSpacing,
 		laidText:                      frag.laidText,
 		IsInlineBox:                   frag.IsInlineBox(),
 		IsLineBreak:                   frag.IsLineBreak,

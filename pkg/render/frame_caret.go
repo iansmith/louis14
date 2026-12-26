@@ -139,6 +139,11 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 		return nil
 	}
 	textOffset := transformedTextOffset(transformOffsetMap(layoutViewOf(root), t), offset)
+	// The DOM's text has its white space collapsed, and the text laid out may
+	// keep it: the end of the one is still the end of the other.
+	if offset == len(t.Text) {
+		textOffset = max(textOffset, layout.LastTextOffset(root, t))
+	}
 	tb, next := layout.ComputeInlineCaretPosition(root, t, textOffset)
 	if tb == nil {
 		return nil
@@ -170,8 +175,8 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	}
 	blockStart, blockSize := caretBlockExtent(tb, vertical)
 	// The end of the text is where the fragment ends, whatever justification
-	// gave a space in it.
-	advance := inlineLen
+	// or a tab made of its width, past the letter spacing the width leaves out.
+	advance := inlineLen + tb.LeftOutSpacing
 	if local < len(logical) {
 		advance = r.measureSegmentAdvance(logical[:local], fontID, layer)
 	}

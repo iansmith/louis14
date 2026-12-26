@@ -3179,6 +3179,9 @@ func createLineBoxEx(
 				for _, segment := range segmentFontOrientation(content, piece.inlineSize, rStyle, wdm, r.Item.BidiLevel, fonts) {
 					frag := emitSegment(segment, r.Item.BidiLevel, tds, piece.inlineSize, inlinePos+piece.inlineOffset)
 					frag.setTextRange(offsets, laid, segment.start, segment.start+len(segment.text))
+					if piece.end == r.TextEnd && segment.start+len(segment.text) == len(content) {
+						frag.LeftOutSpacing = r.leftOutSpacing(itemsData.TextContent)
+					}
 				}
 			}
 			if !r.hyphenLeft() {
@@ -4086,6 +4089,7 @@ func (j *lineJustification) widen(line *LineInfo) (added float64) {
 				j.opportunities -= n
 				r.expansions = append(r.expansions, textExpansion{offset, offset + utf8.RuneLen(c), float64(n) * j.expansion})
 				r.InlineSize += float64(n) * j.expansion
+				r.justified = true
 			})
 		case r.isJustifiedRubyColumn():
 			baseAdded := j.widen(r.RubyColumn.BaseLine)
@@ -4261,7 +4265,7 @@ func (line *LineInfo) cutJustifiedText(pieces func(r *InlineItemResult) []textPi
 			if piece.end == r.TextEnd {
 				part.InlineSize += part.hyphen.inlineSize
 			} else {
-				part.hyphen = hyphenResult{}
+				part.hyphen, part.softHyphenSpacing = hyphenResult{}, 0
 			}
 			results = append(results, part)
 		}

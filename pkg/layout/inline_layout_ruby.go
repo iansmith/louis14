@@ -528,6 +528,7 @@ func (e subLineEmitter) addText(r InlineItemResult, content string, from int, si
 	// Those of the whole item, whichever part content is.
 	annotationMetrics := textEmphasisAnnotationMetrics(style, e.wdm, e.fonts, e.textContent[r.TextStart:r.TextEnd], e.emphasisColumn)
 	tabInterval := tabStopInterval(&r, e.blockStyle, e.fonts, e.wdm)
+	shownEnd := len(shownText(laid))
 	for _, segment := range segmentFontOrientation(content, size, style, e.wdm, r.Item.BidiLevel, e.fonts) {
 		frag := &PhysicalFragment{
 			Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
@@ -547,6 +548,9 @@ func (e subLineEmitter) addText(r InlineItemResult, content string, from int, si
 			TabStopInterval:   tabInterval,
 		}
 		frag.setTextRange(offsets, laid, from+segment.start, from+segment.start+len(segment.text))
+		if from+segment.start+len(segment.text) == shownEnd {
+			frag.LeftOutSpacing = r.leftOutSpacing(e.textContent)
+		}
 		e.lineBox.AddChild(LogicalLineItem{Fragment: frag, InlineItem: e.lineItem(r.Item), Offset: LogicalOffset{InlineOffset: offset.InlineOffset + segment.offset, BlockOffset: offset.BlockOffset}, RelativeOffset: e.relativeOffset, InlineSize: segment.size})
 	}
 }

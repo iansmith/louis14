@@ -50,7 +50,7 @@ func (lb *LineBreaker) shapeHyphen(item *InlineItem, start, end int) hyphenResul
 	s := hyphenString(style, lb.fontFor(style))
 	h := hyphenResult{added: true, text: s, inlineSize: lb.measureInItemStyle(item, s, false)}
 	if lb.letterSpacingBeforeControl(item, start, end) == 0 {
-		h.textSpacing = lb.leftOutLetterSpacing(item, lb.itemsData.TextContent[start:end])
+		h.textSpacing = leftOutLetterSpacing(style, lb.itemsData.TextContent[start:end])
 	}
 	return h
 }
@@ -69,6 +69,19 @@ func (r *InlineItemResult) textSpan() (offset, size float64) {
 		offset = r.hyphen.inlineSize
 	}
 	return offset, r.InlineSize - r.hyphen.inlineSize
+}
+
+// leftOutSpacing returns the letter-spacing after the text of r, a text item
+// result, that r.InlineSize does not have: none before a hyphen, a tab or a
+// break opportunity, where the line breaker added it, and none of a tab,
+// whose size is that of its tab stop. What InlineSize has for soft hyphens
+// counts against it.
+func (r *InlineItemResult) leftOutSpacing(textContent string) float64 {
+	spacing := 0.0
+	if !r.justified && !r.hyphen.added && !r.Item.isTab() && !endsBeforeControl(textContent, r.Item, r.TextEnd) {
+		spacing = leftOutLetterSpacing(r.EffectiveStyle(), textContent[r.TextStart:r.TextEnd])
+	}
+	return spacing - r.softHyphenSpacing
 }
 
 // hyphenOffset is where the hyphen of r is in the result, from its line-left

@@ -62,6 +62,13 @@ type InlineItemResult struct {
 	// (InlineItemResult::hyphen, core/layout/inline/inline_item_result.h:135 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and feb46ee8).
 	hyphen hyphenResult
+	// justified is set on a text that justification widened, and on the parts
+	// cut from it (cutJustifiedText): their InlineSize is what justification
+	// made of it, with no letter-spacing to add after it.
+	justified bool
+	// softHyphenSpacing is the letter-spacing that InlineSize has for soft
+	// hyphens, where the line's text was shaped as one (leftOutSpacing).
+	softHyphenSpacing float64
 	// hyphenated is set on text a hyphen was added to, and stays when the
 	// hyphen is removed because the line goes on (restoreLastHyphen).
 	// InlineItemResult::is_hyphenated beside hyphen (core/layout/inline/

@@ -719,6 +719,12 @@ type PhysicalFragment struct {
 	// as laid out (TextOffsetRange).
 	TextOffset TextOffsetRange
 
+	// LeftOutSpacing is what Blink's size of a text fragment has beyond this
+	// one's: the letter-spacing after its last character, which
+	// measureTextContent leaves out. It is negative where Size has spacing
+	// for soft hyphens. no Blink analog.
+	LeftOutSpacing float64
+
 	// IsLineBreak marks the fragment of a text's forced line break
 	// (FragmentItem::IsLineBreak, core/layout/inline/fragment_item.h:419 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).

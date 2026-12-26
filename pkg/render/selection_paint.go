@@ -521,6 +521,7 @@ func (r *Renderer) findOriginatingTextNode(box *layout.Box, fragmentText string)
 	}
 	if r.selectionTextConsumed == nil {
 		r.selectionTextConsumed = make(map[*html.Node]int)
+		r.selectionCreditedText = make(map[*html.Node]*html.Node)
 	}
 	fragLen := len(fragmentText)
 	view := layoutViewOf(box)
@@ -538,6 +539,7 @@ func (r *Renderer) findOriginatingTextNode(box *layout.Box, fragmentText string)
 			fragStart := consumed
 			fragEnd := consumed + fragLen
 			r.selectionTextConsumed[child] = fragEnd
+			r.selectionCreditedText[parent] = child
 			return child, offsetMap, fragStart, fragEnd
 		}
 	}
@@ -568,6 +570,14 @@ func (r *Renderer) hyphenSelectionSegments(box *layout.Box) (segs []selectionSeg
 		return whole, false
 	}
 	node := box.HyphenOf
+	// A text split for ::first-letter is in text nodes of layout's own, which
+	// the DOM's ranges do not name: the hyphen follows the text before it.
+	if box.Node != nil && !slices.Contains(html.FlatTreeTraversalChildrenOf(box.Node), node) {
+		node = r.selectionCreditedText[box.Node]
+		if node == nil {
+			return whole, false
+		}
+	}
 	offsetMap := textOffsetMap(layoutViewOf(box), node)
 	// Where the fragments so far end, and, in the text itself, past the soft
 	// hyphens there.

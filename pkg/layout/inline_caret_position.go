@@ -148,3 +148,18 @@ func (b *Box) againstLine(line *Box) bool {
 func (b *Box) IsRTLLine() bool {
 	return b != nil && b.Parent != nil && b.Parent.Style != nil && b.Parent.Style.GetDirection() == css.DirectionRTL
 }
+
+// LastTextOffset returns where the fragments of t in root end, in the text of
+// t as laid out, or 0 if it has none. A line break that ends the text does not
+// count: the caret stays before it. no Blink analog: Blink's OffsetMapping
+// leads from the end of the DOM's text there.
+func LastTextOffset(root *Box, t *html.Node) int {
+	end := 0
+	for _, item := range root.FragmentItems() {
+		if item.TextNode == t && !item.IsHiddenForPaint && !item.IsLineBreak {
+			end = max(end, item.TextOffset.End)
+		}
+		end = max(end, LastTextOffset(item, t))
+	}
+	return end
+}

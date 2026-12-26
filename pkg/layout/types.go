@@ -74,6 +74,8 @@ type Box struct {
 	// TextOffset is the range of a text box's text in that of TextNode as
 	// laid out, copied from its PhysicalFragment by fragmentToBox.
 	TextOffset TextOffsetRange
+	// LeftOutSpacing is a text box's PhysicalFragment.LeftOutSpacing.
+	LeftOutSpacing float64
 	// laidText is a text box's PhysicalFragment.laidText (ShownTextOffset).
 	laidText string
 	// IsInlineBox marks the box of a non-atomic inline box's fragment,

@@ -3456,18 +3456,23 @@ func (lb *LineBreaker) measureItemTextAt(item *InlineItem, position float64, sta
 // one's out where an element ends the item.
 func (lb *LineBreaker) letterSpacingBeforeControl(item *InlineItem, start, end int) float64 {
 	content := lb.itemsData.TextContent
-	next, _ := utf8.DecodeRuneInString(content[end:])
-	if end != item.EndOffset || next != '\t' && next != zeroWidthSpace {
+	if !endsBeforeControl(content, item, end) {
 		return 0
 	}
-	return lb.leftOutLetterSpacing(item, content[start:end])
+	return leftOutLetterSpacing(lb.measuringStyle(item), content[start:end])
+}
+
+// endsBeforeControl reports whether a text of item that ends at end has a tab
+// or a break opportunity after it, at the item's end.
+func endsBeforeControl(textContent string, item *InlineItem, end int) bool {
+	next, _ := utf8.DecodeRuneInString(textContent[end:])
+	return end == item.EndOffset && (next == '\t' || next == zeroWidthSpace)
 }
 
 // leftOutLetterSpacing returns the letter-spacing after the last character of
-// content, a part of item's text, that measureTextContent leaves out of its
-// size: the letter-spacing, or 0 where a character of content gets none.
-func (lb *LineBreaker) leftOutLetterSpacing(item *InlineItem, content string) float64 {
-	style := lb.measuringStyle(item)
+// content, a text in style, that measureTextContent leaves out of its size:
+// the letter-spacing, or 0 where a character of content gets none.
+func leftOutLetterSpacing(style *css.Style, content string) float64 {
 	if style == nil || style.GetLetterSpacing() == 0 {
 		return 0
 	}
@@ -3692,6 +3697,8 @@ func (lb *LineBreaker) applyCrossSpanKerning(line *LineInfo) {
 				if rc > 1 {
 					segmentWidth += letterSpacing * float64(rc-1)
 				}
+				// Unlike measureTextContent, this spaces the soft hyphens too.
+				r.softHyphenSpacing = letterSpacing * float64(rc-runeLen(shownText(content)))
 			}
 			if wordSpacing != 0 {
 				segmentWidth += wordSpacing * float64(strings.Count(content, " "))
