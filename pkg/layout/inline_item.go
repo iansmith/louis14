@@ -308,6 +308,16 @@ type InlineItemsData struct {
 	// inline_items_builder.cc:37 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	IsTextCombine bool
 
+	// isBisectLineBreakDisabled is set by what ParagraphLineBreaker does not
+	// balance (paragraphLineBreaker): the lines are of more than one logical
+	// paragraph, or are not all as wide. Mirrors InlineItemsBuilder's
+	// is_bisect_line_break_disabled_, set at a forced break, a block-in-inline,
+	// a float and an initial letter box, which is a float here (core/layout/
+	// inline/inline_items_builder.cc:344, :1330, :1342 and :1786 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :349, :1336, :1348 and :1780 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	isBisectLineBreakDisabled bool
+
 	// opaqueToCollapsing holds, in ascending order, the TextContent byte
 	// offsets of the bidi controls the builder wrote (appendOpaque) while the
 	// items were collected: Blink's kOpaqueToCollapsing AppendOpaque items,
@@ -506,6 +516,7 @@ func collectInlinesRecursive(
 
 		// Floats within inline content.
 		if childStyle.IsFloating() {
+			data.isBisectLineBreakDisabled = true
 			offset := text.Len()
 			data.Items = append(data.Items, &InlineItem{
 				Type:        InlineItemFloat,
@@ -752,6 +763,7 @@ func lastNonEmptyItemIsBlockInInline(data *InlineItemsData) bool {
 // (inline/inline_items_builder.cc:1307-1330 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func appendBlockInInline(wrapper *LayoutInputNode, data *InlineItemsData, text *strings.Builder) {
+	data.isBisectLineBreakDisabled = true
 	removeTrailingCollapsibleSpace(data, text)
 	offset := text.Len()
 	text.WriteRune(objectReplacementCharacter)
@@ -1228,6 +1240,7 @@ func (data *InlineItemsData) exitBidiContext(text *strings.Builder, node *Layout
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
 // https://drafts.csswg.org/css-writing-modes-3/#bidi-embedding-breaks).
 func (data *InlineItemsData) appendForcedBreak(text *strings.Builder, node *html.Node, style *css.Style) {
+	data.isBisectLineBreakDisabled = true
 	for i := len(data.bidiContext) - 1; i >= 0; i-- {
 		data.appendOpaque(text, data.bidiContext[i].exit)
 	}

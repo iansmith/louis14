@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"louis14/pkg/css"
+	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/html"
 	"louis14/pkg/text"
 )
@@ -367,20 +368,24 @@ func TestBalanceProbeLaysAtomicsOutInContentBox(t *testing.T) {
 		SetAvailableSize(LogicalSize{InlineSize: 400, BlockSize: Indefinite}).
 		SetPercentageResolutionInlineSize(400).Build()
 	// The container's own line space, as layoutInlineChildren builds it.
-	lineSpace := NewBlockLayoutAlgorithm(ctx, tree, space).newLineSpace(400, 400, nil)
-
-	probe := countLinesForWidth(data, ctx, lineSpace, 250, fonts, 400)
-	// Final layout with the line narrowed to 250, as layoutInlineChildren
-	// narrows it after balancing.
-	lineSpace.AvailableSize.InlineSize = oldLogicalToGeom(LogicalSize{InlineSize: 250}).InlineSize
+	lineSpace := NewBlockLayoutAlgorithm(ctx, tree, space).newLineSpace(400, nil)
 	lb := NewLineBreaker(data, ctx, lineSpace, fonts, LineBreakerContent)
-	lb.availableWidth, lb.containerInlineSize = 250, 400
+
+	probe, _, finished := paragraphLineBreaker{lb: lb}.breakLines(layoutunit.New(250), maxLinesForBalance)
+	// Final layout with the lines broken at 250, as layoutInlineChildren breaks
+	// them after balancing. The probe's layouts of the atomics are not used.
+	lb.atomicLayouts = nil
 	layout := 0
 	var line LineInfo
-	for lb.NextLine(&line) {
+	for {
+		lb.overrideAvailableWidth = 250
+		lb.setLineOpportunity(400, layout == 0)
+		if !lb.NextLine(&line) {
+			break
+		}
 		layout++
 	}
-	if probe != 2 || layout != 2 {
+	if probe != 2 || !finished || layout != 2 {
 		t.Errorf("lines at 250 in a 400px container: probe %d, layout %d, want 2 and 2", probe, layout)
 	}
 }

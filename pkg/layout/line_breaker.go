@@ -88,8 +88,7 @@ type LineBreaker struct {
 	// containerInlineSize is the container's content inline size, the
 	// available inline size its atomics are laid out at (Blink's
 	// LayoutAtomicInline lays out in the container's space). The line's
-	// availableWidth (balance, nowrap, floats, text-indent) shapes only the
-	// line opportunity.
+	// availableWidth (floats, text-indent, balance) shapes only the line.
 	containerInlineSize float64
 	// orthogonalSizes, set by measureInlineMinMax for intrinsic sizing,
 	// lazily gives the container's orthogonal available and fallback block
@@ -184,6 +183,25 @@ type LineBreaker struct {
 	// applied_text_indent_, inline/line_breaker.cc:876-879 @ a9f50e52, :880-883 @
 	// feb46ee8).
 	appliedTextIndent float64
+	// textIndent is the text-indent of the first formatted line, and
+	// hasFirstLineStyle whether it has a ::first-line style
+	// (setLineOpportunity).
+	textIndent        float64
+	hasFirstLineStyle bool
+
+	// opportunityWidth is the inline size of the line opportunity, less the
+	// text-indent. overrideAvailableWidth, where it is not 0, is the one to
+	// break the next line at instead, which is still aligned in the
+	// opportunity: set it before setLineOpportunity (LineBreaker::
+	// override_available_width_, core/layout/inline/line_breaker.cc:571-575 @
+	// feb46ee8, :564-568 @ a9f50e52).
+	opportunityWidth       float64
+	overrideAvailableWidth float64
+	// disableBisectLineBreak is set by a line that rules out balancing the
+	// paragraph by bisection: one that overflows (LineBreaker::
+	// disable_bisect_line_break_, core/layout/inline/line_breaker.cc:871, :4335
+	// and :4371 @ feb46ee8, :867, :4266 and :4302 @ a9f50e52).
+	disableBisectLineBreak bool
 
 	// floatContext positions the floats of the line being broken; nil when
 	// the breaker only sizes (min/max-content).
@@ -376,11 +394,60 @@ func NewLineBreaker(
 		fonts:          fonts,
 		mode:           mode,
 		availableWidth: availableWidth,
-		// Callers that narrow the line (layoutInlineChildren) set the
-		// container's content inline size explicitly.
+		// layoutInlineChildren sets the size that is not rounded.
 		containerInlineSize: space.AvailableSize.InlineSize.Float64(),
 		baseDirection:       space.WritingDirection.Dir,
 		beforeLastControl:   itemBeforeLastControl(itemsData),
+	}
+}
+
+// probe returns a breaker of the same lines from the start of the text, beside
+// no floats. It shares what is the same for every breaker of them: the layouts
+// of the atomic inlines, the break iterators and where the text wraps.
+func (lb *LineBreaker) probe() *LineBreaker {
+	if lb.atomicLayouts == nil {
+		lb.atomicLayouts = map[*InlineItem]*LayoutResult{}
+	}
+	if lb.breakIterators == nil {
+		lb.breakIterators = map[breakIteratorCacheKey]*text.LazyLineBreakIterator{}
+	}
+	lb.wrapAfterItem(0) // computes wrapAfter
+	space := lb.space
+	space.ExclusionSpace = &ExclusionSpace{}
+	probe := NewLineBreaker(lb.itemsData, lb.ctx, space, lb.fonts, lb.mode)
+	probe.containerInlineSize = lb.containerInlineSize
+	probe.baseDirection = lb.baseDirection
+	probe.textIndent = lb.textIndent
+	probe.hasFirstLineStyle = lb.hasFirstLineStyle
+	probe.atomicLayouts = lb.atomicLayouts
+	probe.breakIterators = lb.breakIterators
+	probe.wrapAfter = lb.wrapAfter
+	return probe
+}
+
+// setLineOpportunity sets the inline size there is for the next line, which its
+// text-indent takes from, and the style it is broken in. Only the first
+// formatted line is indented and has the ::first-line style, whose font decides
+// where it breaks (the constructor of LineBreaker and PrepareNextLine,
+// core/layout/inline/line_breaker.cc:484-489 and :880-883 @ feb46ee8, :478-482
+// and :876-879 @ a9f50e52).
+func (lb *LineBreaker) setLineOpportunity(inlineSize float64, isFirstLine bool) {
+	lb.appliedTextIndent = 0
+	if isFirstLine {
+		lb.appliedTextIndent = lb.textIndent
+	}
+	lb.updateAvailableWidth(inlineSize - lb.appliedTextIndent)
+	lb.useFirstLineStyle = isFirstLine && lb.hasFirstLineStyle
+}
+
+// updateAvailableWidth sets the available width of a line whose opportunity,
+// less its text-indent, is opportunityWidth (LineBreaker::UpdateAvailableWidth,
+// core/layout/inline/line_breaker.cc:431-457 @ feb46ee8, :426-452 @ a9f50e52).
+func (lb *LineBreaker) updateAvailableWidth(opportunityWidth float64) {
+	lb.opportunityWidth = opportunityWidth
+	lb.availableWidth = opportunityWidth
+	if lb.overrideAvailableWidth > 0 {
+		lb.availableWidth = lb.overrideAvailableWidth - lb.appliedTextIndent
 	}
 }
 
@@ -1047,7 +1114,6 @@ func (lb *LineBreaker) prepareNextLine(line *LineInfo) {
 	line.Results = line.Results[:0]
 	line.HasOverflow = false
 	line.Width = 0
-	line.AvailableWidth = lb.availableWidth
 	line.HasForcedBreak = false
 	line.HasContent = false
 	line.IsLastLine = false
@@ -1083,6 +1149,7 @@ func (lb *LineBreaker) prepareNextLine(line *LineInfo) {
 	lb.known.reset()
 	lb.setDisablePhrase(false)
 	lb.overrideBreakAnywhere = false
+	lb.disableBisectLineBreak = false
 	lb.maybeHaveEndOverhang = false
 	lb.hyphenEnd = 0
 	lb.trailingWhitespace = whitespaceLeading
@@ -1174,6 +1241,14 @@ func (lb *LineBreaker) breakLine(line *LineInfo) bool {
 	// line_breaker.cc:1149-1155 @ a9f50e52, :1164-1170 @ feb46ee8;
 	// LineInfo::WidthForAlignment, line_info.h:157-159 @ feb46ee8).
 	line.Width = lb.position
+	if lb.overrideAvailableWidth > 0 {
+		// "Clear the overridden available width so that `line_info` has the
+		// original available width for aligning." (:983-988 @ a9f50e52,
+		// :998-1003 @ feb46ee8).
+		lb.overrideAvailableWidth = 0
+		lb.updateAvailableWidth(lb.opportunityWidth)
+	}
+	line.AvailableWidth = lb.availableWidth
 	lb.finishLine(line)
 	return true
 }
@@ -2022,6 +2097,7 @@ func (lb *LineBreaker) handleOverflow(line *LineInfo) {
 	}
 
 	line.HasOverflow = true
+	lb.disableBisectLineBreak = true
 	if hyphenEnd > 0 {
 		lb.position += lb.addHyphen(line, hyphenEnd-1)
 	}
@@ -2052,6 +2128,7 @@ func (lb *LineBreaker) breaksAnywhereIfOverflowAt(r *InlineItemResult) bool {
 // line_breaker.cc:4297-4320 @ a9f50e52, :4366-4389 @ feb46ee8).
 func (lb *LineBreaker) retryAfterOverflow(line *LineInfo) {
 	lb.state = lineBreakContinue
+	lb.disableBisectLineBreak = true
 	lb.rewind(line, 0)
 }
 
@@ -2793,7 +2870,7 @@ func (lb *LineBreaker) handleFloat(item *InlineItem, line *LineInfo) {
 	r.PositionedFloat = true
 	r.ExclusionSpaceBeforePositionFloat = before
 	r.availableWidthBeforePositionFloat = lb.availableWidth
-	lb.availableWidth = lb.floatContext.available()
+	lb.updateAvailableWidth(lb.floatContext.available())
 }
 
 // leadingFloats returns the number of results up to the last float that
@@ -2945,7 +3022,7 @@ func (lb *LineBreaker) rewindFloats(line *LineInfo, end int) {
 	for _, r := range line.Results[end:] {
 		if r.PositionedFloat {
 			lb.floatContext.rewind(r.ExclusionSpaceBeforePositionFloat, r.Item)
-			lb.availableWidth = lb.floatContext.available()
+			lb.updateAvailableWidth(lb.floatContext.available())
 			return
 		}
 	}
