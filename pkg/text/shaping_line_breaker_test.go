@@ -879,7 +879,7 @@ func TestShapingLineBreakerHyphenationOpportunity(t *testing.T) {
 }
 
 // ApplySpacing drops a result's position data: the breaker computes it again
-// (:304 and :703) and breaks by the spaced widths.
+// (:304 and :700) and breaks by the spaced widths.
 func TestShapingLineBreakerAfterApplySpacing(t *testing.T) {
 	const text = "abcdef"
 	for _, direction := range bothDirections {

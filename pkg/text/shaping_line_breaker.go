@@ -301,9 +301,10 @@ func (b *ShapingLineBreaker) previousBreakOpportunity(offset, start int) breakOp
 	return b.atBreakOffset(b.breakIterator.PreviousBreakOpportunity(offset, start))
 }
 
-// nextBreakOpportunity is the break opportunity at or after offset in the
-// first length bytes of the text (ShapingLineBreaker::NextBreakOpportunity,
-// :195-212).
+// nextBreakOpportunity is the break opportunity at or after offset
+// (ShapingLineBreaker::NextBreakOpportunity, :195-212). With a dictionary, or
+// under LineBreakBreakCharacter (see NextBreakOpportunityUpTo), length does
+// not bound the search, so the opportunity can be after it.
 func (b *ShapingLineBreaker) nextBreakOpportunity(offset, start, length int) breakOpportunity {
 	if b.hyphenation != nil {
 		return b.hyphenate(offset, start, false)
