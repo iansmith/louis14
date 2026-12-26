@@ -487,9 +487,10 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 	}
 	// CSS Text 3 §5.2: strip soft hyphens (U+00AD) — invisible off-break.
 	content = strings.ReplaceAll(content, "­", "")
-	if r.HasHyphen {
-		content += "-"
-	}
+	// No hyphen is drawn here: the line of a ruby column is as long as its
+	// content (CreateSubLineInfo), and a line that ends the content loses its
+	// hyphen (BreakLine calling removeHyphen). Breaking inside a column would
+	// need the hyphen as createLineBoxEx emits it.
 
 	// The item's style on this line: its ::first-line style on the first
 	// (applyFirstLineStyles).

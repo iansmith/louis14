@@ -741,6 +741,12 @@ type PhysicalFragment struct {
 	// kStandardEllipsis / kFirstLineEllipsis).
 	IsEllipsis bool
 
+	// HyphenOf marks the text fragment of a hyphen, and is the text node
+	// whose text the hyphen follows. A hyphen is layout-generated text with
+	// no DOM text of its own (FragmentItem::kGeneratedText), so TextNode is
+	// nil.
+	HyphenOf *html.Node
+
 	// ClipContentToBorderBox forces the renderer to clip this fragment's
 	// children to its border-box, independent of the CSS `overflow`
 	// property. Set by the table layout algorithm on rowspan cells that

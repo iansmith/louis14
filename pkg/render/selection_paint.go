@@ -499,6 +499,7 @@ func (r *Renderer) findOriginatingTextNode(box *layout.Box, fragmentText string)
 		}
 		consumed := r.selectionTextConsumed[child]
 		offsetMap := textOffsetMap(view, child)
+		consumed = pastSoftHyphens(child, offsetMap, consumed)
 		remaining := transformedTextOffset(offsetMap, len(child.Text)) - consumed
 		if remaining <= 0 {
 			continue
@@ -517,6 +518,66 @@ func (r *Renderer) findOriginatingTextNode(box *layout.Box, fragmentText string)
 	// falls back to the single-color path, which is
 	// correct-but-unhighlighted rather than wrong.
 	return nil, nil, 0, 0
+}
+
+// pastSoftHyphens returns offset, in the transformed text of node, moved past
+// the soft hyphens there: text of the node that no fragment holds.
+func pastSoftHyphens(node *html.Node, offsetMap *wtf.TextOffsetMap, offset int) int {
+	if offsetMap == nil {
+		for offset < len(node.Text) && strings.HasPrefix(node.Text[offset:], string(text.SoftHyphen)) {
+			offset += utf8.RuneLen(text.SoftHyphen)
+		}
+		return offset
+	}
+	for i, c := range node.Text {
+		if c != text.SoftHyphen {
+			continue
+		}
+		if at := transformedTextOffset(offsetMap, i); at == offset {
+			offset += utf8.RuneLen(c)
+		} else if at > offset {
+			break
+		}
+	}
+	return offset
+}
+
+// hyphenSelectionSegments is computeSelectionSegments for a hyphen, generated
+// text with no DOM offsets of its own: all of it is selected where the
+// character before it is, the soft hyphen it stands for or, hyphenated
+// automatically, the last letter (LayoutSelection::ComputeSelectionStatus,
+// core/editing/layout_selection.cc:663-697 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). ::highlight() and ::target-text
+// ranges are of the DOM, and are not painted on it.
+func (r *Renderer) hyphenSelectionSegments(box *layout.Box) (segs []selectionSegment, selectionOnly bool) {
+	whole := []selectionSegment{{start: 0, end: len(box.Text)}}
+	if r.selectionRange == nil || box.Parent == nil {
+		return whole, false
+	}
+	node := box.HyphenOf
+	offsetMap := textOffsetMap(layoutViewOf(box), node)
+	at := pastSoftHyphens(node, offsetMap, r.selectionTextConsumed[node])
+	// The text of an RTL item follows its hyphen, and is still to be counted.
+	siblings := box.Parent.Children
+	for _, s := range siblings[slices.Index(siblings, box)+1:] {
+		if s.TextNode == node {
+			at = pastSoftHyphens(node, offsetMap, at+len(s.Text))
+		}
+	}
+	if at == 0 {
+		return whole, false
+	}
+	// The character that ends at at is selected where its last byte is.
+	if _, _, ok := selectionOverlapForTransformedText(r.selectionRange, node, offsetMap, at-1, at); !ok {
+		return whole, false
+	}
+	logical := fragmentLogicalText(box)
+	segs = r.highlightSegmentsFromLayers(box.Node, logical, []highlightLayer{{
+		id:    highlightLayerName{kind: "selection"},
+		spans: []highlightSpan{{start: 0, end: len(logical)}},
+	}})
+	segs[len(segs)-1].selectsSoftLineBreak = r.selectsSoftLineBreak(box, node, offsetMap, at)
+	return segs, true
 }
 
 // selectionSegment describes one paint segment of a split text run: a
@@ -663,6 +724,9 @@ func (r *Renderer) computeSelectionSegments(box *layout.Box) (segs []selectionSe
 	}
 	if r.selectionRange == nil && len(r.targetTextRanges) == 0 && len(r.customHighlights) == 0 {
 		return whole, false
+	}
+	if box.HyphenOf != nil {
+		return r.hyphenSelectionSegments(box)
 	}
 	text := fragmentLogicalText(box)
 	textNode, offsetMap, fragStart, fragEnd := r.findOriginatingTextNode(box, text)

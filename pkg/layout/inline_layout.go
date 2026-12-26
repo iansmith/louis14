@@ -3091,7 +3091,7 @@ func createLineBoxEx(
 			// annotation (emitRubyColumnFragments emits those).
 			annotationMetrics := textEmphasisAnnotationMetrics(rStyle, wdm, fonts, itemsData.TextContent[r.TextStart:r.TextEnd], nil)
 			tabInterval := tabStopInterval(r, itemsData.ContainerStyle, fonts, wdm)
-			emitSegment := func(segment orientationSegment, pieceInline, pieceOffset float64) {
+			emitSegment := func(segment orientationSegment, bidiLevel int, tds []css.AppliedTextDecoration, pieceInline, pieceOffset float64) *PhysicalFragment {
 				frag := &PhysicalFragment{
 					Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
 						InlineSize: segment.size,
@@ -3099,9 +3099,9 @@ func createLineBoxEx(
 					}, wdm.WM)),
 					Type:              FragmentText,
 					TextContent:       segment.text,
-					TextShapeResult:   textShapeResult(segment.text, segment.style, r.Item.BidiLevel, fonts),
+					TextShapeResult:   textShapeResult(segment.text, segment.style, bidiLevel, fonts),
 					TextNode:          r.Item.Node,
-					BidiLevel:         r.Item.BidiLevel,
+					BidiLevel:         bidiLevel,
 					Node:              parentNode,
 					Style:             segment.style,
 					WritingDirection:  wdm,
@@ -3114,7 +3114,7 @@ func createLineBoxEx(
 				// the painter draws a continuous line across bidi-split, line-
 				// wrapped, and nested-inline fragments instead of restarting at
 				// each fragment boundary.
-				frag.AppliedTextDecorations = segment.decorations(decoratingBoxMetadata[r.Item], pieceInline)
+				frag.AppliedTextDecorations = segment.decorations(tds, pieceInline)
 
 				lineBox.AddChild(LogicalLineItem{
 					Fragment:       frag,
@@ -3123,26 +3123,45 @@ func createLineBoxEx(
 					RelativeOffset: textRelativeOffset,
 					InlineSize:     segment.size,
 				})
+				return frag
 			}
+			decorations := decoratingBoxMetadata[r.Item]
 
 			// Blink widens the glyphs' advances within the line's one shape
 			// result (JustifyResults, core/layout/inline/
 			// justification_utils.cc:115-178 @ a9f50e52, :116-179 @
 			// feb46ee8); louis14 draws each text fragment as it is shaped,
 			// so a justified item is a fragment for each piece.
-			for _, piece := range pieces(r) {
-				// CSS Text 3 §5.2: a soft hyphen (U+00AD) shows only where
-				// the line breaks at it, as a "-".
-				content := strings.ReplaceAll(itemsData.TextContent[piece.start:piece.end], string(text.SoftHyphen), "")
-				if r.HasHyphen && piece.end == r.TextEnd {
-					content += "-"
+			emitHyphen := func() {
+				if r.hyphen.text == "" {
+					return
 				}
+				level := r.hyphenBidiLevel(rStyle)
+				offset, size := r.hyphenOffset(), r.hyphen.inlineSize
+				tds := r.partDecorations(decorations, rStyle, offset, size)
+				for _, segment := range segmentFontOrientation(r.hyphen.text, size, unspacedStyle(rStyle), wdm, level, fonts) {
+					frag := emitSegment(segment, level, tds, size, inlinePos+offset)
+					frag.TextNode, frag.HyphenOf = nil, r.Item.Node
+				}
+			}
+			// A line's fragments are in visual order.
+			if r.hyphenLeft() {
+				emitHyphen()
+			}
+			for _, piece := range pieces(r) {
+				// CSS Text 3 §5.2: a soft hyphen (U+00AD) does not show
+				// itself; where the line breaks at it, the hyphen follows.
+				content := strings.ReplaceAll(itemsData.TextContent[piece.start:piece.end], string(text.SoftHyphen), "")
 				if content == "" {
 					continue
 				}
+				tds := r.partDecorations(decorations, rStyle, piece.inlineOffset, piece.inlineSize)
 				for _, segment := range segmentFontOrientation(content, piece.inlineSize, rStyle, wdm, r.Item.BidiLevel, fonts) {
-					emitSegment(segment, piece.inlineSize, inlinePos+piece.inlineOffset)
+					emitSegment(segment, r.Item.BidiLevel, tds, piece.inlineSize, inlinePos+piece.inlineOffset)
 				}
+			}
+			if !r.hyphenLeft() {
+				emitHyphen()
 			}
 
 		case InlineItemOpenRubyColumn:
@@ -3951,9 +3970,14 @@ func (j *lineJustification) visitCharacters(r *InlineItemResult, backwards bool,
 // @ a9f50e52, :81-112 and :38-78 @ feb46ee8).
 func (j *lineJustification) count(line *LineInfo) {
 	order := logicalOrder(line.Results)
+	if len(order) == 0 {
+		return
+	}
+	last := &line.Results[order[len(order)-1]]
 	rtl := line.BaseDirection == DirectionRTL
 	if rtl {
 		slices.Reverse(order)
+		j.countHyphen(last, true)
 	}
 	for _, i := range order {
 		r := &line.Results[i]
@@ -3962,18 +3986,30 @@ func (j *lineJustification) count(line *LineInfo) {
 		}
 		switch {
 		case r.Item.hasTextFragment():
-			if r.HasHyphen && rtl {
-				j.context.isAfterOpportunity = false
-			}
 			j.visitCharacters(r, rtl, func(_ int, c rune) { j.opportunities += j.context.countOpportunities(c) })
-			if r.HasHyphen && !rtl {
-				j.context.isAfterOpportunity = false
-			}
 		case r.isJustifiedRubyColumn():
 			j.count(r.RubyColumn.BaseLine)
 		case r.Item.Type == InlineItemAtomicInline || r.RubyColumn != nil:
 			j.opportunities += j.context.countOpportunities(objectReplacementCharacter)
 		}
+	}
+	if !rtl {
+		j.countHyphen(last, false)
+	}
+}
+
+// countHyphen counts the opportunities of the hyphen string of last, the last
+// result of a line, which come after the line's text (before it in an RTL
+// line). widen gives the hyphen none: its share of the space is left at the
+// line's end (SetupJustificationOpportunity and JustifyResults,
+// justification_utils.cc:92-95, :106-110 and :131-133 @ feb46ee8).
+func (j *lineJustification) countHyphen(last *InlineItemResult, backwards bool) {
+	characters := []rune(last.hyphen.text)
+	if backwards {
+		slices.Reverse(characters)
+	}
+	for _, c := range characters {
+		j.opportunities += j.context.countOpportunities(c)
 	}
 }
 
@@ -4057,18 +4093,17 @@ type textPiece struct {
 	inlineOffset, inlineSize float64
 }
 
-// textPieces cuts the text of r at the characters justification widens: such
-// a character is a piece, with the space added to it, and so is the text
-// between two of them. positions gives the positions in text of the item
+// textPieces cuts the text of r, without its hyphen, at the characters
+// justification widens: such a character is a piece, with the space added to
+// it, and so is the text between two of them. positions gives the positions in text of the item
 // (textPositions), from one shape result, as in ShapeResult::
 // ApplySpacingOrExpansion (platform/fonts/shaping/shape_result.cc:992 @
 // a9f50e52, :1116 @ feb46ee8): the pieces keep the widths they had in the text.
 func (r *InlineItemResult) textPieces(positions func(text string) []float64, textContent string) []textPiece {
+	offset, unexpanded := r.textSpan()
 	if len(r.expansions) == 0 {
-		return []textPiece{{r.TextStart, r.TextEnd, 0, r.InlineSize}}
+		return []textPiece{{r.TextStart, r.TextEnd, offset, unexpanded}}
 	}
-	// The hyphen follows the last piece's text.
-	unexpanded := r.InlineSize - r.hyphenInlineSize
 	for _, e := range r.expansions {
 		unexpanded -= e.inlineSize
 	}
@@ -4133,7 +4168,7 @@ func (r *InlineItemResult) textPieces(positions func(text string) []float64, tex
 		add(e.start, 0)
 		add(e.end, e.inlineSize)
 	}
-	add(r.TextEnd, r.hyphenInlineSize)
+	add(r.TextEnd, 0)
 	if rtl {
 		for i := range pieces {
 			pieces[i].inlineOffset = r.InlineSize - pieces[i].inlineOffset - pieces[i].inlineSize
@@ -4169,8 +4204,10 @@ func (line *LineInfo) cutJustifiedText(pieces func(r *InlineItemResult) []textPi
 			part := *r
 			part.expansions = nil
 			part.TextStart, part.TextEnd, part.InlineSize = piece.start, piece.end, piece.inlineSize
-			if piece.end != r.TextEnd {
-				part.HasHyphen, part.hyphenInlineSize = false, 0
+			if piece.end == r.TextEnd {
+				part.InlineSize += part.hyphen.inlineSize
+			} else {
+				part.hyphen = hyphenResult{}
 			}
 			results = append(results, part)
 		}

@@ -45,15 +45,22 @@ func TestHyphenStringOnBrokenLines(t *testing.T) {
 		{`hyphenate-character:'\2022';width:35px`, "re&shy;al", "re@0+20 \u2022@20+10 | al@0+20"},
 		// auto: U+2010, which Ahem has.
 		{`width:35px`, "re&shy;al", "re@0+20 \u2010@20+10 | al@0+20"},
-		// The hyphen takes no letter-spacing or word-spacing.
-		{`hyphenate-character:'/ /';letter-spacing:5px;word-spacing:5px;width:100px`, "abcd&shy;efgh", "abcd@0+60 / /@60+30 | efgh@0+60"},
+		// The hyphen takes no letter-spacing or word-spacing, and the text
+		// keeps the letter-spacing after its last letter. louis14 leaves it
+		// out of a text that nothing follows, as efgh; Chrome has it 60 wide.
+		{`hyphenate-character:'/ /';letter-spacing:5px;word-spacing:5px;width:100px`, "abcd&shy;efgh", "abcd@0+60 / /@60+30 | efgh@0+55"},
 		// A right-to-left line has its hyphen left of its text.
 		{`hyphenate-character:'\2022';width:35px;direction:rtl;unicode-bidi:bidi-override`, "re&shy;al", "\u2022@5+10 er@15+20 | la@15+20"},
 		// The hyphen is shaped in the direction of its style, whatever the
 		// level of the text (HyphenResult::Shape, hyphen_result.cc).
 		{`hyphenate-character:'ab';width:45px;direction:rtl`, "re&shy;alize", "re@5+20 ba@25+20 | alize@-5+50"},
-		// Its min-content size is in the hyphen's too.
-		{`hyphenate-character:'/-/';width:min-content`, "re&shy;al", "re@0+20 /-/@20+30 | al@0+20"},
+		// What follows the break does not change the spacing before the
+		// hyphen: here a character that gets none.
+		{`hyphenate-character:'/ /';letter-spacing:5px;width:100px`, "abcd&shy;ef&zwnj;gh", "abcd@0+60 / /@60+30 | ef\u200Cgh@0+60"},
+		// The min-content size has the hyphen string in it: here "re/-/", in
+		// which "real" fits, and "aliz" does not.
+		{`hyphenate-character:'/-/';width:min-content`, "re&shy;al", "real@0+40"},
+		{`hyphenate-character:'/-/';width:min-content`, "re&shy;aliz", "re@0+20 /-/@20+30 | aliz@0+40"},
 	} {
 		got := describeLayout(t, ahemBlockPage(c.style, c.content), textBoxLines)
 		if got != c.want {
@@ -133,5 +140,32 @@ func TestTextOnLineEndsWithHyphenString(t *testing.T) {
 		root := layoutRootTestHTML(t, ahemBlockPage(`hyphenate-character:'\2022';width:35px;text-decoration-skip-spaces:start end;`+c.style,
 			"re&shy;al"))
 		checkTextOnLineEnds(t, c.style, root, c.want)
+	}
+}
+
+// Every part of a justified, hyphenated line has its place in the decorating
+// box, which goes on to the next line, so that one line runs on under all of
+// them.
+func TestDecorationsOfJustifiedHyphenatedLine(t *testing.T) {
+	root := layoutRootTestHTML(t, ahemBlockPage(`width:100px;text-align:justify;text-decoration:underline`,
+		"x x&shy;yyyyyyyy"))
+	parts := 0
+	for _, b := range collectTextBoxes(root, nil) {
+		if b.Y != 0 {
+			continue
+		}
+		parts++
+		for _, td := range b.AppliedTextDecorations {
+			if !td.HasDecoratingBox || b.X+td.DecoratingBoxOffsetX != 0 || td.DecoratingBoxWidth != 100 ||
+				td.IsFirstFragment != (b.X == 0) || td.IsLastFragment ||
+				td.JoinedAtLeft != (b.X > 0) || td.JoinedAtRight != (b.X+b.Width < 100) {
+				t.Errorf("%q at %v: decorating box at %v, %v wide, first %v, last %v, joined %v %v", b.Text, b.X,
+					b.X+td.DecoratingBoxOffsetX, td.DecoratingBoxWidth, td.IsFirstFragment, td.IsLastFragment,
+					td.JoinedAtLeft, td.JoinedAtRight)
+			}
+		}
+	}
+	if parts < 3 {
+		t.Fatalf("%d parts on the line: %v", parts, paintedTextRuns(root))
 	}
 }

@@ -43,6 +43,12 @@ type inlineLeaf struct {
 	skipped bool
 	// pieces are the text fragments of the leaf, line-left first.
 	pieces []*PhysicalFragment
+	// hyphen are the fragments of the hyphen after the leaf's text, line-left
+	// first, and hyphenLeft says that bidi reordering put it before the text.
+	// A hyphen is generated text, which is no inline leaf
+	// (InlineCursorPosition::IsInlineLeaf).
+	hyphen     []*PhysicalFragment
+	hyphenLeft bool
 }
 
 // inlineBox is an inline box with items on the line.
@@ -142,13 +148,21 @@ func (c *lineCursor) addResults(results []InlineItemResult, list int) {
 // inline_cursor.cc:303-314; LogicalLineBuilder::HandleItemResults,
 // logical_line_builder.cc:200-353; same SHA).
 func (c *lineCursor) addLeaf(r *InlineItemResult, list int) {
-	leaf := inlineLeaf{node: r.Item.Node, list: list}
+	leaf := inlineLeaf{node: r.Item.Node, list: list, hyphenLeft: r.hyphenLeft()}
 	isText := r.Item.Type == InlineItemText
 	source := ""
 	if isText || r.Item.Type == InlineItemControl {
 		source = c.itemsData.TextContent[r.TextStart:r.TextEnd]
 	}
-	placed := c.placed[r]
+	// The hyphen's fragments are no part of the leaf's.
+	placed := c.placed[r][:0]
+	for _, p := range c.placed[r] {
+		if p.fragment.HyphenOf != nil {
+			leaf.hyphen = append(leaf.hyphen, p.fragment)
+		} else {
+			placed = append(placed, p)
+		}
+	}
 	if len(placed) == 0 {
 		// A text item with nothing to draw is a leaf all the same: a <wbr>'s
 		// zero width space, a soft hyphen the line does not break at. Of the
@@ -188,18 +202,27 @@ func (c *lineCursor) addLeaf(r *InlineItemResult, list int) {
 // line-left, and to line-right, passes over all it meets.
 func (c *lineCursor) markLineEnds() {
 	for i, leaf := range c.leaves {
-		if len(leaf.pieces) == 0 {
+		if len(leaf.pieces) == 0 && len(leaf.hyphen) == 0 {
 			continue
 		}
 		first, last := c.walkEnds(i, -1), c.walkEnds(i, 1)
-		for _, piece := range leaf.pieces {
-			piece.IsFirstTextOnLine = first
-			first = first && isAllDecorationSkipSpaces(piece.TextContent)
-		}
-		for _, piece := range slices.Backward(leaf.pieces) {
-			piece.IsLastTextOnLine = last
-			last = last && isAllDecorationSkipSpaces(piece.TextContent)
-		}
+		stampLineEnds(leaf.pieces, first, last)
+		// The walk from the hyphen meets the text it follows.
+		stampLineEnds(leaf.hyphen, first && (leaf.hyphenLeft || leaf.skipped), last && (!leaf.hyphenLeft || leaf.skipped))
+	}
+}
+
+// stampLineEnds stamps the fragments of one fragment item, line-left first:
+// first and last tell whether the walk from the item to line-left, and to
+// line-right, passes over all it meets.
+func stampLineEnds(fragments []*PhysicalFragment, first, last bool) {
+	for _, f := range fragments {
+		f.IsFirstTextOnLine = first
+		first = first && isAllDecorationSkipSpaces(f.TextContent)
+	}
+	for _, f := range slices.Backward(fragments) {
+		f.IsLastTextOnLine = last
+		last = last && isAllDecorationSkipSpaces(f.TextContent)
 	}
 }
 
