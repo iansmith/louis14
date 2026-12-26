@@ -41,8 +41,8 @@ func boxClientSize(box *Box) PhysicalSize {
 // feb46ee808abee961e9321277b70b55697d3f8ad): its scrollbars take their room
 // out of the content box, the border box stays, and its overflow is
 // scrollable. Sizes are Chrome 159's, with classic 15px scrollbars. A div
-// styled like the textarea and holding its text has the same ones, as in
-// css-text's white-space/trailing-space-and-text-alignment references.
+// styled like the textarea and holding its text has the same ones here, as
+// in css-text's white-space/trailing-space-and-text-alignment references.
 func TestTextareaIsScrollContainer(t *testing.T) {
 	const xAuto = "overflow-x: auto; overflow-y: hidden; "
 	tests := []struct {
@@ -87,8 +87,8 @@ func TestTextareaIsScrollContainer(t *testing.T) {
 		{name: "auto, content rewraps beside the scrollbar", style: "overflow: auto", text: "XX XX XX XX",
 			offset: PhysicalSize{122, 102}, client: PhysicalSize{105, 100}, scroll: PhysicalSize{105, 160},
 			vBar: true},
-		{name: "auto with padding", style: "overflow: auto; padding: 10px; white-space: pre", text: "XXXXX&#10;X&#10;X",
-			offset: PhysicalSize{142, 122}, client: PhysicalSize{125, 105}, scroll: PhysicalSize{210, 140},
+		{name: "auto with padding", style: "overflow: auto; padding: 10px 10px 0; white-space: pre", text: "XXXXX&#10;X&#10;X",
+			offset: PhysicalSize{142, 112}, client: PhysicalSize{125, 95}, scroll: PhysicalSize{210, 130},
 			hBar: true, vBar: true, maxX: 85},
 		{name: "vertical-rl", style: "overflow: auto; white-space: pre; writing-mode: vertical-rl", text: "XXXXX&#10;X",
 			offset: PhysicalSize{122, 102}, client: PhysicalSize{105, 100}, scroll: PhysicalSize{105, 200},
@@ -170,6 +170,23 @@ func TestTextareaShrunkFlexItems(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestTextareaNarrowerThanItsScrollbar pins that a textarea too narrow for
+// its vertical scrollbar keeps its width: the scrollbar takes what the
+// content box has, as in any block container (CalculateInitialFragmentGeometry,
+// core/layout/length_utils.cc:1715-1737 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Sizes are Chrome 159's.
+func TestTextareaNarrowerThanItsScrollbar(t *testing.T) {
+	root := layoutRootTestHTML(t, textareaScrollStyle+
+		`<textarea id="s" style="overflow: scroll; box-sizing: border-box; width: 10px">X</textarea>`)
+	s := mustFindBox(t, root, "s")
+	if got := (PhysicalSize{s.Width, s.Height}); got != (PhysicalSize{10, 100}) {
+		t.Errorf("border box = %v, want 10x100", got)
+	}
+	if got := boxClientSize(s); got != (PhysicalSize{0, 83}) {
+		t.Errorf("client size = %v, want 0x83", got)
 	}
 }
 

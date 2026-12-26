@@ -6,6 +6,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
+	"louis14/pkg/html"
 )
 
 // FragmentGeometry holds the resolved box model edges for an element.
@@ -782,6 +783,12 @@ func CalculateInitialFragmentGeometry(
 	if node.IsReplaced() {
 		geom := replacedFragmentGeometry(style, wdm, space)
 		geom.BorderBoxSize = ComputeReplacedSize(ctx, node, space, ReplacedSizeModeNormal)
+		// A textarea is a block container in Blink: its scrollbar takes
+		// room from the content box of the border box its size gives it.
+		if !html.NeverScrolls(node.DOMNode) {
+			geom.Scrollbar = computeScrollbarsForNode(node, style, wdm)
+			fitInlineScrollbar(&geom)
+		}
 		return geom
 	}
 
@@ -1025,40 +1032,39 @@ func CalculateInitialFragmentGeometry(
 
 	borderBoxBlock = clampDefiniteBorderBoxBlock(style, wdm, space, lengthGeom, borderBoxBlock)
 
-	// An inline size too small for the inline scrollbar keeps its size; the
-	// scrollbar is clamped into the content box (length_utils.cc:1715-1737
-	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink clamps before it
-	// resolves the block size; louis14 clamps here, once the aspect-ratio
-	// transfers above have settled the inline size.
-	// The block-axis scrollbar is left whole, as in Blink: the algorithm
-	// resolves the final block size against border and padding too
-	// (ComputeBlockSizeForFragment).
-	if contentBoxInline := borderBoxInline - lengthGeom.InlineBorderPadding(); inlineScrollbar > contentBoxInline {
-		geom.Scrollbar = clampInlineScrollbar(geom.Scrollbar, max(0, contentBoxInline))
-	}
-
 	geom.BorderBoxSize = LogicalSize{InlineSize: borderBoxInline, BlockSize: borderBoxBlock}
+	// Blink fits the inline scrollbar before it resolves the block size;
+	// louis14 does here, once the aspect-ratio transfers above have settled
+	// the inline size. The block-axis scrollbar is left whole, as in Blink:
+	// the algorithm resolves the final block size against border and padding
+	// too (ComputeBlockSizeForFragment).
+	fitInlineScrollbar(&geom)
 	return geom
 }
 
-// clampInlineScrollbar fits scrollbar's inline edges into a content box of
-// contentBoxInlineSize, which is narrower than them: two edges (a
-// scrollbar-gutter on both) share it, a single edge takes all of it.
-// Mirrors the clamp in CalculateInitialFragmentGeometry (core/layout/
-// length_utils.cc:1715-1737, the two-edge split :1726-1735 @
+// fitInlineScrollbar fits geom's inline scrollbar edges into its content box
+// when the border box is too narrow for them: two edges (a scrollbar-gutter
+// on both) share it, a single edge takes all of it. Mirrors the clamp in
+// CalculateInitialFragmentGeometry (core/layout/length_utils.cc:1715-1737,
+// the two-edge split :1726-1735 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which keeps the border box at
 // the size border and padding alone give it (crbug.com/724255).
-func clampInlineScrollbar(scrollbar LogicalEdges, contentBoxInlineSize float64) LogicalEdges {
+func fitInlineScrollbar(geom *FragmentGeometry) {
+	content := geom.BorderBoxSize.InlineSize - geom.borderPadding().InlineBorderPadding()
+	if geom.InlineScrollbarSum() <= content {
+		return
+	}
+	content = max(0, content)
+	scrollbar := &geom.Scrollbar
 	switch {
 	case scrollbar.InlineStart > 0 && scrollbar.InlineEnd > 0:
-		scrollbar.InlineStart = contentBoxInlineSize / 2
-		scrollbar.InlineEnd = contentBoxInlineSize - scrollbar.InlineStart
+		scrollbar.InlineStart = content / 2
+		scrollbar.InlineEnd = content - scrollbar.InlineStart
 	case scrollbar.InlineEnd > 0:
-		scrollbar.InlineEnd = contentBoxInlineSize
+		scrollbar.InlineEnd = content
 	default:
-		scrollbar.InlineStart = contentBoxInlineSize
+		scrollbar.InlineStart = content
 	}
-	return scrollbar
 }
 
 // mayTransferAspectRatioToInline reports whether an auto inline-size takes
