@@ -62,6 +62,9 @@ func TestSelection_HyphenString(t *testing.T) {
 			{40, 10, true, "XX"}, {20, 10, false, "the hyphen"}}},
 		{"right to left, with the soft hyphen", rtl, one, 0, 3, []want{
 			{40, 10, true, "XX"}, {20, 10, false, "the hyphen, first on its line"}}},
+		// The soft hyphen before the text is in no fragment before the hyphen.
+		{"right to left, up to a leading soft hyphen", rtl, "&shy;XX&shy;YYYY", 0, 3, []want{
+			{40, 10, true, "XX"}, {20, 10, false, "the hyphen, first on its line"}}},
 		{"right to left, all", rtl, two, 0, 8, []want{
 			{60, 10, true, "the first X"}, {40, 10, true, "the second X"}, {20, 10, false, "the hyphen"}, {5, 10, false, "past the hyphen"}}},
 		{"right to left, an earlier soft hyphen", rtl, two, 2, 4, []want{
