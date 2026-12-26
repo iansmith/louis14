@@ -41,29 +41,43 @@ const (
 // serializes as "file://".
 const scenarioDocumentURL = "file:///scenario/page.html"
 
-// runChrome159Scenario runs testdata/chrome159/<name>.js and compares its
-// log with the one Chrome 159 wrote for it, <name>.txt, entry by entry. The
-// document is laid out in an 800x600 viewport, for the scripts that read a
-// box.
-func runChrome159Scenario(t *testing.T, name string) {
-	t.Helper()
-	read := func(ext string) string {
-		data, err := os.ReadFile(filepath.Join("testdata", "chrome159", name+ext))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(data)
-	}
-	doc := parseHTMLAt(t, scenarioDocumentURL, logMarkup)
+// setTestLayout has engine lay doc out in an 800x600 viewport, and returns
+// the function that does.
+func setTestLayout(engine *Engine, doc *html.Document) func() *layout.LayoutEngine {
 	layoutPass := func() *layout.LayoutEngine {
 		le := layout.NewLayoutEngine(800, 600)
 		le.Layout(doc)
 		return le
 	}
-	engine := New()
 	engine.setLayoutPasses(layoutPass(), layoutPass)
-	got := strings.Split(runLoggingScript(t, engine, doc, read(".js")), ";")
-	want := strings.Split(strings.TrimRight(read(".txt"), "\n"), ";")
+	return layoutPass
+}
+
+// readChrome159File reads testdata/chrome159/<name>.
+func readChrome159File(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "chrome159", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// runChrome159Scenario runs testdata/chrome159/<name>.js and compares its
+// log with the one Chrome 159 wrote for it, <name>.txt, entry by entry. The
+// document is laid out in an 800x600 viewport, for the scripts that read a
+// box.
+//
+// Pairs of missing are strings of Chrome's log and what louis14 has in their
+// place, for what it is known to lack.
+func runChrome159Scenario(t *testing.T, name string, missing ...string) {
+	t.Helper()
+	doc := parseHTMLAt(t, scenarioDocumentURL, logMarkup)
+	engine := New()
+	setTestLayout(engine, doc)
+	got := strings.Split(runLoggingScript(t, engine, doc, readChrome159File(t, name+".js")), ";")
+	recorded := strings.TrimRight(readChrome159File(t, name+".txt"), "\n")
+	want := strings.Split(strings.NewReplacer(missing...).Replace(recorded), ";")
 	for i := 0; i < len(got) || i < len(want); i++ {
 		var g, w string
 		if i < len(got) {

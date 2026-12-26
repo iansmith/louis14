@@ -1,18 +1,14 @@
 package js
 
 import (
-	"encoding/hex"
-	"fmt"
 	"image"
-	"image/color"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"louis14/pkg/geometry"
-	"louis14/pkg/graphics"
 	"louis14/pkg/images"
+	"louis14/pkg/render"
+	"louis14/pkg/text"
 )
 
 // CanvasPattern and CanvasRenderingContext2D.createPattern as Chrome 159
@@ -41,60 +37,20 @@ func TestCanvasPattern(t *testing.T) { runChrome159Scenario(t, "canvas_pattern")
 // by the exact coverage where Skia blends premultiplied ones by a coverage
 // of 8 bits. The allowance goes when FillRect blends as Skia does.
 //
-// pkg/js cannot draw an SVG document (render.SVGImageForCanvas does, for
-// the engine a renderer makes), so the engine here is given the SVG image's
-// pixels as Chrome draws them: what is tested for that source is that the
-// pattern asks for the image under the canvas's size and tiles what it
-// gets.
+// An SVG image must be asked for under the canvas's size.
 func TestCanvasPatternPixels(t *testing.T) {
-	read := func(ext string) string {
-		data, err := os.ReadFile(filepath.Join("testdata", "chrome159", "canvas_pattern_pixels"+ext))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(data)
-	}
-	type wanted struct {
-		name          string
-		width, height int
-		pixels        []byte
-	}
-	var cases []wanted
-	for line := range strings.SplitSeq(strings.TrimRight(read(".txt"), "\n"), "\n") {
-		var c wanted
-		name, rest, _ := strings.Cut(line, "=")
-		size, pixels, _ := strings.Cut(rest, ":")
-		c.name = name
-		if _, err := fmt.Sscanf(size, "%dx%d", &c.width, &c.height); err != nil {
-			t.Fatalf("%s: size %q: %v", name, size, err)
-		}
-		var err error
-		if c.pixels, err = hex.DecodeString(pixels); err != nil || len(c.pixels) != 4*c.width*c.height {
-			t.Fatalf("%s: %d bytes of pixels for %s: %v", name, len(c.pixels), size, err)
-		}
-		cases = append(cases, c)
-	}
+	const name = "canvas_pattern_pixels"
+	cases := readChrome159Canvases(t, name)
 
-	doc := parseHTMLAt(t, scenarioDocumentURL, read(".html"))
-	// The script's run() paints each case on a canvas of its own, which
-	// Chrome read back with getImageData (the script's record()).
-	doc.Scripts = append(doc.Scripts, read(".js")+`
-		window.onload = function() {
-			run(function(name, canvas) {
-				canvas.id = "case " + name;
-				document.body.appendChild(canvas);
-			});
-		};`)
+	doc := parseHTMLAt(t, scenarioDocumentURL, readChrome159File(t, name+".html"))
+	doc.Scripts = append(doc.Scripts, readChrome159File(t, name+".js")+keepChrome159Canvas+`
+		window.onload = function() { run(keepCanvas); };`)
 	engine := New()
 	var defaultObjectSizes []geometry.SizeF
-	engine.SetSVGImageForCanvas(func(_ *images.SVGImage, defaultObjectSize geometry.SizeF) image.Image {
+	draw := render.SVGImageForCanvas(text.DefaultFontConfig())
+	engine.SetSVGImageForCanvas(func(svg *images.SVGImage, defaultObjectSize geometry.SizeF) image.Image {
 		defaultObjectSizes = append(defaultObjectSizes, defaultObjectSize)
-		// The image of canvas_pattern_pixels.html: 4x3, its left half
-		// rgb(40, 30, 0) and its right half rgb(220, 210, 200).
-		drawn := image.NewNRGBA(image.Rect(0, 0, 4, 3))
-		graphics.FillRect(drawn, geometry.NewRectF(0, 0, 2, 3), color.NRGBA{R: 40, G: 30, B: 0, A: 255})
-		graphics.FillRect(drawn, geometry.NewRectF(2, 0, 2, 3), color.NRGBA{R: 220, G: 210, B: 200, A: 255})
-		return drawn
+		return draw(svg, defaultObjectSize)
 	})
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
@@ -110,50 +66,11 @@ func TestCanvasPatternPixels(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			canvas := doc.Root.ElementByID("case " + c.name)
-			if canvas == nil {
-				t.Fatal("the case did not run")
+			tolerance := 0
+			if strings.HasSuffix(c.name, "/part") || c.name == "over" || c.name == "translucent-over" {
+				tolerance = 1
 			}
-			if w, h := canvas.CanvasSize(); w != c.width || h != c.height {
-				t.Fatalf("the canvas is %dx%d, in Chrome 159 %dx%d", w, h, c.width, c.height)
-			}
-			// A canvas nothing was drawn on has no bitmap: transparent.
-			got := make([]byte, len(c.pixels))
-			if bitmap := canvas.CanvasBitmap; bitmap != nil {
-				got = bitmap.Pix
-			}
-			blended := strings.HasSuffix(c.name, "/part") || c.name == "over" || c.name == "translucent-over"
-			differ := 0
-			for p := 0; p < len(c.pixels); p += 4 {
-				g, w := [4]byte(got[p:p+4]), [4]byte(c.pixels[p:p+4])
-				if g == w || blended && premultipliedDistance(g, w) <= 1 {
-					continue
-				}
-				if differ++; differ <= 5 {
-					t.Errorf("pixel (%d, %d) = %v, Chrome 159 has %v", p/4%c.width, p/4/c.width, g, w)
-				}
-			}
-			if differ > 5 {
-				t.Errorf("%d pixels differ", differ)
-			}
+			c.compare(t, doc, tolerance)
 		})
 	}
-}
-
-// premultipliedDistance is the largest difference between the channels of two
-// unpremultiplied RGBA pixels once each is premultiplied, the form a canvas
-// holds its pixels in in Chrome.
-func premultipliedDistance(a, b [4]byte) int {
-	premultiplied := func(p [4]byte, channel int) int {
-		if channel == 3 {
-			return int(p[3])
-		}
-		return (int(p[channel])*int(p[3]) + 127) / 255
-	}
-	distance := 0
-	for channel := range 4 {
-		d := premultiplied(a, channel) - premultiplied(b, channel)
-		distance = max(distance, d, -d)
-	}
-	return distance
 }
