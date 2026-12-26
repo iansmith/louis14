@@ -94,6 +94,8 @@ func TestTextDecorationSkipSpaces_Horizontal(t *testing.T) {
 		// where nothing of it paints; the block's own padding scopes nothing.
 		{"spaces at a padded inline's end", pre,
 			`<span style="padding-left:20px">XXX   </span>XXX`, [][][2]int{{{20, 80}, {140, 200}}}},
+		{"spaces at a percentage-padded inline's end", pre,
+			`<span style="padding-left:10%">XXX   </span>XXX`, [][][2]int{{{40, 100}, {160, 220}}}},
 		{"spaces at a margined inline's start", pre,
 			`XXX<b style="margin-left:20px">   XXX</b>`, [][][2]int{{{0, 60}, {140, 200}}}},
 		{"a padded block scopes nothing", pre + "; padding-left: 20px; width: 360px",
@@ -105,6 +107,19 @@ func TestTextDecorationSkipSpaces_Horizontal(t *testing.T) {
 		{"an out-of-flow box is no leaf", pre,
 			`<i style="position:absolute;width:20px;height:20px"></i>   XXX   `, [][][2]int{{{60, 120}}}},
 		{"tabs", pre, "&#9;  XXX  &#9;", [][][2]int{{{200, 260}}}},
+		{"a ::first-line background is no leaf", pre,
+			`<style>div::first-line { background: yellow }</style>   XXX   `, [][][2]int{{{60, 120}}}},
+		// A tab's stop counts the letter-spacing before it.
+		{"tabs after letter-spacing", pre + "; letter-spacing: 5px; tab-size: 100px",
+			`   XXXXXXXXXX&#9;`, [][][2]int{{{75, 325}}}},
+		// A <ruby> has a box fragment, which the walk over its base stays
+		// in, and the line's annotations come after all of its other items.
+		{"spaces at a ruby base's end", pre,
+			`<ruby>XXX   <rt>x</rt></ruby>XXX`, [][][2]int{{{0, 60}, {120, 180}}}},
+		{"spaces before an annotated ruby's end", pre,
+			`XXX<ruby>XXX   <rt>x</rt></ruby>`, [][][2]int{{{0, 120}}}},
+		{"an annotation follows the line's text", pre,
+			`<ruby>XXX<rt>x</rt></ruby>   `, [][][2]int{{{0, 120}}}},
 		{"two lines", pre,
 			"<span>   </span>XXX<span>   </span>\n   XXX   ", [][][2]int{{{60, 120}}, {{60, 120}}}},
 		{"lines broken by br", pre,
@@ -177,6 +192,33 @@ func TestTextDecorationSkipSpaces_Vertical(t *testing.T) {
 div { white-space: pre }</style><div style="`+tt.style+`">`+tt.body+`</div>`, 40, 400)
 			if got := colorSpans(img, canvasRed, true, tt.lo, tt.hi); !slices.Equal(got, tt.want) {
 				t.Errorf("decoration = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// An annotation is a line of its own, which the walk over its text stays in:
+// neither the base nor another annotation is before it. Each run starts where
+// Chrome 159's does; Chrome also runs each annotation's underline to its
+// column's end, [0, 60) [90, 160) in the second case, which louis14 does not.
+func TestTextDecorationSkipSpaces_RubyAnnotation(t *testing.T) {
+	tests := []struct {
+		name, body string
+		want       [][2]int
+	}{
+		{"beside its base", `<ruby>XXXXXXXX<rt>   XX   </rt></ruby>`, [][2]int{{30, 50}}},
+		{"beside another annotation", `<ruby>XXX<rt>XX</rt></ruby><ruby>XXXXX<rt>   XX</rt></ruby>`,
+			[][2]int{{0, 20}, {90, 110}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			img := render.RenderPage(t, `<!DOCTYPE html><style>`+skipSpacesRules+`
+ruby { ruby-align: start }
+rt { font: 10px/10px Ahem; `+redUnderline+` }
+div { white-space: pre; text-decoration: none; padding-top: 20px }</style><div>`+tt.body+`</div>`, 400, 80)
+			// The rows of the annotations' underline.
+			if got := colorSpans(img, canvasRed, false, 30, 40); !slices.Equal(got, tt.want) {
+				t.Errorf("underline = %v, want %v", got, tt.want)
 			}
 		})
 	}
