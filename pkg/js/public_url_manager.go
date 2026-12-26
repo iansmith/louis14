@@ -108,8 +108,10 @@ func (e *Engine) fetcherForURL(url string) images.ImageFetcher {
 // ImageFetcher returns the fetcher layout and paint load the images of the
 // page's documents through once its scripts have run: the fetcher of
 // SetImageFetcher, with a blob: URL answered by the blob URL store
-// (fetcherForURL). Nil for a page without a fetcher, where only data: URLs
-// load.
+// (fetcherForURL). Nil for a page without a fetcher, as pkg/images tells
+// such a page (ImageLoadIsAttempted): layout and paint then load only data:
+// URLs, and not the blob: URL that script loads without a page fetcher
+// (updateImageFromElement), which differs from Blink.
 func (e *Engine) ImageFetcher() images.ImageFetcher {
 	if e.imageFetcher == nil {
 		return nil

@@ -247,7 +247,7 @@ func appendUTF8EscapedChar(out []byte, r rune) []byte {
 
 // shouldEscapeInUserInfo reports whether c is percent-encoded in a user name
 // or a password: it has no CHAR_USERINFO in kSharedCharTypeTable
-// (url/url_canon_internal.cc:64-163 @ feb46ee8).
+// (url/url_canon_internal.h:64-171 @ feb46ee8).
 func shouldEscapeInUserInfo(c byte) bool {
 	return !isASCIIAlphanumeric(c) && strings.IndexByte("!$%&()*+,-._~", c) < 0
 }
@@ -363,7 +363,7 @@ func hexDigitValue(c byte) (byte, bool) {
 // character no host has and for a "%" that escapes nothing. Mirrors
 // DoSimpleHost (url/url_canon_host.cc:240-292 @ feb46ee8); a space is
 // allowed, kDisallowSpaceCharacterInURLHostParsing being off
-// (url/url_features.cc:10-11).
+// (url/url_features.cc:10-11 @ feb46ee8).
 func doSimpleHost(out []byte, host string) (canonical []byte, hasNonASCII, ok bool) {
 	ok = true
 	for i := 0; i < len(host); i++ {
@@ -394,13 +394,18 @@ func doSimpleHost(out []byte, host string) (canonical []byte, hasNonASCII, ok bo
 }
 
 // idnToASCII is UTS 46 processing as IDNToASCII asks ICU for it
-// (url/url_canon_icu.cc:56-113 @ feb46ee8): not transitional, with the Bidi
-// and the joiner rules, STD3 rules off, and no check of the lengths.
+// (url/url_idna_icu.cc:85 @ feb46ee8, with the options of CreateIDNA,
+// :47-62): not transitional, with the Bidi and the joiner rules
+// (kUseIDNAContextJRules is on, url/url_features.cc:23 @ feb46ee8), STD3
+// rules off, and neither CheckHyphens (the three hyphen errors are masked,
+// :108-110) nor VerifyDnsLength (:113-115). A label that starts with "xn--"
+// must still be valid Punycode.
 var idnToASCII = idna.New(
 	idna.MapForLookup(),
 	idna.Transitional(false),
 	idna.BidiRule(),
 	idna.CheckJoiners(true),
+	idna.CheckHyphens(false),
 	idna.StrictDomainName(false),
 )
 
@@ -790,7 +795,7 @@ func canonicalizeQueryAndRef(out []byte, query, ref component, np *parsed) []byt
 // scheme other than file:. Such a URL has a host. Mirrors
 // DoCanonicalizeStandardUrl (url/url_canon_stdurl.cc:19-113 @ feb46ee8) for
 // SCHEME_WITH_HOST_PORT_AND_USER_INFORMATION, the type of each such scheme
-// (url/url_util.cc:50-64).
+// (url/url_util.cc:50-64 @ feb46ee8).
 func doCanonicalizeStandardURL(source parsed) (string, parsed, bool) {
 	var np parsed
 	out, scheme, ok := doScheme(nil, source.scheme)
@@ -905,7 +910,7 @@ func doCanonicalizePathURL(source parsed) (string, parsed, bool) {
 // its scheme. Mirrors the choice DoCanonicalize (url/url_util.cc:289-316 @
 // feb46ee8) and DoReplaceComponents (:470-488) both make;
 // CanonicalizeNonSpecialUrl sends an opaque path to the path canonicalizer
-// (url/url_canon_non_special_url.cc:183-196).
+// (url/url_canon_non_special_url.cc:183-196 @ feb46ee8).
 func canonicalizeParsed(source parsed) (string, parsed, bool) {
 	scheme := strings.ToLower(source.scheme.text) + ":"
 	switch {

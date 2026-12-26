@@ -130,7 +130,7 @@ func (e *Engine) registerImageConstructor(ctx *domContext) {
 		// setWidth / setHeight take an IDL unsigned long.
 		for i, attr := range []string{"width", "height"} {
 			if i < len(call.Arguments) {
-				node.Attributes[attr] = strconv.FormatUint(uint64(toUint32(call.Argument(i))), 10)
+				node.Attributes[attr] = unsignedIntegralAttribute(call.Argument(i), 0)
 			}
 		}
 		return ctx.elementProxy(node).ToObject(e.vm)
@@ -275,8 +275,9 @@ func (e *Engine) currentSrc(ctx *domContext, node *html.Node) string {
 
 // updateImageFromElement selects the image of node, an image element
 // (isImageElement), and starts the request for it: after an attribute that
-// selects it changed (attributeChanged), or for a parsed image before the
-// window load event (startParsedImageLoads). Mirrors
+// selects it changed (attributeChanged), or for an image that got its
+// attributes from the parser or as a clone (updateImagesFromElements).
+// Mirrors
 // ImageLoader::UpdateFromElement → DoUpdateFromElement
 // (image_loader.cc:625, :434 @ feb46ee808abee961e9321277b70b55697d3f8ad,
 // :646, :427 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
@@ -294,11 +295,17 @@ func (e *Engine) currentSrc(ctx *domContext, node *html.Node) string {
 //     only data: and blob: URLs load; any other source stays loading, with
 //     no event yet.
 //
+// An element of a document that is not active requests nothing (:627 @
+// feb46ee8, :648 @ a9f50e52).
+//
 // louis14 fetches synchronously, so two steps of Blink's are one here: the
 // microtask between UpdateFromElement and DoUpdateFromElement (the old image
 // is given up at once, not a microtask later), and the end of the request,
 // which is the task that dispatches the event.
 func (e *Engine) updateImageFromElement(ctx *domContext, node *html.Node) {
+	if !isInActiveDocument(node) {
+		return
+	}
 	loader := e.imageLoaders[node]
 	if loader == nil {
 		loader = &imageLoader{}
@@ -347,12 +354,13 @@ func (e *Engine) updateImageFromElement(ctx *domContext, node *html.Node) {
 }
 
 // startedImageLoader returns the ImageLoader state of the image element
-// node, with its request started. Blink starts an image's request when the element gets
-// its attributes, the fragment parser's elements included; louis14 starts
-// those of an element no binding has updated when script first asks for the
-// image, if the element is connected in the script's document, and else
-// before the window load event (startParsedImageLoads). Nil for an image with
-// no request.
+// node, with its request started. Blink starts an image's request when the
+// element gets its attributes; louis14 does so for an attribute script sets
+// (attributeChanged), for a clone and for the elements innerHTML parses
+// (updateImagesFromElements). The request of an element the document's own
+// parser made starts when script first asks for the image, if the element is
+// connected in the script's document, and else before the window load event
+// (startParsedImageLoads). Nil for an image with no request.
 func (e *Engine) startedImageLoader(ctx *domContext, node *html.Node) *imageLoader {
 	if loader := e.imageLoaders[node]; (loader == nil || !loader.started) && isInDocument(node, ctx.doc) {
 		e.updateImageFromElement(ctx, node)
@@ -367,6 +375,15 @@ func (ctx *domContext) documentOf(node *html.Node) *html.Document {
 		return doc
 	}
 	return ctx.doc
+}
+
+// isInActiveDocument reports whether node's document is active
+// (Document::IsActive): any document but the inert one of a <template>'s
+// contents, which the contents stand for (html.Node.NodeDocument). A node
+// script made is of the script's document.
+func isInActiveDocument(node *html.Node) bool {
+	document := node.NodeDocument()
+	return document == nil || !document.IsDocumentFragment()
 }
 
 // isInDocument reports whether node is in doc's tree or in a shadow tree of
@@ -443,13 +460,15 @@ func (e *elementAccessor) imageWidthOrHeight(attribute string) uint32 {
 }
 
 // imageSet sets an <img>'s width / height, which reflect the content
-// attributes as an IDL unsigned long (HTMLImageElement::setWidth /
-// setHeight, SetUnsignedIntegralAttribute); ok is false for any other key.
+// attributes as an IDL unsigned long with the default 0
+// (HTMLImageElement::setWidth / setHeight, html_image_element.cc:931, :927 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :809, :805 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); ok is false for any other key.
 func (e *elementAccessor) imageSet(key string, val goja.Value) bool {
 	if key != "width" && key != "height" {
 		return false
 	}
-	e.setAttribute(key, strconv.FormatUint(uint64(toUint32(val)), 10))
+	e.setAttribute(key, unsignedIntegralAttribute(val, 0))
 	return true
 }
 
@@ -483,7 +502,8 @@ func crossOriginIDLValue(vm *goja.Runtime, state html.CrossOriginAttributeValue)
 
 // queuePendingImageEvent posts the dispatch of eventType at node into slot,
 // replacing (canceling) what the slot held, as assigning a TaskHandle does
-// (QueuePendingErrorEvent, image_loader.cc:363-381). finished, when not nil,
+// (ImageLoader::QueuePendingErrorEvent, core/loader/image_loader.cc:364 @
+// feb46ee8, :363 @ a9f50e52). finished, when not nil,
 // is the end of the request (ImageLoader::ImageNotifyFinished), which the
 // task runs before the event: louis14's requests end in the task of their
 // event.
@@ -516,6 +536,19 @@ func cancelPostedTask(slot **postedTask) {
 // parser-blocking scripts and delays the window load event (Document
 // load-event delay).
 func (e *Engine) startParsedImageLoads(ctx *domContext) {
+	e.updateImagesFromElements(ctx, e.doc.Root)
+}
+
+// updateImagesFromElements starts, in tree order, the request of each image
+// element (isImageElement) of the subtree of root that has none yet: of a
+// clone and of what the fragment parser made, which Blink starts as each
+// element gets its attributes (Element::CloneAttributesFrom and
+// ParserSetAttributes notify every attribute, core/dom/element.cc:12752,
+// :4250 @ feb46ee808abee961e9321277b70b55697d3f8ad, :12221, :4166 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, and HTMLImageElement::
+// ParseAttribute selects the source for src, html_image_element.cc:337 @
+// feb46ee8, :323 @ a9f50e52).
+func (e *Engine) updateImagesFromElements(ctx *domContext, root *html.Node) {
 	var walk func(n *html.Node)
 	walk = func(n *html.Node) {
 		if isImageElement(n) {
@@ -525,7 +558,21 @@ func (e *Engine) startParsedImageLoads(ctx *domContext) {
 		}
 		n.ForEachShadowIncludingChild(walk)
 	}
-	walk(e.doc.Root)
+	walk(root)
+}
+
+// unsignedIntegralAttribute is what Element::SetUnsignedIntegralAttribute
+// (core/dom/element.cc:12057 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :11536 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) writes to a content
+// attribute for val, an IDL unsigned long: its value, or defaultValue for one
+// above 0x7fffffff, the range of an unsigned long that reflects a content
+// attribute.
+func unsignedIntegralAttribute(val goja.Value, defaultValue uint32) string {
+	value := toUint32(val)
+	if value > 0x7fffffff {
+		value = defaultValue
+	}
+	return strconv.FormatUint(uint64(value), 10)
 }
 
 // toUint32 is WebIDL's ToUint32 conversion for an `unsigned long`

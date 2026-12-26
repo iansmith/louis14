@@ -400,8 +400,8 @@ func copyToLastSlash(path string) string {
 // doPath appends the canonical form of a whole path to out, with a slash in
 // front when it has none. An empty one is "/" in a special URL and stays
 // empty in any other, where a backslash is no slash either
-// (kNonSpecialLeadingSlashHandling is on, url/url_features.cc:35-36). Mirrors
-// DoPath (url/url_canon_path.cc:319-367 @ feb46ee8).
+// (kNonSpecialLeadingSlashHandling is on, url/url_features.cc:35 @ feb46ee8).
+// Mirrors DoPath (url/url_canon_path.cc:319-367 @ feb46ee8).
 func doPath(out []byte, path string, mode canonMode) []byte {
 	pathBegin := len(out)
 	special := mode != canonNonSpecialURL

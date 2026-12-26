@@ -411,6 +411,9 @@ func (ctx *domContext) cloneNode(node, document *html.Node, deep bool, shadowRoo
 	clone := node.CloneNode(deep)
 	clone.SetNodeDocument(document)
 	ctx.parseEventHandlerAttributes(clone)
+	if ctx.engine != nil {
+		ctx.engine.updateImagesFromElements(ctx, clone)
+	}
 	ctx.customElements.upgradeClone(clone)
 	return ctx.elementProxy(clone)
 }
@@ -1371,6 +1374,12 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 	case "innerHTML":
 		e.setInnerHTML(val.String())
 		e.node.ChildrenChanged() // the parsed nodes are appended directly
+		if engine := e.ctx.engine; engine != nil {
+			// The fragment parser's image elements request their images.
+			for _, child := range e.node.ContentContainer().Children {
+				engine.updateImagesFromElements(e.ctx, child)
+			}
+		}
 		return true
 	case "nodeValue", "data":
 		if e.node.Type == html.TextNode {

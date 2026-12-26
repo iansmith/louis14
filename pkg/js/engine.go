@@ -20,7 +20,8 @@ import (
 type Engine struct {
 	vm *goja.Runtime
 	// imageFetcher loads the images script asks for (img.src); nil serves
-	// only data: URLs. See SetImageFetcher.
+	// only data: URLs, and blob: URLs to script (fetcherForURL). See
+	// SetImageFetcher.
 	imageFetcher images.ImageFetcher
 	// svgImageForCanvas draws an SVG image for a canvas. See
 	// SetSVGImageForCanvas.
@@ -459,6 +460,19 @@ func bodyOnloadHandler(doc *html.Document) string {
 // element-level onload callbacks (e.g. iframe.onload) are fired.
 func (e *Engine) Execute(doc *html.Document) error {
 	e.doc = doc
+	// The document starts with nothing of the document an earlier Execute
+	// ran: an ImageLoader belongs to its element, a document's destruction
+	// revokes its blob: URLs (PublicURLManager::ContextDestroyed,
+	// core/fileapi/public_url_manager.cc:259 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad, :227 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the list of available
+	// images is the engine's own (no Blink analog: the memory cache is the
+	// renderer's and holds a resource weakly), so that what a page loads
+	// does not depend on the page before it. publicURLs is emptied in
+	// place: blobURLFetcher points at it.
+	clear(e.imageLoaders)
+	e.availableImages = nil
+	e.publicURLs = publicURLManager{}
 	// Register document global pointing at this document's DOM
 	ctx := registerDocument(e.vm, doc)
 	// Give the DOM context a reference to the engine so element proxies

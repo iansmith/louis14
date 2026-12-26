@@ -78,7 +78,7 @@ func (e *elementAccessor) canvasGet(key string) (goja.Value, bool) {
 // (SetUnsignedIntegralAttribute, html_canvas_element.cc:422-435); ok is
 // false for any other key.
 func (e *elementAccessor) canvasSet(key string, val goja.Value) bool {
-	var def int
+	var def uint32
 	switch key {
 	case "width":
 		def = html.DefaultCanvasWidth
@@ -87,11 +87,7 @@ func (e *elementAccessor) canvasSet(key string, val goja.Value) bool {
 	default:
 		return false
 	}
-	v := int64(toUint32(val))
-	if v > 0x7fffffff {
-		v = int64(def)
-	}
-	e.setAttribute(key, strconv.FormatInt(v, 10))
+	e.setAttribute(key, unsignedIntegralAttribute(val, def))
 	return true
 }
 

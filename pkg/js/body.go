@@ -105,8 +105,10 @@ func registerBody[T any, B interface {
 }](ctx *domContext, info *wrapperTypeInfo[T]) {
 	vm := ctx.vm
 	newUint8Array := uint8ArrayFactory(vm)
-	// v8::JSON::Parse, which a page's own JSON.parse does not replace.
+	// v8::JSON::Parse and V8ThrowException::CreateSyntaxError, which a page's
+	// own JSON.parse and SyntaxError do not replace.
 	jsonParse, _ := goja.AssertFunction(vm.Get("JSON").ToObject(vm).Get("parse"))
+	syntaxError := vm.Get("SyntaxError")
 	resolved := func(value func(data []byte) goja.Value) bodyConsumer {
 		return bodyConsumer{
 			didFetchDataLoaded: func(data []byte) (goja.Value, *goja.Exception) { return value(data), nil },
@@ -142,13 +144,18 @@ func registerBody[T any, B interface {
 		return bodyConsumer{
 			didFetchDataLoaded: func(data []byte) (goja.Value, *goja.Exception) {
 				parsed, err := jsonParse(goja.Undefined(), vm.ToValue(utf8Decode(data)))
-				if exception, ok := err.(*goja.Exception); ok {
-					return nil, exception
+				switch err := err.(type) {
+				case nil:
+					return parsed, nil
+				case *goja.Exception:
+					return nil, err
+				default:
+					// An interrupted script is the task's error (runTask).
+					panic(err)
 				}
-				return parsed, nil
 			},
 			onNoBody: func(_, reject func(any) error) {
-				_ = reject(must(vm.New(vm.Get("SyntaxError"), vm.ToValue("Unexpected end of input"))))
+				_ = reject(must(vm.New(syntaxError, vm.ToValue("Unexpected end of input"))))
 			},
 		}
 	})
