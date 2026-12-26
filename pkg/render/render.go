@@ -5201,12 +5201,14 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 		// glyphs' tails.
 		lineLeft, lineRight := p.partEdges(seg.start, seg.end)
 		segLayer := p.rangeLayer(lineLeft, lineRight)
+		segSkip := skip.ofPart(lineLeft.x, lineRight.x, layer.decorationInlineSize())
 		if seg.highlighted() {
 			originatingColor := segLayer.CurrentColor
 			segLayer.setHighlightColor(seg.foreground)
 			segLayer.TextDecorationColor = segLayer.TextColor
 			segLayer.AppliedTextDecorations = highlightPartDecorations(
 				segLayer.AppliedTextDecorations, seg.decorations, originatingColor, segLayer.TextColor, box.Style)
+			segSkip.highlights = len(seg.decorations)
 		}
 		// Clip this part's glyph/decoration paint to its own ADVANCE-axis
 		// span (LOU-348) — see segmentClipRect's doc comment for the full
@@ -5215,8 +5217,7 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 		r.dc.Push()
 		r.dc.DrawRectangle(clipMinX, clipMinY, clipMaxX-clipMinX, clipMaxY-clipMinY)
 		r.dc.Clip()
-		p.drawRange(segLayer, textProperOnly,
-			skip.ofPart(lineLeft.x, lineRight.x, layer.decorationInlineSize()))
+		p.drawRange(segLayer, textProperOnly, segSkip)
 		r.dc.Pop()
 	}
 }
@@ -6294,7 +6295,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode, skip 
 				// box edges so interior line breaks don't extend at the line
 				// wrap. Mirrors drawOneAppliedTextDecoration's logic.
 				info := newVerticalTextDecorationInfo(&layout.Box{X: 0, Width: decorationInlineSize}, decorationInlineSize, layer.FontSize, ascent, descent, r.usedFontUnderlineThickness(layer), layer.blockUnderDirection())
-				for _, td := range layer.AppliedTextDecorations {
+				for i, td := range layer.AppliedTextDecorations {
 					if !td.Lines.Has(css.TextDecorationLineUnderline) {
 						continue
 					}
@@ -6310,7 +6311,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode, skip 
 					// swap is correct for both rotation directions.
 					sidewaysRTL := td.SourceStyle != nil && td.SourceStyle.GetDirection() == css.DirectionRTL
 					xStart, xEnd = applyDecorationInset(xStart, xEnd, td, sidewaysRTL)
-					xStart, xEnd = skip.trim(xStart, xEnd)
+					xStart, xEnd = skip.forDecoration(i, len(layer.AppliedTextDecorations)).trim(xStart, xEnd)
 					if xEnd <= xStart {
 						continue
 					}
@@ -7098,8 +7099,27 @@ func canReceiveTextEmphasis(r rune) bool {
 // spaceSkipWidths is how much text-decoration-skip-spaces takes off a text
 // fragment's decorations at line-left (start) and at line-right (end)
 // (SpaceSkipWidths, core/paint/text_fragment_painter.cc:132-135 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-type spaceSkipWidths struct{ start, end float64 }
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Only the originating decorations
+// lose them (forDecoration).
+type spaceSkipWidths struct {
+	start, end float64
+	// highlights counts the decorations of highlight pseudo-elements at the
+	// end of a highlighted part's applied decorations
+	// (highlightPartDecorations).
+	highlights int
+}
+
+// forDecoration is what the decoration at index i of n applied ones loses:
+// nothing for a highlight's own, which spans the highlighted range
+// (HighlightPainter::PaintDecorationsExceptLineThrough and
+// PaintDecorationsOnlyLineThrough, core/paint/highlight_painter.cc:1166-1170
+// and :1225-1229 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (w spaceSkipWidths) forDecoration(i, n int) spaceSkipWidths {
+	if i >= n-w.highlights {
+		return spaceSkipWidths{}
+	}
+	return w
+}
 
 // trim takes the widths off the decoration extent [start, end].
 func (w spaceSkipWidths) trim(start, end float64) (float64, float64) {
@@ -7224,8 +7244,8 @@ func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layou
 		// `FontAhem` so it stays a no-op for real fonts and matches the
 		// Blink references on those.
 		glyphs := r.skipInkGlyphs(layer, text, fontID, box.X)
-		for _, td := range layer.AppliedTextDecorations {
-			r.drawOneAppliedTextDecoration(td, info, box, inlineSize, skip, glyphs, onlyLineThrough)
+		for i, td := range layer.AppliedTextDecorations {
+			r.drawOneAppliedTextDecoration(td, info, box, inlineSize, skip.forDecoration(i, len(layer.AppliedTextDecorations)), glyphs, onlyLineThrough)
 		}
 		return
 	}
@@ -7654,8 +7674,8 @@ func (r *Renderer) drawLineRelativeTextDecoration(layer *PaintLayer, box *layout
 	info.flipUnderlineAndOverline = shouldFlipUnderlineAndOverline(layer)
 
 	if len(layer.AppliedTextDecorations) > 0 {
-		for _, td := range layer.AppliedTextDecorations {
-			r.drawOneAppliedVerticalDecoration(td, info, glyphs, skip, onlyLineThrough)
+		for i, td := range layer.AppliedTextDecorations {
+			r.drawOneAppliedVerticalDecoration(td, info, glyphs, skip.forDecoration(i, len(layer.AppliedTextDecorations)), onlyLineThrough)
 		}
 		return
 	}

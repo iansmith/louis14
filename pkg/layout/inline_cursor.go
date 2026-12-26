@@ -323,8 +323,10 @@ func itemIndex(items []*InlineItem, item *InlineItem) int {
 	return slices.Index(items, item)
 }
 
-// hasAnchorName reports an anchor-name other than none
-// (ComputedStyle::AnchorName).
+// hasAnchorName reports an anchor-name other than none, the
+// style.AnchorName() that LayoutInline::ComputeInitialShouldCreateBoxFragment
+// reads (core/layout/layout_inline.cc:195 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func hasAnchorName(style *css.Style) bool {
 	name, ok := style.Get("anchor-name")
 	return ok && !strings.EqualFold(name, "none")

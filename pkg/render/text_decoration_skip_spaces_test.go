@@ -382,9 +382,10 @@ func TestTextDecorationSkipSpaces_HighlightDecorations(t *testing.T) {
 			[][2]int{{280, 340}}, [][2]int{{240, 380}}},
 		// louis14 paints this underline on the text's over side, by a loop
 		// of its own. The div's underline is under the highlight's, which
-		// paints over it.
-		{"sideways-lr, rtl", "writing-mode: sideways-lr; direction: rtl; margin-left: 20px", "underline blue 2px", 1, 8, true, 18, 24,
-			nil, [][2]int{{20, 160}}},
+		// paints over it. The whole line is selected: louis14 misplaces a
+		// partial selection of right-to-left preserved spaces.
+		{"sideways-lr, rtl", "writing-mode: sideways-lr; direction: rtl; margin-left: 20px", "underline blue 2px", 0, 9, true, 18, 24,
+			nil, [][2]int{{0, 180}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
