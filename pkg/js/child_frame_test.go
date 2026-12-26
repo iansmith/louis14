@@ -7,25 +7,37 @@ import (
 	"louis14/pkg/layout"
 )
 
-// runPageWithFrames runs page as a render pipeline does — a first layout
-// pass, which loads the documents its frames embed from frames by URL, then
-// the scripts through ExecuteWithLayout — and returns the page's document
-// and the boxes of the last pass.
+// firstLayout runs doc's first layout pass as a render pipeline does before
+// it runs the scripts, loading the documents of its frames from frames by
+// URL. It returns the pass's engine and the function that makes the engine
+// of each later pass, the two ExecuteWithLayout takes.
+func firstLayout(doc *html.Document, frames map[string]string) (first *layout.LayoutEngine, newEngine func() *layout.LayoutEngine) {
+	newEngine = func() *layout.LayoutEngine {
+		le := layout.NewLayoutEngine(800, 600)
+		le.SetDocumentFetcher(func(uri string) (string, string, error) { return frames[uri], "", nil })
+		return le
+	}
+	first = newEngine()
+	first.Layout(doc)
+	return first, newEngine
+}
+
+// runPageWithFrames runs page, whose frames embed the documents frames has
+// by URL (firstLayout), and returns the page's document and the boxes of the
+// last layout pass.
 func runPageWithFrames(t *testing.T, page string, frames map[string]string) (*html.Document, map[*html.Node]*layout.Box) {
 	t.Helper()
 	doc := parseHTML(t, page)
-	var last *layout.LayoutEngine
-	newEngine := func() *layout.LayoutEngine {
-		last = layout.NewLayoutEngine(800, 600)
-		last.SetDocumentFetcher(func(uri string) (string, string, error) { return frames[uri], "", nil })
-		return last
-	}
-	first := newEngine()
-	first.Layout(doc)
+	first, newEngine := firstLayout(doc, frames)
+	last := first
 	if !HasScriptWork(doc) {
 		t.Error("HasScriptWork is false for a page with script in it or in a frame")
 	}
-	if _, err := New().ExecuteWithLayout(doc, first, newEngine); err != nil {
+	_, err := New().ExecuteWithLayout(doc, first, func() *layout.LayoutEngine {
+		last = newEngine()
+		return last
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	return doc, last.NodeBoxes()

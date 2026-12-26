@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe id="frame" srcdoc='<!DOCTYPE html><script>
+function log(s) { top.document.getElementById("log").textContent += s + ";"; }
+var page = parent;
+addEventListener("message", e => log("NO, the frame got " + e.data));
+setInterval(() => { if (!window.told) { told = true; log("frame interval"); } if (parent !== page) page.postMessage("NO, the interval runs in a removed frame", "*"); }, 30);
+setTimeout(() => page.postMessage("NO, the timer ran in a removed frame", "*"), 100);
+(function step() { if (parent !== page) page.postMessage("NO, a frame callback ran in a removed frame", "*"); requestAnimationFrame(step); })();
+</script>'></iframe>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+addEventListener("message", e => log(e.data));
+setTimeout(function () {
+  var frame = document.getElementById("frame"), w = frame.contentWindow;
+  w.postMessage("a message posted before the removal", "*");
+  frame.remove();
+  log("removed: parent " + w.parent + ", top " + w.top + ", frameElement " + w.frameElement + ", length " + w.length + ", closed " + w.closed +
+    ", page length " + length + ", page[0] " + window[0]);
+  w.postMessage("a message posted after the removal", "*");
+  log("posted");
+}, 70);
+setTimeout(() => { log("end"); document.documentElement.classList.remove("reftest-wait"); }, 300);
+</script>

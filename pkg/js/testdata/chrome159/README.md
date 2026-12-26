@@ -14,3 +14,10 @@ white page and on a black one: a pixel that is the page's colour in both is
 transparent, any other is opaque. That page and the files of
 `css_image_value_pixels/` were served over HTTP, `other` being the same
 directory under another host name.
+
+A `NAME.html` with a `NAME.txt` is a whole page, whose scripts and frames append
+to its `#log`; `runChrome159Page` runs it with layout and compares the
+log. The `reftest-wait` class keeps louis14's event loop running until the page
+is done and means nothing to Chrome. Chrome's `--dump-dom` runs no
+frame callback in a frame, so the log of `frame_animation_order.html` was read
+off a screenshot of the page.

@@ -1,10 +1,6 @@
 package js
 
-import (
-	"testing"
-
-	"louis14/pkg/layout"
-)
+import "testing"
 
 // runWithLayout runs script as a render pipeline does: a first layout pass,
 // then the scripts through ExecuteWithLayout, which lays the document out
@@ -12,9 +8,7 @@ import (
 func runWithLayout(t *testing.T, page, script string) {
 	t.Helper()
 	doc := parseHTML(t, page)
-	newEngine := func() *layout.LayoutEngine { return layout.NewLayoutEngine(800, 600) }
-	first := newEngine()
-	first.Layout(doc)
+	first, newEngine := firstLayout(doc, nil)
 	doc.Scripts = append(doc.Scripts, script)
 	if _, err := New().ExecuteWithLayout(doc, first, newEngine); err != nil {
 		t.Fatal(err)
