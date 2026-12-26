@@ -1786,6 +1786,166 @@ func TestSubgridGeometry(t *testing.T) {
 			},
 		},
 		{
+			name: "fallback size: percentage padding resolves against nothing",
+			src: `<div class=grid id=g style="grid-template-columns:auto; justify-content:start">
+					<div class=sc id=s style="writing-mode:vertical-lr">
+					<div id=x style="padding-left:50%"><i style="display:inline-block;width:24px;height:10px"></i><i style="display:inline-block;width:24px;height:10px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 800, 20}},
+				"s": {{0, 0, 24, 20}},
+				"x": {{0, 0, 24, 20}},
+			},
+		},
+		{
+			name: "fallback size: percentage margins resolve against nothing",
+			src: `<div class=grid id=g style="grid-template-columns:auto; justify-content:start">
+					<div class=sc id=s style="writing-mode:vertical-lr">
+					<div id=x style="margin-left:50%"><i style="display:inline-block;width:24px;height:10px"></i><i style="display:inline-block;width:24px;height:10px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 800, 20}},
+				"s": {{0, 0, 24, 20}},
+				"x": {{10, 0, 14, 20}},
+			},
+		},
+		{
+			name: "unmeasured: a scroll container keeps its gutter",
+			src: `<div class=grid id=g style="width:400px; grid-template-columns:minmax(auto,40px)">
+					<div class=sr id=s style="grid-template-columns:30px; column-gap:10%; overflow:hidden">
+					<div id=x style="height:10px"></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 400, 10}},
+				"s": {{0, 0, 40, 10}},
+				"x": {{0, 0, 30, 10}},
+			},
+		},
+		{
+			name: "unmeasured: a min-width keeps the gutter",
+			src: `<div class=grid id=g style="width:400px; grid-template-columns:minmax(auto,40px)">
+					<div class=sr id=s style="grid-template-columns:30px; column-gap:10%; min-width:50px">
+					<div id=x style="height:10px"></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 400, 10}},
+				"s": {{0, 0, 50, 10}},
+				"x": {{0, 0, 30, 10}},
+			},
+		},
+		{
+			name: "unmeasured: a subgrid with two columns of its own",
+			src: `<div class=grid id=g style="width:400px; grid-template-columns:minmax(auto,40px)">
+					<div class=sr id=s style="grid-template-columns:10px 10px; column-gap:10%; overflow:hidden">
+					<div id=x style="height:10px"></div><div id=y style="height:10px"></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 400, 10}},
+				"s": {{0, 0, 40, 10}},
+				"x": {{0, 0, 10, 10}},
+				"y": {{14, 0, 10, 10}},
+			},
+		},
+		{
+			name: "unmeasured: a min-width of min-content reads the size",
+			src: `<div class=grid id=g style="width:400px; height:300px; grid-template-columns:minmax(auto,40px)">
+					<div class=sr id=s style="writing-mode:horizontal-tb; grid-template-columns:10px 10px; column-gap:10%; min-width:min-content">
+					<div id=x style="min-width:5px; min-height:10px"></div>
+					<div id=y style="min-width:5px; min-height:10px"></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 400, 300}},
+				"s": {{0, 0, 40, 300}},
+				"x": {{0, 0, 10, 300}},
+				"y": {{10, 0, 10, 300}},
+			},
+		},
+		{
+			name: "unmeasured: a vertical subgrid in columns",
+			src: `<div class=grid id=g style="width:400px; height:300px; grid-template-columns:minmax(auto,40px)">
+					<div class=sc id=s style="writing-mode:vertical-lr; grid-template-rows:30px; row-gap:10%; overflow:hidden">
+					<div id=x style="min-width:5px; min-height:10px"></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 400, 300}},
+				"s": {{0, 0, 40, 300}},
+				"x": {{0, 0, 30, 300}},
+			},
+		},
+		{
+			name: "unmeasured: a min-width of min-content is no size on the block axis",
+			src: `<div class=grid id=g style="width:400px; height:300px; grid-template-columns:minmax(auto,40px)">
+					<div class=sc id=s style="writing-mode:vertical-lr; grid-template-rows:30px; row-gap:10%; min-width:min-content">
+					<div id=x style="min-width:5px; min-height:10px"></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 400, 300}},
+				"s": {{0, 0, 40, 300}},
+				"x": {{0, 0, 30, 300}},
+			},
+		},
+		{
+			name: "unmeasured: a horizontal subgrid in rows",
+			src: `<div class=grid id=g style="width:400px; height:300px; grid-template-rows:minmax(auto,40px)">
+					<div class=sc id=s style="writing-mode:horizontal-tb; grid-template-rows:30px; row-gap:10%; overflow:hidden">
+					<div id=x style="min-width:5px; min-height:10px"></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 400, 300}},
+				"s": {{0, 0, 400, 40}},
+				"x": {{0, 0, 400, 30}},
+			},
+		},
+		{
+			name: "unmeasured: a min-height of min-content is no size on the block axis",
+			src: `<div class=grid id=g style="width:400px; height:300px; grid-template-rows:minmax(auto,40px)">
+					<div class=sc id=s style="writing-mode:horizontal-tb; grid-template-rows:30px; row-gap:10%; min-height:min-content">
+					<div id=x style="min-width:5px; min-height:10px"></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 400, 300}},
+				"s": {{0, 0, 400, 40}},
+				"x": {{0, 0, 400, 30}},
+			},
+		},
+		{
+			name: "unmeasured: a vertical subgrid in rows",
+			src: `<div class=grid id=g style="width:400px; height:300px; grid-template-rows:minmax(auto,40px)">
+					<div class=sr id=s style="writing-mode:vertical-lr; grid-template-columns:30px; column-gap:10%; overflow:hidden">
+					<div id=x style="min-width:5px; min-height:10px"></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 400, 300}},
+				"s": {{0, 0, 400, 40}},
+				"x": {{0, 0, 400, 30}},
+			},
+		},
+		{
+			name: "scrollbar: a subgrid that gets one is measured again",
+			src: `<div style="width:400px;height:50px;overflow-y:auto">
+					<div class=grid id=g style="grid-template-columns:minmax(min-content,80px); grid-template-rows:20px">
+					<div class=sr id=s style="grid-template-columns:30px; overflow-y:auto; column-gap:10%">
+					<div id=x style="height:40px"></div></div></div><div style="height:60px"></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 385, 20}},
+				"s": {{0, 0, 80, 20}},
+				"x": {{0, 0, 36.5, 40}},
+			},
+		},
+		{
+			name: "scrollbar: a scroll container without one keeps its measure",
+			src: `<div style="width:400px;height:50px;overflow-y:auto">
+					<div class=grid id=g style="grid-template-columns:minmax(min-content,80px); grid-template-rows:20px">
+					<div class=sr id=s style="grid-template-columns:30px; overflow-y:auto; column-gap:10%">
+					<div id=x style="height:10px"></div></div></div><div style="height:60px"></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 385, 20}},
+				"s": {{0, 0, 80, 20}},
+				"x": {{0, 0, 30, 10}},
+			},
+		},
+		{
+			name: "scrollbar: a subgrid that gets one, in a definite column",
+			src: `<div style="width:400px;height:50px;overflow-y:auto">
+					<div class=grid id=g style="grid-template-columns:minmax(min-content,40px); grid-template-rows:20px">
+					<div class=sr id=s style="grid-template-columns:30px; overflow-y:auto; column-gap:10%; overflow-x:hidden">
+					<div id=x style="height:40px"></div></div></div><div style="height:60px"></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 385, 20}},
+				"s": {{0, 0, 45, 20}},
+				"x": {{0, 0, 32.5, 40}},
+			},
+		},
+		{
 			name: "baselines: last, a full height item fills its own row",
 			src: `<div class=grid id=g style="width:200px; height:52px; grid-template-columns:22px">
 					<div class=sc id=s style="align-items:last baseline; align-content:start">
