@@ -47,13 +47,19 @@ var linePositionNotation = strings.NewReplacer("I", "\u3000", "</>", "</span>",
 	"<R2>", `<div style="float:right;width:20px;height:25px"></div>`,
 	"<LR>", `<div style="float:left;width:10px;height:10px"></div><div style="float:right;width:20px;height:25px"></div>`)
 
-// checkLinePositions lays out each case on its own.
+// checkLinePositions lays out each case on its own, in English.
 func checkLinePositions(t *testing.T, cases []linePositionCase) {
 	t.Helper()
+	checkLinePositionsInLang(t, "en", cases)
+}
+
+// checkLinePositionsInLang is checkLinePositions in the given language.
+func checkLinePositionsInLang(t *testing.T, lang string, cases []linePositionCase) {
+	t.Helper()
 	for _, c := range cases {
-		page := ahemBlockPage("width:"+c.width+";"+c.style, linePositionNotation.Replace(c.content))
+		page := ahemBlockPageInLang(lang, "width:"+c.width+";"+c.style, linePositionNotation.Replace(c.content))
 		if got := describeLayout(t, page, linePositions); got != c.want {
-			t.Errorf("%q, %s, width %s:\n got %s\nwant %s", c.content, c.style, c.width, got, c.want)
+			t.Errorf("%q, lang=%s, %s, width %s:\n got %s\nwant %s", c.content, lang, c.style, c.width, got, c.want)
 		}
 	}
 }
