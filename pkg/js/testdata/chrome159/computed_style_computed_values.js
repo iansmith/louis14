@@ -26,6 +26,11 @@ function values(property, declared, others) {
 ["1e9px", "-1e9px", "calc(infinity * 1px)", "calc(-infinity * 1px)", "calc(NaN * 1px)"].forEach(function(v) {
   ["margin-top", "letter-spacing", "background-position"].forEach(function(p) { values(p, v, "display:none;"); });
 });
+// Lengths that are not negative, and those that are.
+["calc(5px - 10px)", "calc(-5%)", "calc(10% - 20px)", "calc(infinity * 1%)"].forEach(function(v) {
+  ["width", "height", "padding-left", "margin-left"].forEach(function(p) { values(p, v, "display:none;"); });
+});
+values("padding-left", "calc(5px - 10px)");
 ["AUTO", "Min-Content"].forEach(function(v) { values("height", v, "display:none;"); });
 // The used values, of an element with a box.
 ["12.34567px", "94.390625px", "10px"].forEach(function(v) {
@@ -41,19 +46,23 @@ function values(property, declared, others) {
 });
 
 // Colours.
-["red", "RED", "#abc", "#abcd", "#0f08", "#00000001", "#00000033", "#00000034", "#000000ff", "rgba(1,2,3,.5)", "rgb(1 2 3 / 50%)", "rgb(1 2 3 / 0.123456)",
+["red", "RED", "#abc", "#abcd", "#0f08", "#00000001", "#00000033", "#00000034", "#000000ff", "rgba(1,2,3,.5)", "rgba(0,0,0,0.999)", "rgba(1,2,3,0.998)", "rgb(1 2 3 / 50%)", "rgb(1 2 3 / 0.123456)",
  "hsl(120, 100%, 50%)", "hwb(120 0% 0%)", "transparent", "currentcolor", "CurrentColor", "Canvas", "lab(50 1 2)", "color(srgb 1 0 0)",
  "RGB(1,2,3)", "LAB(50 1 2)", "rgb(calc(10 + 5) 2 3)", "rgb(50% 20% 10%)", "rgba(1.5,2.4,3.6,1)", "hsl(33 47% 61%)", "hsla(200, 30%, 40%, .3)", "hwb(33 20% 30%)",
  "contrast-color(red)", "light-dark(red, blue)"].forEach(function(v) {
   ["background-color", "border-top-color"].forEach(function(p) { values(p, v, "color:blue;"); });
 });
 ["color", "border-right-color", "border-bottom-color", "border-left-color", "outline-color", "text-decoration-color", "text-emphasis-color", "accent-color",
- "caret-color", "flood-color", "lighting-color", "stop-color", "column-rule-color", "-webkit-text-fill-color", "-webkit-text-stroke-color"].forEach(function(p) {
+ "caret-color", "flood-color", "lighting-color", "stop-color", "column-rule-color", "row-rule-color", "-webkit-text-fill-color", "-webkit-text-stroke-color",
+ "-webkit-tap-highlight-color", "fill", "stroke"].forEach(function(p) {
   values(p, "red");
   if (p != "color") values(p, "currentcolor", "color:rgba(1, 2, 3, 0.4);");
 });
 values("background-color", "currentcolor", "color:lab(50 1 2);");
 values("accent-color", "AUTO");
+["NONE", "url(#Foo)", "url(#Foo) RED", "url(#Foo) NONE", "url(a.png) #0f08", "CONTEXT-FILL"].forEach(function(v) {
+  ["fill", "stroke"].forEach(function(p) { values(p, v); });
+});
 
 // background-position and background-repeat.
 ["0 0", "0", "center", "left", "top", "right", "bottom", "LEFT TOP", "bottom right", "top left", "center left", "0 top", "center 0", "1em", "1em 5%", "0% 0", "0.0 -0px",
@@ -74,7 +83,9 @@ values("accent-color", "AUTO");
  ["background-image", "NONE"], ["list-style-image", "NONE"], ["filter", "NONE"], ["animation-name", "FOO, bar"], ["animation-name", "NONE"], ["animation-name", "foo, NONE"], ["container-name", "FOO"],
  ["view-transition-name", "Foo"], ["grid-row-start", "FOO"], ["will-change", "Foo"], ["counter-reset", "FOO 0"], ["--Name", "FOO"],
  ["will-change", "AUTO"], ["will-change", "SCROLL-POSITION, Foo"], ["grid-row-start", "AUTO"], ["grid-row-start", "SPAN Foo"], ["transition-property", "ALL"],
- ["transition-property", "Foo, ALL"], ["page", "AUTO"], ["view-transition-group", "CONTAIN"], ["view-transition-group", "Foo"], ["view-transition-name", "NONE"]].forEach(function(c) { values(c[0], c[1]); });
+ ["transition-property", "Foo, ALL"], ["page", "AUTO"], ["view-transition-group", "CONTAIN"], ["view-transition-group", "Foo"], ["view-transition-name", "NONE"],
+ ["transition-property", "Opacity, WIDTH"], ["transition-property", "-WebKit-Transform, --Bar"], ["will-change", "TRANSFORM"], ["color-scheme", "Light Foo"], ["color-scheme", "NORMAL"],
+ ["grid-template-columns", "MIN-CONTENT 1FR", "display:none;"], ["grid-template-rows", "[Foo] AUTO REPEAT(2, [Bar] 1FR)", "display:none;"]].forEach(function(c) { values(c[0], c[1], c[2]); });
 
 // Images inside other images.
 ["image-set(url(a.png) 1x)", "-webkit-image-set(url(a.png) 1x, url(b.png) 2.5x)", "IMAGE-SET(url(a.png) 1X)", "image-set(url(a.png))", "image-set(url(a.png) 2dppx)",

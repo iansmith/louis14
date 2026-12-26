@@ -42,9 +42,14 @@ func TestComputedStyleAliases(t *testing.T) { runChrome159Scenario(t, "computed_
 // The computed values computedStyleMap() and getComputedStyle give for a
 // declared one: lengths, colours, background-position, background-repeat,
 // keywords and image-set(). The URL of a string in image-set() stays as
-// declared, package css resolves only that of a url(), and so does a
-// background-position with a min() that depends on the percentage.
+// declared, package css resolves only that of a url(), and so do a
+// background-position with a min() that depends on the percentage and an
+// infinite percentage.
 func TestComputedStyleComputedValues(t *testing.T) {
-	missing := append([]string{`url("BASE/a.png") 2dppx type`, `url("a.png") 2dppx type`, "(min(10%, 5px) 0px)", "(min(10%, 5px) 0)"}, missingStyleValues...)
+	missing := append([]string{
+		`url("BASE/a.png") 2dppx type`, `url("a.png") 2dppx type`,
+		"(min(10%, 5px) 0px)", "(min(10%, 5px) 0)",
+		"3.40282e+38%", "calc(infinity * 1%)",
+	}, missingStyleValues...)
 	runChrome159Scenario(t, "computed_style_computed_values", missing...)
 }
