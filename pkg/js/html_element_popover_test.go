@@ -76,3 +76,17 @@ window.addEventListener("load", function () { `+test.loaded+` });
 		})
 	}
 }
+
+// The top layer popovers are in while they are open: the `overlay` property,
+// the style of ::backdrop and the boxes (Document::AddToTopLayer,
+// ScheduleForTopLayerRemoval and RemoveFinishedTopLayerElements,
+// core/dom/document.cc:8749-8883, StyleAdjuster::AdjustComputedStyle,
+// core/css/resolver/style_adjuster.cc:1118, and
+// core/html/resources/html.css:1984-2050 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestTopLayer(t *testing.T) {
+	runChrome159Scenario(t, "top_layer",
+		// getComputedStyle has nothing for the initial position.
+		"position static", "position ",
+	)
+}
