@@ -100,11 +100,8 @@ type domContext struct {
 	computedStyleMaps        map[*html.Node]*goja.Object
 
 	// popoverOperations are HTMLElement's methods of the Popover API, by
-	// name, popoverData the data of the elements that are popovers, and
-	// documentPopovers the open ones (html_element_popover.go).
+	// name (html_element_popover.go).
 	popoverOperations map[string]*goja.Object
-	popoverData       map[*html.Node]*popoverData
-	documentPopovers  map[*html.Document]*documentPopovers
 
 	// ranges maps each JS Range proxy (from document.createRange() or `new
 	// Range()`) back to its Go-side *html.Range, the same
@@ -152,8 +149,6 @@ func newDOMContext(vm *goja.Runtime, doc *html.Document) *domContext {
 		computedStyleMaps: make(map[*html.Node]*goja.Object),
 
 		popoverOperations: make(map[string]*goja.Object),
-		popoverData:       make(map[*html.Node]*popoverData),
-		documentPopovers:  make(map[*html.Document]*documentPopovers),
 
 		url:    documentURL(doc),
 		window: &html.Node{TagName: "#window"},
@@ -914,11 +909,13 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		}
 	case "popover":
 		if e.hasInterfaceMember(key) {
-			if state := popoverTypeFromAttribute(e.node); state != popoverNone {
+			if state := popoverTypeFromAttribute(e.node); state != html.PopoverNone {
 				return vm.ToValue(string(state))
 			}
 			return goja.Null()
 		}
+	case "onload", "onerror", "onbeforetoggle", "ontoggle":
+		return e.ctx.attributeEventListener(e.node, key[len("on"):])
 	case "showPopover", "hidePopover", "togglePopover":
 		if e.hasInterfaceMember(key) {
 			return e.ctx.popoverOperations[key]

@@ -10,116 +10,47 @@ import (
 
 // This file is the Popover API of HTMLElement: the popover attribute, the
 // methods showPopover(), hidePopover() and togglePopover(), and the
-// beforetoggle and toggle events. It mirrors core/html/html_element.cc and
-// core/dom/popover_data.h @ feb46ee808abee961e9321277b70b55697d3f8ad, with
-// the features PopoverHintNewBehavior and PopoverHintNestedShowException on
-// (both are stable there).
+// beforetoggle and toggle events; html.PopoverData and html.DocumentPopovers
+// have their state. It mirrors HTMLElement of Chromium @
+// feb46ee808abee961e9321277b70b55697d3f8ad, with the features
+// PopoverHintNewBehavior and PopoverHintNestedShowException on (both are
+// stable there); each function cites its lines.
 //
 // louis14 has no top layer: an open popover paints as the fixed-position box
 // its style makes it. ::backdrop, light dismiss, the popovertarget and
 // command invokers, and the focus an opening popover takes are not
 // implemented either.
 
-// popoverValueType is a state of the popover attribute, spelled as the
-// popover IDL attribute returns it (PopoverValueType, core/dom/popover_data.h
-// @ feb46ee8).
-type popoverValueType string
-
-const (
-	popoverNone   popoverValueType = ""
-	popoverAuto   popoverValueType = "auto"
-	popoverHint   popoverValueType = "hint"
-	popoverManual popoverValueType = "manual"
-)
-
 // popoverTypeFromAttribute returns the state element's popover attribute is
 // in: manual for a value that is not a keyword. Mirrors
 // GetPopoverTypeFromAttributeValue (core/html/html_element.cc:1290-1304 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func popoverTypeFromAttribute(element *html.Node) popoverValueType {
+func popoverTypeFromAttribute(element *html.Node) html.PopoverValueType {
 	value, ok := element.GetAttribute("popover")
 	if !ok {
-		return popoverNone
+		return html.PopoverNone
 	}
-	switch t := popoverValueType(asciiLower(value)); t {
-	case popoverAuto, popoverHint, popoverManual:
+	switch t := html.PopoverValueType(asciiLower(value)); t {
+	case html.PopoverAuto, html.PopoverHint, html.PopoverManual:
 		return t
 	case "":
-		return popoverAuto
+		return html.PopoverAuto
 	}
-	return popoverManual
-}
-
-// popoverData is the state of an element that has a popover attribute, less
-// whether it is open, which selectors read: html.Node.IsPopoverOpen
-// (PopoverData, core/dom/popover_data.h @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
-type popoverData struct {
-	popoverType popoverValueType
-	// hidingThisPopover is whether HidePopoverInternal is running for it.
-	hidingThisPopover bool
-	// pendingToggleEventTask is the task that fires its toggle event, until
-	// it runs, and pendingToggleEventStartedClosed whether the popover was
-	// closed before the first of the changes the event stands for.
-	pendingToggleEventTask          *postedTask
-	pendingToggleEventStartedClosed bool
-}
-
-// popoverStack lists open popovers, each but the first opened after, and
-// closed before, the one it follows (HTMLDocument::PopoverStack).
-type popoverStack []*html.Node
-
-func (s popoverStack) contains(popover *html.Node) bool {
-	return slices.Contains(s, popover)
-}
-
-func (s popoverStack) top() *html.Node {
-	if len(s) == 0 {
-		return nil
-	}
-	return s[len(s)-1]
-}
-
-func (s *popoverStack) erase(popover *html.Node) {
-	*s = slices.DeleteFunc(*s, func(p *html.Node) bool { return p == popover })
-}
-
-// documentPopovers is what Document keeps for its popovers
-// (core/dom/document.h @ feb46ee808abee961e9321277b70b55697d3f8ad).
-type documentPopovers struct {
-	autoStack, hintStack popoverStack
-	// hintStackParent is the auto popover the hint stack is nested in.
-	hintStackParent *html.Node
-	// allOpen has the manual popovers as well.
-	allOpen popoverStack
-	// showing is whether a popover is being shown, and hidingNestingCount
-	// how many are being hidden.
-	showing            bool
-	hidingNestingCount int
+	return html.PopoverManual
 }
 
 // popoverDataOf returns element's popover data, nil when it is not a
-// popover: HTMLElement::GetPopoverData, and ::IsPopover. The data of an
-// element the parser made, or a clone, is made when it is first asked for.
-func (ctx *domContext) popoverDataOf(element *html.Node) *popoverData {
-	data := ctx.popoverData[element]
-	if data == nil && element.IsHTMLElement() {
-		if t := popoverTypeFromAttribute(element); t != popoverNone {
-			data = &popoverData{popoverType: t}
-			ctx.popoverData[element] = data
+// popover: HTMLElement::GetPopoverData, and ::IsPopover
+// (core/html/html_element.cc:1374-1376 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The data of an element the
+// parser made, or a clone, is made when it is first asked for.
+func popoverDataOf(element *html.Node) *html.PopoverData {
+	if element.PopoverData == nil && element.IsHTMLElement() {
+		if t := popoverTypeFromAttribute(element); t != html.PopoverNone {
+			element.PopoverData = &html.PopoverData{Type: t}
 		}
 	}
-	return data
-}
-
-// popoversOf returns the popovers of document.
-func (ctx *domContext) popoversOf(document *html.Document) *documentPopovers {
-	popovers := ctx.documentPopovers[document]
-	if popovers == nil {
-		popovers = &documentPopovers{}
-		ctx.documentPopovers[document] = popovers
-	}
-	return popovers
+	return element.PopoverData
 }
 
 // updatePopoverAttribute follows a change of element's popover attribute: a
@@ -130,23 +61,24 @@ func (ctx *domContext) updatePopoverAttribute(element *html.Node) {
 	// Without data the element has not been a popover since it was last asked
 	// for it, or was one that nothing opened: popoverDataOf reads the
 	// attribute.
-	data := ctx.popoverData[element]
-	if data == nil || data.popoverType == popoverTypeFromAttribute(element) {
+	data := element.PopoverData
+	if data == nil || data.Type == popoverTypeFromAttribute(element) {
 		return
 	}
 	if element.IsPopoverOpen {
 		ctx.hidePopoverInternal(element, true, "")
 	}
 	// The listeners may have changed the attribute.
-	if t := popoverTypeFromAttribute(element); t != popoverNone {
-		ctx.popoverDataOf(element).popoverType = t
+	if t := popoverTypeFromAttribute(element); t != html.PopoverNone {
+		popoverDataOf(element).Type = t
 	} else {
-		delete(ctx.popoverData, element)
+		element.PopoverData = nil
 	}
 }
 
 // popoverTriggerAction is what a popover has to be ready for
-// (PopoverTriggerAction, core/dom/popover_data.h @ feb46ee8).
+// (PopoverTriggerAction, core/html/html_element.h:79-84 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 type popoverTriggerAction uint8
 
 const (
@@ -176,7 +108,7 @@ func (ctx *domContext) isPopoverReady(element *html.Node, action popoverTriggerA
 	}
 	const documentChanged = "Invalid when the document changes while showing or hiding a popover element."
 
-	if ctx.popoverDataOf(element) == nil {
+	if popoverDataOf(element) == nil {
 		return fail("NotSupportedError", "Not supported on elements that are not popovers.")
 	}
 	current := ctx.documentOf(element)
@@ -203,7 +135,7 @@ func (ctx *domContext) isPopoverReady(element *html.Node, action popoverTriggerA
 	}
 	// There is no modal dialog to refuse: louis14 has no showModal().
 	if document == nil && action == popoverShow {
-		if popovers := ctx.popoversOf(current); popovers.showing || popovers.hidingNestingCount > 0 {
+		if popovers := &current.Popovers; popovers.Showing || popovers.HidingNestingCount > 0 {
 			return fail("InvalidStateError", "Invalid to show a popover during another show operation")
 		}
 	}
@@ -242,10 +174,10 @@ func (ctx *domContext) showPopoverInternal(element, invoker *html.Node, exceptio
 		return
 	}
 	document := ctx.documentOf(element)
-	popovers := ctx.popoversOf(document)
+	popovers := &document.Popovers
 	// ScopedPopoverShowing: isPopoverReady saw that none was.
-	popovers.showing = true
-	defer func() { popovers.showing = false }()
+	popovers.Showing = true
+	defer func() { popovers.Showing = false }()
 
 	if ctx.dispatchToggleEvent(element, eventTypeBeforeToggle, true, popoverClosed, popoverOpen, invoker) {
 		return // canceled
@@ -254,36 +186,36 @@ func (ctx *domContext) showPopoverInternal(element, invoker *html.Node, exceptio
 		return
 	}
 
-	originalType := ctx.popoverDataOf(element).popoverType
-	if originalType != popoverManual {
+	originalType := popoverDataOf(element).Type
+	if originalType != html.PopoverManual {
 		// The beforetoggle listeners of a popover that closes may change
 		// this one.
 		stillValid := func(typeChanged string) bool {
-			if data := ctx.popoverDataOf(element); data == nil || data.popoverType != originalType {
+			if data := popoverDataOf(element); data == nil || data.Type != originalType {
 				ctx.throwNamedError("InvalidStateError", exceptionContext+typeChanged)
 			}
 			return ctx.isPopoverReady(element, popoverShow, exceptionContext, true, document)
 		}
-		appendTo := &popovers.hintStack
-		parent := ctx.findTopmostPopoverAncestor(element, invoker, popovers)
-		if parent != nil && popovers.hintStack.contains(parent) {
+		appendTo := &popovers.HintStack
+		parent := findTopmostPopoverAncestor(element, invoker, popovers)
+		if parent != nil && popovers.HintStack.Contains(parent) {
 			// An auto popover in a hint one is a hint popover here.
 			ctx.hideAllPopoversUntil(parent, popovers, true)
 		} else {
-			ctx.closeEntirePopoverStack(&popovers.hintStack, true)
-			popovers.hintStackParent = nil
+			ctx.closeEntirePopoverStack(&popovers.HintStack, true)
+			popovers.HintStackParent = nil
 			if !stillValid("The value of the popover attribute was changed while hiding hint popovers.") {
 				return
 			}
-			parent = ctx.findTopmostPopoverAncestor(element, invoker, popovers)
-			if originalType == popoverAuto {
+			parent = findTopmostPopoverAncestor(element, invoker, popovers)
+			if originalType == html.PopoverAuto {
 				ctx.hideAllPopoversUntil(parent, popovers, true)
 				if !stillValid("The popover attribute changed while hiding other popovers.") {
 					return
 				}
-				appendTo = &popovers.autoStack
-			} else if len(popovers.hintStack) == 0 {
-				popovers.hintStackParent = parent
+				appendTo = &popovers.AutoStack
+			} else if len(popovers.HintStack) == 0 {
+				popovers.HintStackParent = parent
 			}
 		}
 		if !stillValid("The value of the popover attribute was changed while hiding popovers.") {
@@ -293,8 +225,8 @@ func (ctx *domContext) showPopoverInternal(element, invoker *html.Node, exceptio
 	}
 
 	element.IsPopoverOpen = true
-	popovers.allOpen = append(popovers.allOpen, element)
-	ctx.doc.HidePopoversOnRemoval = ctx.hidePopoversOnRemoval
+	popovers.AllOpen = append(popovers.AllOpen, element)
+	document.HidePopoversOnRemoval = ctx.hidePopoversOnRemoval
 
 	ctx.queueToggleEvent(element, popoverOpen, invoker)
 }
@@ -303,9 +235,9 @@ func (ctx *domContext) showPopoverInternal(element, invoker *html.Node, exceptio
 // Mirrors HTMLElement::CloseEntirePopoverStack
 // (core/html/html_element.cc:2332-2362 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func (ctx *domContext) closeEntirePopoverStack(stack *popoverStack, fireEvents bool) {
+func (ctx *domContext) closeEntirePopoverStack(stack *html.PopoverStack, fireEvents bool) {
 	for len(*stack) > 0 {
-		ctx.hidePopoverInternal(stack.top(), fireEvents, "")
+		ctx.hidePopoverInternal(stack.Top(), fireEvents, "")
 	}
 }
 
@@ -314,17 +246,17 @@ func (ctx *domContext) closeEntirePopoverStack(stack *popoverStack, fireEvents b
 // every auto and hint popover. Mirrors HTMLElement::HideAllPopoversUntil
 // (core/html/html_element.cc:2373-2562 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func (ctx *domContext) hideAllPopoversUntil(endpoint *html.Node, popovers *documentPopovers, fireEvents bool) {
+func (ctx *domContext) hideAllPopoversUntil(endpoint *html.Node, popovers *html.DocumentPopovers, fireEvents bool) {
 	if endpoint == nil {
-		ctx.closeEntirePopoverStack(&popovers.hintStack, fireEvents)
-		popovers.hintStackParent = nil
-		ctx.closeEntirePopoverStack(&popovers.autoStack, fireEvents)
+		ctx.closeEntirePopoverStack(&popovers.HintStack, fireEvents)
+		popovers.HintStackParent = nil
+		ctx.closeEntirePopoverStack(&popovers.AutoStack, fireEvents)
 		return
 	}
 	if !endpoint.IsPopoverOpen {
 		return
 	}
-	hideStackUntil := func(endpoint *html.Node, stack *popoverStack) {
+	hideStackUntil := func(endpoint *html.Node, stack *html.PopoverStack) {
 		i := slices.Index(*stack, endpoint)
 		if i < 0 {
 			ctx.closeEntirePopoverStack(stack, fireEvents)
@@ -333,30 +265,30 @@ func (ctx *domContext) hideAllPopoversUntil(endpoint *html.Node, popovers *docum
 		if i == len(*stack)-1 {
 			return
 		}
-		for lastToHide := (*stack)[i+1]; lastToHide.IsPopoverOpen && stack.contains(lastToHide); {
-			ctx.hidePopoverInternal(stack.top(), fireEvents, "")
+		for lastToHide := (*stack)[i+1]; lastToHide.IsPopoverOpen && stack.Contains(lastToHide); {
+			ctx.hidePopoverInternal(stack.Top(), fireEvents, "")
 		}
 	}
 
-	if popovers.hintStack.contains(endpoint) {
-		hideStackUntil(endpoint, &popovers.hintStack)
-		if popovers.hidingNestingCount == 0 {
+	if popovers.HintStack.Contains(endpoint) {
+		hideStackUntil(endpoint, &popovers.HintStack)
+		if popovers.HidingNestingCount == 0 {
 			// With no parent of the hint stack in it, all of the auto stack.
-			hideStackUntil(popovers.hintStackParent, &popovers.autoStack)
+			hideStackUntil(popovers.HintStackParent, &popovers.AutoStack)
 		}
 		return
 	}
-	if !popovers.autoStack.contains(endpoint) {
+	if !popovers.AutoStack.Contains(endpoint) {
 		return
 	}
-	if popovers.hidingNestingCount == 0 {
-		ctx.closeEntirePopoverStack(&popovers.hintStack, fireEvents)
-		popovers.hintStackParent = nil
-		if !popovers.autoStack.contains(endpoint) {
+	if popovers.HidingNestingCount == 0 {
+		ctx.closeEntirePopoverStack(&popovers.HintStack, fireEvents)
+		popovers.HintStackParent = nil
+		if !popovers.AutoStack.Contains(endpoint) {
 			return // a listener closed it
 		}
 	}
-	hideStackUntil(endpoint, &popovers.autoStack)
+	hideStackUntil(endpoint, &popovers.AutoStack)
 }
 
 // hidePopoverInternal closes element, after the auto and hint popovers
@@ -369,33 +301,33 @@ func (ctx *domContext) hidePopoverInternal(element *html.Node, fireEvents bool, 
 		return
 	}
 	document := ctx.documentOf(element)
-	popovers := ctx.popoversOf(document)
+	popovers := &document.Popovers
 	stillOpen := func() bool {
 		return ctx.isPopoverReady(element, popoverHide, exceptionContext, true, document)
 	}
 	// ScopedPopoverHiding.
-	popovers.hidingNestingCount++
-	defer func() { popovers.hidingNestingCount-- }()
-	if data := ctx.popoverDataOf(element); data.hidingThisPopover {
+	popovers.HidingNestingCount++
+	defer func() { popovers.HidingNestingCount-- }()
+	if data := popoverDataOf(element); data.HidingThisPopover {
 		fireEvents = false // a listener of its events is closing it
 	} else {
-		data.hidingThisPopover = true
-		defer func() { data.hidingThisPopover = false }()
+		data.HidingThisPopover = true
+		defer func() { data.HidingThisPopover = false }()
 	}
 
-	var stack *popoverStack // that has element, nil for a manual popover
-	if ctx.popoverDataOf(element).popoverType != popoverManual {
-		if popovers.hintStackParent == element {
-			ctx.closeEntirePopoverStack(&popovers.hintStack, fireEvents)
-			popovers.hintStackParent = nil
+	var stack *html.PopoverStack // that has element, nil for a manual popover
+	if popoverDataOf(element).Type != html.PopoverManual {
+		if popovers.HintStackParent == element {
+			ctx.closeEntirePopoverStack(&popovers.HintStack, fireEvents)
+			popovers.HintStackParent = nil
 		}
 		ctx.hideAllPopoversUntil(element, popovers, fireEvents)
 		if !stillOpen() {
 			return
 		}
-		stack = &popovers.hintStack
-		if popovers.autoStack.top() == element {
-			stack = &popovers.autoStack
+		stack = &popovers.HintStack
+		if popovers.AutoStack.Top() == element {
+			stack = &popovers.AutoStack
 		}
 	}
 
@@ -404,7 +336,7 @@ func (ctx *domContext) hidePopoverInternal(element *html.Node, fireEvents bool, 
 		if !stillOpen() {
 			return
 		}
-		if stack != nil && len(*stack) > 0 && stack.top() != element {
+		if stack != nil && len(*stack) > 0 && stack.Top() != element {
 			ctx.hideAllPopoversUntil(element, popovers, false)
 			if !stillOpen() {
 				return
@@ -413,12 +345,15 @@ func (ctx *domContext) hidePopoverInternal(element *html.Node, fireEvents bool, 
 		ctx.queueToggleEvent(element, popoverClosed, nil)
 	}
 
-	popovers.hintStack.erase(element)
-	if len(popovers.hintStack) == 0 {
-		popovers.hintStackParent = nil
+	popovers.HintStack.Erase(element)
+	if len(popovers.HintStack) == 0 {
+		popovers.HintStackParent = nil
 	}
-	popovers.autoStack.erase(element)
-	popovers.allOpen.erase(element)
+	popovers.AutoStack.Erase(element)
+	popovers.AllOpen.Erase(element)
+	if len(popovers.AllOpen) == 0 {
+		document.HidePopoversOnRemoval = nil
+	}
 	element.IsPopoverOpen = false
 }
 
@@ -427,11 +362,11 @@ func (ctx *domContext) hidePopoverInternal(element *html.Node, fireEvents bool, 
 // highest in the stacks, or nil. Mirrors
 // HTMLElement::FindTopmostPopoverAncestor (core/html/html_element.cc:3080-3164
 // @ feb46ee808abee961e9321277b70b55697d3f8ad).
-func (ctx *domContext) findTopmostPopoverAncestor(element, invoker *html.Node, popovers *documentPopovers) *html.Node {
-	positions := slices.Concat(popovers.autoStack, popovers.hintStack)
+func findTopmostPopoverAncestor(element, invoker *html.Node, popovers *html.DocumentPopovers) *html.Node {
+	positions := slices.Concat(popovers.AutoStack, popovers.HintStack)
 	topmost := -1
 	for _, n := range []*html.Node{html.FlatTreeTraversalParentElement(element), invoker} {
-		topmost = max(topmost, slices.Index(positions, ctx.nearestOpenPopover(n)))
+		topmost = max(topmost, slices.Index(positions, nearestOpenPopover(n)))
 	}
 	if topmost < 0 {
 		return nil
@@ -443,9 +378,9 @@ func (ctx *domContext) findTopmostPopoverAncestor(element, invoker *html.Node, p
 // is not a manual one, n itself included, or nil. Mirrors NearestOpenPopover
 // (core/html/html_element.cc:2977-2984 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func (ctx *domContext) nearestOpenPopover(n *html.Node) *html.Node {
+func nearestOpenPopover(n *html.Node) *html.Node {
 	for ; n != nil; n = html.FlatTreeTraversalParentElement(n) {
-		if n.IsPopoverOpen && ctx.popoverDataOf(n).popoverType != popoverManual {
+		if n.IsPopoverOpen && popoverDataOf(n).Type != html.PopoverManual {
 			return n
 		}
 	}
@@ -457,11 +392,7 @@ func (ctx *domContext) nearestOpenPopover(n *html.Node) *html.Node {
 // HTMLElement::RemovedFrom (core/html/html_element.cc:4068-4085 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (ctx *domContext) hidePopoversOnRemoval(removed *html.Node) {
-	popovers := ctx.documentPopovers[ctx.documentOf(removed)]
-	if popovers == nil {
-		return
-	}
-	for _, popover := range slices.Clone(popovers.allOpen) {
+	for _, popover := range slices.Clone(ctx.documentOf(removed).Popovers.AllOpen) {
 		if removed.IsShadowIncludingInclusiveAncestorOf(popover) {
 			ctx.hidePopoverInternal(popover, false, "")
 		}
@@ -477,7 +408,7 @@ const (
 	popoverClosed = "closed"
 )
 
-// dispatchToggleEvent fires a ToggleEvent (core/events/toggle_event.idl @
+// dispatchToggleEvent fires a ToggleEvent (core/events/toggle_event.idl:7-12 @
 // feb46ee808abee961e9321277b70b55697d3f8ad) at element, and returns whether
 // it was canceled.
 func (ctx *domContext) dispatchToggleEvent(element *html.Node, typ string, cancelable bool, oldState, newState string, source *html.Node) (canceled bool) {
@@ -509,20 +440,21 @@ func (ctx *domContext) queueToggleEvent(element *html.Node, newState string, sou
 	if ctx.engine == nil {
 		return
 	}
-	data := ctx.popoverDataOf(element)
-	if data.pendingToggleEventTask != nil {
-		cancelPostedTask(&data.pendingToggleEventTask)
+	data := popoverDataOf(element)
+	if data.CancelPendingToggleEvent != nil {
+		data.CancelPendingToggleEvent()
 	} else {
-		data.pendingToggleEventStartedClosed = newState == popoverOpen
+		data.PendingToggleEventStartedClosed = newState == popoverOpen
 	}
 	oldState := popoverOpen
-	if data.pendingToggleEventStartedClosed {
+	if data.PendingToggleEventStartedClosed {
 		oldState = popoverClosed
 	}
-	data.pendingToggleEventTask = ctx.engine.postTask(func() {
-		data.pendingToggleEventTask = nil
+	task := ctx.engine.postTask(func() {
+		data.CancelPendingToggleEvent = nil
 		ctx.dispatchToggleEvent(element, eventTypeToggle, false, oldState, newState, source)
 	})
+	data.CancelPendingToggleEvent = func() { cancelPostedTask(&task) }
 }
 
 // registerPopoverOperations makes the methods of HTMLElement
@@ -567,7 +499,7 @@ func (ctx *domContext) registerPopoverOperations() {
 }
 
 // popoverSource reads the source member of a ShowPopoverOptions, an
-// HTMLElement (core/html/popover_options.idl @
+// HTMLElement (core/html/popover_options.idl:5-7 @
 // feb46ee808abee961e9321277b70b55697d3f8ad); nil when it is not set.
 func (ctx *domContext) popoverSource(options *dictionary) *html.Node {
 	value := options.get("source")
