@@ -16,39 +16,6 @@ import (
 	"unicode/utf8"
 )
 
-// countLinesForWidth runs a dry-run line break at the given available width and
-// returns the number of lines produced. This is used by text-wrap: balance to
-// binary-search for the narrowest width that still yields the same line count.
-// It breaks in the lines' own space (newLineSpace), narrowing only its
-// available inline size: as in final layout, atomics are laid out at
-// containerInlineSize, the content box.
-func countLinesForWidth(
-	itemsData *InlineItemsData,
-	ctx *LayoutContext,
-	lineSpace ConstraintSpace,
-	width float64,
-	fonts text.FontConfig,
-	containerInlineSize float64,
-) int {
-	space := lineSpace
-	space.AvailableSize.InlineSize = oldLogicalToGeom(LogicalSize{InlineSize: width}).InlineSize
-	lb := NewLineBreaker(itemsData, ctx, space, fonts, LineBreakerContent)
-	lb.availableWidth = width
-	// Atomics are laid out at the container's content inline size, as in
-	// final layout; only the line opportunity is narrowed.
-	lb.containerInlineSize = containerInlineSize
-	var line LineInfo
-	count := 0
-	for lb.NextLine(&line) {
-		count++
-		// Safety: stop at a reasonable limit to avoid infinite loops.
-		if count > 100 {
-			break
-		}
-	}
-	return count
-}
-
 // isAtomicBaselineDisplay returns true iff the display type participates in baseline
 // alignment as an atomic inline. These are the displays that export a baseline (either
 // from contents or synthesized from the margin box) to the parent line's baseline
@@ -446,6 +413,17 @@ func (f floatFreeExtent) within(o floatFreeExtent) bool {
 	return f.left >= o.left && f.right <= o.right
 }
 
+// only returns the opportunity at o, which has no block size, if there is no
+// other one.
+func (l lineOpportunities) only(space *ExclusionSpace, o lineOpportunity) (_ lineOpportunity, ok bool) {
+	first, ok := l.next(space, o)
+	if !ok {
+		return lineOpportunity{}, false
+	}
+	_, hasMore := l.next(space, first)
+	return first, !hasMore
+}
+
 // next returns the opportunity in space after o, or the first one from
 // o.blockStart on where o has no block size. ok is false after the last.
 func (l *lineOpportunities) next(space *ExclusionSpace, o lineOpportunity) (_ lineOpportunity, ok bool) {
@@ -572,6 +550,50 @@ func (l *lineOpportunities) nextBlockEnd() float64 {
 	return next
 }
 
+// balancedLineWidth returns the inline size to break the lines of the paragraph
+// at for text-wrap-style: balance, or 0 to break them at their opportunity's.
+// lb is at the start of the paragraph, current is the opportunity there, and
+// opportunities finds those of space.
+//
+// Mirrors LineBreakStrategy (inline/inline_layout_algorithm.cc:59-223 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and
+// feb46ee808abee961e9321277b70b55697d3f8ad). Its ScoreLineBreaker, which goes
+// before the bisection (:140-173), is not here yet.
+func (bla *BlockLayoutAlgorithm) balancedLineWidth(lb *LineBreaker, space *ExclusionSpace, current lineOpportunity, opportunities lineOpportunities) float64 {
+	if lb.itemsData.isBisectLineBreakDisabled {
+		return 0 // AttemptParagraphBalancing asks this first.
+	}
+	// "Exclusions and negative inline sizes are not supported." (:174-187)
+	opportunity, ok := opportunities.only(space, current)
+	if !ok || opportunity.inlineSize() <= 0 {
+		return 0
+	}
+	availableWidth := layoutunit.FromFloat64Round(opportunity.inlineSize())
+	return paragraphLineBreaker{lb, bla.linesUntilClamp()}.attemptParagraphBalancing(availableWidth).Float64()
+}
+
+// linesUntilClamp returns the number of lines the -webkit-line-clamp of the
+// block's container leaves, 0 for no clamp. The container is a vertical
+// -webkit-box, which computes to a flex container here, and the block its item:
+// a child, or the anonymous one of its text, which has no parent, but whose
+// content still has the container as its (buildFlexChildren). Blink reads it
+// from the block's space (ConstraintSpace::GetLineClampData), which has no such
+// data here yet.
+func (bla *BlockLayoutAlgorithm) linesUntilClamp() int {
+	container := bla.node.Parent()
+	if children := bla.node.Children(); container == nil && len(children) > 0 {
+		container = children[0].Parent()
+	}
+	if container == nil || container.Style() == nil {
+		return 0
+	}
+	style := container.Style()
+	if d := style.GetDisplay(); d != css.DisplayFlex && d != css.DisplayInlineFlex || style.GetBoxOrient() != "vertical" {
+		return 0
+	}
+	return style.GetLineClamp()
+}
+
 // layoutInlineChildren handles inline formatting context for a block container.
 // It collects inline content, breaks it into lines, and adds line box fragments
 // to the builder. Break tokens of floats that broke before or inside go to
@@ -648,44 +670,11 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	// Phase 2: Create line breaker.
 	fonts := bla.ctx.FontConfig
 
-	// Lines are broken at the content inline size; text whose style does
-	// not wrap is never broken inside (LineBreaker's auto_wrap_).
-	lineAvailableWidth := contentInlineSize
-
-	// The lines' space; the balance probe breaks lines in it too, only
-	// narrowing its available inline size.
-	lineSpace := bla.newLineSpace(contentInlineSize, lineAvailableWidth, exclusionSpace)
-
-	// CSS Text 4 §3.4: text-wrap: balance — make all lines approximately
-	// equal width by binary-searching for the narrowest available width
-	// that still produces the same number of lines. Per spec, only apply
-	// when the line count is ≤ 4. This mirrors Blink's text balancing in
-	// InlineLayoutAlgorithm.
-	if bla.style != nil && shouldAutoWrap(bla.style) && bla.style.GetTextWrap() == "balance" {
-		normalLineCount := countLinesForWidth(itemsData, bla.ctx, lineSpace, lineAvailableWidth, fonts, contentInlineSize)
-		if normalLineCount >= 2 && normalLineCount <= 4 {
-			// Binary search: find the narrowest width that still yields
-			// normalLineCount lines. The lower bound is 0 (would produce
-			// more lines), and the upper bound is the current available width.
-			lo := 0.0
-			hi := lineAvailableWidth
-			for hi-lo > 0.5 { // 0.5px precision
-				mid := (lo + hi) / 2
-				if countLinesForWidth(itemsData, bla.ctx, lineSpace, mid, fonts, contentInlineSize) <= normalLineCount {
-					hi = mid
-				} else {
-					lo = mid
-				}
-			}
-			lineAvailableWidth = hi
-			lineSpace.AvailableSize.InlineSize = oldLogicalToGeom(LogicalSize{InlineSize: hi}).InlineSize
-		}
-	}
-
+	lineSpace := bla.newLineSpace(contentInlineSize, exclusionSpace)
 	lb := NewLineBreaker(itemsData, bla.ctx, lineSpace, fonts, LineBreakerContent)
-	lb.availableWidth = lineAvailableWidth
 	lb.containerInlineSize = contentInlineSize
 	lb.baseDirection = baseDir
+	lb.hasFirstLineStyle = bla.node.FirstLineStyle != nil
 	// Resume cursor from incoming break token. Mirrors Blink's
 	// `InlineBreakToken::start_` which carries both item-index AND
 	// text-offset. Restore when EITHER advances past 0 — a single-text-
@@ -739,7 +728,6 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	// Whether overflowing lines are truncated for 'text-overflow' is fixed
 	// for the block (LayoutBlockFlow::ShouldTruncateOverflowingText).
 	shouldTruncateOverflowingText := bla.node.ShouldTruncateOverflowingText()
-	textIndent := 0.0
 	// containerWraps: only a container that wraps moves a line that
 	// overflows the opportunity beside floats to the next one, below them
 	// (InlineLayoutAlgorithm::Layout, inline/inline_layout_algorithm.cc:
@@ -747,7 +735,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	// stays beside the floats and overflows.
 	containerWraps := shouldAutoWrap(bla.style)
 	if bla.style != nil {
-		textIndent = bla.style.ResolveTextIndent(contentInlineSize)
+		lb.textIndent = bla.style.ResolveTextIndent(contentInlineSize)
 	}
 
 	// Phase 3: Break into lines and create line box fragments.
@@ -841,6 +829,15 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	if isFirstLine {
 		blockOffset += initialLetterAdjust
 	}
+	// Only a whole paragraph is balanced, not what is left of it in the next
+	// fragmentainer (inline/inline_layout_algorithm.cc:70-73 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	balancedWidth := 0.0
+	if isFirstLine && lb.currentItemIndex == 0 && lb.currentTextOffset == 0 &&
+		bla.style != nil && bla.style.GetTextWrapStyle() == css.TextWrapStyleBalance {
+		balancedWidth = bla.balancedLineWidth(lb, exclusionSpace, lineOpportunityAt(exclusionSpace), opportunities)
+	}
 	firstLineAscent := -1.0 // the first line's ascent, for the list marker; -1 means not yet set
 	// Whether an in-flow child placed so far left a breakpoint before the
 	// next line, giving it container separation (Blink
@@ -926,22 +923,8 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		passOpportunity := opportunity
 		lb.afterLeadingFloats, retryAfterFloats = retryAfterFloats, false
 
-		// Set available width for the line breaker, including text-indent on first line.
-		lb.appliedTextIndent = 0
-		if isFirstLine {
-			lb.appliedTextIndent = textIndent
-		}
-		lb.availableWidth = opportunity.inlineSize() - lb.appliedTextIndent
-
-		// CSS Pseudo 4 §3.2: measure the first formatted line with the
-		// ::first-line font so it breaks at the correct character count when
-		// ::first-line changes font-size/letter-spacing/word-spacing. Mirrors
-		// Blink's `LineBreaker::use_first_line_style_` lifecycle: set for the
-		// first formatted line, cleared for every subsequent line
-		// (`line_breaker.cc:467` set / `:800` clear @ 4883d11fef). The
-		// post-break `applyFirstLineStyles` below only changes paint metrics;
-		// the breaker needs the font BEFORE breaking, which this provides.
-		lb.useFirstLineStyle = isFirstLine && bla.node.FirstLineStyle != nil
+		lb.overrideAvailableWidth = balancedWidth
+		lb.setLineOpportunity(opportunity.inlineSize(), isFirstLine)
 		// Each line breaks against the exclusion space current at it, as
 		// Blink constructs each line's LineBreaker with it
 		// (inline/line_breaker.cc:492 @ a9f50e522efa).
@@ -1619,7 +1602,7 @@ type inlineFloatSpaceSizes struct {
 // floats: newLineSpace at the content inline size (Blink's child available
 // inline size, not the line's available width).
 func (bla *BlockLayoutAlgorithm) inlineFloatSizes(contentInlineSize float64) inlineFloatSpaceSizes {
-	lineSpace := bla.newLineSpace(contentInlineSize, contentInlineSize, nil)
+	lineSpace := bla.newLineSpace(contentInlineSize, nil)
 	return inlineFloatSpaceSizes{
 		available:  geomLogicalToOld(lineSpace.AvailableSize),
 		percentage: geomLogicalToOld(lineSpace.PercentageResolutionSize),
@@ -4440,7 +4423,7 @@ func inlineBoxWritingDirection(style *css.Style, wm WritingMode) WritingDirectio
 // a block of auto block size gives its lines no block size to resolve a
 // percentage against, unless it passes its own on
 // (childPercResolutionBlockSize).
-func (bla *BlockLayoutAlgorithm) newLineSpace(contentInlineSize, lineAvailableWidth float64, exclusionSpace *ExclusionSpace) ConstraintSpace {
+func (bla *BlockLayoutAlgorithm) newLineSpace(contentInlineSize float64, exclusionSpace *ExclusionSpace) ConstraintSpace {
 	wdm := bla.space.WritingDirection
 	geom := CalculateInitialFragmentGeometry(bla.ctx, bla.node, bla.style, wdm, bla.space)
 	ownContentBlock, hasOwnBlock := explicitContentBlockSize(geom.BorderBoxSize.BlockSize, geom.BlockBorderPadding())
@@ -4457,7 +4440,7 @@ func (bla *BlockLayoutAlgorithm) newLineSpace(contentInlineSize, lineAvailableWi
 		// 1477-1481 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		ReplacedChildPercentageResolutionBlockSize:    replacedBlock,
 		HasReplacedChildPercentageResolutionBlockSize: hasReplacedBlock,
-		AvailableSize:                  oldLogicalToGeom(LogicalSize{InlineSize: lineAvailableWidth, BlockSize: lineAvailBlock}),
+		AvailableSize:                  oldLogicalToGeom(LogicalSize{InlineSize: contentInlineSize, BlockSize: lineAvailBlock}),
 		PercentageResolutionSize:       oldLogicalToGeom(LogicalSize{InlineSize: contentInlineSize, BlockSize: pctBlockSize}),
 		PercentageResolutionInlineSize: contentInlineSize,
 		WritingDirection:               wdm,

@@ -109,6 +109,20 @@ func TestLinesNotBalancedByBisection(t *testing.T) {
 		{"160px", "columns:2;column-gap:0;column-fill:auto;height:20px;orphans:1;widows:1", `aaaa bb cccc dd aaaa bb cc`,
 			"160x20 |0:@0aaaa@50bb@80aaaa@130bb |10:@0cccc@50dd@80cc"},
 	})
+	// More lines than line-clamp leaves. Chrome balances those before the clamp,
+	// which changes nothing in these (paragraph_line_breaker.cc:158-187).
+	const clampBox = "display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:"
+	checkBisectedLines(t, []linePositionCase{
+		{"100px", clampBox + "2", `aaaa bb cc aaaa bb cc dd`, "100x20 |0:@0aaaa@50bb@80cc |10:@0aaaa@50bb@80cc |20:@0dd"},
+		{"80px", clampBox + "1", `aaaa bb cc`, "80x10 |0:@0aaaa@50bb |10:@0cc"},
+		{"80px", clampBox + "2", `aaaa bb cc`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
+		{"80px", clampBox + "1;display:block", `aaaa bb cc`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
+	})
+	// The same in the anonymous item of a text.
+	checkLinePositions(t, []linePositionCase{
+		{"100px", "text-wrap:balance;" + clampBox + "2", `aaaa bb cc aaaa bb cc dd`, "100x20 |0:@0aaaa@50bb@80cc |10:@0aaaa@50bb@80cc |20:@0dd"},
+		{"80px", "text-wrap:balance;" + clampBox + "2", `aaaa bb cc`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
+	})
 	// More than one layout opportunity (inline_layout_algorithm.cc:175), and one
 	// only, below a float of another block.
 	checkLinePositions(t, []linePositionCase{
