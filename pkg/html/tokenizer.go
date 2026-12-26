@@ -13,6 +13,9 @@ const (
 	TokenText
 	TokenComment
 	TokenEOF
+	// TokenDoctype is an HTML document's <!DOCTYPE>; the XML tokenizer reads
+	// a document type declaration for its entities and emits no token.
+	TokenDoctype
 )
 
 type Token struct {
@@ -22,6 +25,20 @@ type Token struct {
 	Text        string
 	RawText     string // Original text with whitespace preserved (for <pre> contexts)
 	SelfClosing bool   // True for tags ending with /> (XHTML self-closing syntax)
+	// Doctype is what a TokenDoctype read; nil for every other token.
+	Doctype *DoctypeData
+}
+
+// DoctypeData is what the tokenizer reads from a <!DOCTYPE> (HTMLToken's
+// DoctypeData, core/html/parser/html_token.h:42-58 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Name is as written: Blink's
+// tokenizer lowercases its ASCII letters, and here its one reader compares
+// it ignoring their case. An identifier that is missing is empty, as it is
+// where Blink derives the compatibility mode from it.
+type DoctypeData struct {
+	Name                               string
+	PublicIdentifier, SystemIdentifier string
+	ForceQuirks                        bool
 }
 
 type Tokenizer struct {
@@ -118,12 +135,16 @@ func (t *Tokenizer) readTag() (Token, error) {
 		return t.NextToken()
 	}
 
-	// Handle <!DOCTYPE ...> — DOCTYPE content is informational and dropped.
-	// HTML5 §13.2.5.53 "DOCTYPE state" / §13.2.5.61 "After DOCTYPE name state":
-	// EOF is a parse error but parsing continues. We don't surface DOCTYPE
-	// content to the parser, so on EOF we just consume what we have and
-	// emit no token; NextToken() will return TokenEOF on its next call.
+	// "<!" not followed by "--" starts a doctype when "doctype" follows in
+	// any case, and otherwise a bogus comment, which runs to the next ">"
+	// and emits no token here (HTMLTokenizer's kMarkupDeclarationOpenState,
+	// core/html/parser/html_tokenizer.cc:1228-1258 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	if t.pos < len(t.input) && t.input[t.pos] == '!' {
+		if startsWithIgnoringASCIICase(t.input[t.pos+1:], doctypeKeyword) {
+			t.pos += 1 + len(doctypeKeyword)
+			return Token{Type: TokenDoctype, Doctype: t.readHTMLDoctype()}, nil
+		}
 		if err := t.skipTo('>'); err != nil {
 			return Token{Type: TokenEOF}, nil
 		}
@@ -201,6 +222,133 @@ func (t *Tokenizer) readTag() (Token, error) {
 		}
 	}
 	return Token{Type: TokenStartTag, TagName: tagName, Attributes: attributes}, nil
+}
+
+// The keywords of an HTML doctype, which match in any ASCII case
+// (html_tokenizer_names: kDoctype, kPublic, kSystem).
+const (
+	doctypeKeyword       = "doctype"
+	doctypePublicKeyword = "public"
+	doctypeSystemKeyword = "system"
+)
+
+// startsWithIgnoringASCIICase is WTF's String::StartsWithIgnoringAsciiCase
+// for an all-lowercase ASCII prefix.
+func startsWithIgnoringASCIICase(s, lowerPrefix string) bool {
+	return len(s) >= len(lowerPrefix) && equalIgnoringASCIICase(s[:len(lowerPrefix)], lowerPrefix)
+}
+
+// readHTMLDoctype reads an HTML doctype from after its "<!DOCTYPE" through
+// its ">", or to the end of the input: HTMLTokenizer's states from
+// kDOCTYPEState to kBogusDOCTYPEState (core/html/parser/
+// html_tokenizer.cc:1365-1708 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// HTML §13.2.5.53-68). Each state is named where it is read. Those that skip
+// white space before the same choice are read together: they differ only in
+// the parse errors they report, which louis14 does not.
+//
+// ForceQuirks is set where the states set it: at the end of the input in
+// every state but the bogus one, at a ">" that comes before the name, before
+// an identifier a keyword announced or inside one, and at any other
+// character that is out of place before the system identifier ends. What
+// follows the system identifier makes the doctype bogus without it.
+func (t *Tokenizer) readHTMLDoctype() *DoctypeData {
+	d := &DoctypeData{}
+	// kDOCTYPEState, kBeforeDOCTYPENameState.
+	if t.doctypeEnds(d, true) {
+		return d
+	}
+	// kDOCTYPENameState.
+	start := t.pos
+	for t.pos < len(t.input) && !isHTMLSpace(t.input[t.pos]) && t.input[t.pos] != '>' {
+		t.pos++
+	}
+	d.Name = t.input[start:t.pos]
+	// kAfterDOCTYPENameState.
+	if t.doctypeEnds(d, false) {
+		return d
+	}
+	switch rest := t.input[t.pos:]; {
+	case startsWithIgnoringASCIICase(rest, doctypePublicKeyword):
+		t.pos += len(doctypePublicKeyword)
+		// kAfterDOCTYPEPublicKeywordState,
+		// kBeforeDOCTYPEPublicIdentifierState and the two quoted states.
+		if t.doctypeEnds(d, true) || !t.readDoctypeIdentifier(d, &d.PublicIdentifier) {
+			return d
+		}
+		// kAfterDOCTYPEPublicIdentifierState,
+		// kBetweenDOCTYPEPublicAndSystemIdentifiersState and the two quoted
+		// states.
+		if t.doctypeEnds(d, false) || !t.readDoctypeIdentifier(d, &d.SystemIdentifier) {
+			return d
+		}
+	case startsWithIgnoringASCIICase(rest, doctypeSystemKeyword):
+		t.pos += len(doctypeSystemKeyword)
+		// kAfterDOCTYPESystemKeywordState,
+		// kBeforeDOCTYPESystemIdentifierState and the two quoted states.
+		if t.doctypeEnds(d, true) || !t.readDoctypeIdentifier(d, &d.SystemIdentifier) {
+			return d
+		}
+	default:
+		d.ForceQuirks = true
+		t.skipBogusDoctype()
+		return d
+	}
+	// kAfterDOCTYPESystemIdentifierState.
+	if !t.doctypeEnds(d, false) {
+		t.skipBogusDoctype()
+	}
+	return d
+}
+
+// doctypeEnds skips white space and reports whether the doctype ends there:
+// at the end of the input, which forces quirks, or at a ">", which it
+// consumes and which forces quirks when quirksAtGreaterThan.
+func (t *Tokenizer) doctypeEnds(d *DoctypeData, quirksAtGreaterThan bool) bool {
+	t.skipWhitespace()
+	if t.pos >= len(t.input) {
+		d.ForceQuirks = true
+		return true
+	}
+	if t.input[t.pos] == '>' {
+		t.pos++
+		d.ForceQuirks = quirksAtGreaterThan
+		return true
+	}
+	return false
+}
+
+// readDoctypeIdentifier reads the quoted identifier at pos into id and
+// reports whether the doctype goes on after its closing quote. It does not
+// when no quote starts one (the doctype is bogus, and is consumed), and when
+// a ">" or the end of the input comes before the closing quote; each forces
+// quirks.
+func (t *Tokenizer) readDoctypeIdentifier(d *DoctypeData, id *string) bool {
+	quote := t.input[t.pos]
+	if quote != '"' && quote != '\'' {
+		d.ForceQuirks = true
+		t.skipBogusDoctype()
+		return false
+	}
+	t.pos++
+	start := t.pos
+	for t.pos < len(t.input) && t.input[t.pos] != quote && t.input[t.pos] != '>' {
+		t.pos++
+	}
+	*id = t.input[start:t.pos]
+	closed := t.pos < len(t.input) && t.input[t.pos] == quote
+	if t.pos < len(t.input) {
+		t.pos++
+	}
+	d.ForceQuirks = !closed
+	return closed
+}
+
+// skipBogusDoctype is kBogusDOCTYPEState: through the next ">", or to the
+// end of the input.
+func (t *Tokenizer) skipBogusDoctype() {
+	if t.skipTo('>') == nil {
+		t.pos++
+	}
 }
 
 func (t *Tokenizer) readTagName() string {

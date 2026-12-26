@@ -521,22 +521,40 @@ func resolvedIsColumnFlexDirection(style *css.Style) bool {
 
 // useParentPercentageResolutionBlockSizeForChildren reports whether node's
 // children resolve their percentage block sizes against what node's parent
-// gives it: an anonymous block, inline-block or flow-root that is not a
-// fieldset's content box. An anonymous box of another display, as a table
-// part, is like a box that is not anonymous. Mirrors the standards-mode
-// part of BlockNode::UseParentPercentageResolutionBlockSizeForChildren
-// (block_node.cc:1253-1274 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not
-// ported: the quirks-mode pass-through of an auto-height box that is not
-// anonymous (:1276-1301).
+// gives it. An anonymous block, inline-block or flow-root does, unless it
+// is a fieldset's content box in a document that is not in quirks mode; an
+// anonymous box of another display, as a table part, is like a box that is
+// not anonymous. A box that is not anonymous does only in a quirks-mode
+// document, when its block size is auto and it does not fill the viewport
+// (https://quirks.spec.whatwg.org/#the-percentage-height-calculation-quirk),
+// unless it is replaced, a table cell, out of flow, or a flex or grid
+// container. Mirrors BlockNode::UseParentPercentageResolutionBlockSizeForChildren
+// (core/layout/block_node.cc:1280-1330 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1253-1303 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not ported: the thumb of an
+// <input type=range> (:1313-1325 @ feb46ee8), which louis14 does not lay
+// out as a box of the page, and layout-custom boxes, which it does not
+// have. The document is read last: it is the only test that walks the tree.
 func useParentPercentageResolutionBlockSizeForChildren(node *LayoutInputNode) bool {
-	if !node.IsAnonymous() || node.IsAnonymousFieldsetContentBox() {
+	if !isLayoutBlock(node) {
 		return false
 	}
-	switch node.Style().GetDisplay() {
-	case css.DisplayBlock, css.DisplayInlineBlock, css.DisplayFlowRoot:
-		return true
+	style := node.Style()
+	if node.IsAnonymous() {
+		switch style.GetDisplay() {
+		case css.DisplayBlock, css.DisplayInlineBlock, css.DisplayFlowRoot:
+			return !node.IsAnonymousFieldsetContentBox() || nodeDocument(node).InQuirksMode()
+		}
+		return false
 	}
-	return false
+	if style.HasOutOfFlowPosition() {
+		return false
+	}
+	switch style.GetDisplay() {
+	case css.DisplayTableCell, css.DisplayFlex, css.DisplayInlineFlex, css.DisplayGrid, css.DisplayInlineGrid:
+		return false
+	}
+	return hasAutoLogicalHeight(style) && nodeDocument(node).InQuirksMode() && !isQuirkyAndFillsViewport(node)
 }
 
 // hasAutoOrContentOrIntrinsicBlockSize reports whether style's block size
