@@ -190,6 +190,34 @@ func TestTextareaNarrowerThanItsScrollbar(t *testing.T) {
 	}
 }
 
+// TestTextareaShorterThanItsScrollbar pins that a textarea too short for its
+// horizontal scrollbar keeps its height, as any block container does: the
+// block size resolves against border and padding alone (core/layout/
+// block_layout_algorithm.cc:1403-1406 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Sizes are Chrome 159's.
+func TestTextareaShorterThanItsScrollbar(t *testing.T) {
+	tests := []struct {
+		style          string
+		offset, scroll PhysicalSize
+	}{
+		{"box-sizing: border-box; height: 10px", PhysicalSize{120, 10}, PhysicalSize{103, 40}},
+		{"height: 5px", PhysicalSize{122, 7}, PhysicalSize{105, 40}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.style, func(t *testing.T) {
+			root := layoutRootTestHTML(t, textareaScrollStyle+
+				`<textarea id="s" style="overflow: scroll; `+tt.style+`">X</textarea>`)
+			s := mustFindBox(t, root, "s")
+			if got := (PhysicalSize{s.Width, s.Height}); got != tt.offset {
+				t.Errorf("border box = %v, want %v", got, tt.offset)
+			}
+			if s.ScrollSize != tt.scroll {
+				t.Errorf("scroll size = %v, want %v", s.ScrollSize, tt.scroll)
+			}
+		})
+	}
+}
+
 // TestTextareaScrollbarGutter pins that scrollbar-gutter reserves room in a
 // textarea with no scrollbar (Chrome 159).
 func TestTextareaScrollbarGutter(t *testing.T) {
