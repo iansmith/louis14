@@ -1361,6 +1361,138 @@ func TestSubgridGeometry(t *testing.T) {
 				"s": {{0, 0, 13.5, 10}},
 			},
 		},
+		{
+			name: "containment: contain-intrinsic-size of an orthogonal subgrid that isn't stretched",
+			src: `<div class=grid id=g style="grid-template-columns:20px 30px; width:100px">
+					<div class=sr id=s style="writing-mode:vertical-rl; padding:3px; align-self:start; grid-column:1/3; contain:size; contain-intrinsic-size:70px 20px">
+					<div id=a><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{46, 3, 27, 10}},
+				"g": {{0, 0, 100, 16}},
+				"s": {{0, 0, 76, 26}},
+			},
+		},
+		{
+			name: "baselines: a nested subgrid is measured without the tracks around it",
+			src: `<div class=grid id=n4 style="grid-template-columns:20px 60px; align-items:last baseline">
+					<div id=n5 style="grid-area:1/2/2/3"><i style="height:20px"></i></div>
+					<div class=sc id=n6 style="grid-area:1/1/2/3; grid-template-rows:30px">
+					<div id=n7 style="grid-area:1/1/2/2"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"n4": {{0, 0, 800, 40}},
+				"n5": {{20, 10, 60, 20}},
+				"n6": {{0, 10, 80, 30}},
+				"n7": {{0, 10, 20, 30}},
+			},
+		},
+		{
+			name: "baselines: a nested subgrid is measured without the tracks around it, item over three rows",
+			src: `<div class=grid id=n4 style="grid-template-columns:80px 80px; align-items:last baseline">
+					<div id=n5 style="grid-area:1/2/2/3"><i style="height:36px"></i></div>
+					<div class=sc id=n6 style="grid-area:1/1/2/3; grid-template-rows:60px 71px 71px">
+					<div id=n7 style="grid-area:1/2/4/3; margin:-3px 0"><i style="width:43px;height:21px"></i><i style="width:43px;height:21px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"n4": {{0, 0, 800, 220}},
+				"n5": {{80, 21, 80, 36}},
+				"n6": {{0, 18, 160, 202}},
+				"n7": {{80, 15, 80, 208}},
+			},
+		},
+		{
+			name: "baselines: a baseline-aligned subgrid around a nested one",
+			src: `<div class=grid id=n1 style="grid-template-columns:80px 80px">
+					<div id=n2 style="align-self:baseline; grid-area:1/1"><i style="height:40px"></i></div>
+					<div class=sc id=n4 style="align-self:baseline; grid-area:1/1/2/3; grid-template-rows:30px max-content; align-items:last baseline">
+					<div id=n5 style="grid-area:2/2/3/3"><i style="height:36px"></i></div>
+					<div class=sc id=n6 style="grid-area:1/1/3/3; grid-template-rows:60px 71px 71px">
+					<div id=n7 style="grid-area:1/2/4/3"><i style="width:43px;height:21px"></i><i style="width:43px;height:21px"></i></div></div></div></div>`,
+			want: map[string][]fragRect{
+				"n1": {{0, 0, 800, 247}},
+				"n2": {{0, 5, 80, 40}},
+				"n4": {{0, -21, 160, 247}},
+				"n5": {{80, 30, 80, 36}},
+				"n6": {{0, 24, 160, 202}},
+				"n7": {{80, 24, 80, 202}},
+			},
+		},
+		{
+			name: "sizing: an item with a percentage block size before the columns are known",
+			src: `<div class=grid id=n2>
+					<div class=sc id=n8 style="writing-mode:vertical-lr; align-content:start">
+					<div id=n9 style="width:50%"><i></i><i></i></div><div id=n10><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"n10": {{5, 0, 5, 20}},
+				"n2":  {{0, 0, 800, 20}},
+				"n8":  {{0, 0, 800, 20}},
+				"n9":  {{0, 0, 2.5, 20}},
+			},
+		},
+		{
+			name: "sizing: an item with a percentage minimum block size before the columns are known",
+			src: `<div class=grid id=n2>
+					<div class=sc id=n8 style="writing-mode:vertical-lr; align-content:start">
+					<div id=n9 style="min-width:50%"><i></i><i></i></div><div id=n10><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"n10": {{5, 0, 5, 20}},
+				"n2":  {{0, 0, 800, 20}},
+				"n8":  {{0, 0, 800, 20}},
+				"n9":  {{0, 0, 5, 20}},
+			},
+		},
+		{
+			name: "sizing: an item spanning a percentage row of a subgrid",
+			src: `<div id=n1 style="display:grid">
+					<div id=n5 style="display:grid; grid-template-columns:subgrid; grid-template-rows:minmax(auto,40px) 20%">
+					<div id=n6 style="grid-area:1/1/3/2"><div style="height:90px"></div></div></div></div>`,
+			want: map[string][]fragRect{
+				"n1": {{0, 0, 800, 90}},
+				"n5": {{0, 0, 800, 90}},
+				"n6": {{0, 0, 800, 90}},
+			},
+		},
+		{
+			name: "sizing: an item spanning a percentage row gap of a subgrid",
+			src: `<div id=n1 style="display:grid">
+					<div id=n5 style="display:grid; grid-template-columns:subgrid; row-gap:20%; grid-template-rows:minmax(auto,20px) minmax(auto,20px) 10px">
+					<div id=n6 style="grid-area:1/1/4/2"><div style="height:90px"></div></div>
+					<div id=n7 style="grid-area:2/1"><div style="height:30px"></div></div></div></div>`,
+			want: map[string][]fragRect{
+				"n1": {{0, 0, 800, 50}},
+				"n5": {{0, 0, 800, 50}},
+				"n6": {{0, 0, 800, 50}},
+				"n7": {{0, 15, 800, 15}},
+			},
+		},
+		{
+			name: "sizing: an item spanning a percentage column gap of a subgrid",
+			src: `<div id=n1 style="display:grid; grid-template-columns:auto; width:min-content">
+					<div id=n5 style="display:grid; grid-template-rows:subgrid; column-gap:20%; grid-template-columns:minmax(auto,20px) minmax(auto,20px)">
+					<div id=n6 style="grid-area:1/1/2/3">
+					<div style="width:90px;height:5px"></div></div></div></div>`,
+			want: map[string][]fragRect{
+				"n1": {{0, 0, 40, 5}},
+				"n5": {{0, 0, 40, 5}},
+				"n6": {{0, 0, 40, 5}},
+			},
+		},
+		{
+			name: "containment: size containment ignores the inherited rows",
+			src: `<div id=n1 style="display:grid; grid-template-rows:20px 20px">
+					<div id=n2 style="grid-area:1/2/3/3; display:grid; grid-template-rows:subgrid [a] [b] [c]; gap:10px 6px; contain:size"></div></div>`,
+			want: map[string][]fragRect{
+				"n1": {{0, 0, 800, 40}},
+				"n2": {{400, 0, 400, 0}},
+			},
+		},
+		{
+			name: "containment: size containment ignores the template areas of a row subgrid",
+			src: `<div id=n1 style="display:grid; grid-template-rows:20px 20px">
+					<div id=n2 style="grid-area:1/2/4/3; display:grid; grid-template-rows:subgrid; grid-template-areas:'a' 'b'; gap:10px 6px; contain:size"></div></div>`,
+			want: map[string][]fragRect{
+				"n1": {{0, 0, 800, 40}},
+				"n2": {{400, 0, 400, 0}},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
