@@ -555,8 +555,8 @@ func (e *Engine) load(doc *html.Document) {
 	e.registerXMLSerializer(ctx)
 	registerWindowViewportSize(e.vm, ctx)
 	registerWindowScroll(ctx, e.vm.GlobalObject(), doc)
-	registerDOMWindow(ctx, e.vm.GlobalObject(), doc)
 	registerNamedFrames(ctx)
+	registerDOMWindow(ctx, e.vm.GlobalObject(), doc)
 	registerMessageEvent(ctx)
 	registerOnMessage(ctx)
 
@@ -812,9 +812,9 @@ func registerWindowScroll(ctx *domContext, window *goja.Object, doc *html.Docume
 			return goja.Undefined()
 		}
 	}
-	_ = window.Set("scrollTo", scrollTo("scrollTo"))
-	_ = window.Set("scroll", scrollTo("scroll"))
-	_ = window.Set("scrollBy", func(call goja.FunctionCall) goja.Value {
+	defineDataProperty(window, "scrollTo", vm.ToValue(scrollTo("scrollTo")))
+	defineDataProperty(window, "scroll", vm.ToValue(scrollTo("scroll")))
+	defineDataProperty(window, "scrollBy", vm.ToValue(func(call goja.FunctionCall) goja.Value {
 		left, top := scrollToOptionsArguments(vm, "Window", "scrollBy", call)
 		current := ctx.scrollOffset(doc.Root)
 		x, y := current.X, current.Y
@@ -826,5 +826,5 @@ func registerWindowScroll(ctx *domContext, window *goja.Object, doc *html.Docume
 		}
 		ctx.scrollFrameTo(doc.Root, &x, &y)
 		return goja.Undefined()
-	})
+	}))
 }

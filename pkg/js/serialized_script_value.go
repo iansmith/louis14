@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math/big"
 	"reflect"
-	"strings"
 
 	"louis14/pkg/html"
 
@@ -32,13 +31,15 @@ import (
 // cloneIntrinsics are the built-in functions of a runtime a clone uses, as
 // they were before any script ran: what script does to Map or Map.prototype
 // does not change the clone of a Map. frozenArray is MessageEvent's
-// (messageEvent.ports), and the errors the bindings throw are made here too
-// (namedError).
+// (messageEvent.ports).
 type cloneIntrinsics struct {
 	vm        *goja.Runtime
 	functions map[string]goja.Callable
-	// objectPrototype is %Object.prototype%.
-	objectPrototype *goja.Object
+	// hasOwnProperty and objectToString are %Object.prototype%'s
+	// hasOwnProperty and toString, and iteratorPrototype is
+	// %IteratorPrototype%.
+	hasOwnProperty                    goja.Callable
+	objectToString, iteratorPrototype *goja.Object
 }
 
 // cloneIntrinsicsProgram makes the functions of cloneIntrinsics. What they
@@ -47,7 +48,6 @@ var cloneIntrinsicsProgram = goja.MustCompile("cloneIntrinsics", `(function () {
 	var uncurry = Function.prototype.bind.bind(Function.prototype.call);
 	var getterOf = (prototype, key) => uncurry(Object.getOwnPropertyDescriptor(prototype, key).get);
 	var getPrototypeOf = Object.getPrototypeOf, getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
-	var getOwnPropertySymbols = Object.getOwnPropertySymbols, toStringTag = Symbol.toStringTag;
 	var freeze = Object.freeze, setPrototypeOf = Object.setPrototypeOf, newInstance = Reflect.construct, toString = String;
 	// A list to fill by index: no setter script gave Array.prototype sees it.
 	var newList = () => setPrototypeOf([], null);
@@ -55,7 +55,7 @@ var cloneIntrinsicsProgram = goja.MustCompile("cloneIntrinsics", `(function () {
 	var mapForEach = uncurry(Map.prototype.forEach), mapSet = uncurry(Map.prototype.set);
 	var setForEach = uncurry(Set.prototype.forEach), setAdd = uncurry(Set.prototype.add);
 	var typedArrayPrototype = getPrototypeOf(Uint8Array.prototype);
-	var typedArrayName = getterOf(typedArrayPrototype, toStringTag);
+	var typedArrayName = getterOf(typedArrayPrototype, Symbol.toStringTag);
 	var typedArrayView = ["buffer", "byteOffset", "length"].map(key => getterOf(typedArrayPrototype, key));
 	var dataView = ["buffer", "byteOffset", "byteLength"].map(key => getterOf(DataView.prototype, key));
 	var errors = {__proto__: null, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError};
@@ -79,25 +79,17 @@ var cloneIntrinsicsProgram = goja.MustCompile("cloneIntrinsics", `(function () {
 		mapEntries: map => { var n = 0, entries = newList(); mapForEach(map, (value, key) => { entries[n++] = key; entries[n++] = value; }); return entries; },
 		setValues: set => { var n = 0, values = newList(); setForEach(set, value => { values[n++] = value; }); return values; },
 		mapSet, setAdd,
-		// An array buffer view as its constructor's name and arguments, none for another object.
+		// An array buffer view as its constructor's name and arguments. Only the buffer of a DataView can be read
+		// once that is detached.
 		view: object => {
 			var name = typedArrayName(object), getters = typedArrayView;
-			try {
-				if (name === undefined) { name = "DataView"; getters = dataView; }
-				return [name, getters[0](object), getters[1](object), getters[2](object)];
-			} catch (e) { return []; }
+			if (name === undefined) { name = "DataView"; getters = dataView; }
+			var buffer = getters[0](object);
+			try { return [name, buffer, getters[1](object), getters[2](object)]; } catch (e) { return [name, buffer]; }
 		},
 		// The constructor an error's name stands for.
 		errorConstructor: error => { var name = toString(error.name); return errors[name] ? name : "Error"; },
-		ownData,
-		// The class string the object's prototype gives it.
-		classString: object => { try { return toString(getPrototypeOf(object)[toStringTag]); } catch (e) { return ""; } },
-		// The values the object has under symbols, where a wrapper holds what it wraps.
-		symbolValues: object => {
-			var symbols = getOwnPropertySymbols(object), values = newList();
-			for (var i = 0; i < symbols.length; i++) values[i] = ownData(object, symbols[i])[0];
-			return values;
-		},
+		ownData, ownSymbols: Object.getOwnPropertySymbols,
 	};
 })()`, false)
 
@@ -105,7 +97,13 @@ var cloneIntrinsicsProgram = goja.MustCompile("cloneIntrinsics", `(function () {
 // yet.
 func newCloneIntrinsics(vm *goja.Runtime) *cloneIntrinsics {
 	functions := must(vm.RunProgram(cloneIntrinsicsProgram)).ToObject(vm)
-	intrinsics := &cloneIntrinsics{vm: vm, functions: make(map[string]goja.Callable), objectPrototype: vm.NewObject().Prototype()}
+	object := vm.NewObject()
+	intrinsics := &cloneIntrinsics{
+		vm: vm, functions: make(map[string]goja.Callable),
+		objectToString:    object.Get("toString").ToObject(vm),
+		iteratorPrototype: must(vm.RunProgram(iteratorPrototype)).ToObject(vm),
+	}
+	intrinsics.hasOwnProperty, _ = goja.AssertFunction(object.Get("hasOwnProperty"))
 	for _, name := range functions.Keys() {
 		intrinsics.functions[name], _ = goja.AssertFunction(functions.Get(name))
 	}
@@ -133,6 +131,20 @@ func (i *cloneIntrinsics) list(name string, arguments ...goja.Value) []goja.Valu
 	var elements []goja.Value
 	forEachInSequence(i.vm, "", i.call(name, arguments...), func(element goja.Value) { elements = append(elements, element) })
 	return elements
+}
+
+// hasOwn reports whether object has a property key of its own.
+func (i *cloneIntrinsics) hasOwn(object *goja.Object, key goja.Value) bool {
+	return must(i.hasOwnProperty(object, key)).ToBoolean()
+}
+
+// ownData returns the value of object's own property key, and whether it has
+// one that is a data property.
+func (i *cloneIntrinsics) ownData(object *goja.Object, key goja.Value) (goja.Value, bool) {
+	if value := i.list("ownData", object, key); len(value) > 0 {
+		return value[0], true
+	}
+	return nil, false
 }
 
 // maxCloneDepth is how deeply objects may be nested in a message: V8 throws
@@ -244,9 +256,10 @@ func (c *structuredCloner) add(object *goja.Object, clone goja.Value) *goja.Obje
 
 // cloneObject returns the clone of an object met for the first time. The
 // cases are those of V8's ValueSerializer::WriteJSReceiver (:611, :587), told
-// apart by goja's class names and Go types, which script cannot change; a
-// platform object is V8ScriptValueSerializer::WriteHostObject's (:956, :959),
-// whose message names the interface.
+// apart by goja's class names and Go types, which script cannot change, as
+// it can an object's prototype and class string; a platform object is
+// V8ScriptValueSerializer::WriteHostObject's (:956, :959), whose message
+// names the interface.
 func (c *structuredCloner) cloneObject(object *goja.Object) *goja.Object {
 	if c.ctx.isWindow(object) {
 		c.throwNotCloneable("#<Window>")
@@ -279,7 +292,7 @@ func (c *structuredCloner) cloneObject(object *goja.Object) *goja.Object {
 	case "Error":
 		return c.cloneError(object)
 	case "Arguments":
-		c.throwNotCloneable("#<Object>")
+		c.throwNotCloneable(c.describe(object, class))
 	}
 	switch kind {
 	case bigIntType:
@@ -290,8 +303,6 @@ func (c *structuredCloner) cloneObject(object *goja.Object) *goja.Object {
 			c.throwDataCloneError("An ArrayBuffer is detached and could not be cloned.")
 		}
 		return c.add(object, newArrayBuffer(c.to.vm, buffer.Bytes()))
-	case promiseType:
-		c.throwNotCloneable("#<Promise>")
 	case mapType:
 		entries, clone := c.from.list("mapEntries", object), c.add(object, c.to.construct("Map"))
 		for i := 0; i < len(entries); i += 2 {
@@ -306,22 +317,17 @@ func (c *structuredCloner) cloneObject(object *goja.Object) *goja.Object {
 		}
 		return clone
 	}
-	// What is left is an array buffer view, which goja exports as a slice
-	// unless it is a DataView, a plain object, or one goja has no name for.
-	class := ""
-	prototype := object.Prototype()
-	hasOwnPrototype := prototype != nil && prototype != c.from.objectPrototype
-	if hasOwnPrototype {
-		class = c.from.call("classString", object).String()
+	implementation := implementationType(object)
+	if kind.Kind() == reflect.Slice || implementation == "*goja.dataViewObject" {
+		view := c.from.list("view", object)
+		view[1] = c.clone(view[1])
+		return c.add(object, c.to.construct(view[0].String(), view[1:]...))
 	}
-	if kind.Kind() == reflect.Slice || class == "DataView" {
-		if view := c.from.list("view", object); view != nil {
-			view[1] = c.clone(view[1])
-			return c.add(object, c.to.construct(view[0].String(), view[1:]...))
-		}
+	if className, ok := uncloneableClassNames[implementation]; ok {
+		c.throwNotCloneable(c.describe(object, className))
 	}
-	if hasOwnPrototype {
-		c.requirePlainObject(object, class)
+	if name := c.wrappedInterfaceName(object); name != "" {
+		c.throwNotCloneable(name + " object")
 	}
 	return c.cloneProperties(object, c.add(object, c.to.vm.NewObject()))
 }
@@ -332,19 +338,88 @@ var (
 	proxyType         = reflect.TypeFor[goja.Proxy]()
 	bigIntType        = reflect.TypeFor[*big.Int]()
 	arrayBufferType   = reflect.TypeFor[goja.ArrayBuffer]()
-	promiseType       = reflect.TypeFor[*goja.Promise]()
 	mapType           = reflect.TypeFor[[][2]any]()
 	setType           = reflect.TypeFor[[]any]()
 )
 
+// implementationType is the name of goja's Go type of object. For the kinds
+// of object that goja.Object has no other way to tell from a plain one it
+// stands in for the instance type of V8's map, which WriteJSReceiver
+// switches on.
+func implementationType(object *goja.Object) string {
+	return reflect.ValueOf(object).Elem().FieldByIndex(implementationField.Index).Elem().Type().String()
+}
+
+var implementationField, _ = reflect.TypeFor[goja.Object]().FieldByName("self")
+
+// uncloneableClassNames has the implementation types of the built-in objects
+// with internal slots V8 does not clone, and the class name V8 has for each
+// (JSReceiver::class_name). The wrapper of a BigInt has the type of a
+// Symbol's.
+var uncloneableClassNames = map[string]string{
+	"*goja.weakMapObject":          "WeakMap",
+	"*goja.weakSetObject":          "WeakSet",
+	"*goja.Promise":                "Object",
+	"*goja.primitiveValueObject":   "Symbol",
+	"*goja.generatorObject":        "Generator",
+	"*goja.arrayIterObject":        "Array Iterator",
+	"*goja.mapIterObject":          "Map Iterator",
+	"*goja.setIterObject":          "Set Iterator",
+	"*goja.stringIterObject":       "Object",
+	"*goja.regExpStringIterObject": "Object",
+}
+
+// describe is how V8 prints object, whose class name is className, in the
+// message: by the constructor it finds, unless object has a toString other
+// than Object's, and else by its class string. No getter runs. Mirrors
+// Object::NoSideEffectsToMaybeString and NoSideEffectsToString
+// (src/objects/objects.cc:576, :716 @ V8
+// f2f87d7723b08e31fde6cca9148937ce907309cf, :578, :715 @ V8
+// 656758a06c15addc37d10be10801718391848998). A function's own name property
+// stands in for the name V8 keeps beside it.
+func (c *structuredCloner) describe(object *goja.Object, className string) string {
+	if c.from.objectToString.SameAs(c.dataProperty(object, c.from.vm.ToValue("toString"))) {
+		constructor := c.dataProperty(object, c.from.vm.ToValue("constructor"))
+		if _, isFunction := goja.AssertFunction(constructor); isFunction {
+			if name, ok := c.dataProperty(constructor.(*goja.Object), c.from.vm.ToValue("name")).(goja.String); ok && name.Length() > 0 {
+				return "#<" + name.String() + ">"
+			}
+		}
+	}
+	if tag, ok := c.dataProperty(object, goja.SymToStringTag).(goja.String); ok {
+		className = tag.String()
+	}
+	return "[object " + className + "]"
+}
+
+// dataProperty returns the value of the data property key of object or of its
+// prototype chain, undefined for none and for an accessor. Mirrors
+// JSReceiver::GetDataProperty, which stops at a proxy. %IteratorPrototype%
+// has a constructor accessor in V8 and nothing in goja.
+func (c *structuredCloner) dataProperty(object *goja.Object, key goja.Value) goja.Value {
+	for ; object != nil && object.ExportType() != proxyType; object = object.Prototype() {
+		if c.from.hasOwn(object, key) {
+			if value, ok := c.from.ownData(object, key); ok {
+				return value
+			}
+			break
+		}
+		if object == c.from.iteratorPrototype && key.String() == "constructor" {
+			break
+		}
+	}
+	return goja.Undefined()
+}
+
 // cloneProperties clones the own enumerable properties of object that have a
 // string for a name into clone, and returns it. The names are listed before
-// the first getter runs; a property gone by its turn is left out
-// (ValueSerializer::WriteJSObjectPropertiesSlow, :1306, :1283).
+// the first getter runs; a property that is no longer object's own by its
+// turn is left out (ValueSerializer::WriteJSObjectPropertiesSlow, :1306,
+// :1283).
 func (c *structuredCloner) cloneProperties(object, clone *goja.Object) *goja.Object {
 	for _, key := range object.Keys() {
-		if value := object.Get(key); value != nil {
-			_ = clone.DefineDataProperty(key, c.clone(value), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE)
+		if c.from.hasOwn(object, c.from.vm.ToValue(key)) {
+			defineDataProperty(clone, key, c.clone(object.Get(key)))
 		}
 	}
 	return clone
@@ -358,18 +433,11 @@ func (c *structuredCloner) cloneError(object *goja.Object) *goja.Object {
 	define := func(name string, value goja.Value) {
 		_ = clone.DefineDataProperty(name, value, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE)
 	}
-	own := func(name string) (goja.Value, bool) {
-		property := c.from.list("ownData", object, c.from.vm.ToValue(name))
-		if len(property) == 0 {
-			return nil, false
-		}
-		return property[0], true
-	}
-	if message, ok := own("message"); ok {
+	if message, ok := c.from.ownData(object, c.from.vm.ToValue("message")); ok {
 		define("message", toDOMString(c.from.vm, c.context, message))
 	}
 	c.add(object, clone)
-	if cause, ok := own("cause"); ok {
+	if cause, ok := c.from.ownData(object, c.from.vm.ToValue("cause")); ok {
 		define("cause", c.clone(cause))
 	}
 	if stack, ok := object.Get("stack").(goja.String); ok {
@@ -397,27 +465,22 @@ func (c *structuredCloner) describeProxy(object *goja.Object) string {
 	return "#<Object>"
 }
 
-// requirePlainObject throws for an object that is no plain one although goja
-// does not tell: a wrapper of an interface (wrapperTypeInfo) and the
-// built-in objects with internal slots V8 does not clone, which their class
-// string, class, tells. An object of a script's own class is a plain one.
-func (c *structuredCloner) requirePlainObject(object *goja.Object, class string) {
-	for _, value := range c.from.list("symbolValues", object) {
-		if value.ExportType() == nil {
+// wrappedInterfaceName returns the name of the interface object is a wrapper
+// of (wrapperTypeInfo), or "": the slot that holds what it wraps is named for
+// it.
+func (c *structuredCloner) wrappedInterfaceName(object *goja.Object) string {
+	for _, slot := range c.from.list("ownSymbols", object) {
+		value, ok := c.from.ownData(object, slot)
+		if !ok || value.ExportType() == nil {
 			continue
 		}
 		if wrapped, ok := value.Export().(interface {
 			isWrapper(object *goja.Object) bool
 		}); ok && wrapped.isWrapper(object) {
-			c.throwNotCloneable(class + " object")
+			return slot.String()
 		}
 	}
-	switch {
-	case class == "WeakMap", class == "WeakSet", class == "WeakRef":
-		c.throwNotCloneable("#<" + class + ">")
-	case class == "Symbol", class == "Generator", strings.HasSuffix(class, " Iterator"):
-		c.throwNotCloneable("[object " + class + "]")
-	}
+	return ""
 }
 
 // isWrapper reports whether object is the wrapper the slot was made for.

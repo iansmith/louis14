@@ -47,6 +47,9 @@ for (const name in kinds) {
 // Other array buffer views.
 attempt("DataView of a class", () => new (class D extends DataView { get [Symbol.toStringTag]() { return "D"; } })(buffer, 2));
 attempt("Uint8Array, prototype null", () => Object.setPrototypeOf(new Uint8Array(buffer, 1), null));
+var transferred = new ArrayBuffer(4), detached = {DataView: new DataView(transferred, 1), Uint8Array: new Uint8Array(transferred, 1)};
+postMessage({name: "transfer", value: {}}, "*", [transferred]);
+for (const name in detached) attempt(name + ", detached", () => detached[name]);
 
 // Properties a getter changes before their turn.
 class P { get b() { return "inherited getter"; } }

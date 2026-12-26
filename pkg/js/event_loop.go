@@ -77,10 +77,9 @@ type eventLoop struct {
 	watchdog   taskWatchdog
 	firstErr   error
 
-	// hasFrames is true once a layout pass has loaded a frame of the page
-	// (noteFrames), and frameOwners has the element last found to embed each
-	// frame's document (frameOwner).
-	hasFrames   bool
+	// frameOwners has the element that embeds each document a layout pass
+	// loaded into a frame of the page (noteFrames), or did until another
+	// document replaced it (currentDocument) or the frame was removed.
 	frameOwners map[*html.Document]*html.Node
 }
 
@@ -116,7 +115,6 @@ func (l *eventLoop) shutdown() {
 		l.unschedule(l.delayedTasks[0])
 	}
 	l.engines = []*Engine{l.page}
-	clear(l.frameOwners)
 	// A page given up for a task that did not return kept its script
 	// stopped until now (givenUp).
 	l.page.vm.ClearInterrupt()

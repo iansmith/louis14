@@ -356,9 +356,12 @@ func (w *animationWrapper) effect() goja.Value {
 }
 
 // namedError builds an Error object with the given name, the shape of a
-// DOMException.
+// DOMException. goja makes a built-in error of the TypeError class alone,
+// whatever script did to the global Error and TypeError; the prototype of
+// that class's is Error's.
 func (ctx *domContext) namedError(name, message string) goja.Value {
-	ex := ctx.engine.cloneIntrinsics.construct("Error", ctx.vm.ToValue(message)).ToObject(ctx.vm)
+	ex := ctx.vm.NewTypeError("%s", message)
+	_ = ex.SetPrototype(ex.Prototype().Prototype())
 	_ = ex.Set("name", name)
 	return ex
 }
@@ -476,6 +479,7 @@ func (l *eventLoop) updateStyleAndLayout() map[*html.Node]*layout.Box {
 	l.noteFrames(l.page.doc)
 	l.forEachEngine(func(e *Engine) {
 		e.ctx.layoutStyles, e.ctx.layoutBoxes = l.page.layoutStyles, boxes
+		e.ctx.navigateWindowProxies()
 	})
 	l.page.loadPendingStyleImages(l.page.ctx)
 	return boxes

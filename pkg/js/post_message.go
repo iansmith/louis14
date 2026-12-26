@@ -103,8 +103,8 @@ func (ctx *domContext) postMessage(target *html.Document, arguments []goja.Value
 // throws. Mirrors PostMessageHelper::GetTargetOrigin
 // (post_message_helper.cc:112, :110) and the check of
 // LocalDOMWindow::DispatchMessageEventWithOriginCheck, which Blink makes when
-// the message arrives: a window may have another document by then, which here
-// is another window.
+// the message arrives: the window may show another document by then, which
+// here does not get the message.
 func (ctx *domContext) isTargetOrigin(targetOrigin string, target *html.Document) bool {
 	loop := ctx.engine.eventLoop
 	switch targetOrigin {

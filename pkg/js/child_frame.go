@@ -38,7 +38,10 @@ import (
 //     the last layout pass that reached its owner loaded. The scripts of a
 //     frame never laid out (display: none), of one script inserted or
 //     pointed elsewhere with no layout since, and of one that gets its
-//     document after the embedding document's load event do not run.
+//     document after the embedding document's load event do not run, so
+//     the window of a frame navigated by then receives no message. A frame
+//     whose source is taken away, or cannot be fetched, keeps the document
+//     it had, where Blink shows an empty one or an error page.
 //   - Geometry in the frame's own coordinates: getClientRects, offsetTop
 //     and the like measure a frame's elements in the page's coordinates,
 //     for the frame's scripts and the page's alike.
@@ -74,15 +77,15 @@ func walkFrameOwners(n *html.Node, visit func(owner *html.Node)) {
 	n.ForEachShadowIncludingChild(func(child *html.Node) { walkFrameOwners(child, visit) })
 }
 
-// noteFrames records whether a layout pass has loaded a frame into doc, the
-// page's document: until one has, no window has child frames, and a script
-// that asks for a global that does not exist need not have them looked for
-// (scopedChildFrames). Once true it stays so, since script may hold a frame
-// it took out of the document.
+// noteFrames records the owner of each frame in doc and in the frames under
+// it (frameOwners). A layout pass is what loads a document into a frame, so
+// this follows each (updateStyleAndLayout), and Execute's caller made the
+// first.
 func (l *eventLoop) noteFrames(doc *html.Document) {
-	if !l.hasFrames {
-		walkFrameOwners(doc.Root, func(*html.Node) { l.hasFrames = true })
-	}
+	walkFrameOwners(doc.Root, func(owner *html.Node) {
+		l.frameOwners[owner.NestedDocument] = owner
+		l.noteFrames(owner.NestedDocument)
+	})
 }
 
 // hasScriptsInFrameTree reports whether doc or a document in a frame under
@@ -100,7 +103,7 @@ func hasScriptsInFrameTree(doc *html.Document) bool {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so load calls this before its
 // document's load event. A frame document with no script has nothing to run,
 // and its child frames are loaded from here. A frame that the script of an
-// earlier one removed does not load.
+// earlier one removed, or pointed elsewhere, does not load.
 //
 // Divergence: a child frame's load event is followed in Blink by the load
 // event of its owner element (LocalDOMWindow::DispatchLoadEvent →
@@ -110,11 +113,10 @@ func hasScriptsInFrameTree(doc *html.Document) bool {
 func (e *Engine) loadChildFrames(doc *html.Document) {
 	for _, frame := range childFrames(doc) {
 		child := frame.doc
-		e.frameOwners[child] = frame.owner
 		switch {
 		case !e.canEnterScript():
 			return
-		case !e.isAttached(child):
+		case !e.isCurrent(child):
 		case hasScripts(child):
 			e.loadChildFrame(child)
 		default:
@@ -149,49 +151,46 @@ func (e *Engine) nameFrame(err error) error {
 	return fmt.Errorf("frame %q: %w", e.doc.Source.URL, err)
 }
 
-// frameOwner returns the element that embeds doc as its content document: the
-// frame owner layout loaded it for (html.FrameSource.Container), while it is
-// in its document and its source is the one doc was loaded from. nil is the
-// answer for a top-level document and for the document of a frame that is
-// gone. Mirrors Document::LocalOwner → Frame::DeprecatedLocalOwner, which a
-// frame detached from its owner no longer has (Frame::Detach,
+// frameOwner returns the element that embeds doc as its content document,
+// while it is in a document. nil is the answer for a top-level document, for
+// one that another has replaced in its frame, and for the document of a frame
+// that is gone. Mirrors Document::LocalOwner → Frame::DeprecatedLocalOwner,
+// which a frame detached from its owner no longer has (Frame::Detach,
 // core/frame/frame.cc:112 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (l *eventLoop) frameOwner(doc *html.Document) *html.Node {
-	container := doc.Source.Container
-	if container == nil {
+	owner := l.frameOwners[doc]
+	if owner == nil || owner.NestedDocument != doc {
 		return nil
 	}
-	embeds := func(n *html.Node) bool { return n.NestedDocument == doc }
-	owner := l.frameOwners[doc]
-	if owner == nil {
-		walkFrameOwners(container.Root, func(n *html.Node) {
-			if embeds(n) {
-				owner = n
-			}
-		})
-		if owner == nil {
-			return nil
-		}
-		l.frameOwners[doc] = owner
-	}
-	if !embeds(owner) || !isInDocument(owner, container) {
+	if container := owner.GetDocument(); container == nil || !isInDocument(owner, container) {
 		return nil
 	}
 	return owner
 }
 
+// currentDocument returns the document now in the frame doc was loaded into:
+// doc itself until a layout pass loads another there, and for the page's.
+// What script holds of the frame, its window, goes with the frame.
+func (l *eventLoop) currentDocument(doc *html.Document) *html.Document {
+	if owner := l.frameOwners[doc]; owner != nil {
+		return owner.NestedDocument
+	}
+	return doc
+}
+
 // parentDocument returns the document that embeds doc, or nil when doc is
 // the page's top-level document or its frame is gone.
 func (l *eventLoop) parentDocument(doc *html.Document) *html.Document {
-	if l.frameOwner(doc) == nil {
-		return nil
+	if owner := l.frameOwner(doc); owner != nil {
+		return owner.GetDocument()
 	}
-	return doc.Source.Container
+	return nil
 }
 
 // isAttached reports whether doc is shown in a frame of the page: whether it
 // is the page's top-level document, or the frames around it are all still
-// there.
+// there. A frame pointed at another source shows the document it has until
+// the next one is loaded.
 func (l *eventLoop) isAttached(doc *html.Document) bool {
 	for doc != nil && doc != l.page.doc {
 		doc = l.parentDocument(doc)
@@ -199,23 +198,37 @@ func (l *eventLoop) isAttached(doc *html.Document) bool {
 	return doc != nil
 }
 
+// isCurrent reports whether doc is attached and no frame around it has been
+// pointed at another source (layout.FrameOwnerAttributeSet).
+func (l *eventLoop) isCurrent(doc *html.Document) bool {
+	for doc != nil && doc != l.page.doc {
+		if doc.Source.Container == nil {
+			return false
+		}
+		doc = l.parentDocument(doc)
+	}
+	return doc != nil
+}
+
 // isContextDestroyed reports whether the engine's document is a frame's that
-// is gone: removed from its page, pointed at another source, or in a frame
-// that is. The first call to find that ends the script context
-// (contextDestroyed) and takes the engine from the event loop, for good.
-// Mirrors ContextLifecycleNotifier::IsContextDestroyed
+// is gone, or about to be (isCurrent): removed from its page, pointed at
+// another source, or in a frame that is. The first call to find that ends the
+// script context (contextDestroyed) and takes the engine from the event loop,
+// for good. Mirrors ContextLifecycleNotifier::IsContextDestroyed
 // (platform/context_lifecycle_notifier.h:26), which is true from
-// LocalDOMWindow::FrameDestroyed on (core/frame/local_dom_window.cc:1116-1148 @
-// feb46ee808abee961e9321277b70b55697d3f8ad, :1114-1147 @
+// LocalDOMWindow::FrameDestroyed on (core/frame/local_dom_window.cc:1116-1148
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, :1114-1147 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
-// Divergence: Blink destroys the document at the removal, and loads another
-// when the frame owner is inserted again. louis14 has a hook at neither: a
-// frame removed and inserted again in one task, before anything asks, stays
-// what it was, and one inserted again later keeps its old document, whose
-// scripts no longer run.
+// Divergence: Blink destroys the document at the removal, and loads another,
+// into another frame with another window, when the frame owner is inserted
+// again. louis14 has a hook at neither: a frame removed and inserted again in
+// one task, before anything asks, stays what it was, and one inserted again
+// later keeps its old document, whose scripts no longer run, and its window.
+// A navigated frame's document lives on in Blink until the next one is ready;
+// here its scripts stop at once.
 func (e *Engine) isContextDestroyed() bool {
-	if e.destroyed || !e.isChildFrame || e.isAttached(e.doc) {
+	if e.destroyed || !e.isChildFrame || e.isCurrent(e.doc) {
 		return e.destroyed
 	}
 	e.destroyed = true

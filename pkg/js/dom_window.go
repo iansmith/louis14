@@ -1,7 +1,6 @@
 package js
 
 import (
-	"slices"
 	"strconv"
 
 	"louis14/pkg/html"
@@ -71,26 +70,78 @@ func registerDOMWindow(ctx *domContext, window *goja.Object, doc *html.Document)
 		return goja.Null()
 	})
 	defineReadOnlyAttribute(vm, window, goja.FLAG_TRUE, "closed", func() goja.Value { return vm.ToValue(!ctx.engine.isAttached(doc)) })
-	_ = window.DefineDataProperty("postMessage", newFunction(vm, "postMessage", 1, func(call goja.FunctionCall) goja.Value {
+	defineDataProperty(window, "postMessage", newFunction(vm, "postMessage", 1, func(call goja.FunctionCall) goja.Value {
 		ctx.postMessage(doc, call.Arguments)
 		return goja.Undefined()
-	}), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE)
+	}))
 }
 
-// registerWindowProxy defines the same on window, the object of ctx for the
-// window of another document, doc, with the members registerGlobalWindow
-// gives the global object.
+// registerWindowProxy makes window the object of ctx for the window of
+// another document, doc: it has the members registerGlobalWindow gives the
+// global object, and those of the document (initializeWindowProxy). In a
+// runtime with no Engine, which has no page, it has no place in a frame tree.
+//
+// The window is the frame's, and outlives doc: "The outer global proxy is
+// reused across navigations" (bindings/core/v8/window_proxy.h:75).
 func registerWindowProxy(ctx *domContext, window *goja.Object, doc *html.Document) {
-	registerDOMWindow(ctx, window, doc)
-	installFrameTree(ctx.vm, window, func() (*domContext, *html.Document) { return ctx, doc })
+	if ctx.engine != nil {
+		installFrameTree(ctx.vm, window, func() (*domContext, *html.Document) { return ctx, ctx.engine.currentDocument(doc) })
+	}
+	initializeWindowProxy(ctx, window, doc)
+}
+
+// initializeWindowProxy defines on window, one of ctx's window proxies, its
+// document, doc, window and self referring back to itself, its place in the
+// frame tree (registerDOMWindow) and the scrolling of its view
+// (registerWindowScroll).
+func initializeWindowProxy(ctx *domContext, window *goja.Object, doc *html.Document) {
+	defineDataProperty(window, "document", ctx.documentProxy(doc))
+	defineDataProperty(window, "window", window)
+	defineDataProperty(window, "self", window)
+	if ctx.engine != nil {
+		registerDOMWindow(ctx, window, doc)
+	}
+	registerWindowScroll(ctx, window, doc)
+	ctx.windowProxies[doc] = window
+}
+
+// navigateWindowProxies gives each window proxy of ctx whose frame a layout
+// pass loaded another document into the members of that document's window.
+// What it had of its own, script's properties included, goes: the global
+// object behind the proxy is a new one. Mirrors LocalFrame::SetDOMWindow →
+// WindowProxyManager::ClearForNavigation (core/frame/local_frame.cc:1171,
+// :1121).
+//
+// Divergence: a property of script's that is not enumerable and has a symbol
+// for its key stays. goja lists those through a call into the runtime only,
+// which may be interrupted here (interruptScript).
+func (ctx *domContext) navigateWindowProxies() {
+	for doc, proxy := range ctx.windowProxies {
+		current := ctx.engine.currentDocument(doc)
+		if current == doc {
+			continue
+		}
+		delete(ctx.windowProxies, doc)
+		window := proxy.(*goja.Object)
+		// An error is top's, which stays.
+		for _, name := range window.GetOwnPropertyNames() {
+			_ = window.Delete(name)
+		}
+		for _, symbol := range window.Symbols() {
+			_ = window.DeleteSymbol(symbol)
+		}
+		initializeWindowProxy(ctx, window, current)
+	}
 }
 
 // registerNamedFrames takes the elements off the global object that a child
-// frame of ctx's document hides by its name (windowProperties).
+// frame of ctx's document hides by its name (windowProperties). It comes
+// before registerDOMWindow, whose frameElement is an element too.
 func registerNamedFrames(ctx *domContext) {
-	for _, frame := range ctx.engine.scopedChildFrames(ctx.doc) {
-		if name, _ := frame.owner.GetAttribute("name"); name != "" && ctx.unwrapNode(ctx.vm.Get(name)) != nil {
-			_ = ctx.vm.GlobalObject().Delete(name)
+	global := ctx.vm.GlobalObject()
+	for _, owner := range ctx.engine.scopedChildFrames(ctx.doc) {
+		if name, _ := owner.GetAttribute("name"); name != "" && ctx.unwrapNode(global.Get(name)) != nil {
+			_ = global.Delete(name)
 		}
 	}
 }
@@ -122,8 +173,15 @@ func defineReplaceableAttribute(vm *goja.Runtime, holder *goja.Object, name stri
 	defineAttribute(vm, holder, goja.FLAG_TRUE, name, func(goja.Value) *goja.Object { return holder },
 		func(*goja.Object) goja.Value { return get() },
 		func(holder *goja.Object, value goja.Value) {
-			_ = holder.DefineDataProperty(name, value, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE)
+			defineDataProperty(holder, name, value)
 		})
+}
+
+// defineDataProperty gives object an own property that script may write,
+// list and delete. Unlike goja.Object.Set it does not look for the name in
+// the prototype chain, where a window has its frames (windowProperties).
+func defineDataProperty(object *goja.Object, name string, value goja.Value) {
+	_ = object.DefineDataProperty(name, value, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE)
 }
 
 // topWindow returns the window of the top-level document of the page doc is
@@ -135,15 +193,23 @@ func (ctx *domContext) topWindow(doc *html.Document) goja.Value {
 	return ctx.windowProxy(ctx.engine.page.doc)
 }
 
-// scopedChildFrames returns the child frames of doc its window shows: those
-// whose owner is in no shadow tree, and none once the frame of doc itself is
-// gone. Mirrors FrameTree::ScopedChildCount and ScopedChild
-// (core/page/frame_tree.cc:174, :146 @ feb46ee8, :164, :136 @ a9f50e52).
-func (l *eventLoop) scopedChildFrames(doc *html.Document) []childFrame {
-	if !l.hasFrames || !l.isAttached(doc) {
+// scopedChildFrames returns the owners of the child frames the window of doc
+// shows: those in no shadow tree, and none once the frame of doc itself is
+// gone. In a page with no frame it need not look for any, which a script that
+// asks for a global that does not exist has it do. Mirrors
+// FrameTree::ScopedChildCount and ScopedChild (core/page/frame_tree.cc:174,
+// :146, :164, :136).
+func (l *eventLoop) scopedChildFrames(doc *html.Document) []*html.Node {
+	if len(l.frameOwners) == 0 || !l.isAttached(doc) {
 		return nil
 	}
-	return slices.DeleteFunc(childFrames(doc), func(frame childFrame) bool { return frame.owner.IsInShadowTree() })
+	var owners []*html.Node
+	walkFrameOwners(doc.Root, func(owner *html.Node) {
+		if !owner.IsInShadowTree() {
+			owners = append(owners, owner)
+		}
+	})
+	return owners
 }
 
 // windowProperties is the object in the prototype chain of a window that
@@ -187,16 +253,16 @@ func (p *windowProperties) Get(key string) goja.Value {
 	if ctx == nil || key == "" {
 		return nil
 	}
-	frames := ctx.engine.scopedChildFrames(doc)
+	owners := ctx.engine.scopedChildFrames(doc)
 	if index, err := strconv.ParseUint(key, 10, 32); err == nil && strconv.FormatUint(index, 10) == key {
-		if index < uint64(len(frames)) {
-			return ctx.windowProxy(frames[index].doc)
+		if index < uint64(len(owners)) {
+			return ctx.windowProxy(owners[index].NestedDocument)
 		}
 		return nil
 	}
-	for _, frame := range frames {
-		if name, _ := frame.owner.GetAttribute("name"); name == key {
-			return ctx.windowProxy(frame.doc)
+	for _, owner := range owners {
+		if name, _ := owner.GetAttribute("name"); name == key {
+			return ctx.windowProxy(owner.NestedDocument)
 		}
 	}
 	return nil

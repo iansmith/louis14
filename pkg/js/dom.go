@@ -548,12 +548,15 @@ func (ctx *domContext) documentProxy(doc *html.Document) goja.Value {
 
 // windowProxy returns the window of doc: the global object for the document
 // script runs in, and for any other of the page (a frame's contentWindow,
-// parent, top) a window-like object with its document, window/self referring
-// back to itself, its place in the frame tree (registerDOMWindow) and the
-// scrolling of its view (registerWindowScroll). That is an object of this
-// script context over the other document: the globals of the other document's
-// own scripts (Engine.loadChildFrame) are not on it.
+// parent, top) a window-like object (registerWindowProxy). That is an object
+// of this script context over the other document: the globals of the other
+// document's own scripts (Engine.loadChildFrame) are not on it. A frame has
+// one window, whichever document it shows: that of a document another has
+// replaced is the window of the other.
 func (ctx *domContext) windowProxy(doc *html.Document) goja.Value {
+	if ctx.engine != nil {
+		doc = ctx.engine.currentDocument(doc)
+	}
 	if doc == ctx.doc {
 		return ctx.vm.GlobalObject()
 	}
@@ -561,12 +564,7 @@ func (ctx *domContext) windowProxy(doc *html.Document) goja.Value {
 		return v
 	}
 	win := ctx.vm.NewObject()
-	_ = win.Set("document", ctx.documentProxy(doc))
-	_ = win.Set("window", win)
-	_ = win.Set("self", win)
 	registerWindowProxy(ctx, win, doc)
-	registerWindowScroll(ctx, win, doc)
-	ctx.windowProxies[doc] = win
 	return win
 }
 
