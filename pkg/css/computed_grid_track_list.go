@@ -4,11 +4,11 @@ import "strings"
 
 // NamedGridLinesMap maps a line name to the 0-based indices of its lines, in
 // ascending order. Mirrors Blink's NamedGridLinesMap (core/style/
-// named_grid_lines_map.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// named_grid_lines_map.h:14 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type NamedGridLinesMap map[string][]int
 
 // add names the line at index (StyleBuilderConverter::ConvertGridLineNamesList,
-// core/css/resolver/style_builder_converter.cc @
+// core/css/resolver/style_builder_converter.cc:1648-1669 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (m NamedGridLinesMap) add(names []string, index int) {
 	for _, name := range names {

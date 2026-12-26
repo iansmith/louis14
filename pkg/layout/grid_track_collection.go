@@ -19,7 +19,7 @@ type gridLayoutTrackCollection struct {
 	gap float64
 	// gutterSize is the distance between two tracks: the gap and the space
 	// the content alignment distributes between them, measured between the
-	// first two offsets, or 0 with fewer than two tracks (GutterSize,
+	// first two offsets when there are two (GutterSize,
 	// grid_track_collection.h:262 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad; :269 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -69,15 +69,6 @@ func (c *gridLayoutTrackCollection) endExtraMargin(end int) float64 {
 	return c.extra.end
 }
 
-// gutter is the distance between two tracks: gutterSize once it is known,
-// the gap before and for a single track.
-func (c *gridLayoutTrackCollection) gutter() float64 {
-	if len(c.offsets) > 1 {
-		return c.gutterSize
-	}
-	return c.gap
-}
-
 // hasNonDefiniteTrack reports whether one of the tracks has no fixed size.
 // Mirrors GridLayoutTrackCollection::HasNonDefiniteTrack
 // (grid_track_collection.cc:954 @ feb46ee808abee961e9321277b70b55697d3f8ad).
@@ -109,7 +100,7 @@ type subgridTrackSpan struct {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (c *gridLayoutTrackCollection) createSubgridTrackCollection(span subgridTrackSpan) gridLayoutTrackCollection {
 	n := span.end - span.begin
-	delta := span.gutter - c.gutter()
+	delta := span.gutter - c.gutterSize
 	inheritedStart, inheritedEnd := c.startExtraMargin(span.begin), c.endExtraMargin(span.end)
 	if span.isOppositeDirection {
 		inheritedStart, inheritedEnd = inheritedEnd, inheritedStart
@@ -153,7 +144,7 @@ func (c *gridLayoutTrackCollection) equal(other *gridLayoutTrackCollection) bool
 // from begin to end: with the space distributed between the tracks, unlike
 // calculateSetSpanSize (LOU-1412).
 func (c *gridLayoutTrackCollection) subgridAreaSize(begin, end int) float64 {
-	return c.spanSize(begin, end, c.gutter())
+	return c.spanSize(begin, end, c.gutterSize)
 }
 
 // calculateSetSpanSize is the size of the tracks from begin to end
@@ -232,7 +223,7 @@ func (c *gridLayoutTrackCollection) finalizeSetsGeometry(available float64, cont
 // grid_track_collection.cc:1051-1092 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (c *gridLayoutTrackCollection) setOffsets(offset, gutter float64) {
-	c.offsets = make([]float64, len(c.sizes))
+	c.offsets, c.gutterSize = make([]float64, len(c.sizes)), gutter
 	for i, size := range c.sizes {
 		c.offsets[i] = offset
 		if !math.IsNaN(size) {
@@ -281,6 +272,21 @@ func (c *gridLayoutTrackCollection) adjustSetOffsets(index int, delta float64) {
 	for i := index; i < len(c.offsets); i++ {
 		c.offsets[i] += delta
 	}
+}
+
+// resetGutterKeepingOffsets makes the gutter the gap again, which leaves out
+// the space distributed between the tracks, without moving them: a track then
+// reaches to where the next one starts, less the gap, and the last one grows as
+// much. That is the state of a Blink collection after BuildSets, which sets
+// gutter_size_ alone, when no FinalizeSetsGeometry follows
+// (grid_track_collection.cc:601-619, :1094, :1120-1135 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *gridLayoutTrackCollection) resetGutterKeepingOffsets() {
+	excess := c.gutterSize - c.gap
+	for i := range c.sizes {
+		c.sizes[i] += excess
+	}
+	c.gutterSize = c.gap
 }
 
 // clone copies the offsets and sizes, which adjustSingleSetOffset and

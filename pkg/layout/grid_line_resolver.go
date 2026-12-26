@@ -88,7 +88,9 @@ func (r *gridLineResolver) inheritLinesFromParent(parent *gridLineResolver, area
 		mergeNamedGridLines(lines.explicit, parent.explicitNamedLines(columnsInParent), span, isOppositeDirection)
 		parent.expandAutoRepeatLines(lines.explicit, columnsInParent, span, isOppositeDirection)
 		// The implicit lines of the merged areas
-		// (CreateImplicitNamedGridLinesFromGridArea).
+		// (CreateImplicitNamedGridLinesFromGridArea,
+		// core/style/computed_grid_template_areas.cc:10-34 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		for name, a := range r.mergedAreas {
 			start, end := gridAreaLines(&a, columns)
 			lines.implicit[name+"-start"] = append(lines.implicit[name+"-start"], *start-1)
@@ -305,7 +307,8 @@ type gridSpan struct {
 }
 
 // contains reports whether line lies within the span, its end line included
-// (GridSpan::Contains).
+// (GridSpan::Contains, core/style/grid_area.h:90-96 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s gridSpan) contains(line int) bool { return line >= s.start && line <= s.end }
 
 // lineWithin counts a line of the grid from the span's start, or back from

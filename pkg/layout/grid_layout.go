@@ -56,11 +56,11 @@ type gridItem struct {
 	result  *LayoutResult
 	// availableBlockSize is the available and percentage block size result
 	// was laid out with at the item's columns (the grid's definite content
-	// block size, or Indefinite); an item laid out in its grid area
-	// (itemAreaSpaceBuilder) does not read it.
+	// block size, or Indefinite), or fallbackSizeLayout; an item laid out in
+	// its grid area (itemAreaSpaceBuilder) does not read it.
 	availableBlockSize float64
 	// measuredInlineSize is the size of the columns result was laid out at
-	// (the item's max-content size while a subgrid's columns are not known);
+	// (what stands in for it in layoutItemAtFallbackSize);
 	// NaN for a layout that was not at a size of its columns.
 	measuredInlineSize float64
 	wdm                WritingDirectionMode

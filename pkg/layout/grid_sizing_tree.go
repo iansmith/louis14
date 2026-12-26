@@ -54,9 +54,6 @@ type gridSizingNode struct {
 	// has_deferred_subgrid_baseline_, grid_sizing_tree.h:182-208 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	hasBlockSizeDependentItem, hasIndefiniteStandaloneAxis, hasDeferredSubgridBaseline bool
-	// minMaxCache is a subgrid's intrinsic size in the axis that has tracks of
-	// its own, nil when it must be computed.
-	minMaxCache *subgridMinMaxSizesCache
 	// columnContributions are, on the root of a tree that is only measured, the
 	// contributions of ordinary items to columns (ordinaryColumnContribution).
 	columnContributions map[columnContributionMeasure]gridColumnContribution
