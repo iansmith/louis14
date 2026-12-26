@@ -800,6 +800,8 @@ func computeEmbeddingLevels(runes []rune, baseLevel int, classes []xbidi.Class) 
 
 	stack := make([]dirEntry, 1, 64)
 	stack[0] = dirEntry{level: baseLevel}
+	// The isolates on the stack.
+	validIsolateCount := 0
 
 	for i, r := range runes {
 		cur := stack[len(stack)-1]
@@ -854,16 +856,18 @@ func computeEmbeddingLevels(runes []rune, baseLevel int, classes []xbidi.Class) 
 			if newLevel <= maxDepth && len(stack) < maxDepth+2 {
 				flags |= dirPropFlag(class)
 				stack = append(stack, dirEntry{level: newLevel, isolate: true})
+				validIsolateCount++
 			}
 
+		// X6a: a PDI that matches no isolate pops nothing.
 		case popDirectionalIsolate:
-			for len(stack) > 1 {
-				top := stack[len(stack)-1]
-				stack = stack[:len(stack)-1]
-				if top.isolate {
-					flags |= dirPropFlag(xbidi.PDI)
-					break
+			if validIsolateCount > 0 {
+				flags |= dirPropFlag(xbidi.PDI)
+				for !stack[len(stack)-1].isolate {
+					stack = stack[:len(stack)-1]
 				}
+				stack = stack[:len(stack)-1]
+				validIsolateCount--
 			}
 			level := stack[len(stack)-1].level
 			levels[i] = level
