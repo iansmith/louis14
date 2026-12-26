@@ -22,7 +22,8 @@ type paragraphLineBreaker struct {
 	// moved.
 	lb *LineBreaker
 	// linesUntilClamp is the number of lines line-clamp leaves, 0 for no clamp
-	// (LineClampData::LinesUntilClamp).
+	// (LineClampData::LinesUntilClamp, core/layout/line_clamp_data.h:76 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	linesUntilClamp int
 }
 

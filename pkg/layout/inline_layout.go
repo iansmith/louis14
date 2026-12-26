@@ -580,9 +580,11 @@ func (bla *BlockLayoutAlgorithm) balancedLineWidth(lb *LineBreaker, space *Exclu
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3619-3627 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 //
-// Blink reads it from the block's space (ConstraintSpace::GetLineClampData),
-// which has no such data here yet (LOU-837). Until then a block deeper in the
-// container has no clamp, and the lines of the siblings before are not counted.
+// Blink reads it from the block's space (ConstraintSpace::GetLineClampData,
+// core/layout/constraint_space.h:738-740 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which has no such data here yet
+// (LOU-837). Until then a block deeper in the container has no clamp, and the
+// lines of the siblings before are not counted.
 func (bla *BlockLayoutAlgorithm) linesUntilClamp() int {
 	container := bla.node.Parent()
 	if children := bla.node.Children(); container == nil && len(children) > 0 {

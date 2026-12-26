@@ -160,7 +160,9 @@ func TestLinesNotBalancedByBisection(t *testing.T) {
 // TestNestedBalancedAtomicInlinesLaidOutOnce checks that balancing a paragraph
 // does not lay out its atomic inlines again for every width it tries: the layouts
 // would multiply at every level of nested ones. In Blink the layout cache of the
-// box answers from the second time on.
+// box answers from the second time on (BlockNode::Layout,
+// core/layout/block_node.cc:433-435 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :435-436 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestNestedBalancedAtomicInlinesLaidOutOnce(t *testing.T) {
 	runs := func(depth int) int64 {
 		return nestedLayoutRuns(t, "width:100px;font:10px/1 Ahem;text-wrap:balance", func(int) string {
