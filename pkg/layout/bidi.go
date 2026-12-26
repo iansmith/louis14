@@ -385,6 +385,11 @@ func ResolveBidiLevelsPlaintext(itemsData *InlineItemsData) {
 	})
 }
 
+// isIsolateInitiator reports whether a class is LRI, RLI or FSI.
+func isIsolateInitiator(class xbidi.Class) bool {
+	return class == xbidi.LRI || class == xbidi.RLI || class == xbidi.FSI
+}
+
 // resolveAllLevels applies W1-W7, N1-N2, and I1-I2 to compute final per-rune
 // levels. Per UAX#9 BD13, level runs connected by isolate initiator/PDI pairs
 // are joined into isolating run sequences, and W/N rules are applied to each
@@ -430,7 +435,7 @@ func resolveAllLevels(classes []xbidi.Class, embLevels []int, paraLevel int) []i
 	var isoStack []int // stack of initiator positions
 	for pos := 0; pos < n; pos++ {
 		cls := classes[pos]
-		if cls == xbidi.LRI || cls == xbidi.RLI || cls == xbidi.FSI {
+		if isIsolateInitiator(cls) {
 			isoStack = append(isoStack, pos)
 		} else if cls == xbidi.PDI && len(isoStack) > 0 {
 			initPos := isoStack[len(isoStack)-1]
@@ -464,8 +469,7 @@ func resolveAllLevels(classes []xbidi.Class, embLevels []int, paraLevel int) []i
 		curRun := r
 		for {
 			lastPos := curRun.end - 1
-			lastCls := classes[lastPos]
-			if lastCls != xbidi.LRI && lastCls != xbidi.RLI && lastCls != xbidi.FSI {
+			if !isIsolateInitiator(classes[lastPos]) {
 				break
 			}
 			pdiRI, ok := matchingPDIRun[lastPos]
@@ -509,8 +513,9 @@ func resolveAllLevels(classes []xbidi.Class, embLevels []int, paraLevel int) []i
 		if firstRun.start > 0 {
 			prevLevel = embLevels[firstRun.start-1]
 		}
+		// X10: an isolate initiator that ends its sequence has no PDI.
 		succLevel := paraLevel
-		if lastRun.end < n {
+		if lastRun.end < n && !isIsolateInitiator(classes[lastRun.end-1]) {
 			succLevel = embLevels[lastRun.end]
 		}
 		sos := typeForLvl(maxInt(prevLevel, lvl))
