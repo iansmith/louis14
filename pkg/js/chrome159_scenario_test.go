@@ -1,0 +1,79 @@
+package js
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"louis14/pkg/html"
+	"louis14/pkg/layout"
+	"louis14/pkg/weborigin"
+)
+
+// parseHTMLAt is parseHTML for a document loaded from pageURL: its URL and
+// its base URL are pageURL, and its origin that URL's.
+func parseHTMLAt(t *testing.T, pageURL, markup string) *html.Document {
+	t.Helper()
+	doc := parseHTML(t, markup)
+	doc.Source, doc.BaseDir = html.FrameSource{URL: pageURL}, pageURL
+	doc.CommitSecurityOrigin(weborigin.SecurityOrigin{})
+	return doc
+}
+
+// runScriptAt is runMarkupScript for a document loaded from pageURL
+// (parseHTMLAt).
+func runScriptAt(t *testing.T, engine *Engine, pageURL, markup, script string) string {
+	t.Helper()
+	doc := parseHTMLAt(t, pageURL, logMarkup+markup)
+	return runLoggingScript(t, engine, doc, script)
+}
+
+// testOrigin is the origin of the pages the tests load over HTTP (the WPT
+// server's), and testPageURL one such page.
+const (
+	testOrigin  = "http://web-platform.test:8000"
+	testPageURL = testOrigin + "/dir/page.html"
+)
+
+// scenarioDocumentURL is the URL of the document a Chrome 159 scenario runs
+// in: Chrome wrote the logs for a page loaded from a file: URL, whose origin
+// serializes as "file://".
+const scenarioDocumentURL = "file:///scenario/page.html"
+
+// runChrome159Scenario runs testdata/chrome159/<name>.js and compares its
+// log with the one Chrome 159 wrote for it, <name>.txt, entry by entry. The
+// document is laid out in an 800x600 viewport, for the scripts that read a
+// box.
+func runChrome159Scenario(t *testing.T, name string) {
+	t.Helper()
+	read := func(ext string) string {
+		data, err := os.ReadFile(filepath.Join("testdata", "chrome159", name+ext))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	doc := parseHTMLAt(t, scenarioDocumentURL, logMarkup)
+	layoutPass := func() *layout.LayoutEngine {
+		le := layout.NewLayoutEngine(800, 600)
+		le.Layout(doc)
+		return le
+	}
+	engine := New()
+	engine.setLayoutPasses(layoutPass(), layoutPass)
+	got := strings.Split(runLoggingScript(t, engine, doc, read(".js")), ";")
+	want := strings.Split(strings.TrimRight(read(".txt"), "\n"), ";")
+	for i := 0; i < len(got) || i < len(want); i++ {
+		var g, w string
+		if i < len(got) {
+			g = got[i]
+		}
+		if i < len(want) {
+			w = want[i]
+		}
+		if g != w {
+			t.Errorf("%s: log entry %d = %q, Chrome 159 has %q", name, i, g, w)
+		}
+	}
+}

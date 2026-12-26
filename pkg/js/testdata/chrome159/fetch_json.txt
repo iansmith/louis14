@@ -1,0 +1,1 @@
+bad:true:SyntaxError:undefined;good:object:1;zero:true:SyntaxError:undefined;cut:true:SyntaxError:undefined;

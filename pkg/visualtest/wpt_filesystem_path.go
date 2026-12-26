@@ -93,26 +93,42 @@ func newWPTResourceResolver(basePath string) wptResourceResolver {
 	r := wptResourceResolver{
 		basePath: basePath,
 		docRoot:  findWPTRoot(basePath),
-		mounts:   wptOtherMounts,
 		cfg:      DefaultWPTServerConfig(),
 	}
 	var sectionsURL string
-	switch filepath.Base(r.docRoot) {
-	case "wpt-css2":
-		r.mounts, sectionsURL = wptCSS2Mounts, "/css/CSS2/"
-	case "wpt-css3":
-		r.mounts, sectionsURL = wptCSS3Mounts, "/css/"
-	default:
-		return r
+	if r.mounts, sectionsURL = wptCorpus(r.docRoot); sectionsURL != "" {
+		r.urlDir = wptURLPath(r.docRoot, basePath)
 	}
-	// docRoot is basePath or one of its ancestors, so Rel cannot fail.
-	rel, _ := filepath.Rel(r.docRoot, basePath)
+	return r
+}
+
+// wptCorpus returns the mount table of the corpus whose doc root is docRoot
+// and the URL path upstream serves its sections under; wptOtherMounts and ""
+// when docRoot is not a corpus.
+func wptCorpus(docRoot string) (mounts []wptMountPoint, sectionsURL string) {
+	switch filepath.Base(docRoot) {
+	case "wpt-css2":
+		return wptCSS2Mounts, "/css/CSS2/"
+	case "wpt-css3":
+		return wptCSS3Mounts, "/css/"
+	}
+	return wptOtherMounts, ""
+}
+
+// wptURLPath returns the path of the URL upstream serves file at, a file or
+// a directory under docRoot: the inverse of the mount tables. Outside a
+// corpus it is the path from docRoot.
+func wptURLPath(docRoot, file string) string {
+	rel, err := filepath.Rel(docRoot, file)
+	if err != nil {
+		return ""
+	}
 	rel = filepath.ToSlash(rel)
-	if inWPTRootDir(rel) {
+	_, sectionsURL := wptCorpus(docRoot)
+	if sectionsURL == "" || inWPTRootDir(rel) {
 		sectionsURL = "/"
 	}
-	r.urlDir = path.Join(sectionsURL, rel)
-	return r
+	return path.Join(sectionsURL, rel)
 }
 
 // filesystemPath returns the corpus file for uri, the analog of wptserve's
@@ -171,11 +187,43 @@ func (r wptResourceResolver) fetch(uri string) ([]byte, error) {
 	return stdnet.RequestResource(r.readFile)(uri)
 }
 
-// readFile reads the corpus file that serves uri.
+// readFile reads the corpus file that serves uri, as wptserve sends it.
 func (r wptResourceResolver) readFile(uri string) ([]byte, error) {
-	p, err := r.filesystemPath(uri)
+	data, _, err := r.serve(uri)
+	return data, err
+}
+
+// serve returns what wptserve answers a request for uri with, and the corpus
+// file it is read from. A file with ".sub." in its name has its {{…}} tokens
+// substituted: wrap_pipeline gives it the sub pipe (wptserve/handlers.py:152-155
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whatever it holds, a script
+// or a stylesheet as much as a document. A ?pipe= of the URL is not run
+// here, and the sub pipe's HTML escaping of a markup file's values is not
+// done: no value of the config has a character to escape.
+func (r wptResourceResolver) serve(uri string) (data []byte, file string, err error) {
+	file, err = r.filesystemPath(uri)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return os.ReadFile(p)
+	data, err = os.ReadFile(file)
+	if err != nil {
+		return nil, "", err
+	}
+	if strings.Contains(filepath.Base(file), ".sub.") {
+		data = []byte(ApplyWPTSubstitutionsWithConfig(string(data), file, r.docRoot, r.cfg))
+	}
+	return data, file, nil
+}
+
+// documentURL returns the URL wptserve serves the corpus file name of the
+// resolver's directory at, the directory's own URL for no name, and ""
+// outside the corpus.
+func (r wptResourceResolver) documentURL(name string) string {
+	if r.urlDir == "" {
+		return ""
+	}
+	if name == "" {
+		return r.cfg.serverOrigin() + strings.TrimSuffix(r.urlDir, "/") + "/"
+	}
+	return r.cfg.serverOrigin() + path.Join(r.urlDir, name)
 }

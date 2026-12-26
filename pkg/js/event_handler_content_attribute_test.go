@@ -80,14 +80,25 @@ func TestEventHandlerContentAttribute_FragmentAndClone(t *testing.T) {
 	}
 }
 
-// So do those in the contents of a <template>, parsed or cloned.
+// So do those in the contents of a <template>, parsed or cloned. The contents
+// are of a document that is not active, where an image requests nothing
+// (ImageLoader::UpdateFromElement, core/loader/image_loader.cc:627 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :648 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the images load once they
+// are in the page: this log is Chrome 159's, which logs nothing while they
+// stay in the template.
 func TestEventHandlerContentAttribute_TemplateContents(t *testing.T) {
 	got := runMarkupScript(t, New(), `<template id="t"><img onload="log('template')"></template>`, fmt.Sprintf(`
 		var t = document.getElementById("t"), clone = t.cloneNode(true);
-		t.content.firstChild.setAttribute("src", %[1]q);
-		clone.content.firstChild.setAttribute("src", %[1]q);
+		var parsed = t.content.firstChild, cloned = clone.content.firstChild;
+		parsed.setAttribute("src", %[1]q);
+		cloned.setAttribute("src", %[1]q);
+		document.body.appendChild(parsed);
+		document.body.appendChild(cloned);
+		log("moved");
+		window.addEventListener("load", function() { log("window load"); });
 	`, pngDataURL(t, 3, 2)))
-	if want := "template;template;"; got != want {
+	if want := "moved;template;template;window load;"; got != want {
 		t.Errorf("log = %q, want %q", got, want)
 	}
 }

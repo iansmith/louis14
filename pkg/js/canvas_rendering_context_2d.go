@@ -12,8 +12,6 @@ import (
 	"louis14/pkg/geometry"
 	"louis14/pkg/graphics"
 	"louis14/pkg/html"
-	"louis14/pkg/images"
-	urlpkg "louis14/pkg/url"
 
 	"github.com/dop251/goja"
 )
@@ -80,7 +78,7 @@ func (e *elementAccessor) canvasGet(key string) (goja.Value, bool) {
 // (SetUnsignedIntegralAttribute, html_canvas_element.cc:422-435); ok is
 // false for any other key.
 func (e *elementAccessor) canvasSet(key string, val goja.Value) bool {
-	var def int
+	var def uint32
 	switch key {
 	case "width":
 		def = html.DefaultCanvasWidth
@@ -89,11 +87,7 @@ func (e *elementAccessor) canvasSet(key string, val goja.Value) bool {
 	default:
 		return false
 	}
-	v := int64(toUint32(val))
-	if v > 0x7fffffff {
-		v = int64(def)
-	}
-	e.setAttribute(key, strconv.FormatInt(v, 10))
+	e.setAttribute(key, unsignedIntegralAttribute(val, def))
 	return true
 }
 
@@ -247,7 +241,7 @@ func (c *canvasRenderingContext2D) drawImage(ctx *domContext, call goja.Function
 	// The default object size of an image with no natural size is the
 	// canvas's (Canvas2DRecorderContext::drawImage passes
 	// gfx::SizeF(Width(), Height())).
-	src := canvasImageSource(ctx, ctx.unwrapNode(call.Argument(0)), geometry.SizeF{Width: float64(bm.Rect.Dx()), Height: float64(bm.Rect.Dy())})
+	src := canvasImageSource(ctx, c.canvas, ctx.unwrapNode(call.Argument(0)), geometry.SizeF{Width: float64(bm.Rect.Dx()), Height: float64(bm.Rect.Dy())})
 	if src == nil {
 		return
 	}
@@ -277,53 +271,76 @@ func (c *canvasRenderingContext2D) drawImage(ctx *domContext, call goja.Function
 	graphics.DrawImageRect(bm, src, srcRect, dstRect, true)
 }
 
-// canvasImageSource returns the pixels of a CanvasImageSource: an <img>'s
-// loaded image (its ImageLoader's request has loaded), oriented as drawn (HTMLImageElement::GetSourceImageForCanvas
-// respects the image's EXIF orientation), or another <canvas>'s bitmap.
-// Nil when there is nothing to draw: not an image source, not loaded, or an
-// empty canvas. An <img> whose image is an SVG document is that document
-// drawn at its concrete object size under defaultObjectSize
+// canvasImageSource returns the pixels of a CanvasImageSource drawn into
+// canvas: the image of an <img> or an SVG <image> (isImageElement), once its
+// request has ended with one (ImageLoader::ImageComplete and an image
+// without error), or another <canvas>'s bitmap. Nil when there is nothing
+// to draw: not an image source, not loaded, or an empty canvas. An element
+// whose image is an SVG document is that document drawn at its concrete
+// object size under defaultObjectSize
 // (ImageElementBase::GetSourceImageForCanvas, core/html/canvas/
-// image_element_base.cc:55-96 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
-// Engine.SetSVGImageForCanvas).
-func canvasImageSource(ctx *domContext, node *html.Node, defaultObjectSize geometry.SizeF) image.Image {
+// image_element_base.cc:51 @ feb46ee808abee961e9321277b70b55697d3f8ad, :55 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; Engine.SetSVGImageForCanvas).
+//
+// A bitmap is drawn as the image-orientation of the canvas element says,
+// "because the alternative would result in complex rules depending on the
+// source of the image" (Canvas2DRecorderContext::drawImage,
+// modules/canvas/canvas2d/canvas_2d_recorder_context.cc:2354 @ feb46ee8,
+// :2155 @ a9f50e52), and always oriented when the canvas may not read it
+// (RespectImageOrientationInternal, :880 @ feb46ee8, :856 @ a9f50e52, over
+// ImageElementBase::WouldTaintOrigin), which imageContent.unoriented
+// already holds.
+func canvasImageSource(ctx *domContext, canvas, node *html.Node, defaultObjectSize geometry.SizeF) image.Image {
 	if node == nil || node.Type != html.ElementNode {
 		return nil
 	}
-	switch node.TagName {
-	case "canvas":
+	switch {
+	case node.HasHTMLTagName("canvas"):
 		if node.CanvasBitmap == nil {
 			return nil
 		}
 		return node.CanvasBitmap
-	case "img":
-		// Only an image whose request has loaded is drawn
-		// (HTMLImageElement::GetSourceImageForCanvas).
-		src := node.ImageSourceURL()
-		if src == "" || ctx.engine == nil {
+	case isImageElement(node):
+		if ctx.engine == nil {
 			return nil
 		}
-		if l := ctx.engine.imageLoaders[node]; l == nil || !l.imageLoaded {
+		loader := ctx.engine.startedImageLoader(ctx, node)
+		if loader == nil || !loader.imageComplete || loader.content == nil {
 			return nil
 		}
-		src = urlpkg.CompleteURL(src, ctx.doc.BaseDir)
-		if !images.ImageLoadIsAttempted(src, ctx.engine.imageFetcher) {
-			return nil
-		}
-		if svg := images.LoadSVGImageWithFetcher(src, ctx.engine.imageFetcher); svg != nil {
+		if svg := loader.content.svg; svg != nil {
 			// An engine with no painter draws no SVG image.
 			if draw := ctx.engine.svgImageForCanvas; draw != nil {
 				return draw(svg, defaultObjectSize)
 			}
 			return nil
 		}
-		img, err := images.OrientedImageWithFetcher(src, ctx.engine.imageFetcher)
-		if err != nil || img.Bounds().Empty() {
-			return nil
+		if canvasRespectImageOrientation(ctx, canvas) == graphics.RespectImageOrientation {
+			return loader.content.oriented
 		}
-		return img
+		return loader.content.unoriented
 	}
 	return nil
+}
+
+// canvasRespectImageOrientation mirrors HTMLCanvasElement::
+// RespectImageOrientation (core/html/canvas/html_canvas_element.cc:2209 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :2046 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the image-orientation of the
+// canvas's computed style, computed first for a canvas that has none. As in
+// Blink a style computed before is not updated. A canvas with no layout
+// object has the initial value there (LayoutObject::GetImageOrientation,
+// core/layout/layout_object.cc:4465 @ feb46ee8); here so has every canvas
+// without a computed style of the last layout, one in a display: none
+// subtree included.
+func canvasRespectImageOrientation(ctx *domContext, canvas *html.Node) graphics.RespectImageOrientationEnum {
+	if ctx.layoutStyles[canvas] == nil {
+		ctx.updateStyleAndLayoutTree()
+	}
+	if style := ctx.layoutStyles[canvas]; style != nil {
+		return style.ImageOrientation()
+	}
+	return graphics.RespectImageOrientation
 }
 
 // normalizedCanvasRect is a canvas rect with non-finite values rejected

@@ -3,13 +3,16 @@ package visualtest
 import (
 	"bytes"
 	"encoding/base64"
+	"fmt"
 	stdhtml "html"
 	"image"
 	"image/draw"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The tests in this file render pages of the corpus directory
@@ -59,6 +62,9 @@ func imageOriginRequests(t *testing.T) []imageOriginRequest {
 		{"default port", "http://web-platform.test" + exifPath, "", drawnOriented},
 		{"other scheme", "https://web-platform.test:8443" + exifPath, "", drawnOriented},
 		{"subdomain", "http://www.web-platform.test:8000" + exifPath, "", drawnOriented},
+		// The host get_host_info() names REMOTE_HOST.
+		{"www1 subdomain", "http://www1.web-platform.test:8000" + exifPath, "", drawnOriented},
+		{"www2 subdomain of the other host", "http://www2.not-web-platform.test:8000" + exifPath, "", drawnOriented},
 		{"other host", "http://not-web-platform.test:8000" + exifPath, "", drawnOriented},
 		{"scheme-relative other host", "//not-web-platform.test:8000" + exifPath, "", drawnOriented},
 		// The header does not matter to a request that is not a CORS one.
@@ -174,6 +180,102 @@ func TestImageOrigin_ForcesOrientation(t *testing.T) {
 			return `<svg width="200" height="200" style="display:block"><image href="` + url + `"` + crossorigin + ` style="image-orientation:` + orientation + `"/></svg>`
 		})
 	})
+}
+
+// drawImage draws an image a canvas may not read under the image's own
+// orientation, and any other under the canvas's image-orientation
+// (Canvas2DRecorderContext::RespectImageOrientationInternal,
+// modules/canvas/canvas2d/canvas_2d_recorder_context.cc:880 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :856 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, with
+// ImageElementBase::WouldTaintOrigin, core/html/canvas/
+// image_element_base.cc:94 @ feb46ee8, :98 @ a9f50e52, and
+// HTMLCanvasElement::RespectImageOrientation, core/html/canvas/
+// html_canvas_element.cc:2209 @ feb46ee8). The image is the one its element
+// asked for: an <img>'s, or an SVG <image>'s (SVGImageElement is an
+// ImageElementBase, core/svg/svg_image_element.h:39 @ feb46ee8). An image
+// that failed to load draws nothing.
+func TestImageOrigin_CanvasDrawImage(t *testing.T) {
+	const canvas = `<canvas id="c" width="120" height="120" style="display:block;image-orientation:%s"></canvas><script>
+onload = () => { try { document.getElementById("c").getContext("2d").drawImage(document.getElementById("i"), 10, 10); } catch (e) {} };
+</script>`
+	requests := append(imageOriginRequests(t), crossOriginAttributeRequests()...)
+	t.Run("img", func(t *testing.T) {
+		checkImageOrigin(t, requests, func(url, crossorigin, orientation string) string {
+			return `<img id="i" src="` + url + `"` + crossorigin + ` style="display:none">` + fmt.Sprintf(canvas, orientation)
+		})
+	})
+	t.Run("svg image", func(t *testing.T) {
+		checkImageOrigin(t, requests, func(url, crossorigin, orientation string) string {
+			return `<svg width="120" height="120" style="display:block"><image id="i" href="` + url + `"` + crossorigin + `/></svg>` + fmt.Sprintf(canvas, orientation)
+		})
+	})
+}
+
+// An image the document has already loaded is complete as soon as an element
+// asks for it, so script draws it in the task that set src; one it has not
+// loaded draws nothing there (ImageLoader::ShouldLoadImmediately and the
+// branch of ImageLoader::UpdateFromElement that takes it,
+// core/loader/image_loader.cc:732,671 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :752,692 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; an image that is not complete is
+// no source, ImageElementBase::GetSourceImageForCanvas, core/html/canvas/
+// image_element_base.cc:51 @ feb46ee8, :55 @ a9f50e52). The URL of the image
+// not yet loaded carries a per-run nonce: the image cache is process-global.
+func TestCanvasDrawImage_LoadedImageInTheSameTask(t *testing.T) {
+	const loaded = exifImage
+	other := "support/exif-orientation-3-lr.jpg?unloaded=" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	page := func(script string) *image.RGBA {
+		return imageOriginPage(t, `<canvas id="a" width="120" height="120"></canvas><canvas id="b" width="120" height="120"></canvas>
+<script>
+function draw(canvas, img) { document.getElementById(canvas).getContext("2d").drawImage(img, img.width * 0.1, 0, 20, 20, 0, 0, 120, 120); }
+const first = new Image();
+first.src = "`+loaded+`";
+`+script+`</script>`)
+	}
+	got := page(`onload = () => {
+  for (const [canvas, src] of [["a", "` + loaded + `"], ["b", "` + other + `"]]) {
+    const img = new Image();
+    img.src = src;
+    draw(canvas, img);
+  }
+};`)
+	if !samePixels(got, page(`first.onload = () => draw("a", first);`)) {
+		t.Error("want the loaded image drawn and the other not")
+	}
+	if samePixels(got, page("")) {
+		t.Error("nothing was drawn")
+	}
+}
+
+// The list of available images holds an image by its absolute URL, the one
+// script reads back from img.src, so an SVG <image> given that URL is
+// complete in the same task although the <img> named the image by a relative
+// URL (ImageLoader::ImageSourceToKURL completes the URL before
+// ShouldLoadImmediately asks the memory cache, core/loader/
+// image_loader.cc:705, :732 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :725, :752 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// SVGImageElement::ImageSourceURL, core/svg/svg_image_element.cc:172 @ both).
+// It is what image-orientation-none-cross-origin-svg.html does.
+func TestCanvasDrawImage_SVGImageOfALoadedImagesURLInTheSameTask(t *testing.T) {
+	page := func(script string) *image.RGBA {
+		return imageOriginPage(t, `<img id="i" src="`+exifImage+`" style="display:none"><canvas id="c" width="120" height="120"></canvas>
+<script>
+const img = document.getElementById("i");
+function draw(source) { document.getElementById("c").getContext("2d").drawImage(source, 0, 0); }
+onload = () => {`+script+`};
+</script>`)
+	}
+	got := page(`
+  const image = document.createElementNS("http://www.w3.org/2000/svg", "image");
+  image.setAttribute("href", img.src);
+  draw(image);`)
+	if !samePixels(got, page(`draw(img);`)) {
+		t.Error("want the SVG <image> drawn as the <img> of the same URL is")
+	}
+	if samePixels(got, page("")) {
+		t.Error("nothing was drawn")
+	}
 }
 
 // An SVG image has no orientation to force: only a bitmap is

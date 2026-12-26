@@ -48,8 +48,19 @@ func TestSecurityOrigin_ToString(t *testing.T) {
 		"https://a.test:443/":                    "https://a.test",
 		"https://a.test:80/":                     "https://a.test:80",
 		"blob:https://a.test/6a7b":               "https://a.test",
-		"data:,a":                                "null",
-		"about:blank":                            "null",
+		// The host is the canonical one: each row is new URL(url).origin as
+		// measured in Chrome 159.
+		"http://ex ample.com/":       "http://ex%20ample.com",
+		"http://A.TEST./x":           "http://a.test.",
+		"http://[0:0::1]:81/":        "http://[::1]:81",
+		"http://0x7f.1/":             "http://127.0.0.1",
+		"http:a.test/x":              "http://a.test",
+		"HTTP://User@A.test:80/":     "http://a.test",
+		"ws://a.test/":               "ws://a.test",
+		"file:///a/b":                "file://",
+		"blob:blob:https://a.test/1": "null",
+		"data:,a":                    "null",
+		"about:blank":                "null",
 	} {
 		if got := Create(url).ToString(); got != want {
 			t.Errorf("Create(%q).ToString() = %q, want %q", url, got, want)

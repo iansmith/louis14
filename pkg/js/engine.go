@@ -20,7 +20,8 @@ import (
 type Engine struct {
 	vm *goja.Runtime
 	// imageFetcher loads the images script asks for (img.src); nil serves
-	// only data: URLs. See SetImageFetcher.
+	// only data: URLs, and blob: URLs to script (fetcherForURL). See
+	// SetImageFetcher.
 	imageFetcher images.ImageFetcher
 	// svgImageForCanvas draws an SVG image for a canvas. See
 	// SetSVGImageForCanvas.
@@ -28,8 +29,15 @@ type Engine struct {
 	// imageLoaders holds each <img>'s ImageLoader state
 	// (html_image_element.go).
 	imageLoaders map[*html.Node]*imageLoader
+	// availableImages is the list of available images: the request each
+	// loaded image was fetched with, by its URL as the memory cache keys
+	// it (shouldLoadImmediately in html_image_element.go).
+	availableImages map[string]images.ImageRequest
 	// tasks queues posted tasks (postTask), run after the current one.
 	tasks []*postedTask
+	// publicURLs holds the blob: URLs script registered
+	// (URL.createObjectURL).
+	publicURLs publicURLManager
 
 	// Layout snapshot from the most recent layout pass, used to back
 	// getComputedStyle. Set via SetLayoutSnapshot before Execute, and again
@@ -127,6 +135,10 @@ func New() *Engine {
 	// In browsers, `window` is the global object. Set it so scripts using
 	// `window.onload`, `window.document`, etc. work as expected.
 	vm.Set("window", vm.GlobalObject())
+	// Window.self, the same object (core/frame/window.idl:40 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad and @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	vm.Set("self", vm.GlobalObject())
 
 	// requestAnimationFrame and cancelAnimationFrame: see
 	// Engine.requestAnimationFrame for when the frame runs. A first argument
@@ -448,6 +460,18 @@ func bodyOnloadHandler(doc *html.Document) string {
 // element-level onload callbacks (e.g. iframe.onload) are fired.
 func (e *Engine) Execute(doc *html.Document) error {
 	e.doc = doc
+	// The document starts with nothing of the document an earlier Execute
+	// ran: an ImageLoader belongs to its element, a document's destruction
+	// revokes its blob: URLs (PublicURLManager::ContextDestroyed,
+	// core/fileapi/public_url_manager.cc:259 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad, :227 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the list of available
+	// images is the engine's own (no Blink analog: the memory cache is the
+	// renderer's and holds a resource weakly), so that what a page loads
+	// does not depend on the page before it.
+	clear(e.imageLoaders)
+	e.availableImages = nil
+	e.publicURLs = publicURLManager{}
 	// Register document global pointing at this document's DOM
 	ctx := registerDocument(e.vm, doc)
 	// Give the DOM context a reference to the engine so element proxies
@@ -479,6 +503,12 @@ func (e *Engine) Execute(doc *html.Document) error {
 	}
 
 	e.registerImageConstructor(ctx)
+	registerURL(ctx)
+	registerBlob(ctx)
+	registerURLFileAPI(ctx)
+	registerFileReader(ctx)
+	registerResponse(ctx)
+	registerGlobalFetch(ctx)
 	e.registerXMLSerializer(ctx)
 	registerWindowViewportSize(e.vm, ctx)
 	registerWindowScroll(ctx, e.vm.GlobalObject(), doc)
@@ -599,10 +629,12 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// got one (HTMLFrameOwnerElement::DispatchLoad → DispatchScopedEvent,
 	// core/html/html_frame_owner_element.cc:606-608 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), at the elements that
-	// dispatch one (dispatchesLoadEvent).
+	// dispatch one (dispatchesLoadEvent). An image element is not one of
+	// them, an SVG <image> included: its image loader posts load or error
+	// when its request ends (updateImageFromElement).
 	runLoadTask(func() error {
 		for _, node := range append([]*html.Node(nil), ctx.listenerTargets...) {
-			if node != doc.Root && node != ctx.window && dispatchesLoadEvent(node) && ctx.hasEventListeners(node, eventTypeLoad) {
+			if node != doc.Root && node != ctx.window && dispatchesLoadEvent(node) && !isImageElement(node) && ctx.hasEventListeners(node, eventTypeLoad) {
 				ctx.dispatchEvent(node, eventTypeLoad, false)
 			}
 		}

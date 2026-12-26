@@ -108,7 +108,7 @@ func (r *Louis14Renderer) RenderAutoHeight(htmlContent string, width int) (*imag
 
 	// Execute JavaScript if engine is configured
 	if r.jsEngine != nil && js.HasScriptWork(doc) {
-		boxes = r.executeScripts(doc, layoutEngine, newEngine, imageFetcher)
+		boxes = r.executeScripts(doc, layoutEngine, newEngine, &imageFetcher)
 	}
 
 	// Measure content height from box tree
@@ -192,8 +192,12 @@ func newLayoutEngine(viewportWidth, viewportHeight float64, imageFetcher images.
 // executeScripts runs doc's scripts on the renderer's JavaScript engine and
 // returns the boxes of the layout pass that follows them
 // (js.Engine.ExecuteWithLayout). first is the pass the caller already ran.
-func (r *Louis14Renderer) executeScripts(doc *html.Document, first *layout.LayoutEngine, newEngine func() *layout.LayoutEngine, imageFetcher images.ImageFetcher) []*layout.Box {
-	r.jsEngine.SetImageFetcher(imageFetcher)
+// The scripts fetch through *imageFetcher, which from then on is the
+// engine's fetcher (js.Engine.ImageFetcher): the passes newEngine makes and
+// the paint load what the page fetches and the blob: URLs its scripts made.
+func (r *Louis14Renderer) executeScripts(doc *html.Document, first *layout.LayoutEngine, newEngine func() *layout.LayoutEngine, imageFetcher *images.ImageFetcher) []*layout.Box {
+	r.jsEngine.SetImageFetcher(*imageFetcher)
+	*imageFetcher = r.jsEngine.ImageFetcher()
 	r.jsEngine.SetSVGImageForCanvas(render.SVGImageForCanvas(r.fonts))
 	boxes, err := r.jsEngine.ExecuteWithLayout(doc, first, newEngine)
 	if err != nil {
@@ -291,7 +295,7 @@ func (r *Louis14Renderer) Render(htmlContent string, target *image.RGBA) error {
 	// With scripts to run, the layout pass that follows them is the one
 	// painted: a paint of the first pass would be painted over whole.
 	if r.jsEngine != nil && js.HasScriptWork(doc) {
-		paint(render.NewRendererForImage(target), r.executeScripts(doc, layoutEngine, newEngine, imageFetcher))
+		paint(render.NewRendererForImage(target), r.executeScripts(doc, layoutEngine, newEngine, &imageFetcher))
 		return nil
 	}
 	paint(r.newRenderer(target), boxes)

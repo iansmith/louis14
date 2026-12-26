@@ -122,3 +122,68 @@ func TestLocationHashAssignmentWithoutDirectiveDoesNotFireHook(t *testing.T) {
 		t.Error("OnFragmentDirective fired for a plain (non-:~:) hash assignment")
 	}
 }
+
+// location's attributes are the parts of the document's URL (Location::href
+// to Location::hash over Location::Url, core/frame/location.cc:85-153 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, which read them with the
+// functions of UrlUtilsReadOnly, core/url/url_utils_read_only.cc:35-74 @
+// feb46ee8; DOMURLUtilsReadOnly, core/url/dom_url_utils_read_only.cc:34-68 @
+// a9f50e52), and a fragment set from script is part of href.
+func TestLocationIsTheDocumentURL(t *testing.T) {
+	const pageURL = testOrigin + "/css/a/b.html?x=1#frag"
+	got := runScriptAt(t, New(), pageURL, "", `
+		log([location.href, location.origin, location.protocol, location.host, location.hostname, location.port,
+			location.pathname, location.search, location.hash, String(location), document.location === location].join(" "));
+		location.hash = "other";
+		log(location.href + " " + location.hash);
+	`)
+	want := pageURL + " " + testOrigin + " http: web-platform.test:8000 web-platform.test 8000 /css/a/b.html ?x=1 #frag " + pageURL + " true;" +
+		testOrigin + "/css/a/b.html?x=1#other #other;"
+	if got != want {
+		t.Errorf("log = %q, want %q", got, want)
+	}
+}
+
+// The same attributes as Chrome 159 reads them in a document loaded from a
+// file: URL.
+func TestLocationMatchesChrome159(t *testing.T) { runChrome159Scenario(t, "location") }
+
+// window.location and document.location are [PutForwards=href,
+// LegacyUnforgeable] (core/frame/window.idl:43 @ feb46ee8 and @ a9f50e52;
+// core/dom/document.idl:94 @ feb46ee8, :98 @ a9f50e52): setting either sets
+// location.href, and neither can be deleted or redefined.
+func TestLocationPutForwardsMatchesChrome159(t *testing.T) {
+	runChrome159Scenario(t, "location_put_forwards")
+}
+
+// Setting location.href to the document's URL navigates within the document
+// only when the URL has a fragment (FrameLoader::
+// ShouldPerformFragmentNavigation, core/loader/frame_loader.cc:1645 @
+// feb46ee8, :1593 @ a9f50e52): without one the frame starts a load, and
+// location reads as before.
+func TestLocationSameURLMatchesChrome159(t *testing.T) {
+	runChrome159Scenario(t, "location_same_url")
+}
+
+// TestLocationOfAnEnginesSecondDocument covers the window's location
+// accessor, which script cannot redefine and so is defined once on the
+// global object an engine's documents share: it is the Location of the
+// document the engine runs now.
+func TestLocationOfAnEnginesSecondDocument(t *testing.T) {
+	engine := New()
+	for _, url := range []string{"http://first.test/a", "http://second.test/b"} {
+		doc := parseHTMLAt(t, url, `<p>x</p>`)
+		doc.Scripts = append(doc.Scripts, `
+			location = "#f";
+			window.__readBack = [location.href, document.location.href, location === document.location].join();
+		`)
+		if err := engine.Execute(doc); err != nil {
+			t.Fatal(err)
+		}
+		got := engine.vm.Get("__readBack").String()
+		if want := url + "#f," + url + "#f,true"; got != want {
+			t.Errorf("document %s: location = %q, want %q", url, got, want)
+		}
+	}
+}
