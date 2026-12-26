@@ -290,11 +290,17 @@ var svgLayoutObjectTags = map[string]bool{
 }
 
 // svgTransformableContainerTags are the elements that paint their children and
-// no more, with a transform (LayoutSVGTransformableContainer). An element that
-// is not here and has no kind of node of its own builds nothing, and neither
-// does its content: it has no layout object (<metadata>, an unknown element, a
-// filter primitive outside a <filter>), or none that its parent takes (<stop>;
-// a <tspan> or <textPath> that no <text> collected).
+// no more, with a transform (LayoutSVGTransformableContainer; CreateLayoutObject
+// in svg_g_element.cc:32-43, svg_a_element.cc:111-117, svg_switch_element.cc:
+// 35-37 and svg_use_element.cc:520-522, core/svg/ @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// An element that is not here and has no kind of node of its own builds
+// nothing, and neither does its content. It has no layout object
+// (LayoutObjectIsNeeded in svg_metadata_element.h:38, svg_stop_element.h:54,
+// svg_unknown_element.h:54, and svg_filter_primitive_standard_attributes.cc:
+// 172-178 outside a <filter>, same SHA), or it is a <tspan> or <textPath> that
+// no <text> collected.
 var svgTransformableContainerTags = map[string]bool{"g": true, "a": true, "switch": true, "use": true}
 
 // svgLeafTag reports whether tag's layout object takes no SVG children: a
@@ -403,7 +409,9 @@ func registerSVGResource(elt ElementAdapter, lengthCtx SVGLengthContext, styleRe
 		// its purpose is to declare resource elements. Recurse to
 		// register any paint servers inside, but do not produce a
 		// visible node. A <marker>, which louis14 does not paint yet, is
-		// a hidden container too (LayoutSVGResourceMarker).
+		// a hidden container too (LayoutSVGResourceMarker, core/svg/
+		// svg_marker_element.cc:155-157 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		buildSVGHiddenContainer(elt, lengthCtx, styleResolver, resources)
 	default:
 		return false
@@ -538,10 +546,8 @@ func svgTextHasUnsupportedFilter(style *css.Style) bool {
 
 // BuildSVGTree builds the SVGNode of elt, by its tag name: a shape, an <image>,
 // a <text> and an <svg> or <symbol> have a node of their own, the
-// svgTransformableContainerTags an SVGContainer, and any other element none.
-//
-// Mirrors the CreateLayoutObject of Blink's SVG elements. A display:none
-// element produces no node (layoutObjectIsNeeded).
+// svgTransformableContainerTags an SVGContainer, and any other element none. A
+// display:none element produces no node (layoutObjectIsNeeded).
 func BuildSVGTree(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver StyleResolver) SVGNode {
 	return buildSVGTreeWithResources(elt, false, lengthCtx, styleResolver, nil)
 }
