@@ -118,6 +118,19 @@ func TestLinesNotBalancedByBisection(t *testing.T) {
 		{"80px", clampBox + "2", `aaaa bb cc`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
 		{"80px", clampBox + "1;display:block", `aaaa bb cc`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
 	})
+	// The clamp is that of a -webkit-box, and goes to the children in its
+	// formatting context (core/layout/block_layout_algorithm.cc:3619-3627 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	checkLinePositions(t, []linePositionCase{
+		{"80px", "text-wrap:balance;" + clampBox + "1", inOwnBlock, "80x10 |0:@0aaaa@50bb |10:@0cc"},
+		{"80px", "text-wrap:balance;" + clampBox + "1;display:-webkit-inline-box", inOwnBlock, "80x10 |0:@0aaaa@50bb |10:@0cc"},
+		{"80px", "text-wrap:balance;height:20px", `<div style="` + clampBox + `1;display:flex">` + inOwnBlock + `</div>`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
+		{"80px", "text-wrap:balance;height:20px", `<div style="` + clampBox + `1;display:inline-flex;width:80px">` + inOwnBlock + `</div>`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
+		{"80px", "text-wrap:balance;height:20px", `<div style="` + clampBox + `1"><div style="display:flow-root">` + paragraph + `</div></div>`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
+		{"80px", "text-wrap:balance;height:20px", `<div style="` + clampBox + `1"><div style="overflow:hidden">` + paragraph + `</div></div>`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
+		{"80px", "text-wrap:balance;position:relative;" + clampBox + "1", `x<div style="position:absolute;top:10px;left:0;width:80px">` + paragraph + `</div>`, "80x10 |0:@0x |10:@0aaaa |20:@0bb@30cc"},
+		{"80px", "text-wrap:balance;height:20px", `<div style="writing-mode:vertical-lr;` + clampBox + `1"><div style="writing-mode:horizontal-tb;width:80px">` + paragraph + `</div></div>`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
+	})
 	// The same in the anonymous item of a text.
 	checkLinePositions(t, []linePositionCase{
 		{"100px", "text-wrap:balance;" + clampBox + "2", `aaaa bb cc aaaa bb cc dd`, "100x20 |0:@0aaaa@50bb@80cc |10:@0aaaa@50bb@80cc |20:@0dd"},
