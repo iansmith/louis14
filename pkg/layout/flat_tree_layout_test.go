@@ -8,6 +8,7 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/html"
 	"louis14/pkg/layout/svg"
+	"louis14/pkg/text"
 )
 
 // parseShadowPage parses page and attaches to each host of shadows, by its
@@ -65,12 +66,19 @@ func layoutTreeOfShadowPage(t *testing.T, page string, shadows ...[2]string) str
 func shadowPageLayoutRoot(t *testing.T, page string, shadows ...[2]string) *LayoutInputNode {
 	t.Helper()
 	doc := parseShadowPage(t, page, shadows...)
+	return layoutTreeOf(doc, findDOMElement(doc.Root, byTag("body")), text.FontConfig{})
+}
+
+// layoutTreeOf returns the layout tree of node, styled as doc's stylesheets
+// say, with the fonts of fonts.
+func layoutTreeOf(doc *html.Document, node *html.Node, fonts text.FontConfig) *LayoutInputNode {
 	builder := &LayoutTreeBuilder{
 		styles:        css.ApplyStylesToDocument(doc, 800, 600),
 		stylesheets:   css.ActiveDocumentStylesheets(doc, 800, 600),
 		viewportWidth: 800, viewportHeight: 600,
+		fontConfig: fonts,
 	}
-	return builder.BuildLayoutTree(findDOMElement(doc.Root, byTag("body")))
+	return builder.BuildLayoutTree(node)
 }
 
 func dumpLayoutTree(nodes []*LayoutInputNode) string {

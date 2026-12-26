@@ -4,8 +4,6 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/html"
 	"louis14/pkg/text"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -125,18 +123,12 @@ func TestCanMergeShapingContext_FontFeatures(t *testing.T) {
 // hb_shape_full whatever the buffer's direction (platform/fonts/shaping/
 // harfbuzz_shaper.cc:324-352 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestLineBreaker_UprightVerticalShapingHonoursFeatures(t *testing.T) {
-	fonts := text.DefaultFontConfig()
-	fonts.Registry = text.NewFontRegistry()
-	if _, err := fonts.Registry.RegisterFontFace(css.FontFaceRule{Family: "LOU1231"}, "NotoSerif-Regular.ttf", func(url string) ([]byte, error) {
-		return os.ReadFile(filepath.Join(text.DefaultFontsDir(), url))
-	}); err != nil {
-		t.Fatal(err)
-	}
+	fonts := notoSerifFonts(t)
 	advance := func(s string, decls ...string) float64 {
 		t.Helper()
 		parent := makeNode("div", makeTextNode(s))
 		props := append([]string{
-			"display", "block", "font-family", "LOU1231", "font-size", "20px",
+			"display", "block", "font-family", notoSerifFamily, "font-size", "20px",
 			"writing-mode", "vertical-rl", "text-orientation", "upright",
 		}, decls...)
 		return lineWidthIn(t, parent, map[*html.Node]*css.Style{parent: makeStyle(props...)},

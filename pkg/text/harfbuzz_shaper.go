@@ -758,7 +758,9 @@ const unopenedAdvanceRatio = 0.6
 
 // shapeItem shapes the item of params with the font at fontPath, as a
 // glyphShaper's shapeItem does, and gives the glyphs the advances and offsets
-// of HarfBuzz along a horizontal line.
+// of HarfBuzz. Only the advance along the line is set, and HarfBuzz's vertical
+// one points up (ShapeResult::ComputeGlyphPositions, platform/fonts/shaping/
+// shape_result.cc:1547-1552 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func shapeItem(fontPath string, fontSize float64, features []textshape.FontFeature, params textshape.ShapingParams) ([]ShapeResultGlyph, bool) {
 	m := openFont(fontPath, fontSize)
 	if m.FontID < 0 {
@@ -776,7 +778,7 @@ func shapeItem(fontPath string, fontSize float64, features []textshape.FontFeatu
 		from, to := &run.Glyphs[i], &glyphs[i]
 		to.Glyph, to.CharacterIndex = from.GID, int(from.Cluster)
 		to.unsafeToBreakBefore = from.UnsafeToBreak
-		to.Advance = harfBuzzPositionToFloat(from.XAdvance)
+		to.Advance = harfBuzzPositionToFloat(from.XAdvance - from.YAdvance)
 		to.OffsetX, to.OffsetY = harfBuzzPositionToFloat(from.XOffset), -harfBuzzPositionToFloat(from.YOffset)
 	}
 	return glyphs, true
@@ -846,7 +848,12 @@ func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeatu
 		offset := glyphOffset(f, vd)
 		for i := range glyphs {
 			g := &glyphs[i]
-			g.Advance = vd.AdvanceHeight(Glyph(g.Glyph))
+			// HarfBuzz sets the advance of a mark and of a
+			// default-ignorable character to zero after it has asked the
+			// font for it.
+			if g.Advance != 0 {
+				g.Advance = vd.AdvanceHeight(Glyph(g.Glyph))
+			}
 			g.OffsetX, g.OffsetY = offset(Glyph(g.Glyph))
 		}
 		return glyphs, true
