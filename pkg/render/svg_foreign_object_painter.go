@@ -77,7 +77,7 @@ func paintUnderSVGMask(pctx *svgPaintContext, masker *svg.SVGResourceMasker, box
 		clipCtx.dc.SetColor(color.White)
 		clipCtx.dc.DrawRectangle(maskClip.X(), maskClip.Y(), maskClip.Width(), maskClip.Height())
 		clipCtx.dc.Fill()
-		applySVGMaskToBuffer(clip, pctx.Renderer.rasterizeSVGElementMask(masker, box, pctx.viewport.Size,
+		applySVGMaskToBuffer(clip, pctx.Renderer.rasterizeSVGElementMask(masker, box, masker.Viewport,
 			bounds.Dx(), bounds.Dy(), bounds.Min.X, bounds.Min.Y, toDevice), masker.MaskType)
 		regions = append(regions, maskedRegion{bounds, clip})
 	})
