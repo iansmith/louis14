@@ -435,9 +435,11 @@ const nextBlock = `<div id="n" style="inline-size:4px;block-size:5px"></div>`
 // decides how tall the columns get: in endMargin the 2px border, the first child
 // and its margin are 41px, more than the 40px child after the break. Only while
 // the box itself has no place yet does the moving child's margin count: it places the
-// box. Blink: FinishLayout takes the margin strut of previous_inflow_position,
-// which a child that is not placed leaves alone (block_layout_algorithm.cc:1212,
-// :1322-1348, :2501 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// box. A box that ends before its content passes no margin of the content on to
+// the next block. Clearance of the moving child does not count either. Blink:
+// FinishLayout takes the margin strut of previous_inflow_position, which a child
+// that is not placed leaves alone (block_layout_algorithm.cc:1212, :1322-1348,
+// :2501 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestMarginsAtABreakBeforeAChild(t *testing.T) {
 	const bordered = `border:2px solid;box-sizing:border-box`
 	const endMargin = `<div id="a" style="inline-size:4px;block-size:30px;margin-block-end:9px"></div>` +
@@ -445,6 +447,7 @@ func TestMarginsAtABreakBeforeAChild(t *testing.T) {
 		`<div id="c" style="inline-size:4px;block-size:10px"></div>`
 	const startMargin = `<div id="a" style="inline-size:4px;block-size:17px"></div>` +
 		`<div id="b" style="inline-size:4px;block-size:28px;margin-block-start:10px;break-before:column"></div>`
+	const shortChild = `<div id="a" style="inline-size:4px;block-size:10px;margin-block-end:9px"></div>`
 	for _, tc := range []struct {
 		name                   string
 		columns                func(writingMode, inner string) string
@@ -506,6 +509,51 @@ func TestMarginsAtABreakBeforeAChild(t *testing.T) {
 				"s": {{0, 0, 25, 40}, {2, 40, 28, 40}, {25, 80, 5, 40}},
 				"b": {{2, 40, 28, 4}},
 				"n": {{20, 80, 5, 4}}}},
+		{name: "box that ends before its content",
+			columns: inLogicalColumns,
+			tag:     "div", style: `block-size:12px`,
+			inner: shortChild + `<div id="b" style="inline-size:4px;block-size:8px;break-before:column;margin-block-start:4px"></div>`,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 0, 40, 12}, {40, 0, 40, 0}},
+				"a": {{0, 0, 4, 10}},
+				"b": {{40, 4, 4, 8}},
+				"n": {{0, 12, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{18, 0, 12, 40}, {30, 40, 0, 40}},
+				"a": {{20, 0, 10, 4}},
+				"b": {{18, 40, 8, 4}},
+				"n": {{13, 0, 5, 4}}}},
+		{name: "size-limited box that ends before its content",
+			columns: inLogicalColumns,
+			tag:     "div", style: `max-block-size:12px`,
+			inner: shortChild + `<div id="b" style="inline-size:4px;block-size:8px;break-before:column;margin-block-start:-9px"></div>`,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 0, 40, 12}, {40, 0, 40, 0}},
+				"a": {{0, 0, 4, 10}},
+				"b": {{40, -9, 4, 8}},
+				"n": {{0, 12, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{18, 0, 12, 40}, {30, 40, 0, 40}},
+				"a": {{20, 0, 10, 4}},
+				"b": {{31, 40, 8, 4}},
+				"n": {{13, 0, 5, 4}}}},
+		{name: "clearance undone by a forced break, balanced",
+			columns: inBalancedLogicalColumns,
+			tag:     "div", style: bordered,
+			inner: shortChild + `<div id="f" style="float:left;inline-size:4px;block-size:30px"></div>` +
+				`<div id="b" style="clear:both;inline-size:4px;block-size:20px;break-before:column"></div>`,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 0, 40, 27}, {40, 0, 40, 27}, {80, 0, 40, 22}},
+				"a": {{2, 2, 4, 10}},
+				"f": {{2, 21, 4, 6}, {42, 0, 4, 24}},
+				"b": {{82, 0, 4, 20}},
+				"n": {{80, 22, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{273, 0, 27, 40}, {273, 40, 27, 40}, {278, 80, 22, 40}},
+				"a": {{288, 2, 10, 4}},
+				"f": {{273, 2, 6, 4}, {276, 42, 24, 4}},
+				"b": {{280, 82, 20, 4}},
+				"n": {{273, 80, 5, 4}}}},
 	} {
 		src := `<` + tc.tag + ` id="s" style="margin:0;padding:0;` + tc.style + `">` + tc.inner + `</` + tc.tag + `>` + nextBlock
 		t.Run(tc.name+"/horizontal-tb", func(t *testing.T) {
