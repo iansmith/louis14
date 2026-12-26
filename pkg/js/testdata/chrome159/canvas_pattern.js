@@ -69,7 +69,7 @@ log(ctx.fillStyle);
 // setTransform.
 [[], [undefined], [null], [{}], [new DOMMatrix()], [new DOMMatrixReadOnly([1, 2, 3, 4, 5, 6])], [{a: 2}], [{a: 2, m11: 2}], [{a: 1, m11: 2}], [{m11: 1, a: NaN}],
  [{a: NaN, b: Infinity}], [{m13: 5, is2D: true, m33: 0}], [new DOMMatrix([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])], [5], ["matrix(1, 0, 0, 1, 0, 0)"], [[1, 0, 0, 1, 0, 0]],
- [{a: {valueOf: function() { throw new RangeError("thrown"); }}}], [{}, 5]].forEach(function(args, i) {
+ [{a: {valueOf: function() { throw new RangeError("thrown"); }}}], [{}, 5], [{a: Symbol()}]].forEach(function(args, i) {
   log("setTransform" + i + "=" + err(function() { return pattern.setTransform.apply(pattern, args); }));
 });
 log(err(function() { return CanvasPattern.prototype.setTransform.call({}); }));

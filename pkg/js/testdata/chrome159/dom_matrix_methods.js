@@ -83,3 +83,23 @@ log(["translate", "scale", "scaleNonUniform", "scale3d", "rotate", "rotateFromVe
   return name + "=" + (result instanceof DOMMatrix) + "/" + (Object.getPrototypeOf(result) === DOMMatrix.prototype) + "/" + (name + "Self" in readOnly);
 }).join(","));
 log(show(readOnly));
+// A symbol and a BigInt are not converted to a number: what was being
+// converted leads the message, in every way a matrix takes a number.
+[["symbol", Symbol()], ["bigint", BigInt(1)]].forEach(function(c) {
+  var name = c[0], value = c[1];
+  var matrix = new DOMMatrix();
+  ["translate", "scale", "scale3d", "rotate", "rotateFromVector", "rotateAxisAngle", "skewX", "skewY",
+   "translateSelf", "scaleSelf", "scale3dSelf", "rotateSelf", "rotateFromVectorSelf", "rotateAxisAngleSelf", "skewXSelf", "skewYSelf"].forEach(function(method) {
+    log(name + "-" + method + "=" + attempt(function() { return matrix[method](value); }));
+  });
+  log(name + "-second=" + attempt(function() { return matrix.scale(1, value); }) + " " + attempt(function() { return matrix.rotate(1, value); }) + " " +
+      attempt(function() { return matrix.rotate(1, 2, value); }) + " " + attempt(function() { return matrix.scaleNonUniform(1, value); }));
+  log(name + "-sequence=" + attempt(function() { return new DOMMatrix([value, 0, 0, 1, 0, 0]); }) + " " + attempt(function() { return new DOMMatrixReadOnly([value, 0, 0, 1, 0, 0]); }));
+  log(name + "-member=" + attempt(function() { return DOMMatrix.fromMatrix({a: value}); }) + " " + attempt(function() { return DOMMatrixReadOnly.fromMatrix({m13: value}); }) + " " +
+      attempt(function() { return matrix.multiply({m11: value}); }) + " " + attempt(function() { return matrix.multiplySelf({m33: value}); }));
+  log(name + "-attribute=" + attempt(function() { return matrix.a = value; }) + " " + attempt(function() { return matrix.m13 = value; }));
+});
+// So is one an object's valueOf returns; what valueOf throws is not changed.
+[function() { return Symbol(); }, function() { return BigInt(1); }, function() { throw new RangeError("mine"); }, function() { throw new TypeError("mine"); }].forEach(function(valueOf, i) {
+  log("valueOf" + i + "=" + attempt(function() { return new DOMMatrix().translate({valueOf: valueOf}); }));
+});

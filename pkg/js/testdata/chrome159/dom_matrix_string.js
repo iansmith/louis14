@@ -32,7 +32,23 @@ function show(m) {
  "translate(/*)*/10px)", "translate(/* x */ 10px)", "translate(10px /* x */, 2px)", "scale(2) /* x */ scale(3)", "scale(2)/**/scale(3)", "scale(1/**/0)", "/* x */ scale(2)",
  "scale(2) /* x", "/**/none/**/",
  // A percentage in a math function is not a number, in scale() too.
- "scale(calc(2%))", "scale(calc(50% + 50%))",
+ "scale(calc(2%))", "scale(calc(50% + 50%))", "scale(calc(2%), 1)", "translate(calc(10%))", "scale3d(50%, 1, 2)",
+ // A math function is a value of its type, of the tokens in it: a comment
+ // is neither an operator nor the white space one needs.
+ "matrix(calc(1 + 1), 0, 0, 1, 0, 0)", "rotate3d(calc(1), 0, 0, 90deg)", "scale(calc(1 + 1))", "scale(calc(NaN))", "scale(calc(1px / 1px))", "translate(calc(1px * 2 / 4))", "translate(calc(0))",
+ "translate(-webkit-calc(1px + 2px))", "translate(min(1px, 2px), max(1px, 2px))", "translate(clamp(1px, 5px, 3px))", "translate(min(1em, 2px))", "translate(calc(1em - 1em))",
+ "translate(calc(1/**/0px))", "translate(calc(1px/**/+/**/2px))", "translate(calc(1px /**/ + /**/ 2px))", "translate(calc(1px+ 2px))",
+ // perspective()'s length is not negative, and a math function is clamped to that.
+ "perspective(calc(-1px))", "perspective(0px)", "perspective(0)", "perspective(calc(1em))",
+ // There is no element to substitute a var() or an env() for.
+ "translate(var(--x, 1px))", "translate(env(x, 1px))", "translate(calc(var(--x) + 1px))",
+ // A name and a unit may be written with escapes.
+ "\\74ranslate(1px)", "translate(1\\70x)",
+ // Zero needs no unit where an angle is expected.
+ "rotate(0)", "rotate(-0.0)", "skew(0, 0)", "rotate3d(0, 0, 1, 0)", "rotate(0) scale(2)", "rotate(calc(0))",
+ // Each function has its types of argument.
+ "translate((1px))", "translate(,1px)", "matrix(1 0 0 1 0 0)", "matrix(50%, 0, 0, 1, 0, 0)", "translateZ(10%)", "translate3d(1px, 2px, 10%)", "perspective(10%)",
+ "matrix(1e400, 0, 0, 1, 0, 0)",
 ].forEach(function(text) {
   log(JSON.stringify(text) + "=" + attempt(function() { return show(new DOMMatrix(text)); }));
 });

@@ -1,6 +1,6 @@
 // Run in a page with <pre id="log">: each line it writes is one fillRect of
-// a pattern on a canvas (the first 40 on one wide enough for every span Skia
-// cuts a row into),
+// a pattern on a canvas (wide enough for every span Skia cuts a row into, but
+// where the tile is thin),
 //   repetition tileWidth tileHeight translucent a b c d e f x y width height canvasWidth canvasHeight hex
 // where a-f is the pattern's transform, x-height the rect and hex the bytes
 // getImageData gave (RGBA, not premultiplied).
@@ -75,5 +75,12 @@ function add(repetition, t, m, rect, canvasWidth, canvasHeight) {
     add("repeat-x", thin, m, [1, 0, 38, 6], 40, 6);
     add("repeat-y", thin, m, [1, 0, 38, 6], 40, 6);
   });
+});
+// Rects one row high, of themselves or as the canvas cuts them: Skia cuts such
+// a row into spans as it does a partly covered one.
+transforms.forEach(function(matrix, m) {
+  add("repeat", tiles[m % 2], m, [0, 0, 260, 1], 260, 1);
+  add("repeat", [7, 5, 1], m, [1, 0, 258, 3], 260, 1);
+  add("repeat", [7, 5, 1], m, [1, 1, 258, 1], 260, 2);
 });
 document.getElementById("log").textContent = lines.join("\n") + "\n";
