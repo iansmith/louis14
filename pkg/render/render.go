@@ -478,6 +478,10 @@ func (layer *PaintLayer) uprightVerticalFeatureInputs() fontFeatureInputs {
 // fallback face gets its own. An upright character of a vertical line has
 // text.UprightVerticalFeatures of the list: the shaper's vertical default
 // goes ahead of the face's features too.
+//
+// Layout shapes with in.features alone, so a text this gives any other list
+// is not drawn from layout's shape result: shapeResultToDraw names each
+// source of one.
 func (r *Renderer) shapeFeatures(fontID int32, in fontFeatureInputs) []textshape.FontFeature {
 	hasDescriptors := r.hasFaceFeatureSettings.Load()
 	if !hasDescriptors && len(in.alternates) == 0 && !in.uprightVertical {
@@ -4653,18 +4657,17 @@ func (r *Renderer) drawTextStr(text string, fontID int32, x, y float64, in fontF
 // ShapeResultBloberizer::FillGlyphsNG, which adds each glyph with its run's
 // font data (platform/fonts/font.cc:91-110, shaping/
 // shape_result_bloberizer.cc:520-560 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 has the rasterizer
-// shape each run's text again in the run's font: mazarin draws a string in
-// one font, not a list of glyphs.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Here the rasterizer shapes
+// each run's text again in the run's font. drawShapeResult draws the glyphs
+// of the fragment's shape result instead, for the text shapeResultToDraw
+// gives it.
 func (r *Renderer) drawTextRuns(dc textshape.DrawContext, content string, fontID int32, x, y float64, in fontFeatureInputs) {
 	draw := func(run string, fontID int32, x float64) {
 		run = text.SeparatorsAsSpaces(run)
 		if skewX := r.syntheticItalicSkewX(fontID, in.layer); skewX != 0 {
-			// The glyphs are slanted about the baseline, where the pen
-			// runs, so each glyph's origin stays where it is.
 			dc.Push()
 			defer dc.Pop()
-			dc.MultiplyMatrix(1, 0, skewX, 1, -skewX*y+slantedPenOffset(dc), 0)
+			slantAboutBaseline(dc, skewX, y)
 		}
 		if features := r.shapeFeatures(fontID, in); len(features) > 0 {
 			dc.DrawTextWithFeatures(run, fontID, x, y, features)
@@ -4695,10 +4698,26 @@ func (r *Renderer) syntheticItalicSkewX(fontID int32, layer *PaintLayer) float64
 		return 0
 	}
 	key, ok := r.fontKey(fontID)
-	if !ok || !text.SyntheticItalic(key.path, layer.FontSelection, layer.FontSynthesisStyle) {
+	if !ok {
+		return 0
+	}
+	return syntheticItalicSkewXOfFace(key.path, layer)
+}
+
+// syntheticItalicSkewXOfFace is syntheticItalicSkewX for the face at
+// fontPath.
+func syntheticItalicSkewXOfFace(fontPath string, layer *PaintLayer) float64 {
+	if !text.SyntheticItalic(fontPath, layer.FontSelection, layer.FontSynthesisStyle) {
 		return 0
 	}
 	return text.SyntheticItalicSkewX
+}
+
+// slantAboutBaseline skews dc by skewX for glyphs drawn with their baseline
+// at y: the glyphs are slanted about the baseline, where the pen runs, so
+// each glyph's origin stays where it is (but for slantedPenOffset).
+func slantAboutBaseline(dc textshape.DrawContext, skewX, y float64) {
+	dc.MultiplyMatrix(1, 0, skewX, 1, -skewX*y+slantedPenOffset(dc), 0)
 }
 
 // slantedPenOffset is what the draw matrix of a slanted run moves the pen
@@ -4785,6 +4804,96 @@ func shapeResultCovers(result *text.ShapeResult, n int) bool {
 	return len(runs) > 0 && runs[0].StartIndex == 0 && runs[len(runs)-1].EndIndex() == n
 }
 
+// shapeResultToDraw returns the view of the shape result layout made of
+// layer's text fragment when drawTextSegment draws the fragment's text from
+// the glyphs of that result (drawShapeResult), and nil when it draws the
+// text as a string that the rasterizer shapes again (drawTextStrWithSpacing
+// and its neighbours). Blink draws every text from its fragment's result
+// (TextFragmentPaintInfo::shape_result, platform/fonts/
+// text_fragment_paint_info.h:32-34 @
+// feb46ee808abee961e9321277b70b55697d3f8ad); each condition below goes away
+// with the work named beside it, of S3 (LOU-1292) where no other is named.
+func (r *Renderer) shapeResultToDraw(layer *PaintLayer) *text.ShapeResultView {
+	box := layer.Box
+	result := box.TextShapeResult
+	switch {
+	case result == nil || !shapeResultCovers(result, len(box.Text)):
+		// No result of this text: a part of a fragment, cut at the edges
+		// of a highlight or a selection (rangeBox), or a box that is not
+		// a fragment's. PR 4 paints a part as a range of the fragment's
+		// view.
+		return nil
+	case layer.hasSegmentInlineSize:
+		// A highlighted or selected part that is the whole fragment: the
+		// other parts of its line are strings. PR 4.
+		return nil
+	case layer.HasFirstLineTextTransform:
+		// The text drawn is transformed at paint, so it is not the text
+		// of the result. LOU-1403 transforms it in layout.
+		return nil
+	case layer.IsSidewaysRL || layer.IsSidewaysLR || layer.IsVerticalText:
+		// Layout shapes upright text as horizontal text, and sideways
+		// text is drawn into a bitmap that is turned. PR 3.
+		return nil
+	case box.BidiLevel%2 != 0 || result.Direction() != geometry.DirectionLTR:
+		// A right-to-left fragment has its text reversed and a result
+		// without glyphs (layout's visualShapeResult). PR 2.
+		return nil
+	case layer.LetterSpacing != 0 || layer.WordSpacing != 0:
+		// The result's advances have no spacing: paint adds it, a
+		// character at a time. S4 puts it into the result.
+		return nil
+	case len(layer.TextShadows) > 0:
+		// A shadow is drawn as a string; the text over it has to be
+		// shaped as its shadow is. PR 4.
+		return nil
+	case strings.Contains(box.Text, "\t"):
+		// The result has a glyph and no tab stop for a tab
+		// (drawTextWithTabs). T6 shapes tabs.
+		return nil
+	case r.synthesizesSmallCaps(layer):
+		// The lowercase letters are drawn as capitals of a smaller font
+		// (drawTextSmallCaps), which the result does not hold. S9.
+		return nil
+	case len(layer.FontVariantAlternates) > 0:
+		// Layout shaped the text without the features of
+		// font-variant-alternates, which paint adds (shapeFeatures). The
+		// feature half of PR 1 gives them to layout.
+		return nil
+	case box.Style != nil && box.Style.GetFontLanguageOverride() != "":
+		// Neither path applies font-language-override: layout shaped the
+		// text in the content language, and a string is shaped in no
+		// language, which keeps what was drawn before where the content
+		// language's forms are not the override's. LOU-1314 (PR 5)
+		// shapes with the override.
+		return nil
+	}
+	for i := range result.Runs {
+		run := &result.Runs[i]
+		if run.RTL || len(run.Glyphs) == 0 {
+			// A run of the other direction in a left-to-right fragment,
+			// or a run without glyphs. PR 2.
+			return nil
+		}
+		if len(r.fonts.Registry.FontFeatureSettingsForPath(run.FontPath)) > 0 {
+			// Layout shaped the run without the features of its face's
+			// font-feature-settings descriptor, which paint adds
+			// (shapeFeatures). The feature half of PR 1.
+			return nil
+		}
+		if r.openFont(run.FontPath, layer.FontSize) < 0 {
+			// The rasterizer has no face for the run's glyphs, which no
+			// other face can draw; the string is drawn in the text's
+			// first font instead (fontRuns). No Blink analog: a run's
+			// SimpleFontData is the font Skia draws with. This stays
+			// while paint opens a run's face by its path; PR 4, which
+			// ends the string path, decides what is drawn then.
+			return nil
+		}
+	}
+	return result.View()
+}
+
 // fontRun is a stretch of a painted text set in one font: the bytes
 // [start, end) of the text, drawn with fontID.
 type fontRun struct {
@@ -4867,6 +4976,35 @@ func (r *Renderer) fontRuns(str string, fontID int32, in fontFeatureInputs) []fo
 		runs = append(runs, fontRun{start: run.StartIndex, end: run.EndIndex(), fontID: id})
 	}
 	return runs
+}
+
+// synthesizesSmallCaps reports whether layer's text is drawn with
+// synthesized small caps (drawTextSmallCaps).
+//
+// CSS font-variant-caps: small-caps / all-small-caps. When the active
+// face carries native `smcp`/`c2sc` glyphs (emitted as feature tags in
+// paint_layer.go), HarfBuzz substitutes them during shaping and the
+// regular drawText path renders correctly. We only need the synthesized
+// scale-lowercase-to-uppercase fallback (drawTextSmallCaps) when:
+//
+//	(a) the synthesis is permitted (font-synthesis-small-caps != none), AND
+//	(b) the active face has no native small-caps support.
+//
+// Heuristic for (b): a face that resolved through the @font-face
+// FontRegistry is treated as "may have native smcp" (defer to feature
+// emission); a face from the UA built-in defaults is treated as "no
+// native smcp" (synthesize). This handles the WPT
+// font-synthesis-small-caps-not-applied fixture (Exo-DemiBold via
+// @font-face) without needing a per-fontID GSUB probe. CSS Fonts 4 §6.6
+// mirrors Blink's gate at
+// platform/fonts/opentype/open_type_caps_support.cc::SyntheticSmallCapsAllowed
+// (SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f), which checks only the
+// synthesis flag — Blink's NeedsSyntheticFont() then consults a real
+// per-font GSUB lookup. The louis14 heuristic is a conservative stand-in
+// that avoids double-application of native + synthesized small-caps.
+func (r *Renderer) synthesizesSmallCaps(layer *PaintLayer) bool {
+	wantsCaps := layer.FontVariantCaps == "small-caps" || layer.FontVariantCaps == "all-small-caps"
+	return wantsCaps && layer.FontSynthesisSmallCaps && !r.familyDeclaredViaFontFace(layer.FontFamily)
 }
 
 // familyDeclaredViaFontFace reports whether any family name in the CSS
@@ -6302,29 +6440,9 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 	// Restore the text color after drawTextDecoration mutates the color state.
 	r.setColor(layer.TextColor)
 
-	// CSS font-variant-caps: small-caps / all-small-caps. When the active
-	// face carries native `smcp`/`c2sc` glyphs (emitted as feature tags in
-	// paint_layer.go), HarfBuzz substitutes them during shaping and the
-	// regular drawText path renders correctly. We only need the synthesized
-	// scale-lowercase-to-uppercase fallback (drawTextSmallCaps) when:
-	//   (a) the synthesis is permitted (font-synthesis-small-caps != none), AND
-	//   (b) the active face has no native small-caps support.
-	//
-	// Heuristic for (b): a face that resolved through the @font-face
-	// FontRegistry is treated as "may have native smcp" (defer to feature
-	// emission); a face from the UA built-in defaults is treated as "no
-	// native smcp" (synthesize). This handles the WPT
-	// font-synthesis-small-caps-not-applied fixture (Exo-DemiBold via
-	// @font-face) without needing a per-fontID GSUB probe. CSS Fonts 4 §6.6
-	// mirrors Blink's gate at
-	// platform/fonts/opentype/open_type_caps_support.cc::SyntheticSmallCapsAllowed
-	// (SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f), which checks only the
-	// synthesis flag — Blink's NeedsSyntheticFont() then consults a real
-	// per-font GSUB lookup. The louis14 heuristic is a conservative stand-in
-	// that avoids double-application of native + synthesized small-caps.
-	wantsCaps := layer.FontVariantCaps == "small-caps" || layer.FontVariantCaps == "all-small-caps"
-	familyFromRegistry := r.familyDeclaredViaFontFace(layer.FontFamily)
-	if wantsCaps && layer.FontSynthesisSmallCaps && !familyFromRegistry {
+	if view := r.shapeResultToDraw(layer); view != nil {
+		r.drawShapeResult(r.dc, view, view.StartIndex(), view.EndIndex(), box.X, math.Round(box.Y+ascent), layer)
+	} else if r.synthesizesSmallCaps(layer) {
 		r.drawTextSmallCaps(layer, text, box, fontPath, fontID, ascent)
 	} else if strings.Contains(text, "\t") {
 		// CSS Text 3 §4.2: tab characters advance to the next tab stop.
