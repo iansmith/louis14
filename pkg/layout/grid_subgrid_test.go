@@ -1,6 +1,9 @@
 package layout
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 // Subgrids (LOU-692): geometry. The expected rects are getClientRects() of
 // each element in Chrome 159 (feb46ee808abee961e9321277b70b55697d3f8ad),
@@ -137,6 +140,20 @@ func TestSubgridGeometry(t *testing.T) {
 				"a": {{50, 0, 100, 10}},
 				"b": {{150, 0, 40, 10}},
 				"g": {{0, 0, 190, 10}},
+			},
+		},
+		{
+			// Chrome 159 moves the names after an auto repeat by its tracks in
+			// the subgrid's own direction, so b is not in the last track.
+			name: "lines: a parent's auto repeat in a right-to-left subgrid",
+			src: `<div class=grid style="width:190px; grid-template-columns:50px repeat(auto-fill, [a] 100px) [c] 40px">
+					<div class=sc id=g style="direction:rtl; grid-column:1/-1">
+						<div id=a style="grid-column:a"><i></i></div>
+						<div id=b style="grid-column:c"><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 50, 10}},
+				"b": {{0, 10, 50, 10}},
+				"g": {{0, 0, 190, 20}},
 			},
 		},
 		{
@@ -607,6 +624,42 @@ func TestSubgridGeometry(t *testing.T) {
 				"g": {{0, 0, 200, 30}},
 			},
 		},
+		// Chrome 159 sizes a subgrid's tracks with an item that has a percentage
+		// size falling back from its baseline, but places the item without the
+		// fallback, against the shared baseline of the other items.
+		{
+			name: "baselines: an item with a percentage size in the standalone axis",
+			src: `<div class=grid><div class=sc id=b style="align-items:baseline">
+					<div id=c style="grid-area:1/1; border:1px solid; height:50%"></div>
+					<div id=d style="grid-area:1/1; height:20px"></div></div></div>`,
+			want: map[string][]fragRect{
+				"b": {{0, 0, 800, 20}},
+				"c": {{0, 8, 800, 12}},
+				"d": {{0, 0, 800, 20}},
+			},
+		},
+		{
+			name: "baselines: last, an item with a percentage size in the standalone axis",
+			src: `<div class=grid><div class=sc id=b style="align-items:last baseline">
+					<div id=c style="grid-area:1/1; border:1px solid; height:50%"></div>
+					<div id=d style="grid-area:1/1; height:20px; padding-bottom:7px"><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"b": {{0, 0, 800, 27}},
+				"c": {{0, -5.5, 800, 15.5}},
+				"d": {{0, 0, 800, 27}},
+			},
+		},
+		{
+			name: "baselines: an item with a percentage size in a vertical standalone axis",
+			src: `<div class=grid style="writing-mode:vertical-rl"><div class=sr id=b style="justify-items:baseline">
+					<div id=c style="grid-area:1/1; border:1px solid; height:50%"></div>
+					<div id=d style="grid-area:1/1; height:20px"></div></div></div>`,
+			want: map[string][]fragRect{
+				"b": {{0, 0, 2, 20}},
+				"c": {{0, 4, 2, 12}},
+				"d": {{0, 0, 2, 20}},
+			},
+		},
 		{
 			name: "layout: percentage heights in a subgrid",
 			src: `<div class=grid style="width:200px; height:200px; row-gap:20px; grid-template-rows:1fr 1fr">
@@ -1050,5 +1103,34 @@ func TestSubgridGeometry(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			expectFragmentsFrom(t, subgridStyle+tt.src, tt.want, "Chrome 159")
 		})
+	}
+}
+
+// An item of a subgrid that asks for baseline alignment, but whose track has no
+// shared baseline since its percentage size made it fall back, is at its
+// fallback alignment, as in an ordinary grid. This differs from Chrome 159 on
+// purpose: it places such an item of a subgrid from an unset baseline
+// (LayoutUnit::Min()), 2^25 pixels off the page. The wanted rects are Chrome
+// 159's for the same page with an ordinary grid in the subgrid's place.
+func TestSubgridItemWithoutSharedBaseline(t *testing.T) {
+	for _, tt := range []struct {
+		alignment string
+		y         float64
+	}{
+		{"baseline", 3},
+		{"last baseline", 13},
+	} {
+		for _, class := range []string{"grid", "sc", "sr"} {
+			t.Run(tt.alignment+" "+class, func(t *testing.T) {
+				src := fmt.Sprintf(`<div class=grid style="writing-mode:vertical-rl">
+						<div class=%s style="justify-items:%s">
+						<div id=a style="grid-area:1/1; margin:3px 0 5px; border:1px solid; height:50%%"></div>
+						<div id=b style="grid-area:1/1; height:40px; justify-self:start"></div></div></div>`, class, tt.alignment)
+				expectFragmentsFrom(t, subgridStyle+src, map[string][]fragRect{
+					"a": {{0, tt.y, 2, 22}},
+					"b": {{0, 0, 2, 40}},
+				}, "Chrome 159, in an ordinary grid")
+			})
+		}
 	}
 }

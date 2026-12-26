@@ -1059,6 +1059,8 @@ func (subtree *gridLayoutSubtree) gridGeometry(gla *GridLayoutAlgorithm) *GridBr
 	node.layoutData, node.items = &layoutData, slices.Clone(node.items)
 	for i, item := range node.items {
 		clone := *item
+		clone.resolveFinalFallback(true, layoutData.colBaselines)
+		clone.resolveFinalFallback(false, layoutData.rowBaselines)
 		node.items[i] = &clone
 	}
 	if subtree.stage == gridSubtreeMeasure {
@@ -1074,6 +1076,20 @@ func (subtree *gridLayoutSubtree) gridGeometry(gla *GridLayoutAlgorithm) *GridBr
 		GridLayoutSubtree:  &layoutData,
 		IntrinsicBlockSize: intrinsicBlockSize,
 		OofChildren:        node.oofChildren,
+	}
+}
+
+// resolveFinalFallback decides the alignment fallback of a subgrid's item in
+// one axis for its placement, given the axis's final shared baselines. Blink
+// constructs the items anew for a subgrid's layout, so an item that fell back
+// while the tracks were sized is placed against the shared baseline of the
+// others all the same. Unlike Blink, which then places an item without a shared
+// baseline from LayoutUnit::Min(), off the page, that item falls back.
+func (item *gridItem) resolveFinalFallback(forColumns bool, baselines *gridTrackBaselines) {
+	d := item.axisPtr(forColumns)
+	d.hasFallback = false
+	if d.isBaselineSpecified() && !baselines.hasTrackBaseline(item, forColumns) {
+		d.fallBack()
 	}
 }
 

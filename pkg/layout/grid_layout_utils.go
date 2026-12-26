@@ -39,6 +39,11 @@ func (b *gridTrackBaselines) trackBaseline(item *gridItem, forColumns bool) floa
 	return b.minor[end-1]
 }
 
+// hasTrackBaseline reports whether an item's shared baseline is set.
+func (b *gridTrackBaselines) hasTrackBaseline(item *gridItem, forColumns bool) bool {
+	return b != nil && !math.IsInf(b.trackBaseline(item, forColumns), -1)
+}
+
 // setTrackBaseline raises the item's shared baseline to baseline. Mirrors
 // SetTrackBaseline (grid_layout_utils.cc:50-64) with the max that
 // GridLayoutData::SetMajorBaseline / SetMinorBaseline keep.
@@ -217,14 +222,10 @@ func (f gridBaselineFragment) extraMarginForBaseline(forColumns bool) float64 {
 // CalculateBaselineShim (grid_layout_algorithm.cc:606-623 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (b *gridTrackBaselines) baselineShim(f gridBaselineFragment, forColumns bool, itemBaseline float64) float64 {
-	if b == nil || !f.item.axis(forColumns).isBaselineAligned() {
+	if !f.item.axis(forColumns).isBaselineAligned() || !b.hasTrackBaseline(f.item, forColumns) {
 		return 0
 	}
-	trackBaseline := b.trackBaseline(f.item, forColumns)
-	if math.IsInf(trackBaseline, -1) {
-		return 0
-	}
-	return trackBaseline - itemBaseline - f.extraMarginForBaseline(forColumns)
+	return b.trackBaseline(f.item, forColumns) - itemBaseline - f.extraMarginForBaseline(forColumns)
 }
 
 // synthesizedBaselineShims are the shims in the min-content and max-content
@@ -314,19 +315,14 @@ func computeGridItemBaselines(items []*gridItem, forColumns bool, trackCount int
 // baselineOffset is a baseline-aligned item's offset in its grid area of
 // areaSize: its shared baseline less its own, from the area's start for
 // the major group, or placed back from the area's end for the minor group;
-// 0 for an item that is not baseline-aligned, or whose shared baseline is not
-// known yet, in a subgrid laid out while its tree is sized. Mirrors
+// 0 for an item that is not baseline-aligned or has no shared baseline. Mirrors
 // ComputeBaselineOffset (grid_layout_utils.cc:86-113 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (b *gridTrackBaselines) baselineOffset(item *gridItem, forColumns bool, areaSize, itemSize float64) float64 {
 	a := item.axis(forColumns)
-	if b == nil || !a.isBaselineAligned() {
+	if !a.isBaselineAligned() || !b.hasTrackBaseline(item, forColumns) {
 		return 0
 	}
-	trackBaseline := b.trackBaseline(item, forColumns)
-	if math.IsInf(trackBaseline, -1) {
-		return 0
-	}
-	delta := trackBaseline -
+	delta := b.trackBaseline(item, forColumns) -
 		item.baselineFragment(forColumns).logicalBaseline(a.alignment == AxisEdgeLastBaseline)
 	if a.baselineGroup == BaselineGroupMajor {
 		return delta

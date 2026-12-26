@@ -366,10 +366,16 @@ func (item *gridItem) setAlignmentFallback(forColumns, hasSynthesizedBaseline bo
 	// Length::HasPercentOrStretch: the parser maps stretch keywords to
 	// 100%, so a percentage test covers both.
 	if gridItemHasPercentageSize(item.style, prop) {
-		d.fallback, d.hasFallback = AxisEdgeStart, true
-		if d.baselineGroup == BaselineGroupMinor {
-			d.fallback = AxisEdgeEnd
-		}
+		d.fallBack()
+	}
+}
+
+// fallBack takes a baseline-specified item out of baseline alignment: it is at
+// the start (the major group) or the end (the minor group) of its grid area.
+func (d *gridItemAxisData) fallBack() {
+	d.fallback, d.hasFallback = AxisEdgeStart, true
+	if d.baselineGroup == BaselineGroupMinor {
+		d.fallback = AxisEdgeEnd
 	}
 }
 
