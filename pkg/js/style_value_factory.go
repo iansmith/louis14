@@ -19,14 +19,9 @@ import (
 // hasKeywordStyleValue reports whether the keyword is a value of property
 // that is a CSSKeywordValue.
 func hasKeywordStyleValue(property, keyword string) bool {
-	switch {
-	case colorProperties[property]:
-		return strings.EqualFold(keyword, "currentcolor") ||
-			keyword == "auto" && (property == "accent-color" || property == "caret-color")
-	case property == "will-change":
-		return keyword == "auto"
-	}
-	return true
+	// auto is the one keyword of these that is typed; a computed currentcolor
+	// is an rgb() here.
+	return keyword == "auto" || !colorProperties[property] && property != "will-change"
 }
 
 // cssValueToStyleValueVector mirrors StyleValueFactory::

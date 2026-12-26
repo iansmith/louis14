@@ -452,6 +452,20 @@ func hasScripts(doc *html.Document) bool {
 		(doc.Root != nil && walkTree(doc.Root, hasEventHandlerContentAttribute))
 }
 
+// scriptNames reports whether the text of a script or of an event handler
+// content attribute of doc has name.
+func scriptNames(doc *html.Document, name string) bool {
+	names := func(script string) bool { return strings.Contains(script, name) }
+	return slices.ContainsFunc(doc.Scripts, names) || doc.Root != nil && walkTree(doc.Root, func(element *html.Node) bool {
+		for attribute := range eventHandlerContentAttributes {
+			if names(element.Attributes[attribute]) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 // bodyOnloadHandler returns the source of the <body onload="..."> event
 // handler content attribute, or "" when there is none.
 func bodyOnloadHandler(doc *html.Document) string {
@@ -484,7 +498,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 	e.availableImages = nil
 	e.publicURLs = publicURLManager{}
 	e.styleImages, e.loadingStyleImages = nil, nil
-	e.mayReadStyleImages = slices.ContainsFunc(doc.Scripts, func(script string) bool { return strings.Contains(script, "computedStyleMap") })
+	e.mayReadStyleImages = scriptNames(doc, "computedStyleMap")
 	// Register document global pointing at this document's DOM
 	ctx := registerDocument(e.vm, doc)
 	// Give the DOM context a reference to the engine so element proxies

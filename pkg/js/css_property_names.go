@@ -294,9 +294,10 @@ var (
 		transition-delay transition-duration transition-timing-function`)
 	spaceSeparatedProperties = propertySet(`grid-auto-columns grid-auto-rows`)
 
-	// colorProperties take one keyword, currentcolor
+	// colorProperties take a <color>, whose one typed keyword is currentcolor
 	// (CreateStyleValueWithPropertyInternal, core/css/cssom/
-	// style_value_factory.cc:110-141 @ feb46ee8).
+	// style_value_factory.cc:110-141 @ feb46ee8). The properties of a <color>
+	// without typed values are not here.
 	colorProperties = propertySet(`
 		accent-color background-color border-bottom-color border-left-color border-right-color
 		border-top-color caret-color color flood-color lighting-color outline-color stop-color

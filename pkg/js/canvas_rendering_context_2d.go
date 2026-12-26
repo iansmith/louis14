@@ -5,7 +5,6 @@ import (
 	"image"
 	"image/color"
 	"math"
-	"strconv"
 	"strings"
 
 	"louis14/pkg/css"
@@ -486,11 +485,12 @@ func clipRectsToImageRect(srcRect, dstRect geometry.RectF, iw, ih float64) (geom
 }
 
 // serializeCanvasColor serializes a fillStyle color as the canvas API does
-// (HTML "serialization of a color"): #rrggbb when opaque, else
-// rgba(r, g, b, a).
+// (Color::SerializeAsCanvasColor, platform/graphics/color.cc:1062 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1010 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): #rrggbb when opaque, else as CSS.
 func serializeCanvasColor(c css.Color) string {
 	if c.A >= 1 {
 		return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
 	}
-	return fmt.Sprintf("rgba(%d, %d, %d, %s)", c.R, c.G, c.B, strconv.FormatFloat(c.A, 'f', -1, 64))
+	return serializeCSSColor(c)
 }

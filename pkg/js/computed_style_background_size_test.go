@@ -11,8 +11,7 @@ import (
 // FillSize: lengths in px, a width with its auto height, keywords in lower
 // case (ComputedStyleUtils::ValueForFillSize, core/css/properties/
 // computed_style_utils.cc:266 @ feb46ee808abee961e9321277b70b55697d3f8ad).
-// The values are Chrome 159's, but for the digits of the infinite one, which
-// it writes 3.35544e+07px.
+// The values are Chrome 159's.
 func TestComputedStyle_BackgroundSize(t *testing.T) {
 	n := &html.Node{}
 	styles := map[*html.Node]*css.Style{}
@@ -38,7 +37,7 @@ func TestComputedStyle_BackgroundSize(t *testing.T) {
 		{"", "max(1em, 5px) min(3px, 4px)", "40px 3px"},
 		{"", "10px\f20px", "10px 20px"},
 		// A non-finite math result still reads as a length.
-		{"", "calc(infinity * 1px)", "33554431px auto"},
+		{"", "calc(infinity * 1px)", "3.35544e+07px auto"},
 		{"", "calc(-infinity * 1px)", "0px auto"},
 		{"", "calc(NaN * 1px)", "0px auto"},
 		{two, "2% 3%, contain", "2% 3%, contain"},

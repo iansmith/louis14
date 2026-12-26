@@ -437,8 +437,8 @@ func (e *Engine) runInScript(fn func()) {
 //     starts no transition from a value committed frames earlier.
 //   - A skipped update requests none of the images of the styles, and only
 //     what computedStyleMap() returns can tell: no update is skipped when
-//     the text of a script names it or script has called it
-//     (mayReadStyleImages).
+//     the text of a script or of an event handler attribute names it, or
+//     script has called it (mayReadStyleImages).
 //
 // One difference remains. After a skipped frame, the frame that first makes
 // the document able to animate starts no transition for a value that same
