@@ -1,6 +1,9 @@
 package layout
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The expected values here are Chrome 159's. Its default textarea is 160x30
 // against louis14's 167x48, so where a size comes from that default the tests
@@ -20,13 +23,22 @@ func textareaAloneSize(t *testing.T, style string) (width, height float64) {
 	return box.Width, box.Height
 }
 
+// wantTextareaAloneSize fails t unless textareaAloneSize(style) is as given.
+func wantTextareaAloneSize(t *testing.T, style string, width, height float64) {
+	t.Helper()
+	if w, h := textareaAloneSize(t, style); w != width || h != height {
+		t.Errorf("%s: %gx%g, want %gx%g", style, w, h, width, height)
+	}
+}
+
+const verticalRL = "writing-mode:vertical-rl;"
+
 // TestTextareaDefaultSizeHoldsItsScrollbar: the default size adds the
 // scrollbar thickness, on top of an overflow:hidden textarea's, to the inline
 // size for block-direction overflow scroll or auto, and to the block size for
 // inline-direction overflow scroll only.
 func TestTextareaDefaultSizeHoldsItsScrollbar(t *testing.T) {
 	const overflowing = "a&#10;b&#10;c&#10;d&#10;e&#10;f"
-	const vertical = "writing-mode:vertical-rl;"
 	for _, tc := range []struct {
 		mode, style, content  string
 		widthMore, heightMore float64
@@ -43,12 +55,12 @@ func TestTextareaDefaultSizeHoldsItsScrollbar(t *testing.T) {
 		{"", "overflow:auto;scrollbar-width:thin", "a", 10, 0},
 		{"", "overflow:scroll;scrollbar-width:none", "a", 0, 0},
 		{"", "overflow:hidden;scrollbar-gutter:stable", "a", 0, 0},
-		{vertical, "overflow:scroll", "a", 15, 15},
-		{vertical, "overflow:auto", "a", 0, 15},
-		{vertical, "overflow-x:auto;overflow-y:hidden", "a", 0, 15},
-		{vertical, "overflow-x:hidden;overflow-y:auto", "a", 0, 0},
-		{vertical, "overflow-x:scroll;overflow-y:hidden", "a", 0, 15},
-		{vertical, "overflow-x:hidden;overflow-y:scroll", "a", 15, 0},
+		{verticalRL, "overflow:scroll", "a", 15, 15},
+		{verticalRL, "overflow:auto", "a", 0, 15},
+		{verticalRL, "overflow-x:auto;overflow-y:hidden", "a", 0, 15},
+		{verticalRL, "overflow-x:hidden;overflow-y:auto", "a", 0, 0},
+		{verticalRL, "overflow-x:scroll;overflow-y:hidden", "a", 0, 15},
+		{verticalRL, "overflow-x:hidden;overflow-y:scroll", "a", 15, 0},
 	} {
 		hiddenWidth, hiddenHeight := textareaAloneSize(t, tc.mode+"overflow:hidden")
 		box := mustFindBox(t, layoutBody(t, `<textarea id="t" style="`+tc.mode+tc.style+`">`+tc.content+`</textarea>`), "t")
@@ -153,4 +165,92 @@ func TestTextareaContributionCountsItsScrollbarOnce(t *testing.T) {
 			t.Errorf("%s | %s: parent %g textarea %g, want %g and %g", tc.parent, style, parent.Width, box.Width, wantParent, wantWidth)
 		}
 	}
+}
+
+// TestTextareaContainIntrinsicSize: a contain-intrinsic-size length is a content
+// size, so a size-contained textarea adds its own scrollbars and gutters to it,
+// and a float around it takes that width.
+func TestTextareaContainIntrinsicSize(t *testing.T) {
+	const contain = "contain:size;contain-intrinsic-size:100px 80px;"
+	const preWrap = "white-space:pre-wrap;"
+	wide := strings.Repeat("abcdefgh ", 12)
+	tall := strings.Repeat("x&#10;", 14)
+	both := strings.Repeat(wide+"&#10;", 14)
+	for _, tc := range []struct {
+		style, content string
+		width, height  float64
+		noFloat        bool
+	}{
+		{style: "overflow:hidden", content: "a", width: 106, height: 86},
+		{style: "overflow:auto", content: "a", width: 106, height: 86},
+		{style: "overflow:auto;" + preWrap, content: tall, width: 121, height: 86},
+		{style: "overflow:auto;white-space:pre", content: both, width: 121, height: 101},
+		{style: "overflow:auto;white-space:pre", content: wide, width: 106, height: 101},
+		{style: "overflow:scroll", content: "a", width: 121, height: 101},
+		{style: "overflow:scroll;scrollbar-width:thin", content: "a", width: 116, height: 96},
+		{style: "overflow:scroll;scrollbar-width:none", content: "a", width: 106, height: 86},
+		{style: "overflow:hidden;scrollbar-gutter:stable", content: "a", width: 121, height: 86},
+		{style: "overflow:hidden;scrollbar-gutter:stable both-edges", content: "a", width: 136, height: 86},
+		{style: "overflow-x:scroll;overflow-y:hidden", content: "a", width: 106, height: 101},
+		{style: "overflow:scroll;contain-intrinsic-size:auto 100px", content: "a", width: 121, height: 121},
+		{style: "overflow:scroll;contain-intrinsic-size:auto 100px auto 80px", content: "a", width: 121, height: 101},
+		{style: verticalRL + "overflow:auto", content: "a", width: 106, height: 86},
+		{style: verticalRL + "overflow:auto;" + preWrap, content: tall, width: 106, height: 101},
+		{style: verticalRL + "overflow:hidden;scrollbar-gutter:stable", content: "a", width: 106, height: 101},
+		{style: verticalRL + "overflow:scroll", content: "a", width: 121, height: 101},
+		// louis14 does not yet widen a float for this one's auto scrollbar.
+		{style: verticalRL + "overflow:auto;white-space:pre", content: both, width: 121, height: 101, noFloat: true},
+	} {
+		textarea := `<textarea id="t" style="` + contain + tc.style + `">` + tc.content + `</textarea>`
+		box := mustFindBox(t, layoutBody(t, `<div style="width:400px">`+textarea+`</div>`), "t")
+		if box.Width != tc.width || box.Height != tc.height {
+			t.Errorf("%s: %gx%g, want %gx%g", tc.style, box.Width, box.Height, tc.width, tc.height)
+		}
+		if tc.noFloat {
+			continue
+		}
+		root := layoutBody(t, `<div id="p" style="float:left">`+textarea+`</div>`)
+		parent, box := mustFindBox(t, root, "p"), mustFindBox(t, root, "t")
+		if parent.Width != tc.width || box.Width != tc.width {
+			t.Errorf("float, %s: parent %g textarea %g, want %g", tc.style, parent.Width, box.Width, tc.width)
+		}
+	}
+}
+
+// TestTextareaContainmentKeepsTheDefaultSize: the default size is not content,
+// so size containment keeps it on every axis without a contain-intrinsic-size
+// length.
+func TestTextareaContainmentKeepsTheDefaultSize(t *testing.T) {
+	for _, mode := range []string{"", verticalRL} {
+		for _, overflow := range []string{"overflow:hidden", "overflow:auto", "overflow:scroll"} {
+			width, height := textareaAloneSize(t, mode+overflow)
+			for _, contain := range []string{"contain:size", "contain:inline-size", "contain:strict"} {
+				wantTextareaAloneSize(t, mode+overflow+";"+contain, width, height)
+			}
+		}
+	}
+	// A length replaces the default size on the contained axes it names, and
+	// there only.
+	width, height := textareaAloneSize(t, "overflow:scroll")
+	vrlWidth, _ := textareaAloneSize(t, verticalRL+"overflow:scroll")
+	for _, tc := range []struct {
+		style         string
+		width, height float64
+	}{
+		{"contain:size;contain-intrinsic-width:100px", 121, height},
+		{"contain:size;contain-intrinsic-height:80px", width, 101},
+		{"contain:size;contain-intrinsic-size:0px", 21, 21},
+		{"contain:inline-size;contain-intrinsic-size:100px 80px", 121, height},
+		{verticalRL + "contain:size;contain-intrinsic-size:0px", 21, 21},
+		{verticalRL + "contain:inline-size;contain-intrinsic-size:100px 80px", vrlWidth, 101},
+	} {
+		wantTextareaAloneSize(t, "overflow:scroll;"+tc.style, tc.width, tc.height)
+	}
+}
+
+// TestTextareaIgnoresObjectViewBox: object-view-box applies to replaced content,
+// which a textarea's default size is not.
+func TestTextareaIgnoresObjectViewBox(t *testing.T) {
+	width, height := textareaAloneSize(t, "overflow:auto")
+	wantTextareaAloneSize(t, "overflow:auto;object-view-box:inset(10px)", width, height)
 }
