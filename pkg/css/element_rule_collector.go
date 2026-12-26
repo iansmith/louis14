@@ -44,6 +44,8 @@ type elementRuleCollector struct {
 	// viewportWidth and viewportHeight are the frame size the rules' media
 	// queries are evaluated against (styleViewport.width / height).
 	viewportWidth, viewportHeight float64
+	// evaluator is mediaQueryEvaluator's, nil until a rule needs it.
+	evaluator *MediaQueryEvaluator
 	// documentSheets are the active sheets of the document.
 	documentSheets []*Stylesheet
 
@@ -144,6 +146,15 @@ func (c *elementRuleCollector) clearMatchedRules() {
 	c.matchedRules = c.matchedRules[:0]
 }
 
+// mediaQueryEvaluator returns the evaluator of the frame the element's
+// document is in, which a collector makes once.
+func (c *elementRuleCollector) mediaQueryEvaluator() *MediaQueryEvaluator {
+	if c.evaluator == nil {
+		c.evaluator = NewMediaQueryEvaluator(newDocumentMediaValues(c.element.GetDocument(), c.viewportWidth, c.viewportHeight))
+	}
+	return c.evaluator
+}
+
 // collectMatchingRules adds to the group being collected the request's
 // rules that match the element, or the pseudo-element requested; with
 // stopAtFirstMatch it sets anyRuleMatched at the first and adds none.
@@ -179,7 +190,7 @@ func (c *elementRuleCollector) collectMatchingRules(request matchRequest) {
 					continue
 				}
 			}
-			if !RuleMediaApplies(rule, c.viewportWidth, c.viewportHeight) {
+			if len(rule.MediaQueries) > 0 && !RuleMediaApplies(rule, c.mediaQueryEvaluator()) {
 				continue
 			}
 			var matched Rule

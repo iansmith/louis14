@@ -114,6 +114,9 @@ func TestColorScheme_PageColorSchemes(t *testing.T) {
 		{"dark", `<meta name="color-scheme" content="dark">`, true},
 		{"dark in any case, in white space", `<meta name="Color-Scheme" content=" DARK ">`, true},
 		{"only dark", `<meta name="color-scheme" content="only dark">`, true},
+		{"no-break space is not white space", `<meta name="color-scheme" content="&nbsp;dark">`, false},
+		{"other white space around it", "<meta name=color-scheme content='\u2003dark\v'>", true},
+		{"escaped", `<meta name="color-scheme" content="\64 ark">`, true},
 		{"first that parses is dark", dropped + `<meta name="color-scheme" content="dark"><meta name="color-scheme" content="light">`, true},
 	} {
 		for _, d := range declarations {

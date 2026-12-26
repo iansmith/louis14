@@ -1,5 +1,7 @@
 package css
 
+import "louis14/pkg/html"
+
 // PointerType is blink::mojom::PointerType
 // (third_party/blink/public/mojom/webpreferences/web_preferences.mojom:15-20
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The values are bit flags.
@@ -183,6 +185,19 @@ func NewMediaValues(viewportWidth, viewportHeight float64) *MediaValues {
 	values.ViewportWidth, values.ViewportHeight = viewportWidth, viewportHeight
 	values.HasViewport = true
 	values.DeviceWidth, values.DeviceHeight = int(viewportWidth), int(viewportHeight)
+	return values
+}
+
+// newDocumentMediaValues are the media values of doc in a viewport of the
+// given size: NewMediaValues with the colour scheme doc's page prefers
+// (MediaValues::CalculatePreferredColorScheme, core/css/media_values.cc:396 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A nil doc, of a node in no
+// document, prefers light.
+func newDocumentMediaValues(doc *html.Document, viewportWidth, viewportHeight float64) *MediaValues {
+	values := NewMediaValues(viewportWidth, viewportHeight)
+	if doc != nil && doc.PrefersDarkColorScheme {
+		values.PreferredColorScheme = PreferredColorSchemeDark
+	}
 	return values
 }
 

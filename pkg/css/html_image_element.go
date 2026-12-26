@@ -17,7 +17,7 @@ import (
 // children of a parent <picture>, else from the img's own srcset and src, and
 // stores it on the node.
 func SelectSourceURL(doc *html.Document, img *html.Node, viewportWidth, viewportHeight float64) {
-	values := NewMediaValues(viewportWidth, viewportHeight)
+	values := newDocumentMediaValues(doc, viewportWidth, viewportHeight)
 	candidate := findBestFitImageFromPictureParent(doc, img, values)
 	if candidate.IsEmpty() {
 		var src, srcset *string

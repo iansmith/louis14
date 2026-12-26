@@ -1220,7 +1220,7 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 			// SVG document, at its concrete object size.
 			if svgImage := images.LoadSVGImageWithFetcher(src, fetcher); svgImage != nil {
 				size := layout.ConcreteObjectSizeF(naturalSizingInfoForSVG(svgImage.Sizing), geometry.SizeF{Width: box.Width, Height: box.Height})
-				maskImg, _ = r.svgImageForContainer(svgImage, size, bw, bh).(*image.RGBA)
+				maskImg, _ = r.svgImageForContainer(svgImage, size, bw, bh, box.Style.ResolveColorSchemeForEmbedding()).(*image.RGBA)
 			}
 		}
 		switch {
@@ -3821,7 +3821,7 @@ func (r *Renderer) paintFillLayerImage(ctx *BoxBackgroundPaintContext, paintRect
 	case img.svg != nil:
 		info = naturalSizingInfoForSVG(img.svg.Sizing)
 		tileImage = func(w, h int) image.Image {
-			if tile := r.svgImageForContainer(img.svg, geometry.SizeF{Width: float64(w), Height: float64(h)}, w, h); tile != nil {
+			if tile := r.svgImageForContainer(img.svg, geometry.SizeF{Width: float64(w), Height: float64(h)}, w, h, imageStyle.ResolveColorSchemeForEmbedding()); tile != nil {
 				return tile
 			}
 			return image.Transparent
@@ -3975,7 +3975,7 @@ func (r *Renderer) drawImage(layer *PaintLayer) {
 		if dest.Empty() {
 			return
 		}
-		img := r.svgImageForContainer(svg, geometry.SizeF{Width: paintRect.Size.Width.Float64(), Height: paintRect.Size.Height.Float64()}, dest.Dx(), dest.Dy())
+		img := r.svgImageForContainer(svg, geometry.SizeF{Width: paintRect.Size.Width.Float64(), Height: paintRect.Size.Height.Float64()}, dest.Dx(), dest.Dy(), layer.Box.Style.ResolveColorSchemeForEmbedding())
 		if img == nil {
 			return
 		}

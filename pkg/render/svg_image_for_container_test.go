@@ -4,6 +4,7 @@ import (
 	"image"
 	"testing"
 
+	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/images"
 )
@@ -25,7 +26,7 @@ func loadTestSVGImage(t *testing.T, svg string) *images.SVGImage {
 func TestSVGImageForContainer_FractionalContainerFillsRaster(t *testing.T) {
 	svg := loadTestSVGImage(t, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1" preserveAspectRatio="none"><rect width="1" height="1" fill="rgb(255,0,0)"/></svg>`)
 	r := NewRenderer(1, 1)
-	img := r.svgImageForContainer(svg, geometry.SizeF{Width: 10.3, Height: 10.3}, 10, 10).(*image.RGBA)
+	img := r.svgImageForContainer(svg, geometry.SizeF{Width: 10.3, Height: 10.3}, 10, 10, css.PreferredColorSchemeLight).(*image.RGBA)
 	if c := img.RGBAAt(9, 9); c.R != 255 || c.A != 255 {
 		t.Errorf("last pixel = %v, want opaque red (the root maps onto the whole raster)", c)
 	}
@@ -36,7 +37,7 @@ func TestSVGImageForContainer_FractionalContainerFillsRaster(t *testing.T) {
 func TestSVGImageForContainer_CacheIsPerPaintPass(t *testing.T) {
 	svg := loadTestSVGImage(t, `<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>`)
 	r := NewRenderer(10, 10)
-	r.svgImageForContainer(svg, geometry.SizeF{Width: 4, Height: 4}, 4, 4)
+	r.svgImageForContainer(svg, geometry.SizeF{Width: 4, Height: 4}, 4, 4, css.PreferredColorSchemeLight)
 	if len(r.svgImagesForContainer) != 1 {
 		t.Fatalf("drawings kept = %d, want 1", len(r.svgImagesForContainer))
 	}
