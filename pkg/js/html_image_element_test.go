@@ -40,7 +40,16 @@ func runImageScript(t *testing.T, engine *Engine, script string) string {
 // markup.
 func runMarkupScript(t *testing.T, engine *Engine, markup, script string) string {
 	t.Helper()
-	doc := parseHTML(t, `<div id="log"></div>`+markup)
+	return runLoggingScript(t, engine, parseHTML(t, logMarkup+markup), script)
+}
+
+// logMarkup is the element a logging script (runLoggingScript) writes to.
+const logMarkup = `<div id="log"></div>`
+
+// runLoggingScript runs script in doc, whose markup begins with logMarkup,
+// and returns what the script logged.
+func runLoggingScript(t *testing.T, engine *Engine, doc *html.Document, script string) string {
+	t.Helper()
 	doc.Scripts = append(doc.Scripts, `function log(s) { document.getElementById("log").textContent += s + ";"; }
 `+script)
 	if err := engine.Execute(doc); err != nil {
@@ -328,12 +337,10 @@ func TestImageCrossOriginChangeRestartsRequest(t *testing.T) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestImageIsRequestedByItsOwnDocument(t *testing.T) {
 	const pageURL, frameURL = "http://page.test/", "http://frame.test/sub/"
-	page := parseHTML(t, `<iframe id="f" src="`+frameURL+`child.html"></iframe><script>
+	page := parseHTMLAt(t, pageURL, `<iframe id="f" src="`+frameURL+`child.html"></iframe><script>
 		document.getElementById("f").contentDocument.getElementById("i").src = "frame.png";
 		new Image().src = "page.png";
 	</script>`)
-	page.Source, page.BaseDir = html.FrameSource{URL: pageURL}, pageURL
-	page.CommitSecurityOrigin(weborigin.SecurityOrigin{})
 	fetcher := corsRefusingFetcher{requests: map[images.ImageRequest]bool{}}
 	newEngine := func() *layout.LayoutEngine {
 		le := layout.NewLayoutEngine(800, 600)
@@ -386,3 +393,57 @@ func TestImageCrossOriginProperty(t *testing.T) {
 		t.Errorf("log = %q,\nwant  %q", got, want)
 	}
 }
+
+// width, height, naturalWidth, naturalHeight and complete, and src as a URL,
+// answer as in Chrome 159: HTMLImageElement::width and height
+// (core/html/html_image_element.cc:739,760 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :632,653 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) are the layout box's size, and
+// without a box the attribute or else the natural size; naturalWidth and
+// naturalHeight (:794,798 @ feb46ee8, :689,693 @ a9f50e52) are
+// ImageLoader::DensityCorrectedNaturalSize (core/loader/image_loader.cc:925 @
+// feb46ee8); complete (:965 @ feb46ee8, :843 @ a9f50e52) is the loader's
+// ImageComplete. src reflects the attribute as a URL
+// (core/html/html_image_element.idl:32 @ both; Element::GetURLAttribute,
+// core/dom/element.cc:12001 @ feb46ee8, :11480 @ a9f50e52): completed
+// against the document's base URL, "" when absent, the stripped value when
+// the URL is not valid.
+//
+// An image the document has already loaded is complete as soon as its src is
+// set, and its load event still comes in a later task
+// (ImageLoader::UpdateFromElement takes the ShouldLoadImmediately path,
+// core/loader/image_loader.cc:671,732 @ feb46ee8, :692,752 @ a9f50e52).
+func TestImageMatchesChrome159(t *testing.T) { runChrome159Scenario(t, "image") }
+
+// src is completed against the base URL of the element's document.
+func TestImageSrcIsAnAbsoluteURL(t *testing.T) {
+	const pageURL = testPageURL + "?q"
+	got := runScriptAt(t, New(), pageURL, `<img id="i" src="support/x.png">`, `
+		var img = document.getElementById("i");
+		log(img.src + " " + img.getAttribute("src"));
+		for (var value of ["", "/root.png", "//other.test/x.png", "?other", "#f", "https://[bad"]) {
+			img.setAttribute("src", value);
+			log(img.src);
+		}
+	`)
+	want := testOrigin + "/dir/support/x.png support/x.png;" +
+		pageURL + ";" +
+		testOrigin + "/root.png;" +
+		"http://other.test/x.png;" +
+		testPageURL + "?other;" +
+		pageURL + "#f;" +
+		"https://[bad;"
+	if got != want {
+		t.Errorf("log = %q, want %q", got, want)
+	}
+}
+
+// An <img> loads the blob a blob: URL names, a blob that is no image is a
+// failed load, and a revoked URL loads no more, not even from the images the
+// document has already loaded: URLFileAPI::revokeObjectURL
+// (core/fileapi/url_file_api.cc:48 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :40 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) removes the URL from the memory
+// cache before PublicURLManager::Revoke
+// (core/fileapi/public_url_manager.cc:212 @ feb46ee8, :180 @ a9f50e52).
+func TestImageLoadsABlobURL(t *testing.T) { runChrome159Scenario(t, "object_url_image") }

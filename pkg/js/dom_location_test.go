@@ -122,3 +122,29 @@ func TestLocationHashAssignmentWithoutDirectiveDoesNotFireHook(t *testing.T) {
 		t.Error("OnFragmentDirective fired for a plain (non-:~:) hash assignment")
 	}
 }
+
+// location's attributes are the parts of the document's URL (Location::href
+// to Location::hash over Location::Url, core/frame/location.cc:85-153 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, which read them with the
+// functions of UrlUtilsReadOnly, core/url/url_utils_read_only.cc:35-74 @
+// feb46ee8; DOMURLUtilsReadOnly, core/url/dom_url_utils_read_only.cc:34-68 @
+// a9f50e52), and a fragment set from script is part of href.
+func TestLocationIsTheDocumentURL(t *testing.T) {
+	const pageURL = testOrigin + "/css/a/b.html?x=1#frag"
+	got := runScriptAt(t, New(), pageURL, "", `
+		log([location.href, location.origin, location.protocol, location.host, location.hostname, location.port,
+			location.pathname, location.search, location.hash, String(location), document.location === location].join(" "));
+		location.hash = "other";
+		log(location.href + " " + location.hash);
+	`)
+	want := pageURL + " " + testOrigin + " http: web-platform.test:8000 web-platform.test 8000 /css/a/b.html ?x=1 #frag " + pageURL + " true;" +
+		testOrigin + "/css/a/b.html?x=1#other #other;"
+	if got != want {
+		t.Errorf("log = %q, want %q", got, want)
+	}
+}
+
+// The same attributes as Chrome 159 reads them in a document loaded from a
+// file: URL.
+func TestLocationMatchesChrome159(t *testing.T) { runChrome159Scenario(t, "location") }
