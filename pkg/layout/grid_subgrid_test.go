@@ -1514,6 +1514,93 @@ func TestSubgridGeometry(t *testing.T) {
 				"x": {{20, 10, 80, 10}},
 			},
 		},
+		{
+			// The rows that s takes have a fixed size, so the space that the
+			// grid distributes once its auto row is sized does not reach s.
+			name: "sizing: a subgrid of the fixed rows of a grid with an auto one",
+			src: `<div class=grid id=g style="width:100px; height:200px; align-content:space-between; grid-template-rows:auto 20px 20px">
+					<div class=s id=s style="grid-row:2/4"><div id=a></div><div id=b></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 80, 100, 20}},
+				"b": {{0, 100, 100, 20}},
+				"g": {{0, 0, 100, 200}},
+				"s": {{0, 80, 100, 40}},
+			},
+		},
+		{
+			name: "sizing: a subgrid of the fixed columns of a grid with an auto one",
+			src: `<div class=grid id=g style="width:200px; justify-content:space-between; grid-template-columns:auto 20px 20px">
+					<div class=sc id=s style="grid-column:2/4"><div id=a><i></i></div><div id=b><i></i></div></div>
+					<div id=c style="grid-area:1/1"><i></i></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{82.5, 0, 20, 10}},
+				"b": {{102.5, 0, 20, 10}},
+				"c": {{0, 0, 5, 10}},
+				"g": {{0, 0, 200, 10}},
+				"s": {{82.5, 0, 117.5, 10}},
+			},
+		},
+		{
+			name: "sizing: a nested subgrid of the fixed columns of a grid with an auto one",
+			src: `<div class=grid id=g style="width:200px; justify-content:space-between; grid-template-columns:auto 20px 20px">
+					<div class=sc id=s style="grid-column:1/4"><div id=c><i></i></div>
+						<div class=sc id=t style="grid-column:2/4"><div id=a><i></i></div><div id=b><i></i></div></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{82.5, 0, 20, 10}},
+				"b": {{102.5, 0, 20, 10}},
+				"c": {{0, 0, 5, 10}},
+				"g": {{0, 0, 200, 10}},
+				"s": {{0, 0, 200, 10}},
+				"t": {{82.5, 0, 117.5, 10}},
+			},
+		},
+		{
+			// The columns of g have no size yet when y contributes its block size to
+			// them, so y is laid out at its max-content size, which counts the shim of
+			// the baseline synthesized for that size, while the baseline of the track
+			// is measured at y's min-content size.
+			name: "baseline: an orthogonal subgrid's item in columns without a size",
+			src: `<div class=grid id=g style="width:min-content">
+					<div class=sc id=s style="writing-mode:vertical-lr"><div id=y style="align-self:baseline"><i style="width:15px; height:5px"></i><i style="width:30px; height:25px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 45, 30}},
+				"s": {{0, 0, 45, 30}},
+				"y": {{0, 0, 30, 30}},
+			},
+		},
+		{
+			name: "baseline: a last baseline in columns without a size",
+			src: `<div class=grid id=g style="width:min-content">
+					<div class=sc id=s style="writing-mode:vertical-lr"><div id=y style="align-self:last baseline"><i style="width:40px; height:5px"></i><i style="width:16px; height:25px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 56, 30}},
+				"s": {{0, 0, 56, 30}},
+				"y": {{16, 0, 40, 30}},
+			},
+		},
+		{
+			// The size of s, a percentage of a row without a size, is 0 when the tree is
+			// built, and so is its column. Nothing measures s in a flexible row of a
+			// grid with a definite height, so the column keeps that size.
+			name: "sizing: a percentage column of an orthogonal subgrid in a flexible row",
+			src: `<div class=grid id=g style="width:100px; height:150px; grid-template-rows:10% minmax(0,1fr)">
+					<div class=sr id=s style="grid-row:2; writing-mode:vertical-lr; height:50%; grid-template-columns:25%"><div id=y><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 100, 150}},
+				"s": {{0, 15, 100, 67.5}},
+				"y": {{0, 15, 100, 0}},
+			},
+		},
+		{
+			name: "sizing: a percentage column of a subgrid in a flexible column",
+			src: `<div class=grid id=g style="width:100px; height:150px; grid-template-columns:10% minmax(0,1fr)">
+					<div class=sr id=s style="grid-column:2; width:50%; grid-template-columns:25%"><div id=y><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 100, 150}},
+				"s": {{10, 0, 45, 150}},
+				"y": {{10, 0, 0, 150}},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
