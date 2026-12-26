@@ -223,10 +223,10 @@ func TestTextDecorationSkipSpaces_Vertical(t *testing.T) {
 		{"sideways underline", "writing-mode: vertical-rl", body, 0, 8, [][2]int{{60, 120}}},
 		{"sideways underline above the text", "writing-mode: vertical-rl; text-underline-position: right",
 			body, 32, 40, [][2]int{{60, 120}}},
-		// louis14 paints an rtl sideways underline to the right of the text.
-		{"sideways underline right of rtl text",
+		// The under side of sideways-rl is the left whatever the direction.
+		{"sideways underline left of rtl text",
 			"writing-mode: sideways-rl; direction: rtl; unicode-bidi: bidi-override",
-			"   XXX", 0, 40, [][2]int{{340, 400}}},
+			"   XXX", 0, 8, [][2]int{{340, 400}}},
 		// The line-through is the only red in the line: its glyphs are black.
 		{"sideways line-through", "writing-mode: vertical-rl; text-decoration-line: line-through",
 			body, 0, 40, [][2]int{{60, 120}}},
@@ -364,11 +364,12 @@ func TestTextDecorationSkipSpaces_HighlightDecorations(t *testing.T) {
 			[][2]int{{60, 120}}, [][2]int{{20, 160}}},
 		{"sideways-lr", "writing-mode: sideways-lr", lineThrough, 1, 8, true, 31, 40,
 			[][2]int{{280, 340}}, [][2]int{{240, 380}}},
-		// louis14 paints this underline on the text's over side, by a loop
-		// of its own. The div's underline is under the highlight's, which
-		// paints over it. The whole line is selected: louis14 misplaces a
-		// partial selection of right-to-left preserved spaces.
-		{"sideways-lr, rtl", "writing-mode: sideways-lr; direction: rtl; margin-left: 20px", "underline blue 2px", 0, 9, true, 18, 24,
+		// The underline is on the text's under side, its right, as a
+		// left-to-right one is. The div's underline is under the
+		// highlight's, which paints over it. The whole line is selected:
+		// louis14 misplaces a partial selection of right-to-left preserved
+		// spaces.
+		{"sideways-lr, rtl", "writing-mode: sideways-lr; direction: rtl; margin-left: 20px", "underline blue 2px", 0, 9, true, 51, 60,
 			nil, [][2]int{{0, 180}}},
 	}
 	for _, tt := range tests {

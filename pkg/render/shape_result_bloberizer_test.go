@@ -25,11 +25,13 @@ type recordedGlyphs struct {
 }
 
 // recordingDrawContext is a host's draw context that keeps the text calls
-// and the matrices the renderer gives it, and passes them on.
+// and the matrices the renderer gives it, and passes them on. origins has
+// where each of strings is drawn.
 type recordingDrawContext struct {
 	textshape.DrawContext
 	glyphRuns []recordedGlyphs
 	strings   []string
+	origins   []textshape.Point
 	matrices  [][6]float64
 }
 
@@ -38,13 +40,18 @@ func (dc *recordingDrawContext) DrawGlyphs(fontID int32, glyphs []uint32, positi
 	dc.DrawContext.DrawGlyphs(fontID, glyphs, positions)
 }
 
-func (dc *recordingDrawContext) DrawText(s string, fontID int32, x, y float64) {
+func (dc *recordingDrawContext) recordText(s string, x, y float64) {
 	dc.strings = append(dc.strings, s)
+	dc.origins = append(dc.origins, textshape.Point{X: x, Y: y})
+}
+
+func (dc *recordingDrawContext) DrawText(s string, fontID int32, x, y float64) {
+	dc.recordText(s, x, y)
 	dc.DrawContext.DrawText(s, fontID, x, y)
 }
 
 func (dc *recordingDrawContext) DrawTextWithFeatures(s string, fontID int32, x, y float64, features []textshape.FontFeature) {
-	dc.strings = append(dc.strings, s)
+	dc.recordText(s, x, y)
 	dc.DrawContext.DrawTextWithFeatures(s, fontID, x, y, features)
 }
 
@@ -132,9 +139,9 @@ func TestFillGlyphs_OneRunPerFont(t *testing.T) {
 	first, second := result.Runs[0], result.Runs[1]
 	want := []blobRun{
 		{fontPath: first.FontPath, glyphs: []uint32{first.Glyphs[0].Glyph, first.Glyphs[1].Glyph},
-			positions: []textshape.Point{{X: 0}, {X: first.Glyphs[0].Advance}}},
+			positions: []textshape.Point{{X: 0}, {X: first.Glyphs[0].Advance}}, isHorizontal: true},
 		{fontPath: second.FontPath, glyphs: []uint32{second.Glyphs[0].Glyph, second.Glyphs[1].Glyph},
-			positions: []textshape.Point{{X: first.Width}, {X: first.Width + second.Glyphs[0].Advance}}},
+			positions: []textshape.Point{{X: first.Width}, {X: first.Width + second.Glyphs[0].Advance}}, isHorizontal: true},
 	}
 	b := fillGlyphs(result.View(), 0, len(twoFonts))
 	if got := b.blobs(); !reflect.DeepEqual(got, want) {
