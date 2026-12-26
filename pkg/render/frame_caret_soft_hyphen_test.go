@@ -56,6 +56,17 @@ func TestFrameCaret_OffsetAtSoftHyphen(t *testing.T) {
 		{name: "after, white space following in a right to left block", css: "width:70px", attr: "dir=rtl", body: "XX&shy; YY", offsets: []int{3}, lineOnly: true, want: image.Pt(0, 0)},
 		{name: "mid-line, between justified pieces", css: "width:200px;text-align:justify", body: "aa &shy;bb cc ddddddd", offsets: []int{3, 4}, want: image.Pt(80, 0)},
 		{name: "mid-line, where the text changes direction", css: "width:280px;font-family:Ahem,Ar", body: "abc&shy;ابت", offsets: []int{4}, want: image.Pt(88, 0)},
+		{name: "leading, the hyphen alone on its line", css: "width:40px", body: "&shy;XXXX", offsets: []int{0, 1}, want: image.Pt(0, 0)},
+		{name: "leading, an empty hyphen alone on its line", css: "width:40px;hyphenate-character:''", body: "&shy;XX-", offsets: []int{0, 1}, want: image.Pt(0, 0)},
+		{name: "the hyphen alone on a line between text", css: "width:40px;white-space:pre-wrap", body: "XX- &shy;XXX", offsets: []int{4, 5}, want: image.Pt(0, 20)},
+		{name: "starting a line, after a line broken at an earlier one", css: "width:40px;white-space:pre-wrap;hyphens:none", body: "XXX-&shy; &shy;XXXXX", offsets: []int{6, 7}, want: image.Pt(0, 20)},
+		{name: "ending a line, before a space and another one", css: "width:60px", body: "XXXX&shy; &shy; X", offsets: []int{4, 5}, want: image.Pt(80, 0)},
+		{name: "ending a text, before an element on the next line", css: "width:80px;white-space:pre-wrap", body: `XXX &shy;<b style="font-weight:400">YY</b>`, offsets: []int{4, 5}, want: image.Pt(0, 20)},
+		{name: "vertical, the hyphen alone on its line", css: "writing-mode:vertical-rl;height:40px;width:100px", body: "&shy;XXXX", offsets: []int{0, 1}, want: image.Pt(80, 0)},
+		{name: "vertical, the hyphen alone on a line between text", css: "writing-mode:vertical-rl;height:40px;width:100px;white-space:pre-wrap", body: "XX- &shy;XXX", offsets: []int{4, 5}, want: image.Pt(60, 0)},
+		{name: "right to left, the hyphen alone on its line", css: "width:40px;unicode-bidi:bidi-override", attr: "dir=rtl", body: "&shy;XXXX", offsets: []int{0, 1}, want: image.Pt(39, 0)},
+		{name: "right to left, the hyphen alone on a line between text", css: "width:40px;white-space:pre-wrap;unicode-bidi:bidi-override", attr: "dir=rtl", body: "XX- &shy;XXX", offsets: []int{4, 5}, want: image.Pt(39, 20)},
+		{name: "before, left to right text in a right to left block, alone on its line", css: "width:40px", attr: "dir=rtl", body: "&shy;XXXX", offsets: []int{0}, want: image.Pt(20, 0)},
 	} {
 		for _, off := range tc.offsets {
 			t.Run(fmt.Sprintf("%s/%d", tc.name, off), func(t *testing.T) {
