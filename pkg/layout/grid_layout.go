@@ -576,7 +576,7 @@ func (gla *GridLayoutAlgorithm) initializeTrackSizes(node *gridSizingNode, forCo
 		return gla.columnBaselines(node.items, len(node.colSets), func(item *gridItem) (gridBaselineFragment, bool) {
 			return gla.columnMeasureFragment(item, Indefinite)
 		})
-	}, gla.columnContribution)
+	}, func(item *gridItem) (gridColumnMeasure, float64) { return gla.columnContribution(item).measured() })
 }
 
 // completeColumnSizing sizes node's columns under constraint over sizing,

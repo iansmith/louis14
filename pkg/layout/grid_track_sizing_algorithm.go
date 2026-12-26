@@ -285,6 +285,46 @@ type gridSizingItem struct {
 	// item of a subgrid adds for the extra margins of its own grid
 	// (subgridExtraMargins).
 	extraMargin float64
+	// measure sets minContent, maxContent and their shims, for a subgrid whose
+	// size nothing has read yet (minContentContribution).
+	measure func()
+}
+
+// minContentContribution is the item's min-content contribution with
+// extraMargin. A subgrid is measured when it or maxContentContribution is first
+// read: measuring sizes its own tracks and sets their gutter, which shows in
+// its layout, so one whose minimum is taken from its style only must not be
+// (ContributionSizeForGridItem's MinContentSize, MaxContentSize and
+// BlockContributionSize are called where they are needed,
+// grid_layout_algorithm.cc:582-821 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (it *gridSizingItem) minContentContribution() float64 {
+	it.runMeasure()
+	return max(0, it.minContent+it.extraMargin)
+}
+
+// maxContentContribution is the item's max-content contribution with
+// extraMargin.
+func (it *gridSizingItem) maxContentContribution() float64 {
+	it.runMeasure()
+	return max(0, it.maxContent+it.extraMargin)
+}
+
+// runMeasure runs the item's measure if it has not run yet.
+func (it *gridSizingItem) runMeasure() {
+	if measure := it.measure; measure != nil {
+		it.measure = nil
+		measure()
+	}
+}
+
+// setMeasure makes measure the item's measure, and runs it unless the item is
+// a subgrid (minContentContribution).
+func (it *gridSizingItem) setMeasure(measure func()) {
+	it.measure = measure
+	if it.item.subgrid == nil {
+		it.runMeasure()
+	}
 }
 
 func (it *gridSizingItem) span() int { return it.end - it.start }
@@ -322,8 +362,8 @@ func (a *gridTrackSizingAlgorithm) spansFlexible(it *gridSizingItem) bool {
 }
 
 // setMinimumContribution records what the item's minimum contribution is taken
-// from in one axis of a grid of writing direction wdm, once minContent and
-// maxContent are known: edges is its border, padding and margins there.
+// from in one axis of a grid of writing direction wdm, once its measure is set
+// (setMeasure): edges is its border, padding and margins there.
 func (it *gridSizingItem) setMinimumContribution(wdm WritingDirectionMode, forColumns bool, edges float64) {
 	style, prop := it.item.style, logicalBlockSizeProperty(wdm)
 	if forColumns {
@@ -350,21 +390,23 @@ func (it *gridSizingItem) setMinimumContribution(wdm WritingDirectionMode, forCo
 func (a *gridTrackSizingAlgorithm) contribution(t gridContributionType, it *gridSizingItem) float64 {
 	switch t {
 	case gridForContentBasedMinimums, gridForIntrinsicMaximums:
-		return it.minContent
+		return it.minContentContribution()
 	case gridForIntrinsicMinimums:
 		if !it.mainIsAuto {
-			return it.minContent
+			return it.minContentContribution()
 		}
 		special := !a.spansAny(it, gridTrackSize.hasAutoMin) || (a.spansFlexible(it) && it.span() > 1)
 		if !it.minIsAuto || it.isTrackScrollContainer || special {
 			return it.minimumSize
 		}
+		// The measure sets minShim.
+		minContent := it.minContentContribution()
 		if spanned, ok := a.spannedDefiniteMaxSize(it); ok {
-			return clampIntrinsicMinSize(it.minContent, it.minimumSize+it.minShim, spanned-it.extraMargin)
+			return clampIntrinsicMinSize(minContent, it.minimumSize+it.minShim, spanned-it.extraMargin)
 		}
-		return it.minContent
+		return minContent
 	}
-	return it.maxContent
+	return it.maxContentContribution()
 }
 
 // clampIntrinsicMinSize mirrors ClampIntrinsicMinSize
@@ -869,26 +911,41 @@ func (gla *GridLayoutAlgorithm) columnSizingItems(sets []gridSet, items []*gridI
 		if !item.columns.spansIntrinsicTrack && !item.columns.spansFlexibleTrack {
 			continue
 		}
-		var edges float64
-		it.minContent, it.maxContent, edges = contribution(item)
-		it.minShim, it.maxShim = gla.columnBaselineShims(item, baselines, measured, it.minContent, it.maxContent)
-		it.minContent += it.minShim
-		it.maxContent += it.maxShim
+		content, edges := contribution(item)
+		it.setMeasure(func() {
+			it.minContent, it.maxContent = content()
+			it.minShim, it.maxShim = gla.columnBaselineShims(item, baselines, measured, it.minContent, it.maxContent)
+			it.minContent += it.minShim
+			it.maxContent += it.maxShim
+		})
 		it.setMinimumContribution(wdm, true, edges)
 		sizing = append(sizing, it)
 	}
 	return sizing
 }
 
-// columnContributionFunc gives an item's min-content and max-content
-// contributions to the columns, margins included, and its border, padding and
-// margins there.
-type columnContributionFunc func(*gridItem) (minContent, maxContent, edges float64)
+// columnContributionFunc gives the measure of an item's min-content and
+// max-content contributions to the columns, margins included, and its border,
+// padding and margins there.
+type columnContributionFunc func(*gridItem) (content gridColumnMeasure, edges float64)
+
+// gridColumnMeasure measures an item's contributions (gridSizingItem.setMeasure).
+type gridColumnMeasure func() (minContent, maxContent float64)
+
+// gridColumnContribution is what a columnContributionFunc gives, measured.
+type gridColumnContribution struct{ minContent, maxContent, edges float64 }
+
+// measured gives c as a columnContributionFunc does.
+func (c gridColumnContribution) measured() (content gridColumnMeasure, edges float64) {
+	return func() (float64, float64) { return c.minContent, c.maxContent }, c.edges
+}
 
 // columnContribution is the contribution of an item of the grid itself that is
 // not a subgrid, before the rows are sized.
-func (gla *GridLayoutAlgorithm) columnContribution(item *gridItem) (minContent, maxContent, edges float64) {
-	return gridItemInlineContribution(item.node, item.style, gla.space.WritingDirection, gla.ctx, gla.space)
+func (gla *GridLayoutAlgorithm) columnContribution(item *gridItem) gridColumnContribution {
+	var c gridColumnContribution
+	c.minContent, c.maxContent, c.edges = gridItemInlineContribution(item.node, item.style, gla.space.WritingDirection, gla.ctx, gla.space)
+	return c
 }
 
 // sizeTracks runs the track sizing algorithm over measured items, sizing
@@ -941,21 +998,27 @@ func (gla *GridLayoutAlgorithm) stretchesAutoTracks(prop string) bool {
 // not measured, and keeps its first-pass layout.
 func (gla *GridLayoutAlgorithm) layoutRowContribution(layoutData *gridTrackGeometry) rowContributionFunc {
 	wdm := gla.space.WritingDirection
-	return func(item *gridItem) (float64, LogicalEdges) {
+	return func(item *gridItem) (gridBlockMeasure, LogicalEdges) {
 		if layoutData.explicitBlockSize != Indefinite && gridItemDependsOnPercentageBlockSize(item.node, wdm) {
 			if gridItemHasPercentageSize(item.style, logicalBlockSizeProperty(wdm)) {
-				return gla.measureItemAtInlineSize(item, item.measuredInlineSize), item.margins
+				return measuredBlockSize(gla.measureItemAtInlineSize(item, item.measuredInlineSize)), item.margins
 			}
 			gla.layoutItemAtColumns(item, item.measuredInlineSize, Indefinite)
 		}
-		return NewLogicalFragment(wdm, item.result.Fragment).BlockSize(), item.margins
+		return measuredBlockSize(NewLogicalFragment(wdm, item.result.Fragment).BlockSize()), item.margins
 	}
 }
 
-// rowContributionFunc gives a parallel item's block size and margins for
-// its row contribution. It may replace the item's layout
+// rowContributionFunc gives the measure of a parallel item's block size and its
+// margins for its row contribution. It may replace the item's layout
 // (layoutRowContribution).
-type rowContributionFunc func(*gridItem) (float64, LogicalEdges)
+type rowContributionFunc func(*gridItem) (blockSize gridBlockMeasure, margins LogicalEdges)
+
+// gridBlockMeasure measures an item's block size (gridSizingItem.setMeasure).
+type gridBlockMeasure func() float64
+
+// measuredBlockSize is the gridBlockMeasure of an item measured already.
+func measuredBlockSize(size float64) gridBlockMeasure { return func() float64 { return size } }
 
 // gridItemHasPercentageSize reports whether the size property prop, or its
 // min or max, is a percentage (or calc() with one).
@@ -1032,9 +1095,10 @@ func (gla *GridLayoutAlgorithm) rowSizingItems(sets []gridSet, items []*gridItem
 		return item.rows.spansIntrinsicTrack || item.rows.spansFlexibleTrack
 	}
 	// The parallel items are measured first: a measure may replace the
-	// layout the baselines are read from.
+	// layout the baselines are read from. A subgrid, whose layout gives no
+	// baseline, is not yet.
 	type contribution struct {
-		blockSize float64
+		blockSize gridBlockMeasure
 		margins   LogicalEdges
 	}
 	parallel := make(map[*gridItem]contribution, len(items))
@@ -1056,30 +1120,37 @@ func (gla *GridLayoutAlgorithm) rowSizingItems(sets []gridSet, items []*gridItem
 		var edges float64
 		aligned, isLast := item.rows.isBaselineAligned(), item.rows.alignment == AxisEdgeLastBaseline
 		if wdm.IsOrthogonalTo(NewWritingDirectionMode(item.style)) {
-			c := gla.ownInlineContribution(item, item.layoutSubtree(gridSubtreeSizing))
-			edges = c.edges
-			// MinOrMaxContentSize: the shim of the border box's
-			// synthesized baseline (grid_layout_algorithm.cc:651-661).
-			if aligned {
-				it.minShim, it.maxShim = baselines.synthesizedBaselineShims(item.baselineFragment(false), false,
-					c.content.MinContent+c.borderPadding, c.content.MaxContent+c.borderPadding)
-			}
-			it.minContent, it.maxContent = c.minContent()+it.minShim, c.maxContent()+it.maxShim
+			around := inlineContributionEdges(item)
+			edges = around.withoutScrollbar
+			it.setMeasure(func() {
+				content := gla.ownMinMaxSizes(item)
+				// MinOrMaxContentSize: the shim of the border box's
+				// synthesized baseline (grid_layout_algorithm.cc:651-661).
+				if aligned {
+					it.minShim, it.maxShim = baselines.synthesizedBaselineShims(item.baselineFragment(false), false,
+						content.MinContent+around.borderPadding, content.MaxContent+around.borderPadding)
+				}
+				it.minContent, it.maxContent = around.contributions(content)
+				it.minContent += it.minShim
+				it.maxContent += it.maxShim
+			})
 		} else {
 			c := parallel[item]
-			blockSize, margins := c.blockSize, c.margins
-			edges = blockContributionEdges(item, wdm, margins).BlockSum()
-			// BlockContributionSize: the shim of the item's laid-out
-			// baseline (:705-714). A subgrid's block size counts none
-			// (:685-689 @ feb46ee808abee961e9321277b70b55697d3f8ad).
-			var shim float64
-			if aligned && item.result != nil && item.subgrid == nil {
-				f := item.baselineFragment(false)
-				shim = baselines.baselineShim(f, false, f.logicalBaseline(isLast))
-			}
-			block := blockSize + margins.BlockStart + margins.BlockEnd + shim
-			it.minContent, it.maxContent = block, block
-			it.minShim, it.maxShim = shim, shim
+			edges = blockContributionEdges(item, wdm, c.margins).BlockSum()
+			it.setMeasure(func() {
+				blockSize := c.blockSize()
+				// BlockContributionSize: the shim of the item's laid-out
+				// baseline (:705-714). A subgrid's block size counts none
+				// (:685-689 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+				var shim float64
+				if aligned && item.result != nil && item.subgrid == nil {
+					f := item.baselineFragment(false)
+					shim = baselines.baselineShim(f, false, f.logicalBaseline(isLast))
+				}
+				block := blockSize + c.margins.BlockStart + c.margins.BlockEnd + shim
+				it.minContent, it.maxContent = block, block
+				it.minShim, it.maxShim = shim, shim
+			})
 		}
 		it.setMinimumContribution(wdm, false, edges)
 		sizing = append(sizing, it)
@@ -1101,31 +1172,36 @@ func blockContributionEdges(item *gridItem, wdm WritingDirectionMode, margins Lo
 	}
 }
 
-// gridInlineContribution is an item's contribution in its own inline axis:
-// its content-box min-content and max-content sizes, the border, padding and
-// scrollbar and the margins around them, and edges, which counts no scrollbar
-// (gridItemMinimum).
-type gridInlineContribution struct {
-	content                       MinMaxSizes
-	borderPadding, margins, edges float64
+// gridInlineEdges is what is around an item's content box in its own inline
+// axis: the border, padding and scrollbar, the margins, and the border, padding
+// and margins, which count no scrollbar (gridItemMinimum).
+type gridInlineEdges struct {
+	borderPadding, margins, withoutScrollbar float64
 }
 
-func (c gridInlineContribution) minContent() float64 {
-	return c.content.MinContent + (c.borderPadding + c.margins)
-}
-
-func (c gridInlineContribution) maxContent() float64 {
-	return c.content.MaxContent + (c.borderPadding + c.margins)
-}
-
-// ownInlineContribution measures the item in its own inline axis, whichever
-// of the grid's axes that is; subtree is given to an item that is a subgrid
-// (MinMaxSizesFunc of ContributionSizeForGridItem,
-// grid_layout_algorithm.cc:630-637 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
-func (gla *GridLayoutAlgorithm) ownInlineContribution(item *gridItem, subtree *gridLayoutSubtree) gridInlineContribution {
+// inlineContributionEdges are the item's gridInlineEdges.
+func inlineContributionEdges(item *gridItem) gridInlineEdges {
 	geom := NodeFragmentGeometry(item.node, item.style, item.itemWDM)
 	margins := ResolveMargins(item.style, item.itemWDM, 0).InlineSum()
+	return gridInlineEdges{
+		borderPadding: geom.InlineBorderPadding(), margins: margins,
+		withoutScrollbar: geom.Border.InlineSum() + geom.Padding.InlineSum() + margins,
+	}
+}
+
+// contributions are the min-content and max-content contributions of an item
+// whose content box has the sizes content.
+func (e gridInlineEdges) contributions(content MinMaxSizes) (minContent, maxContent float64) {
+	return content.MinContent + (e.borderPadding + e.margins), content.MaxContent + (e.borderPadding + e.margins)
+}
+
+// ownMinMaxSizes measures the item's content box in its own inline axis,
+// whichever of the grid's axes that is (MinMaxSizesFunc of
+// ContributionSizeForGridItem,
+// grid_layout_algorithm.cc:630-637 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (gla *GridLayoutAlgorithm) ownMinMaxSizes(item *gridItem) MinMaxSizes {
+	subtree := item.layoutSubtree(gridSubtreeSizing)
 	space := NewConstraintSpaceBuilder(gla.space.WritingDirection, item.itemWDM, true).
 		SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
 		SetOrthogonalFallbackInlineSize(orthogonalFallbackSize(item.itemWDM, gla.ctx)).
@@ -1137,11 +1213,7 @@ func (gla *GridLayoutAlgorithm) ownInlineContribution(item *gridItem, subtree *g
 		// geometry this keeps as it was.
 		space.PercentageResolutionSize.InlineSize = layoutunit.IndefiniteSize
 	}
-	return gridInlineContribution{
-		content:       ComputeMinMaxSizes(gla.ctx, item.node, space),
-		borderPadding: geom.InlineBorderPadding(), margins: margins,
-		edges: geom.Border.InlineSum() + geom.Padding.InlineSum() + margins,
-	}
+	return ComputeMinMaxSizes(gla.ctx, item.node, space)
 }
 
 // gridItemIsAutoLike reports whether an item's size property prop (the
@@ -1169,16 +1241,23 @@ func gridItemIsAutoLike(style *css.Style, prop string) bool {
 // and margins (gridItemInlineContribution). A percentage min size is
 // unresolvable against the indefinite grid area, so it is 0; an intrinsic
 // keyword is the matching contribution (CalculateIntrinsicMinimumContribution,
-// grid_layout_utils.cc:506-600 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// grid_layout_utils.cc:506-600 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// except that a subgrid's in its own block axis is 0 too, and does not measure
+// it (ResolveInitialMinBlockLength, length_utils.h:161-174 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func gridItemMinimum(it *gridSizingItem, style *css.Style, containerWDM WritingDirectionMode, sizeProp string, edges float64) (minimumSize float64, minIsAuto bool) {
 	v, ok := style.Get("min-" + sizeProp)
 	switch v = strings.TrimSpace(v); {
 	case !ok || v == "" || v == "auto":
 		return edges, true
+	case it.item.subgrid != nil && IsIntrinsicKeyword(v) && sizeProp == logicalBlockSizeProperty(NewWritingDirectionMode(style)):
+		return edges, false
 	case v == "min-content" || v == "-webkit-min-content":
+		it.runMeasure()
 		return it.minContent, false
 	case v == "max-content" || v == "-webkit-max-content", v == "fit-content" || v == "-webkit-fit-content":
 		// fit-content against an indefinite available size is max-content.
+		it.runMeasure()
 		return it.maxContent, false
 	case valueHasPercent(v):
 		return edges, false
@@ -1213,14 +1292,14 @@ func boolInt(b bool) int {
 func (gla *GridLayoutAlgorithm) measureBlockSizeDependentColumns(node *gridSizingNode, constraint gridSizingConstraint, measured map[gridItemMeasure]float64) {
 	wdm := gla.space.WritingDirection
 	columns := &node.layoutData.columns
-	gla.completeRowSizing(node, func(item *gridItem) (float64, LogicalEdges) {
+	gla.completeRowSizing(node, func(item *gridItem) (gridBlockMeasure, LogicalEdges) {
 		key := gridItemMeasure{item, columns.calculateSetSpanSize(item.colStart, item.colEnd)}
 		b, ok := measured[key]
 		if !ok {
 			b = gla.measureItemAtInlineSize(item, key.inline)
 			measured[key] = b
 		}
-		return b, ResolveMargins(item.style, wdm, 0)
+		return measuredBlockSize(b), ResolveMargins(item.style, wdm, 0)
 	})
 	gla.completeColumnSizing(node, gla.remeasureBlockSizeDependentItems(node.colSizing, &node.layoutData.rows), constraint)
 }

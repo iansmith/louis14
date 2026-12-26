@@ -497,7 +497,7 @@ func (gla *GridLayoutAlgorithm) hasDefiniteInlineSize(geom FragmentGeometry) boo
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (gla *GridLayoutAlgorithm) intrinsicGeometry(geom FragmentGeometry) FragmentGeometry {
 	wdm := gla.space.WritingDirection
-	geom.Scrollbar = computeScrollbarsForNode(gla.node, gla.style, wdm)
+	geom.Scrollbar = gla.currentScrollbars()
 	if geom.BorderBoxSize.BlockSize != Indefinite && gla.style.GetAspectRatio().IsSet &&
 		resolveInitialBorderBoxBlockSize(gla.style, wdm, gla.space, geom.borderPadding(), logicalBlockSizeValue(gla.style, wdm)) == Indefinite {
 		geom.BorderBoxSize.BlockSize = Indefinite
@@ -737,25 +737,29 @@ func (node *gridSizingNode) measureSizingItems(sets []gridSet, forColumns bool, 
 		baselinesOf := func() (*gridTrackBaselines, map[*gridItem]gridBaselineFragment) {
 			return node.layoutData.colBaselines, node.colFragments
 		}
-		measured = gla.columnSizingItems(sets, items, baselinesOf, func(item *gridItem) (minContent, maxContent, edges float64) {
+		measured = gla.columnSizingItems(sets, items, baselinesOf, func(item *gridItem) (gridColumnMeasure, float64) {
 			switch {
 			case !item.isParallelWithGrid():
 				if item.subgrid == nil {
 					item.isSizingDependentOnBlockSize = true
 					node.root().hasBlockSizeDependentItem = true
 				}
-				blockSize, margins := node.blockContribution(item, true, constraint)
-				size := blockSize + margins.InlineSum()
-				return size, size, blockContributionEdges(item, wdm, margins).InlineSum()
+				blockSize, margins := node.blockMeasure(item, true, constraint)
+				return func() (float64, float64) {
+					size := blockSize() + margins.InlineSum()
+					return size, size
+				}, blockContributionEdges(item, wdm, margins).InlineSum()
 			case item.subgrid != nil:
-				c := gla.ownInlineContribution(item, item.layoutSubtree(gridSubtreeSizing))
-				return c.minContent(), c.maxContent(), c.edges
+				around := inlineContributionEdges(item)
+				return func() (float64, float64) {
+					return around.contributions(gla.ownMinMaxSizes(item))
+				}, around.withoutScrollbar
 			}
-			return node.ordinaryColumnContribution(item)
+			return node.ordinaryColumnContribution(item).measured()
 		})
 	} else {
-		measured = gla.rowSizingItems(sets, items, func(item *gridItem) (float64, LogicalEdges) {
-			return node.blockContribution(item, false, constraint)
+		measured = gla.rowSizingItems(sets, items, func(item *gridItem) (gridBlockMeasure, LogicalEdges) {
+			return node.blockMeasure(item, false, constraint)
 		}, func() *gridTrackBaselines { return node.layoutData.rowBaselines })
 	}
 	for _, it := range measured {
@@ -766,8 +770,6 @@ func (node *gridSizingNode) measureSizingItems(sets []gridSet, forColumns bool, 
 		begin, end := own.span(ownColumns)
 		tracks := owner.tracks(ownColumns)
 		it.extraMargin = tracks.startExtraMargin(begin) + tracks.endExtraMargin(end)
-		it.minContent = max(0, it.minContent+it.extraMargin)
-		it.maxContent = max(0, it.maxContent+it.extraMargin)
 		it.minimumSize = max(0, it.minimumSize+it.extraMargin)
 	}
 	return measured
@@ -780,8 +782,6 @@ type columnContributionMeasure struct {
 	space ConstraintSpace
 }
 
-type gridColumnContribution struct{ minContent, maxContent, edges float64 }
-
 // ordinaryColumnContribution is columnContribution for a sizing item of node.
 // While the tree is only measured (gridSizingTree.minMaxSizes) it is measured
 // once per space for all passes and constraints, so that grids nested in
@@ -790,7 +790,7 @@ type gridColumnContribution struct{ minContent, maxContent, edges float64 }
 // contribution does not read it. Blink keeps the sizes on the item's box
 // (LayoutBox::intrinsic_logical_widths_ and min_max_sizes_cache_,
 // layout_box.h:1329-1330 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (node *gridSizingNode) ordinaryColumnContribution(item *gridItem) (minContent, maxContent, edges float64) {
+func (node *gridSizingNode) ordinaryColumnContribution(item *gridItem) gridColumnContribution {
 	kept := node.root().columnContributions
 	if kept == nil {
 		return node.algorithm.columnContribution(item)
@@ -799,10 +799,24 @@ func (node *gridSizingNode) ordinaryColumnContribution(item *gridItem) (minConte
 	key.space.GridLayoutSubtree = nil
 	c, ok := kept[key]
 	if !ok {
-		c.minContent, c.maxContent, c.edges = node.algorithm.columnContribution(item)
+		c = node.algorithm.columnContribution(item)
 		kept[key] = c
 	}
-	return c.minContent, c.maxContent, c.edges
+	return c
+}
+
+// blockMeasure is blockContribution as a measure: a subgrid's runs when it is
+// called, and the margins are those of its space (subgridSpaceBuilder).
+func (node *gridSizingNode) blockMeasure(item *gridItem, forColumns bool, constraint gridSizingConstraint) (blockSize gridBlockMeasure, margins LogicalEdges) {
+	if item.subgrid == nil {
+		size, margins := node.blockContribution(item, forColumns, constraint)
+		return measuredBlockSize(size), margins
+	}
+	own := item.subgrid.item
+	return func() float64 {
+		size, _ := node.blockContribution(item, forColumns, constraint)
+		return size
+	}, LogicalToLogical(own.margins, own.wdm, item.wdm)
 }
 
 // blockContribution is the block size of a sizing item of node whose block
@@ -852,7 +866,7 @@ func (node *gridSizingNode) blockContribution(item *gridItem, forColumns bool, c
 // :663-667 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (node *gridSizingNode) fallbackInlineSize(item *gridItem, forColumns bool) float64 {
 	owner, own, _ := node.ownerOf(item, forColumns)
-	_, size, _ := owner.ordinaryColumnContribution(own)
+	size := owner.ordinaryColumnContribution(own).maxContent
 	baselines := node.layoutData.rowBaselines
 	if forColumns {
 		baselines = node.layoutData.colBaselines
@@ -882,7 +896,7 @@ func (gla *GridLayoutAlgorithm) layoutItemAtFallbackSize(item *gridItem, inlineS
 	available := LogicalSize{InlineSize: max(0, inlineSize-item.margins.InlineSum()), BlockSize: Indefinite}
 	item.result = gla.layoutForMeasure(item.node,
 		gla.itemSpaceBuilder(item, available, LogicalSize{InlineSize: Indefinite, BlockSize: Indefinite}).
-			SetIsFixedInlineSize(true).Build())
+			SetPercentageResolutionInlineSize(0).SetIsFixedInlineSize(true).Build())
 }
 
 // hasUntranslatedAutoBehaviors reports whether the item, of a subgrid whose
@@ -1363,12 +1377,31 @@ func (subtree *gridLayoutSubtree) minMaxSizes() MinMaxSizes {
 // Blink keeps it on the box until the box needs layout (layout_grid.h:51-53,
 // layout_object_inlines.h:60 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and
 // louis14 on the LayoutContext: from the measure of a grid around the subgrid to
-// its layout, and whatever scrollbars appear in the subgrid meanwhile. That
-// shows in the layout: a subgrid whose size is kept has its own tracks not built
-// again, so they stay without the gutter that buildSets gives them.
+// its layout. A box also needs layout when its scrollbars have changed
+// (BlockNode::Layout, block_node.cc:634 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the size is kept with the
+// scrollbars it was computed with. That it is kept shows in the layout: the
+// subgrid's own tracks are not built again, so they stay without the gutter that
+// buildSets gives them.
 type subgridMinMaxSizesCache struct {
 	sizes            MinMaxSizes
 	subgriddedTracks gridLayoutTrackCollection
+	scrollbars       LogicalEdges
+}
+
+// cachedMinMaxSizes is the intrinsic size kept of the subgrid node, or nil.
+func (node *gridSizingNode) cachedMinMaxSizes() *subgridMinMaxSizesCache {
+	cache := node.algorithm.ctx.subgrids.minMaxSizes[node.algorithm.node]
+	if cache == nil || cache.scrollbars != node.algorithm.currentScrollbars() {
+		return nil
+	}
+	return cache
+}
+
+// currentScrollbars are the scrollbars that the grid has at this point of the
+// layout.
+func (gla *GridLayoutAlgorithm) currentScrollbars() LogicalEdges {
+	return computeScrollbarsForNode(gla.node, gla.style, gla.space.WritingDirection)
 }
 
 // intrinsicSizes is the content-box size of the subgrid node in its own axis,
@@ -1378,7 +1411,7 @@ type subgridMinMaxSizesCache struct {
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (node *gridSizingNode) intrinsicSizes(forColumns bool, minConstraint, maxConstraint gridSizingConstraint) MinMaxSizes {
 	gla := node.algorithm
-	cache := gla.ctx.subgrids.minMaxSizes[gla.node]
+	cache := node.cachedMinMaxSizes()
 	if cache == nil {
 		available, minAvailable := gla.gridAvailableSize, gla.gridMinAvailableBlockSize
 		geom := gla.intrinsicGeometry(node.geometry)
@@ -1397,7 +1430,7 @@ func (node *gridSizingNode) intrinsicSizes(forColumns bool, minConstraint, maxCo
 		if minConstraint != maxConstraint {
 			sizes.MinContent = size(minConstraint)
 		}
-		cache = &subgridMinMaxSizesCache{sizes: sizes, subgriddedTracks: *node.tracks(!forColumns)}
+		cache = &subgridMinMaxSizesCache{sizes: sizes, subgriddedTracks: *node.tracks(!forColumns), scrollbars: geom.Scrollbar}
 		if gla.ctx.subgrids.minMaxSizes == nil {
 			gla.ctx.subgrids.minMaxSizes = map[*LayoutInputNode]*subgridMinMaxSizesCache{}
 		}
@@ -1425,12 +1458,11 @@ func (node *gridSizingNode) validateMinMaxSizesCache(forColumns bool) bool {
 	if node.isSubgridded(forColumns) || !node.isSubgridded(!forColumns) {
 		return invalid
 	}
-	caches, box := node.algorithm.ctx.subgrids.minMaxSizes, node.algorithm.node
-	if cache := caches[box]; !invalid && cache != nil {
+	if cache := node.cachedMinMaxSizes(); !invalid && cache != nil {
 		invalid = !node.tracks(!forColumns).equal(&cache.subgriddedTracks)
 	}
 	if invalid {
-		delete(caches, box)
+		delete(node.algorithm.ctx.subgrids.minMaxSizes, node.algorithm.node)
 	}
 	return invalid
 }
