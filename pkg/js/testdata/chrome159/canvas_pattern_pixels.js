@@ -1,8 +1,8 @@
 // Each case is given the 2D context of a 12x10 canvas of its own and paints
 // it with a pattern; the document (canvas_pattern_pixels.html) holds the
-// images `png`, `paletted` and `svg`. tile() is a 4x3 canvas whose pixels all
-// differ, the colours `png` has too. run() paints the cases, and record() is
-// what wrote canvas_pattern_pixels.txt in Chrome 159.
+// images `png`, `paletted`, `rgba16` and `svg`. tile() is a 4x3 canvas whose
+// pixels all differ, the colours `png` has too. run() paints the cases, and
+// record() is what wrote canvas_pattern_pixels.txt in Chrome 159.
 function colour(x, y, alpha) {
   return "rgba(" + [40 + x * 60, 30 + y * 90, (x + y) % 2 * 200, alpha === undefined ? 1 : alpha].join(",") + ")";
 }
@@ -71,6 +71,8 @@ add("png-no-repeat", function(ctx) { fill(ctx, ctx.createPattern(document.getEle
 // not premultiplied and in its own form.
 add("paletted", function(ctx) { fill(ctx, ctx.createPattern(document.getElementById("paletted"), "repeat")); });
 add("paletted-translate", function(ctx) { fill(ctx, ctx.createPattern(document.getElementById("paletted"), "repeat"), transforms.translate()); });
+// A PNG of 16 bits a channel with alpha, whose low bytes are not its high ones.
+add("rgba16", function(ctx) { fill(ctx, ctx.createPattern(document.getElementById("rgba16"), "repeat")); });
 add("svg", function(ctx) { fill(ctx, ctx.createPattern(document.getElementById("svg"), "repeat-y"), transforms.up()); });
 add("svg-no-repeat", function(ctx) { fill(ctx, ctx.createPattern(document.getElementById("svg"), "no-repeat")); });
 // A pattern holds the pixels its source had when it was made.

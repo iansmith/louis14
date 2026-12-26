@@ -198,6 +198,26 @@ func TestCreateImagePattern_SourcesNotPremultiplied(t *testing.T) {
 	}
 }
 
+// A channel of 16 bits comes to 8 by its high byte, whatever the low one and
+// the alpha are, as Chrome 159 reads a PNG of 16 bits a channel
+// (pkg/js/testdata/chrome159/canvas_pattern_pixels: rgba16).
+func TestCreateImagePattern_SixteenBitsTakesHighByte(t *testing.T) {
+	bounds := image.Rect(0, 0, 2, 2)
+	plain, deep := image.NewNRGBA(bounds), image.NewNRGBA64(bounds)
+	for i, c := range []color.NRGBA64{
+		{R: 0xc8c8, G: 0x6400, B: 0x32ff, A: 0x2525}, {R: 0x8000, G: 0x7fff, B: 0x0180, A: 0x0300},
+		{R: 0xdeff, G: 0x6f80, B: 0x01ff, A: 0x00ff}, {R: 0x01ff, G: 0x80ff, B: 0xff00, A: 0x8080},
+	} {
+		x, y := i%2, i/2
+		deep.SetNRGBA64(x, y, c)
+		plain.SetNRGBA(x, y, color.NRGBA{R: uint8(c.R >> 8), G: uint8(c.G >> 8), B: uint8(c.B >> 8), A: uint8(c.A >> 8)})
+	}
+	got, want := CreateImagePattern(deep, RepeatModeXY).tile, CreateImagePattern(plain, RepeatModeXY).tile
+	if !bytes.Equal(got.Pix, want.Pix) {
+		t.Errorf("the tile of an image.NRGBA64 is %x, of an image.NRGBA with its high bytes %x", got.Pix, want.Pix)
+	}
+}
+
 // A source whose bounds do not start at the origin (a sub-image) is tiled
 // from its own corner.
 func TestCreateImagePattern_SubImage(t *testing.T) {

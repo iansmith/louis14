@@ -25,6 +25,14 @@ function show(m) {
  "scale(nan)", "scale(NaN)", "rotate3d(nan, 0, 1, 10deg)", "matrix(1., 0, 0, 1, 0, 0)", "matrix(1_0, 0, 0, 1, 0, 0)", "matrix(0x10, 0, 0, 1, 0, 0)", "scale(0x1p3)",
  "translate(infpx)", "translate(1_0px)", "translate(1px, 1zz)", "translate(calc(1zz + 1px))", "rotate(nandeg)", "scale(none)", "scale('2')", "scale((2))", "scale(2 3)", "scale(2,)",
  "scale(+2)", "scale(.5)", "scale(1e2)", "translate(1PX)", "translate(1Q)", "SCALE(2)",
+ // none is perspective()'s word alone, and nothing follows it there.
+ "translate(none)", "rotate(none)", "translateX(none)", "matrix(none, 0, 0, 1, 0, 0)", "skew(none)", "translate3d(0px, 0px, none)", "rotate3d(none, 0, 1, 10deg)",
+ "perspective(none, 1px)", "perspective(none none)",
+ // A comment may stand between any two tokens, and ends the one before it.
+ "translate(/*)*/10px)", "translate(/* x */ 10px)", "translate(10px /* x */, 2px)", "scale(2) /* x */ scale(3)", "scale(2)/**/scale(3)", "scale(1/**/0)", "/* x */ scale(2)",
+ "scale(2) /* x", "/**/none/**/",
+ // A percentage in a math function is not a number, in scale() too.
+ "scale(calc(2%))", "scale(calc(50% + 50%))",
 ].forEach(function(text) {
   log(JSON.stringify(text) + "=" + attempt(function() { return show(new DOMMatrix(text)); }));
 });
