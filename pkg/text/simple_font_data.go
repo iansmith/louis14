@@ -1,6 +1,7 @@
 package text
 
 import (
+	"math"
 	"sync"
 
 	"louis14/pkg/css"
@@ -210,6 +211,38 @@ func (d simpleFontData) ZeroInlineSize() float64 {
 	return d.platformData.GetHarfBuzzFace().VerticalData().AdvanceHeight(d.zeroGlyph)
 }
 
+// BoundsForGlyph returns the box of g's outline from its origin, downwards, in
+// the whole pixels it touches (SimpleFontData::BoundsForGlyphs, platform/fonts/
+// simple_font_data.cc:538 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// SkFontGetBoundsForGlyphs rounds the boxes out in a font without subpixel
+// positioning (platform/fonts/skia/skia_text_metrics.cc:177-196 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), as Chrome has it on Linux at a
+// device scale of 1. FreeType has the outline's points in 1/64 of a pixel.
+// harfBuzzFace.glyphBoundsY has the top alone, without that 1/64.
+//
+// Chrome's boxes are those of the hinted glyphs, and these are not: the tops and
+// bottoms differ, and with them HanKerning's types in vertical text at some
+// sizes up to 11px (TestHanKerningFontData_Sizes).
+func (d simpleFontData) BoundsForGlyph(g Glyph) textshape.RectF {
+	fontPath, size := d.platformData.fontPath, d.platformData.size
+	bounds := getLayout().GlyphBounds(openFont(fontPath, size).FontID, uint32(g))
+	// The font is opened at a whole size.
+	effectiveSize := EffectiveFontSize(fontPath, size)
+	scale := effectiveSize / math.Round(effectiveSize)
+	roundOut := func(start, length float64) (float64, float64) {
+		end := math.Ceil(math.Round((start+length)*scale*64) / 64)
+		start = math.Floor(math.Round(start*scale*64) / 64)
+		return start, end - start
+	}
+	bounds.X, bounds.Width = roundOut(bounds.X, bounds.Width)
+	bounds.Y, bounds.Height = roundOut(bounds.Y, bounds.Height)
+	return bounds
+}
+
+// hanKerningDataKey is what a hanKerningFontData depends on
+// (SimpleFontData::HanKerningCacheEntry, platform/fonts/simple_font_data.h:214
+// @ feb46ee808abee961e9321277b70b55697d3f8ad). size is the one asked for, not
+// a whole number of pixels.
 type hanKerningDataKey struct {
 	fontPath     string
 	size         float64
@@ -217,8 +250,27 @@ type hanKerningDataKey struct {
 	isHorizontal bool
 }
 
+// hanKerningDataByFont holds HanKerningData's answers, *hanKerningFontData by
+// hanKerningDataKey. A font's path stands for its bytes for the life of the
+// process, those of an @font-face font included (harfBuzzFontDataByPath).
+// Blink keeps the last two entries in each SimpleFontData, which here is a
+// value with nothing of its own to keep them in.
 var hanKerningDataByFont sync.Map
 
+// HanKerningData returns what HanKerning has to know of the font for text in
+// the language locale, always the same pointer for a font that opens. One that
+// does not has no data, and is asked again (SimpleFontData::HanKerningData,
+// platform/fonts/simple_font_data.cc:480 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (d simpleFontData) HanKerningData(locale string, isHorizontal bool) *hanKerningFontData {
-	return &hanKerningFontData{}
+	key := hanKerningDataKey{d.platformData.fontPath, d.platformData.size, locale, isHorizontal}
+	if data, ok := hanKerningDataByFont.Load(key); ok {
+		return data.(*hanKerningFontData)
+	}
+	data, ok := newHanKerningFontData(d, locale, isHorizontal)
+	if !ok {
+		return &hanKerningFontData{}
+	}
+	kept, _ := hanKerningDataByFont.LoadOrStore(key, &data)
+	return kept.(*hanKerningFontData)
 }

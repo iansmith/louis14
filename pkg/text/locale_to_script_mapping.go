@@ -136,4 +136,58 @@ func LocaleToScriptCodeForFontSelection(locale string) string {
 // (LayoutLocale::GetScriptForHan and ComputeScriptForHan,
 // third_party/blink/renderer/platform/text/layout_locale.cc:207-226 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func GetScriptForHan(locale string) string { return "" }
+func GetScriptForHan(locale string) string {
+	if script := LocaleToScriptCodeForFontSelection(locale); isUnambiguousHanScript(script) {
+		return script
+	}
+	if script := scriptCodeForHanFromSubtags(locale); script != kLocaleScriptCommon {
+		return script
+	}
+	return ScriptSimplifiedHan
+}
+
+// isUnambiguousHanScript reports whether Han characters are written in script,
+// in one form (IsUnambiguousHanScript, third_party/blink/renderer/platform/
+// text/locale_to_script_mapping.h:48 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isUnambiguousHanScript(script string) bool {
+	switch script {
+	case ScriptKatakanaOrHiragana, ScriptSimplifiedHan, ScriptTraditionalHan, ScriptHangul:
+		return true
+	}
+	return false
+}
+
+// regionScriptList has the regions that tell the script of Han characters
+// (kRegionScriptList, third_party/blink/renderer/platform/text/
+// locale_to_script_mapping.cc:471 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+var regionScriptList = map[string]string{
+	"hk": ScriptTraditionalHan,
+	"jp": ScriptKatakanaOrHiragana,
+	"kr": ScriptHangul,
+	"mo": ScriptTraditionalHan,
+	"tw": ScriptTraditionalHan,
+}
+
+// scriptCodeForHanFromSubtags returns the script the first script or region
+// subtag of locale that tells it gives Han characters, or USCRIPT_COMMON
+// (ScriptCodeForHanFromSubtags, third_party/blink/renderer/platform/text/
+// locale_to_script_mapping.cc:484 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func scriptCodeForHanFromSubtags(locale string) string {
+	_, subtags, _ := strings.Cut(strings.ToLower(locale), "-")
+	for subtag := range strings.SplitSeq(subtags, "-") {
+		switch len(subtag) {
+		case 2:
+			if script, ok := regionScriptList[subtag]; ok {
+				return script
+			}
+		case 4:
+			if script := scriptNameToCode(subtag); isUnambiguousHanScript(script) {
+				return script
+			}
+		}
+	}
+	return kLocaleScriptCommon
+}

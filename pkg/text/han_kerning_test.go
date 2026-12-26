@@ -1,7 +1,9 @@
 package text
 
 import (
+	"bytes"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -19,12 +21,28 @@ import (
 // is named.
 
 // notoCJKData is the Noto Sans CJK subset with the given name at size pixels
-// (CreateNotoCjk, fonts/shaping/han_kerning_test.cc:19). The file "halt" has
-// the features halt and vhal, "chws" also chws and vchw.
+// (CreateNotoCjk, fonts/shaping/han_kerning_test.cc:19). They have the features
+// halt and vhal. The file "chws" is the same as "halt", without chws.
 func notoCJKData(t *testing.T, name string, size float64) simpleFontData {
 	t.Helper()
 	font := wptFont(t, "Noto Sans CJK", "noto/cjk/NotoSansCJKjp-Regular-subset-"+name+".otf")
 	return fontDataAt(font.PrimaryFontPath(), size)
+}
+
+// contextualSpacingData is the font "halt" with its feature palt renamed to
+// feature, chws or vchw. What the feature does is wrong then: it only counts
+// that the font has it.
+func contextualSpacingData(t *testing.T, feature string) simpleFontData {
+	t.Helper()
+	fr := NewFontRegistry()
+	path := registerTestFace(t, fr, "Noto Sans CJK "+feature, "noto/cjk/NotoSansCJKjp-Regular-subset-halt.otf", func(url string) ([]byte, error) {
+		data, err := os.ReadFile("../visualtest/testdata/wpt-css3/fonts/" + url)
+		if err == nil && bytes.Count(data, []byte("palt")) != 1 {
+			t.Fatal("palt is not in the font once")
+		}
+		return bytes.Replace(data, []byte("palt"), []byte(feature), 1), err
+	})
+	return fontDataAt(path, testFontSize)
 }
 
 func fontDataAt(fontPath string, size float64) simpleFontData {
@@ -210,6 +228,15 @@ func TestHanKerningFontData(t *testing.T) {
 // glyphs' boxes out to whole pixels. Read from the widths of 、：； beside ）,
 // of “ after （ and of ” before ）, with and without text-spacing-trim. A size
 // has the types of the last size listed before it.
+//
+// louis14 has other types at the sizes in differs, for two reasons outside
+// HanKerning:
+//   - At 4.5px a glyph one em wide advances by 4 pixels in Chrome, as
+//     FreeType's scale is a little less than 4.5, and by 5 here.
+//   - Chrome's boxes are those of the hinted glyphs, whose tops and bottoms
+//     FreeType moves, and louis14 does not hint. That shows in vertical text
+//     only, up to 11px. FreeType 2.13.2 gives Chrome's types at every size
+//     with its light hinting, and louis14's without.
 func TestHanKerningFontData_Sizes(t *testing.T) {
 	fontPath := notoCJKData(t, "halt", testFontSize).platformData.fontPath
 	letters := map[HanKerningCharType]string{HanKerningOther: "O", HanKerningOpen: "?", HanKerningClose: "C", HanKerningMiddle: "M"}
@@ -217,39 +244,50 @@ func TestHanKerningFontData_Sizes(t *testing.T) {
 		locale     string
 		horizontal bool
 		// Dot, colon, semicolon, and F for full-width quotes.
-		want string
+		chrome  map[float64]string
+		differs map[float64]string
 	}{
-		{"ja", true, "4:CMM- 4.75:CMO- 5.25:CMM-"},
-		{"zh-hans", true, "4:CCCF 4.75:CCC- 5:CCCF"},
-		{"zh-hant", true, "4:MMMF 4.75:OMO- 5:OMOF 5.25:OMMF 5.75:MMMF 8.5:OMMF 8.75:MMMF"},
-		{"ja", false, "4:CMO- 5.5:OMO- 6.25:CMO-"},
-		{"zh-hans", false, "4:COO- 4.25:COOF 5.25:COO- 5.5:OOO- 6.25:COOF"},
-		{"zh-hant", false, "4:OOOF 6:MOOF 6.25:OOOF 6.5:MOOF 7.5:OOOF 8:MOOF 9.75:OOOF 10:MOOF 11:OOOF 11.25:MOOF"},
+		{"ja", true, map[float64]string{4: "CMM-", 4.75: "CMO-", 5.25: "CMM-"},
+			map[float64]string{4.5: "COO-"}},
+		{"zh-hans", true, map[float64]string{4: "CCCF", 4.75: "CCC-", 5: "CCCF"},
+			map[float64]string{4.5: "CCC-"}},
+		{"zh-hant", true, map[float64]string{4: "MMMF", 4.75: "OMO-", 5: "OMOF", 5.25: "OMMF", 5.75: "MMMF", 8.5: "OMMF", 8.75: "MMMF"},
+			map[float64]string{4.5: "OOO-"}},
+		{"ja", false, map[float64]string{4: "CMO-", 5.5: "OMO-", 6.25: "CMO-"},
+			map[float64]string{4.5: "COO-", 4.75: "COO-", 6: "CMO-"}},
+		{"zh-hans", false, map[float64]string{4: "COO-", 4.25: "COOF", 5.25: "COO-", 5.5: "OOO-", 6.25: "COOF"},
+			map[float64]string{4.25: "COO-", 4.5: "COO-", 4.75: "COO-", 5: "COO-", 6: "COO-", 7.75: "COO-", 8: "COO-"}},
+		{"zh-hant", false, map[float64]string{4: "OOOF", 6: "MOOF", 6.25: "OOOF", 6.5: "MOOF", 7.5: "OOOF", 8: "MOOF", 9.75: "OOOF", 10: "MOOF", 11: "OOOF", 11.25: "MOOF"},
+			map[float64]string{5.25: "OOO-", 5.5: "MOOF", 6: "OOOF", 7.5: "MOOF", 9.5: "OOOF", 11: "MOOF"}},
 	} {
-		var got []string
-		last := ""
+		chrome := ""
 		for size := 4.0; size <= 40; size += 0.25 {
+			if types, ok := tc.chrome[size]; ok {
+				chrome = types
+			}
+			want := chrome
+			if types, ok := tc.differs[size]; ok {
+				want = types
+			}
 			data := fontDataAt(fontPath, size).HanKerningData(tc.locale, tc.horizontal)
 			quote := "-"
 			if data.isQuoteFullwidth {
 				quote = "F"
 			}
-			types := letters[data.typeForDot] + letters[data.typeForColon] + letters[data.typeForSemicolon] + quote
-			if types != last {
-				got = append(got, fmt.Sprintf("%v:%s", size, types))
-				last = types
+			got := letters[data.typeForDot] + letters[data.typeForColon] + letters[data.typeForSemicolon] + quote
+			if got != want {
+				t.Errorf("%s, horizontal %v, %vpx: %s, want %s", tc.locale, tc.horizontal, size, got, want)
 			}
-		}
-		if got := strings.Join(got, " "); got != tc.want {
-			t.Errorf("%s, horizontal %v:\n got %s\nwant %s", tc.locale, tc.horizontal, got, tc.want)
 		}
 	}
 }
 
 func TestHanKerningFontData_Fonts(t *testing.T) {
 	for _, horizontal := range []bool{true, false} {
-		if data := notoCJKData(t, "chws", testFontSize).HanKerningData("ja", horizontal); !data.hasAlternateSpacing || !data.hasContextualSpacing {
-			t.Errorf("the font with chws, horizontal %v: %+v", horizontal, data)
+		for feature, want := range map[string]bool{"chws": horizontal, "vchw": !horizontal} {
+			if data := contextualSpacingData(t, feature).HanKerningData("ja", horizontal); !data.hasAlternateSpacing || data.hasContextualSpacing != want {
+				t.Errorf("the font with %s, horizontal %v: %+v", feature, horizontal, data)
+			}
 		}
 		// A font without halt is off, and so is one that does not open.
 		for _, fontPath := range []string{bundled("Ahem.ttf"), "/no/such/font.ttf"} {
@@ -370,10 +408,8 @@ func TestHanKerningAppendFontFeatures(t *testing.T) {
 	horizontal, vertical := horizontalHanKerning, HanKerningOptions{}
 	lineStart, applyStart, applyEnd := horizontal, horizontal, horizontal
 	lineStart.IsLineStart, applyStart.ApplyStart, applyEnd.ApplyEnd = true, true, true
-	fonts := map[string]simpleFontData{}
-	for _, file := range []string{"halt", "chws"} {
-		fonts[file] = notoCJKData(t, file, testFontSize)
-	}
+	halt := notoCJKData(t, "halt", testFontSize)
+	chws, vchw := contextualSpacingData(t, "chws"), contextualSpacingData(t, "vchw")
 	for _, tc := range []struct {
 		name    string
 		text    string
@@ -411,25 +447,29 @@ func TestHanKerningAppendFontFeatures(t *testing.T) {
 		{"apply end", "国）国", applyEnd, 0, 6, "halt=1 ）@3", nil, false},
 		{"one character", "））・", horizontal, 3, 6, "halt=1 ）@3", nil, false},
 	} {
-		for file, font := range fonts {
+		contextual := chws
+		if !tc.options.IsHorizontal {
+			contextual = vchw
+		}
+		for name, font := range map[string]simpleFontData{"halt": halt, "chws": contextual} {
 			kerning := hanKerningOf(tc.text)
 			features, ok := kerning.AppendFontFeatures(tc.start, tc.end, font, "ja", tc.options, nil)
 			if !ok {
-				t.Errorf("%s, %s: AppendFontFeatures = false", file, tc.name)
+				t.Errorf("%s, %s: AppendFontFeatures = false", name, tc.name)
 			}
 			want, unsafe := tc.want, tc.unsafe
-			if file == "chws" && tc.inside {
+			if name == "chws" && tc.inside {
 				want, unsafe = "", nil
 			}
 			if got := kerned(tc.text, features); got != want {
-				t.Errorf("%s, %s: halved %q, want %q", file, tc.name, got, want)
+				t.Errorf("%s, %s: halved %q, want %q", name, tc.name, got, want)
 			}
 			if got := kerning.UnsafeToBreakBefore(); !slices.Equal(got, unsafe) {
-				t.Errorf("%s, %s: unsafe to break before %v, want %v", file, tc.name, got, unsafe)
+				t.Errorf("%s, %s: unsafe to break before %v, want %v", name, tc.name, got, unsafe)
 			}
 			kerning.ClearUnsafeToBreakBefore()
 			if got := kerning.UnsafeToBreakBefore(); len(got) != 0 {
-				t.Errorf("%s, %s: %v after ClearUnsafeToBreakBefore", file, tc.name, got)
+				t.Errorf("%s, %s: %v after ClearUnsafeToBreakBefore", name, tc.name, got)
 			}
 		}
 	}
