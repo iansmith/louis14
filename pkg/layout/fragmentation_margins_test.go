@@ -414,7 +414,8 @@ func TestEndMarginAtTheFragmentainerEnd(t *testing.T) {
 				"k2": {{4, 27.5, 4, 2.5}, {22, 27.5, 4, 2.5}, {44, 0, 4, 3}},
 				"n":  {{40, 27, 4, 3}, {80, 0, 4, 2}}}},
 		// The margin of a spanner that ends a multicol is not cut (a TODO in
-		// Blink, column_layout_algorithm.cc:702-703).
+		// Blink, column_layout_algorithm.cc:702-703 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		{"after a trailing spanner", "horizontal-tb",
 			nested(`<div id="x" style="column-span:all;block-size:17px;margin-block-end:20px"></div>`),
 			map[string][]fragRect{

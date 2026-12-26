@@ -94,14 +94,15 @@ func TestFieldsetUAStyle(t *testing.T) {
 // goes on in a flow of its own, so the fieldset ends where it fits and what
 // follows it stays there, also with cloned decorations, which then do not
 // repeat past its end. Where the fieldset itself breaks, its cloned block-end
-// border stays with every fragment. Blink's FinishFragmentation reads all this
-// off the builder of any box (fragmentation_utils.cc:676, :746-749, :776 @
+// border stays with every fragment, and a break right before that border is a
+// last resort. Blink's FinishFragmentation reads and sets all this on the
+// builder of any box (fragmentation_utils.cc:676, :746-749, :776, :796, :813 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestFieldsetFragmentation(t *testing.T) {
 	const next = `<div id="n" style="inline-size:4px;block-size:5px"></div>`
 	for _, tc := range []struct {
-		name, style, inner, after string
-		horizontal, verticalRL    map[string][]fragRect
+		name, before, style, inner, after string
+		horizontal, verticalRL            map[string][]fragRect
 	}{
 		{name: "the content overflows the fixed block-size",
 			style: `block-size:10px`,
@@ -139,8 +140,34 @@ func TestFieldsetFragmentation(t *testing.T) {
 				"s": {{0, 0, 30, 40}, {28, 40, 2, 40}},
 				"a": {{24, 2, 4, 4}},
 				"n": {{23, 40, 5, 4}}}},
+		{name: "a break before the fieldset beats one before its block-end border",
+			before: `<div id="p" style="inline-size:4px;block-size:4px"></div>`,
+			style:  `border-block-start-width:5px;border-block-end-width:5px`,
+			inner:  `<div id="a" style="inline-size:4px;block-size:20px"></div>`,
+			after:  next,
+			horizontal: map[string][]fragRect{
+				"s": {{40, 0, 40, 30}},
+				"a": {{42, 5, 4, 20}},
+				"n": {{80, 0, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{0, 40, 30, 40}},
+				"a": {{5, 42, 20, 4}},
+				"n": {{25, 80, 5, 4}}}},
+		{name: "the same where the end margin leaves no room for the border",
+			before: `<div id="p" style="inline-size:4px;block-size:4px"></div>`,
+			style:  `border-block-start-width:5px;border-block-end-width:5px`,
+			inner:  `<div id="a" style="inline-size:4px;block-size:4px;margin-block-end:20px"></div>`,
+			after:  next,
+			horizontal: map[string][]fragRect{
+				"s": {{40, 0, 40, 29}, {80, 0, 40, 5}},
+				"a": {{42, 5, 4, 4}},
+				"n": {{80, 5, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{1, 40, 29, 40}, {25, 80, 5, 40}},
+				"a": {{21, 42, 4, 4}},
+				"n": {{20, 80, 5, 4}}}},
 	} {
-		src := `<fieldset id="s" style="margin:0;padding:0;border:2px solid;box-sizing:border-box;` +
+		src := tc.before + `<fieldset id="s" style="margin:0;padding:0;border:2px solid;box-sizing:border-box;` +
 			tc.style + `">` + tc.inner + `</fieldset>` + tc.after
 		t.Run(tc.name+"/horizontal-tb", func(t *testing.T) {
 			expectFragmentsFrom(t, inLogicalColumns("horizontal-tb", src), tc.horizontal, "Chrome 159")
