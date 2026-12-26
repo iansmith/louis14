@@ -1,9 +1,11 @@
 package render
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"math"
+	"strings"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
@@ -139,9 +141,23 @@ func drawSVGImageForContainer(svg *images.SVGImage, containerSize geometry.SizeF
 	return target
 }
 
-// fetchDataURLStyleSheet loads the target of an @import in an SVG image's
-// document: a data: URL only.
+// fetchDataURLStyleSheet loads a style sheet of an SVG image's document: a
+// data: URL only, whose data ends before the fragment, and whose media type
+// is one a style sheet may have in a document that is not in quirks mode
+// (CSSStyleSheetResource::CanUseSheet, core/loader/resource/
+// css_style_sheet_resource.cc:219-223 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; a data: URL without a media type
+// is text/plain, net/base/data_url.cc:299-303 @ the same).
 func fetchDataURLStyleSheet(uri string) (string, error) {
-	data, _, err := stdnet.DecodeDataURL(uri)
-	return string(data), err
+	uri, _ = splitURLFragment(uri)
+	data, mediaType, err := stdnet.DecodeDataURL(uri)
+	if err != nil {
+		return "", err
+	}
+	contentType, _, _ := strings.Cut(mediaType, ";")
+	switch strings.ToLower(strings.TrimSpace(contentType)) {
+	case "text/css", "application/x-unknown-content-type":
+		return string(data), nil
+	}
+	return "", fmt.Errorf("not a style sheet: %s", stdnet.DataURLForDisplay(uri))
 }
