@@ -306,7 +306,7 @@ func ComputeTableBorders(rows []tableRow, columns []tableColStyle, tableStyle *c
 	// span (ColgroupBordersMarker::LeaveColgroup, :91-98).
 	boxOrder++
 	for _, col := range columns {
-		if col.isGroup {
+		if col.isGroup() {
 			continue
 		}
 		for i := 0; i < col.span && col.colIndex+i < tableColumnCount; i++ {
@@ -315,7 +315,7 @@ func ComputeTableBorders(rows []tableRow, columns []tableColStyle, tableStyle *c
 	}
 	boxOrder++
 	for _, col := range columns {
-		if !col.isGroup || col.colIndex >= tableColumnCount {
+		if !col.isGroup() || col.colIndex >= tableColumnCount {
 			continue
 		}
 		tb.mergeBorders(0, col.colIndex, tableRowCount, col.span, col.style, TableBordersEdgeSourceColumn, boxOrder, wdm, -1)
@@ -698,11 +698,11 @@ func collapsedTableBorder(node *LayoutInputNode, style *css.Style) (PhysicalEdge
 		return PhysicalEdges{}, false
 	}
 	if node.collapsedTableBorder == nil {
-		tla := &TableLayoutAlgorithm{node: node, style: style}
-		rows, _, _, colStyleSpecs := tla.collectRowsAndCaptions()
-		numCols := max(assignColumnIndices(rows), 1)
-		restoreCollapsedCellSourceStyles(rows)
 		wdm := NewWritingDirectionMode(style)
+		tla := &TableLayoutAlgorithm{node: node, style: style, space: ConstraintSpace{WritingDirection: wdm}}
+		rows, _, _, colStyleSpecs := tla.collectRowsAndCaptions()
+		numCols := max(computeColumnCount(rows, colStyleSpecs), 1)
+		restoreCollapsedCellSourceStyles(rows)
 		border := ToPhysicalEdges(ComputeTableBorders(rows, colStyleSpecs, style, wdm, numCols).TableBorder(), wdm)
 		node.collapsedTableBorder = &border
 	}

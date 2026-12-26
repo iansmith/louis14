@@ -125,7 +125,8 @@ func blockFlowDisplay(d DisplayType) DisplayType {
 		return DisplayInlineBlock
 	case DisplayFlex, DisplayGrid, DisplayTable, DisplayBlockRuby, DisplayRubyText,
 		DisplayTableRow, DisplayTableCell, DisplayTableHeaderGroup,
-		DisplayTableRowGroup, DisplayTableFooterGroup, DisplayTableCaption:
+		DisplayTableRowGroup, DisplayTableFooterGroup, DisplayTableCaption,
+		DisplayTableColumn, DisplayTableColumnGroup:
 		return DisplayBlock
 	}
 	return d

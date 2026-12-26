@@ -558,6 +558,10 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 	case "caption":
 		style.Set("display", "table-caption")
 		style.Set("text-align", "center")
+	case "col":
+		style.Set("display", "table-column")
+	case "colgroup":
+		style.Set("display", "table-column-group")
 
 	// Phase 23: Default styles for list elements
 	// Per HTML spec default stylesheet, list-style-type is set on ul/ol (not li),

@@ -176,11 +176,8 @@ func TestCreatesStackingContext_BlockWithScale_SC(t *testing.T) {
 // "non-replaced inline boxes, table-column boxes, table-column-group
 // boxes." Ruby and ruby-text aren't named separately by the spec — they
 // fall under "non-replaced inline boxes" because their generated boxes
-// are inline-level (Blink models them via LayoutInline). Louis14
-// recognizes display: inline | ruby | ruby-text directly; display:
-// table-column / table-column-group are not yet recognized by
-// GetDisplay() (see the gap note inside layout.IsTransformableBox
-// in pkg/layout/inline_item.go) and so don't appear here.
+// are inline-level (Blink models them via LayoutInline). Table columns
+// and column groups don't appear here because they generate no Box.
 //
 // At SHA 4883d11fef Blink's `paint_property_tree_builder.cc:1310`
 // (NeedsTransform, :1299-:1319) implements the same gate via
