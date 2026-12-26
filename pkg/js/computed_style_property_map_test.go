@@ -15,13 +15,19 @@ func TestComputedStyleMap(t *testing.T) { runChrome159Scenario(t, "computed_styl
 // the interface of each and its text (StyleValueFactory::
 // CssValueToStyleValueVector, core/css/cssom/style_value_factory.cc:451 and
 // CreateStyleValueWithPropertyInternal, :77 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). louis14 has none of the three
-// interfaces named here: such a value is a CSSStyleValue with the same text.
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestComputedStyleMapValues(t *testing.T) {
-	runChrome159Scenario(t, "computed_style_map_values",
-		"CSSUnitValue(", "CSSStyleValue(",
-		"CSSPositionValue(", "CSSStyleValue(",
-		"CSSTransformValue(", "CSSStyleValue(")
+	runChrome159Scenario(t, "computed_style_map_values", missingStyleValues...)
+}
+
+// missingStyleValues replaces the interfaces louis14 does not have: such a
+// value is a CSSStyleValue with the same text.
+var missingStyleValues = []string{
+	"CSSUnitValue(", "CSSStyleValue(",
+	"CSSMathSum(", "CSSStyleValue(",
+	"CSSPositionValue(", "CSSStyleValue(",
+	"CSSTransformValue(", "CSSStyleValue(",
+	"CSSUnparsedValue(", "CSSStyleValue(",
 }
 
 // The names Chrome 159 has a property, an alias or a descriptor for.
@@ -30,3 +36,10 @@ func TestComputedStyleMapNames(t *testing.T) { runChrome159Scenario(t, "computed
 // A property declared under an alias has its value under both names, in
 // getComputedStyle and in the map.
 func TestComputedStyleAliases(t *testing.T) { runChrome159Scenario(t, "computed_style_aliases") }
+
+// The computed values computedStyleMap() and getComputedStyle give for a
+// declared one: lengths, colours, background-position, background-repeat,
+// keywords and image-set().
+func TestComputedStyleComputedValues(t *testing.T) {
+	runChrome159Scenario(t, "computed_style_computed_values", missingStyleValues...)
+}

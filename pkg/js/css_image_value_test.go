@@ -32,6 +32,17 @@ var cssImageValuePixelDifferences = map[string]string{
 
 const scaledSVGPixels = "an SVG image is drawn at its natural size and its pixels scaled, in Blink the drawing is scaled"
 
+// cssImageValuePixels names the recording of TestCSSImageValuePixels and the
+// directory with its images.
+const cssImageValuePixels = "css_image_value_pixels"
+
+// cssImageValueFetcher finds a file of that directory at any URL with its
+// name.
+var cssImageValueFetcher = images.BytesFetcher(stdnet.RequestResource(func(uri string) ([]byte, error) {
+	uri, _, _ = strings.Cut(uri, "?")
+	return os.ReadFile(filepath.Join("testdata", "chrome159", cssImageValuePixels, filepath.Base(uri)))
+}))
+
 // The pixels drawImage and createPattern paint for a CSSImageValue, against
 // Chrome 159's (testdata/chrome159/css_image_value_pixels.js and .txt):
 // images of the page's origin and of another one, with an EXIF orientation,
@@ -44,7 +55,7 @@ const scaledSVGPixels = "an SVG image is drawn at its natural size and its pixel
 // css_style_image_value.h:33 @ feb46ee808abee961e9321277b70b55697d3f8ad),
 // so the bytes were read from screenshots (testdata/chrome159/README.md).
 func TestCSSImageValuePixels(t *testing.T) {
-	const name = "css_image_value_pixels"
+	const name = cssImageValuePixels
 	const otherOrigin = "http://other.test:8000"
 	doc := parseHTMLAt(t, testPageURL, "")
 	doc.Scripts = append(doc.Scripts, `var other = "`+otherOrigin+`/dir/";`+readChrome159File(t, name+".js")+keepChrome159Canvas+`
@@ -54,10 +65,7 @@ func TestCSSImageValuePixels(t *testing.T) {
 		run(keepCanvas);`)
 
 	engine := New()
-	engine.SetImageFetcher(images.BytesFetcher(stdnet.RequestResource(func(uri string) ([]byte, error) {
-		uri, _, _ = strings.Cut(uri, "?")
-		return os.ReadFile(filepath.Join("testdata", "chrome159", name, filepath.Base(uri)))
-	})))
+	engine.SetImageFetcher(cssImageValueFetcher)
 	draw := render.SVGImageForCanvas(text.DefaultFontConfig())
 	engine.SetSVGImageForCanvas(func(svg *images.SVGImage, size geometry.SizeF) image.Image {
 		if want := (geometry.SizeF{Width: 4, Height: 3}); size != want {
@@ -85,6 +93,40 @@ func TestCSSImageValuePixels(t *testing.T) {
 				tolerance = 3
 			}
 			c.compare(t, doc, tolerance)
+		})
+	}
+}
+
+// An image a script set has loaded when the load event is dispatched,
+// wherever the page names computedStyleMap: in a script, or only in an event
+// handler content attribute. Chrome 159 painted the image of each of these
+// pages in every one of four runs: the canvas was tainted after it, or, for
+// the frames, a screenshot showed it.
+func TestCSSImageValueInEventHandler(t *testing.T) {
+	const target = `<div id="x"></div><canvas id="c"></canvas>`
+	const draw = `document.getElementById('c').getContext('2d').drawImage(
+		document.getElementById('x').computedStyleMap().get('background-image'), 0, 0);`
+	const drawInAFrame = `requestAnimationFrame(function() { requestAnimationFrame(function() { ` + draw + ` }); });`
+	for _, c := range []struct{ name, body, script string }{
+		{"script", `<body>` + target, `window.onload = function() { ` + draw + ` };`},
+		{"body", `<body onload="` + draw + `">` + target, ""},
+		{"body, two frames later", `<body onload="` + drawInAFrame + `">` + target, ""},
+		{"img, 300 ms later", `<body>` + target + `<img src="noSize.svg" onload="setTimeout(function() { ` + draw + ` }, 300)">`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			doc := parseHTMLAt(t, testPageURL, `<html`+waiting+`>`+c.body)
+			doc.Scripts = append(doc.Scripts, `
+				setTimeout(function() { document.documentElement.className = ""; }, 400);
+				document.getElementById("x").style.backgroundImage = "url(plain.png)";`+c.script)
+			engine := New()
+			engine.SetImageFetcher(cssImageValueFetcher)
+			setTestLayout(engine, doc)
+			if err := engine.Execute(doc); err != nil {
+				t.Fatal(err)
+			}
+			if bitmap := doc.Root.ElementByID("c").CanvasBitmap; bitmap == nil || bitmap.Pix[3] == 0 {
+				t.Error("the canvas is empty, Chrome 159 paints the image")
+			}
 		})
 	}
 }
