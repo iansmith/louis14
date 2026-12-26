@@ -164,8 +164,8 @@ func checkFlags(t *testing.T, name string, r *ShapeResult, want ...int) {
 // TestApplyTextAutoSpacing: want has where each character starts, its right
 // edge in a right-to-left result, and the width. The first case is
 // InsertSpacing of third_party/blink/renderer/core/layout/inline/
-// text_auto_space_test.cc:95. Each text is split into runs where its script
-// changes.
+// text_auto_space_test.cc:95 @ feb46ee808abee961e9321277b70b55697d3f8ad. Each
+// text is split into runs where its script changes.
 func TestApplyTextAutoSpacing(t *testing.T) {
 	for _, tc := range []struct {
 		name, text string

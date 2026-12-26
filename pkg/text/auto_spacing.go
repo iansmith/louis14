@@ -43,8 +43,8 @@ func GetEastAsianSpacingType(c rune) EastAsianSpacingType {
 // (unicode::MayNeedEastAsianSpacing, text/character.h:347).
 func MayNeedEastAsianSpacing(c rune) bool {
 	const objectReplacementCharacter = 0xFFFC
-	// U+02C7 is the first wide character, and U+1200 to U+3004 the largest
-	// range without one.
+	// U+02C7 is the first wide character. Of the ranges without one, U+1200 to
+	// U+3004 is the largest that includes General Punctuation (:351-353).
 	return c >= 0x02C7 && c != objectReplacementCharacter && !(0x1200 <= c && c <= 0x3004)
 }
 

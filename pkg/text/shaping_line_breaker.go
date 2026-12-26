@@ -39,9 +39,11 @@ type ShapingLineBreakerResult struct {
 	// line is at most as wide as the available space, but for a line of
 	// trailing spaces (:454-466), for one whose start was shaped again:
 	// that can be shaped whole without a check (:511-526), or checked against
-	// the space less what its start grew by (:322-326 with :552-556), and for
-	// one with an auto-spacing at the end of the breaker's result, which stays
-	// in the line and is not counted (:337-343 with :378-391). Any line
+	// the space less what its start grew by (:322-326 with :552-556), for one
+	// with an auto-spacing at the end of the breaker's result, which stays in
+	// the line and is not counted (:337-343 with :378-391), and for a
+	// right-to-left one that ends at an auto-spacing: it can be one character
+	// too wide, in Chrome 159 too (fitsWithoutAutoSpacingRTL). Any line
 	// can also be wider by less than one LayoutUnit: the breaker compares the
 	// difference of two positions, each rounded up.
 	IsOverflow bool
