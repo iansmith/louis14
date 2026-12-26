@@ -1,0 +1,1 @@
+outer 100px , inner 100px , object 100px ;between width running;200px ;between width running;200px ;inner transitionrun;inner transitionstart;inner transitionend;inner 150px ;

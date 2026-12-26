@@ -244,6 +244,14 @@ func TestFrameSeeksAnimation(t *testing.T) {
 	}
 }
 
+// The timeline of a frame without script moves with the page's: the page
+// seeks, reads and finishes the frame's animations.
+func TestChildFrame_TimelineWithoutScript(t *testing.T) {
+	if err := runChrome159Page(t, "frame_without_script_seeked"); err != nil {
+		t.Error(err)
+	}
+}
+
 // A window is its frame's, not its document's: the reference script holds
 // stays the frame's contentWindow when the frame is pointed at another
 // source, shows the old document until the new one is there and the new one

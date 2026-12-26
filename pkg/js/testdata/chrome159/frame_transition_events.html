@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<!-- The frame starts a transition of its own, then the page starts one in it. -->
+<iframe id="frame" srcdoc='<!DOCTYPE html>
+<style>
+#box, #other { width: 100px; transition: width 100ms }
+.wide { width: 200px !important }
+#held { margin-left: 0; transition: margin-left 100s -50s linear }
+#held.moved { margin-left: 100px }
+</style>
+<div id="box"></div>
+<div id="other"></div>
+<div id="held"></div>
+<script>
+function log(s) { parent.document.getElementById("log").textContent += s + ";"; }
+for (const type of ["transitionrun", "transitionstart", "transitionend", "transitioncancel"])
+  document.addEventListener(type, e => log("frame got " + type + " " + e.target.id + " " + e.propertyName + " " + (type == "transitioncancel" ? Math.floor(e.elapsedTime) : e.elapsedTime)));
+var box = document.getElementById("box");
+box.addEventListener("transitionend", () => {
+  log("box ends at " + getComputedStyle(box).width);
+  parent.postMessage("ended", "*");
+});
+onload = () => setTimeout(() => {
+  log("frame width " + getComputedStyle(box).width + ", animations " + document.getAnimations().length);
+  box.className = "wide";
+  log("frame width " + getComputedStyle(box).width + ", animations " + document.getAnimations().length);
+}, 50);
+</script>'></iframe>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+onmessage = function () {
+  var d = document.getElementById("frame").contentDocument;
+  var other = d.getElementById("other"), held = d.getElementById("held");
+  log("page reads " + getComputedStyle(other).width);
+  other.className = "wide";
+  held.className = "moved";
+  // A frame passes: its style update starts the transitions, no script's.
+  setTimeout(() => {
+    var margin = parseFloat(getComputedStyle(held).marginLeft);
+    log("page reads half " + (margin > 49.9 && margin < 53));
+    log("page finds " + held.getAnimations().length + " " + held.getAnimations()[0].transitionProperty + " on the element, in the page " + document.getAnimations().length);
+    held.style.transition = "none";
+    setTimeout(() => {
+      log("page reads " + getComputedStyle(held).marginLeft + " and " + getComputedStyle(other).width);
+      document.documentElement.classList.remove("reftest-wait");
+    }, 150);
+  }, 200);
+};
+</script>

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<!-- The first style of a document, and the first after its frame was not displayed, start no transition. -->
+<iframe id="frame" srcdoc='<!DOCTYPE html><style>
+#box { width: 200px; transition: width 100ms }
+#held { margin-left: 0; transition: margin-left 100s -50s linear }
+</style><div id="box"></div><div id="held"></div><script>
+for (const type of ["transitionrun", "transitionstart", "transitionend", "transitioncancel"])
+  document.addEventListener(type, e => { parent.document.getElementById("log").textContent += "frame got " + type + " " + e.target.id + ";"; });
+</script>'></iframe>
+<iframe id="navigated" srcdoc='<!DOCTYPE html><style>#box { width: 100px; transition: width 100s }</style><div id="box"></div>'></iframe>
+<iframe id="hidden" style="display: none" srcdoc='<!DOCTYPE html><style>#box { width: 100px; transition: width 100s }</style><div id="box"></div>'></iframe>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+function box(owner, id) { return owner.contentDocument.getElementById(id || "box"); }
+function state(owner) {
+  return getComputedStyle(box(owner)).width + ", animations " + Array.from(owner.contentDocument.querySelectorAll("div")).reduce((n, e) => n + e.getAnimations().length, 0);
+}
+var frame = document.getElementById("frame"), navigated = document.getElementById("navigated"), hidden = document.getElementById("hidden");
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function start() {
+  await wait(150);
+  log("first " + state(frame) + "; navigated " + state(navigated));
+
+  // Another document in the frame, with another width, then a change there.
+  navigated.setAttribute("srcdoc", navigated.getAttribute("srcdoc").replace("100px", "200px"));
+  await wait(150);
+  log("navigated " + state(navigated));
+  box(navigated).style.width = "300px";
+  await wait(50);
+  log("navigated and changed: animations " + box(navigated).getAnimations().length);
+
+  // Hidden while a transition runs, changed while hidden, shown again.
+  box(frame, "held").style.marginLeft = "100px";
+  await wait(100);
+  log("held " + state(frame));
+  frame.style.display = "none";
+  await wait(100);
+  log("hidden " + state(frame));
+  box(frame).style.width = "300px";
+  await wait(150);
+  frame.style.display = "";
+  await wait(150);
+  log("shown " + state(frame));
+  box(frame).style.width = "400px";
+  await wait(250);
+  log("changed " + state(frame));
+
+  // Hidden and shown again before a frame passes.
+  box(frame).style.width = "500px";
+  frame.style.display = "none";
+  frame.style.display = "";
+  await wait(250);
+  log("toggled " + state(frame));
+
+  // Not displayed from the start.
+  hidden.style.display = "";
+  await wait(150);
+  log("shown first " + state(hidden));
+  box(hidden).style.width = "300px";
+  await wait(50);
+  log("shown first and changed: animations " + box(hidden).getAnimations().length);
+
+  // Removed while a transition runs.
+  box(frame).style.width = "700px";
+  await wait(50);
+  frame.remove();
+  log("removed");
+  await wait(150);
+  document.documentElement.classList.remove("reftest-wait");
+}
+frame.onload = start;
+</script>
