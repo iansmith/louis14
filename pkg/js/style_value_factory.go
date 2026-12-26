@@ -16,14 +16,6 @@ import (
 // value and no CSSValue, so the type of each item is read from its tokens,
 // and css_property_names.go has the properties without typed values.
 
-// hasKeywordStyleValue reports whether the keyword is a value of property
-// that is a CSSKeywordValue.
-func hasKeywordStyleValue(property, keyword string) bool {
-	// auto is the one keyword of these that is typed; a computed currentcolor
-	// is an rgb() here.
-	return keyword == "auto" || !colorProperties[property] && property != "will-change"
-}
-
 // cssValueToStyleValueVector mirrors StyleValueFactory::
 // CssValueToStyleValueVector (style_value_factory.cc:451) for property's
 // computed value text in the style of node: a value of a repeated property is
@@ -56,6 +48,9 @@ func (ctx *domContext) cssValueToStyleValueVector(node *html.Node, property, tex
 // computed value, nil when it has none. A number, a percentage and a length
 // have one in Blink, a CSSUnitValue.
 func (ctx *domContext) createStyleValueWithProperty(node *html.Node, property, text string) *cssStyleValue {
+	if keywords, isList := listProperties[property]; isList && !keywords[text] {
+		return nil
+	}
 	if url, rest, ok := css.ConsumeURL(text); ok {
 		if rest != "" || !slices.Contains(imageProperties, property) {
 			return nil
@@ -75,7 +70,9 @@ func (ctx *domContext) createStyleValueWithProperty(node *html.Node, property, t
 	}
 	switch token.GetType() {
 	case css.IdentToken:
-		if hasKeywordStyleValue(property, token.Value()) {
+		// The one typed keyword of a colour is auto: a computed currentcolor is
+		// an rgb().
+		if !colorProperties[property] || token.Value() == "auto" {
 			return newCSSKeywordValue(ctx.vm.ToValue(token.Value()).(goja.String))
 		}
 	case css.NumberToken, css.PercentageToken, css.DimensionToken:

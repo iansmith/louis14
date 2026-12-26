@@ -24,8 +24,7 @@ const (
 	typedLonghand
 	// unsupportedLonghand is a longhand every value of which is a
 	// CSSStyleValue: one without `typedom_types`, and one whose computed
-	// value is always a list or a pair (the border-image and the rule ones and
-	// text-decoration-inset).
+	// value is always a list or a pair (the border-image and the rule ones).
 	unsupportedLonghand
 	// cssShorthand is CSSProperty::IsShorthand (`longhands`).
 	cssShorthand
@@ -184,15 +183,16 @@ var cssPropertyKinds = func() map[string]cssPropertyKind {
 		scrollbar-width shape-image-threshold shape-margin shape-outside shape-rendering stop-color
 		stop-opacity stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit
 		stroke-opacity stroke-width tab-size table-layout text-align text-align-last text-anchor
-		text-autospace text-box-trim text-combine-upright text-decoration-color text-decoration-line
-		text-decoration-skip-ink text-decoration-style text-decoration-thickness text-emphasis-color
-		text-indent text-justify text-orientation text-overflow text-rendering text-shadow text-size-adjust
-		text-spacing-trim text-transform text-underline-offset text-underline-position text-wrap-mode
-		text-wrap-style timeline-trigger-source top touch-action transform transform-box transform-style
-		transition-behavior transition-delay transition-duration transition-property
-		transition-timing-function trigger-scope unicode-bidi user-select vector-effect vertical-align
-		view-transition-class view-transition-group view-transition-name view-transition-scope visibility
-		white-space-collapse widows width will-change word-break word-spacing writing-mode x y z-index`,
+		text-autospace text-box-trim text-combine-upright text-decoration-color text-decoration-inset
+		text-decoration-line text-decoration-skip-ink text-decoration-style text-decoration-thickness
+		text-emphasis-color text-indent text-justify text-orientation text-overflow text-rendering
+		text-shadow text-size-adjust text-spacing-trim text-transform text-underline-offset
+		text-underline-position text-wrap-mode text-wrap-style timeline-trigger-source top touch-action
+		transform transform-box transform-style transition-behavior transition-delay transition-duration
+		transition-property transition-timing-function trigger-scope unicode-bidi user-select
+		vector-effect vertical-align view-transition-class view-transition-group view-transition-name
+		view-transition-scope visibility white-space-collapse widows width will-change word-break
+		word-spacing writing-mode x y z-index`,
 		unsupportedLonghand: `
 		-webkit-border-horizontal-spacing -webkit-border-image -webkit-border-vertical-spacing
 		-webkit-box-align -webkit-box-decoration-break -webkit-box-direction -webkit-box-flex
@@ -219,7 +219,7 @@ var cssPropertyKinds = func() map[string]cssPropertyKind {
 		page-margin-safety page-orientation print-color-adjust rotate row-rule-color row-rule-style
 		row-rule-width ruby-align ruby-overhang ruby-position scale scroll-initial-target
 		scroll-timeline-axis scroll-timeline-name scrollbar-color size speak stroke text-box-edge
-		text-decoration-inset text-emphasis-position text-emphasis-style text-fit timeline-scope
+		text-emphasis-position text-emphasis-style text-fit timeline-scope
 		timeline-trigger-activation-range-end timeline-trigger-activation-range-start
 		timeline-trigger-active-range-end timeline-trigger-active-range-start timeline-trigger-name
 		transform-origin translate view-timeline-axis view-timeline-inset view-timeline-name window-drag
@@ -302,4 +302,32 @@ var (
 		accent-color background-color border-bottom-color border-left-color border-right-color
 		border-top-color caret-color color flood-color lighting-color outline-color stop-color
 		text-decoration-color text-emphasis-color`)
+
+	// listProperties are the typed longhands whose computed value is a list or
+	// a pair even when it is one identifier, with the keywords that stand
+	// alone. CreateStyleValueWithPropertyInternal (style_value_factory.cc:77 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad) takes no value out of the
+	// lists of these, as it does for touch-action (:268), and CreateStyleValue
+	// (:58) has no type for a list; of will-change it takes auto (:277).
+	// testdata/chrome159/computed_style_map_keywords.txt has Chrome's types.
+	listProperties = map[string]map[string]bool{
+		"anchor-name":             propertySet("none"),
+		"anchor-scope":            propertySet("all none"),
+		"counter-increment":       propertySet("none"),
+		"counter-reset":           propertySet("none"),
+		"counter-set":             propertySet("none"),
+		"font-variant-alternates": propertySet("normal"),
+		"grid-template-columns":   propertySet("none"),
+		"grid-template-rows":      propertySet("none"),
+		"offset-path":             propertySet("none"),
+		"paint-order":             propertySet("normal"),
+		"position-try-fallbacks":  propertySet("none"),
+		"position-visibility":     propertySet("always"),
+		"scroll-marker-group":     propertySet("none"),
+		"scroll-snap-align":       nil,
+		"text-decoration-inset":   propertySet("auto"),
+		"trigger-scope":           propertySet("all none"),
+		"view-transition-class":   propertySet("none"),
+		"will-change":             propertySet("auto"),
+	}
 )

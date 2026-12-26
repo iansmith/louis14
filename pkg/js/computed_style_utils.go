@@ -226,8 +226,14 @@ func serializeCSSColor(c css.Color) string {
 }
 
 // eightBitAlpha returns c's alpha in 8 bits. Compare it with 255 for an opaque
-// colour, not c.A with 1: Blink's parser rounds the alpha of a legacy colour
-// to 8 bits, and css.Color keeps it as declared.
+// colour, not c.A with 1: Blink's parser rounds an alpha that is a number, and
+// any alpha of an rgb() with commas, to 8 bits (ParseAlphaValue, core/css/
+// parser/css_parser_fast_paths.cc:758, and MakePerColorSpaceAdjustments,
+// core/css/properties/css_color_function_parser.cc:355 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and css.Color keeps it as
+// declared. Blink does not round the percentage in rgb(1 2 3 / 99.9%) or
+// hsl(1 2% 3% / 99.9%), and that colour is not opaque; css.Color cannot tell
+// it from .999.
 func eightBitAlpha(c css.Color) uint8 {
 	return uint8(math.Round(min(max(c.A, 0)+1e-07, 1) * 255))
 }
