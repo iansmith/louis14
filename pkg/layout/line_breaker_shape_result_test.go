@@ -9,12 +9,15 @@ import (
 	"louis14/pkg/text"
 )
 
-// kufiFamily and myanmarFamily are the families of shapeResultFonts beside
-// notoSerifFamily. The letters of the first join, and U+1038 has no advance of
-// its own in the second after another.
+// The families of shapeResultFonts beside notoSerifFamily. The letters of the
+// first join, U+1038 has no advance of its own in the second after another, the
+// third has ligatures over spaces, and the fourth has other punctuation in
+// Japanese than in English, for some scripts.
 const (
-	kufiFamily    = "LOU1513Kufi"
-	myanmarFamily = "LOU1513Myanmar"
+	kufiFamily     = "LOU1513Kufi"
+	myanmarFamily  = "LOU1513Myanmar"
+	ligatureFamily = "LOU1513Ligatures"
+	cjkFamily      = "LOU1513CJK"
 )
 
 func shapeResultFonts(t testing.TB) text.FontConfig {
@@ -22,6 +25,8 @@ func shapeResultFonts(t testing.TB) text.FontConfig {
 	fonts := notoSerifFonts(t)
 	registerTestFont(t, fonts, kufiFamily, "NotoKufiArabic-Regular.ttf")
 	registerTestFont(t, fonts, myanmarFamily, "NotoSansMyanmar-Regular.ttf")
+	registerTestFont(t, fonts, ligatureFamily, "../pkg/visualtest/testdata/wpt-css3/css-fonts/support/fonts/LigatureSymbolsWithSpaces.woff")
+	registerTestFont(t, fonts, cjkFamily, "NotoSansCJKsc-Regular.otf")
 	return fonts
 }
 
@@ -103,6 +108,7 @@ func TestLineBreaker_ItemShapeResults(t *testing.T) {
 		kufi     = "font-family:" + kufiFamily + ";"
 		visarga  = "\u1038"
 		breakAll = "width:0;word-break:break-all;"
+		ligature = "font-family:" + ligatureFamily + ";"
 	)
 	for _, c := range []struct {
 		name, style, content string
@@ -147,6 +153,23 @@ func TestLineBreaker_ItemShapeResults(t *testing.T) {
 		{"lines between kerned characters", "width:200px;word-break:break-all", `AVAV`, 200, [][]float64{{141}, {135}, {141}, {135}}},
 		{"lines between joined letters", kufi + breakAll, `ععع`, 0, [][]float64{{103}, {119}, {123}}},
 		{"lines between joined letters over tags", kufi + breakAll, arabic, 0, [][]float64{{103}, {119}, {123}}},
+		// The space that starts a paragraph is not in Blink's text, so a
+		// joiner after it is no part of it.
+		{"joiner after a leading space", "", " \u200DAB CD", 592, [][]float64{{592}}},
+		{"joiner after a leading space, min-content", "width:min-content", " \u200DAB CD", 272, [][]float64{{272}, {268}}},
+		{"joiner after a leading space over a tag", "", "<span> </span>\u200DAB CD", 592, [][]float64{{592}}},
+		{"joiner after a leading space over a tag, min-content", "width:min-content", "<span> </span>\u200DAB", 272, [][]float64{{272}}},
+		{"joiner after a leading space and a float", "", "<span style=\"float:left\">X</span> \u200DAB CD", 724, [][]float64{{132, 592}}},
+		{"joiner after a leading space on a second line", "width:min-content", "X<br> \u200DAB", 272, [][]float64{{132}, {272}}},
+		{"joiner after a break opportunity and a space", "", "<wbr> \u200DAB", 272, [][]float64{{272}}},
+		{"joiner after a leading space in an isolate", "", "<bdi> \u200DAB</bdi>", 272, [][]float64{{272}}},
+		{"joiner after a leading space in ruby", "", "<ruby> \u200DAB<rt></rt></ruby>", 272, [][]float64{{272}}},
+
+		// "daily" is 455 wide without "calendar".
+		{"ligature over a space", ligature, `daily calendar`, 130, [][]float64{{130}}},
+		{"ligature over a space, two lines", ligature + "width:201px", `daily calendar daily calendar`, 201, [][]float64{{130}, {130}}},
+		{"two ligatures over a space", ligature + "width:332px", `daily calendar daily calendar`, 332, [][]float64{{332}}},
+
 		{"characters of no advance on one line", "font-family:" + myanmarFamily, visarga + visarga + visarga, 326, [][]float64{{326}}},
 
 		// The width that a block shrinks to is that of its first line too.
@@ -187,5 +210,36 @@ func TestFirstLineShapeResults_Boxes(t *testing.T) {
 				t.Errorf("%s: left edge and width %.2f, want %v", name, got[name][i], box)
 			}
 		}
+	}
+}
+
+// TestLineBreaker_PunctuationIsLatin: text of only Latin letters and general
+// punctuation is shaped as Latin text, which decides the glyphs that a font has
+// for its language, and other text by its own scripts (InlineNode::
+// SegmentScriptRuns, core/layout/inline/inline_node.cc:1246 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The widths are Chrome 159's.
+func TestLineBreaker_PunctuationIsLatin(t *testing.T) {
+	fonts := shapeResultFonts(t)
+	for _, c := range []struct {
+		name, style, lang, content string
+		width                      float64
+	}{
+		{"bullet", "", "ja", "•", 68},
+		{"bullet", "", "en", "•", 200},
+		{"ellipsis", "", "ja", "…", 200},
+		{"ellipsis", "", "en", "…", 212},
+		{"quotation mark", "", "ja", "“", 95},
+		{"dashes", "", "en", "——", 335},
+		{"bullet and a Latin Extended letter", "", "ja", "•Œ", 257},
+		{"bullet and a Greek letter", "", "ja", "•Ω", 220},
+		{"bullet and a Han character", "", "ja", "•试", 268},
+		{"reference mark", "", "ja", "※", 200},
+		// Only text without bidi takes the shortcut.
+		{"bullet, right to left", "direction:rtl;", "ja", "•", 200},
+	} {
+		t.Run(c.name+" in "+c.lang, func(t *testing.T) {
+			block, texts := layoutTextBoxes(t, fonts, c.style+"font-family:"+cjkFamily, `<span lang="`+c.lang+`">`+c.content+`</span>`)
+			checkTextLines(t, block, texts, c.width, [][]float64{{c.width}})
+		})
 	}
 }
