@@ -81,7 +81,7 @@ func TestCanvasPatternPixels(t *testing.T) {
 	doc.Scripts = append(doc.Scripts, read(".js")+`
 		window.onload = function() {
 			run(function(name, canvas) {
-				canvas.id = name;
+				canvas.id = "case " + name;
 				document.body.appendChild(canvas);
 			});
 		};`)
@@ -110,7 +110,7 @@ func TestCanvasPatternPixels(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			canvas := doc.Root.ElementByID(c.name)
+			canvas := doc.Root.ElementByID("case " + c.name)
 			if canvas == nil {
 				t.Fatal("the case did not run")
 			}

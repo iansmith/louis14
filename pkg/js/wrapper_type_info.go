@@ -8,7 +8,8 @@ import (
 )
 
 // This file is the part of Blink's bindings that the interfaces written as
-// classes of their own share (URL, Blob, FileReader, Response): the
+// classes of their own share (URL, Blob, FileReader, Response, DOMMatrix,
+// CanvasPattern): the
 // interface object, its prototype, and the test that tells a wrapper of the
 // interface from any other object. Blink generates this per interface from
 // the IDL (V8URL and the like) over WrapperTypeInfo
@@ -31,6 +32,9 @@ type wrapperTypeInfo[T any] struct {
 	// wrapped, when set, is told of each wrapper made and the object it
 	// wraps.
 	wrapped func(impl *T, wrapper *goja.Object)
+	// derived are the interfaces that inherit from this one (inherit): a
+	// wrapper of one of them is a wrapper of this interface too.
+	derived []*wrapperTypeInfo[T]
 }
 
 // scriptWrappable is what a wrapper's slot holds: the Go object and the
@@ -58,10 +62,18 @@ func newWrapperTypeInfo[T any](vm *goja.Runtime, name string, length int, constr
 	info := &wrapperTypeInfo[T]{vm: vm, name: name, slot: goja.NewSymbol(name)}
 	factory, _ := goja.AssertFunction(must(vm.RunProgram(interfaceObjectFactory)))
 	info.constructor = must(factory(goja.Undefined(), vm.ToValue(func(call goja.FunctionCall) goja.Value {
-		if construct == nil {
-			throwTypeError(vm, "Illegal constructor")
-		}
 		wrapper, ok := call.This.(*goja.Object)
+		if construct == nil {
+			// The constructor callback the bindings generate for an
+			// interface without a constructor: `new` has the context,
+			// a call has none (measured in Chrome 159 for Location,
+			// CanvasGradient and CanvasPattern).
+			context := ""
+			if ok {
+				context = failedToConstruct(name)
+			}
+			throwTypeError(vm, context+"Illegal constructor")
+		}
 		if !ok {
 			// ExceptionMessages::ConstructorCalledAsFunction, :208, :214.
 			throwTypeError(vm, failedToConstruct(name)+"Please use the 'new' operator, this DOM object constructor cannot be called as a function.")
@@ -75,6 +87,23 @@ func newWrapperTypeInfo[T any](vm *goja.Runtime, name string, length int, constr
 	_ = info.prototype.DefineDataPropertySymbol(goja.SymToStringTag, vm.ToValue(name), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
 	_ = vm.GlobalObject().DefineDataProperty(name, info.constructor, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE)
 	return info
+}
+
+// inherit makes the interface one that inherits from parent: its interface
+// object and prototype inherit from parent's, and parent's members take its
+// wrappers. The two wrap the same Go type, as a Blink class and its subclass
+// share the fields of the base; WrapperTypeInfo::parent_class
+// (platform/bindings/wrapper_type_info.h:179 @ feb46ee8, :203 @ a9f50e52).
+func (info *wrapperTypeInfo[T]) inherit(parent *wrapperTypeInfo[T]) {
+	_ = info.constructor.SetPrototype(parent.constructor)
+	_ = info.prototype.SetPrototype(parent.prototype)
+	parent.derived = append(parent.derived, info)
+}
+
+// legacyWindowAlias defines alias on the global object as the interface
+// object too: the IDL's [LegacyWindowAlias].
+func (info *wrapperTypeInfo[T]) legacyWindowAlias(alias string) {
+	_ = info.vm.GlobalObject().DefineDataProperty(alias, info.constructor, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE)
 }
 
 // must returns v; an error is a bug in this package's own script.
@@ -117,20 +146,23 @@ func (info *wrapperTypeInfo[T]) wrap(impl *T) *goja.Object {
 }
 
 // toImpl returns the object v wraps, nil when v is not a wrapper of this
-// interface: the test an interface's generated ToWrappable makes before
-// ToScriptWrappable (platform/bindings/script_wrappable.h:153 @ feb46ee8,
-// :149 @ a9f50e52).
+// interface or of one that inherits from it: the test an interface's
+// generated ToWrappable makes before ToScriptWrappable
+// (platform/bindings/script_wrappable.h:153 @ feb46ee8, :149 @ a9f50e52).
 func (info *wrapperTypeInfo[T]) toImpl(v goja.Value) *T {
 	object, ok := v.(*goja.Object)
 	if !ok {
 		return nil
 	}
-	slot := object.GetSymbol(info.slot)
-	if slot == nil {
-		return nil
+	if slot := object.GetSymbol(info.slot); slot != nil {
+		if wrappable, ok := slot.Export().(*scriptWrappable[T]); ok && wrappable.wrapper == object {
+			return wrappable.impl
+		}
 	}
-	if wrappable, ok := slot.Export().(*scriptWrappable[T]); ok && wrappable.wrapper == object {
-		return wrappable.impl
+	for _, derived := range info.derived {
+		if impl := derived.toImpl(object); impl != nil {
+			return impl
+		}
 	}
 	return nil
 }
@@ -333,8 +365,12 @@ func toDictionary(vm *goja.Runtime, context, name string, v goja.Value) *diction
 	return &dictionary{vm: vm, context: context, name: name, object: object}
 }
 
-// get returns the value of a member, undefined when it is not set.
+// get returns the value of a member, undefined when it is not set, as every
+// member of the dictionary with no member set (nil) is.
 func (d *dictionary) get(member string) goja.Value {
+	if d == nil {
+		return goja.Undefined()
+	}
 	return d.object.Get(member)
 }
 
@@ -387,4 +423,25 @@ func (d *dictionary) byteStringMember(member string) (value string, isSet bool) 
 		}
 	}
 	return value, isSet
+}
+
+// unrestrictedDoubleMember reads a member whose type is the IDL unrestricted
+// double: ECMAScript's ToNumber of its value, NaN and the infinities
+// included, and whether the member is set.
+func (d *dictionary) unrestrictedDoubleMember(member string) (value float64, isSet bool) {
+	v := d.get(member)
+	if isUndefined(v) {
+		return 0, false
+	}
+	return v.ToFloat(), true
+}
+
+// booleanMember reads a member whose type is the IDL boolean: ECMAScript's
+// ToBoolean of its value, and whether the member is set.
+func (d *dictionary) booleanMember(member string) (value, isSet bool) {
+	v := d.get(member)
+	if isUndefined(v) {
+		return false, false
+	}
+	return v.ToBoolean(), true
 }

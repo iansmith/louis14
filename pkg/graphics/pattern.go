@@ -16,5 +16,5 @@ const (
 
 // IsRepeatX and IsRepeatY are Pattern::IsRepeatX and Pattern::IsRepeatY
 // (pattern.h:70, :71 at the same revisions).
-func (m RepeatMode) IsRepeatX() bool { return false }
-func (m RepeatMode) IsRepeatY() bool { return false }
+func (m RepeatMode) IsRepeatX() bool { return m&RepeatModeX != 0 }
+func (m RepeatMode) IsRepeatY() bool { return m&RepeatModeY != 0 }

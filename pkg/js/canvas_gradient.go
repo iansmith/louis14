@@ -51,7 +51,7 @@ func toCanvasGradient(v goja.Value) *canvasGradient {
 // bindings throw for a non-finite one and Blink's null return for it is not
 // reachable from script. The points clamp to float.
 func (ctx *domContext) createLinearGradient(call goja.FunctionCall) goja.Value {
-	const method, iface = "createLinearGradient", "CanvasRenderingContext2D"
+	const method, iface = "createLinearGradient", canvasRenderingContext2DInterface
 	ctx.requireArguments(call, method, iface, 4)
 	var v [4]float64
 	for i := range v {

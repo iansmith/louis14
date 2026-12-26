@@ -74,10 +74,15 @@ type domContext struct {
 	canvasContexts map[*html.Node]*canvasRenderingContext2D
 
 	// urlType is the URL interface (url.go), blobType Blob (blob.go),
-	// responseType Response (response.go).
-	urlType      *wrapperTypeInfo[domURL]
-	blobType     *wrapperTypeInfo[blob]
-	responseType *wrapperTypeInfo[response]
+	// responseType Response (response.go), domMatrixReadOnlyType and
+	// domMatrixType DOMMatrixReadOnly and DOMMatrix (dom_matrix_read_only.go,
+	// dom_matrix.go), canvasPatternType CanvasPattern (canvas_pattern.go).
+	urlType               *wrapperTypeInfo[domURL]
+	blobType              *wrapperTypeInfo[blob]
+	responseType          *wrapperTypeInfo[response]
+	domMatrixReadOnlyType *wrapperTypeInfo[domMatrix]
+	domMatrixType         *wrapperTypeInfo[domMatrix]
+	canvasPatternType     *wrapperTypeInfo[canvasPattern]
 
 	// ranges maps each JS Range proxy (from document.createRange() or `new
 	// Range()`) back to its Go-side *html.Range, the same
