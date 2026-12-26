@@ -1,6 +1,7 @@
 package render
 
 import (
+	"cmp"
 	"math"
 	"strings"
 	"unicode/utf8"
@@ -135,7 +136,7 @@ func lastTextNode(n *html.Node) *html.Node {
 // offset goes through the offset map of the transform first, and back to
 // the start of the character the map put it in (characterStart). An offset
 // that ends one box and starts the next is the next one's, except beside a
-// soft hyphen a line breaks at (holdsCaret).
+// soft hyphen at or near a line break (holdsCaret).
 func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	// The root editable element's box holds every text box of its text.
 	var boxes []*layout.Box
@@ -145,29 +146,47 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 		boxOffset = transformedTextOffset(textOffsetMap(layoutViewOf(root), t), offset)
 	}
 	// The offsets either side of a soft hyphen are one offset in the boxes'
-	// text, which leaves it out. The soft hyphen is on the earlier line if
-	// white space follows it (no line breaks before white space), or if that
-	// line broke at it: the line shows the hyphen, or could not have broken
-	// before the soft hyphen.
-	// Chrome 159 paints the caret before such a soft hyphen on that line, and
-	// after it there too, unless the next line's text runs against the block's
-	// direction and no white space follows. Its bidi adjustment (core/layout/
-	// inline/inline_caret_position.cc:247-253 @
+	// text, which leaves it out. No line breaks between a soft hyphen and
+	// white space after it, so it is on the earlier line unless the next one
+	// starts with that white space. Before other text it is on the earlier
+	// line if that line broke at it: the line shows the hyphen, or could not
+	// have broken before the soft hyphen. Chrome 159 paints the caret before
+	// such a soft hyphen on the earlier line, and after it there too, unless
+	// the next line's text runs against the block's direction. Its bidi
+	// adjustment (core/layout/inline/inline_caret_position.cc:247-253 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad) is not ported.
 	holdsCaret := func(b, next *layout.Box) bool {
-		line, nextLine := containingLineBox(b), containingLineBox(next)
-		if line == nextLine {
-			return false
-		}
 		softHyphen := string(text.SoftHyphen)
 		before := strings.TrimRight(t.Text[:offset], softHyphen)
 		after := strings.TrimLeft(t.Text[offset:], softHyphen)
 		if len(before)+len(after) == len(t.Text) {
 			return false // no soft hyphen beside the offset
 		}
+		line, nextLine := containingLineBox(b), containingLineBox(next)
 		following, _ := utf8.DecodeRuneInString(after)
 		if text.IsASCIISpace(following) {
-			return true
+			if line == nextLine {
+				// Spaces in a box of their own follow the hyphen the line
+				// shows: the caret stays before it.
+				return holdsHyphenOf(line, t)
+			}
+			// A preserved newline ends the earlier line, whatever the next
+			// one starts with. The parser makes a space of it in t.Text, so
+			// look in the source, after the last of these soft hyphens.
+			if b.Style.GetWhiteSpaceCollapse() != css.WhiteSpaceCollapseCollapse {
+				source := cmp.Or(t.RawText, t.Text)
+				for range strings.Count(t.Text[:len(t.Text)-len(after)], softHyphen) {
+					_, source, _ = strings.Cut(source, softHyphen)
+				}
+				if strings.HasPrefix(strings.TrimLeft(source, " \t\r\f"), "\n") {
+					return true
+				}
+			}
+			first, _ := utf8.DecodeRuneInString(fragmentLogicalText(next))
+			return !text.IsASCIISpace(first)
+		}
+		if line == nextLine {
+			return false
 		}
 		if !holdsHyphenOf(line, t) &&
 			text.NewLazyLineBreakIterator(t.Text, "", text.LineBreakNormal).IsBreakable(len(before)) {
@@ -201,11 +220,8 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	}
 	shape := caretShapeFromStyle(tb.Style)
 	vertical := tb.IsVerticalText
-	logical := tb.Text
+	logical := fragmentLogicalText(tb)
 	ltr := layout.DirectionFromLevel(tb.BidiLevel) == layout.DirectionLTR
-	if !ltr {
-		logical = layout.ReverseAndMirrorRunes(logical)
-	}
 	local = characterStart(logical, local)
 
 	// The caret's inline position, and its block extent: the text
