@@ -496,7 +496,7 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 	// The item's style on this line: its ::first-line style on the first
 	// (applyFirstLineStyles).
 	style := r.EffectiveStyle()
-	fontSize, ascent, textHeight := textFragmentMetrics(style, e.fonts, e.wdm, e.centralBaseline)
+	_, ascent, textHeight := textFragmentMetrics(style, e.fonts, e.wdm, e.centralBaseline)
 	blockPos := e.blockBaseline - ascent
 
 	parentNode := textFragmentNode(r.Item.Node)
@@ -509,27 +509,30 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 		return inlinePos + r.InlineSize
 	}
 
+	shown := r.fragmentShapeResult(e.textContent, r.TextStart, r.TextEnd, e.fonts)
+
 	// ruby-align space-between/space-around: split at spaces, expand each.
 	if e.justifyExpansion > 0 && strings.Contains(content, " ") {
-		return e.emitJustifiedText(r, content, inlinePos, blockPos, fontSize, textHeight, parentNode)
+		return e.emitJustifiedText(r, shown, content, inlinePos, blockPos, textHeight, parentNode)
 	}
 
-	e.addText(r, content, 0, r.InlineSize, textHeight, parentNode, LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos})
+	e.addText(r, shown, content, 0, r.InlineSize, textHeight, parentNode, LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos})
 	return inlinePos + r.InlineSize
 }
 
 // addText adds the fragment of content, a part of what the text item result r
-// shows that starts at its offset from, or one for each of its orientation
-// segments.
-func (e subLineEmitter) addText(r InlineItemResult, content string, from int, size, textHeight float64, parentNode *html.Node, offset LogicalOffset) {
+// shows, whose shape result is shown, that starts at its offset from, or one
+// for each of its orientation segments.
+func (e subLineEmitter) addText(r InlineItemResult, shown *text.ShapeResult, content string, from int, size, textHeight float64, parentNode *html.Node, offset LogicalOffset) {
 	laid := e.textContent[r.TextStart:r.TextEnd]
 	offsets := e.textOffsets.of(r.Item, r.TextStart, r.TextEnd)
 	style := r.EffectiveStyle()
 	// Those of the whole item, whichever part content is.
-	annotationMetrics := textEmphasisAnnotationMetrics(style, e.wdm, e.fonts, e.textContent[r.TextStart:r.TextEnd], e.emphasisColumn)
-	tabInterval := tabStopInterval(&r, e.blockStyle, e.fonts, e.wdm)
+	annotationMetrics := textEmphasisAnnotationMetrics(&r, e.wdm, e.fonts, e.emphasisColumn)
+	tabInterval := tabStopInterval(&r, e.blockStyle, e.fonts)
 	shownEnd := len(shownText(laid))
-	for _, segment := range segmentFontOrientation(content, size, style, e.wdm, r.Item.BidiLevel, e.fonts) {
+	shapeResult := shapeResultPart(shown, content, from, style, e.fonts)
+	for _, segment := range segmentFontOrientation(content, size, style, shapeResult, r.Item.BidiLevel, e.fonts) {
 		frag := &PhysicalFragment{
 			Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
 				InlineSize: segment.size,
@@ -538,7 +541,7 @@ func (e subLineEmitter) addText(r InlineItemResult, content string, from int, si
 			Type:              FragmentText,
 			PaintGroup:        e.paintGroup(r.Item.EnclosingPaintGroup),
 			TextContent:       segment.text,
-			TextShapeResult:   textShapeResult(segment.text, segment.style, r.Item.BidiLevel, e.fonts),
+			TextShapeResult:   segment.shapeResult,
 			TextNode:          r.Item.Node,
 			BidiLevel:         r.Item.BidiLevel,
 			Node:              parentNode,
@@ -566,16 +569,9 @@ func (e subLineEmitter) addText(r InlineItemResult, content string, from int, si
 // inline size and shapes nothing again (blink::JustifyResults,
 // third_party/blink/renderer/core/layout/inline/justification_utils.cc:
 // 115-178 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; text items :122-132).
-func (e subLineEmitter) emitJustifiedText(r InlineItemResult, content string, inlinePos, blockPos, fontSize, textHeight float64, parentNode *html.Node) float64 {
+func (e subLineEmitter) emitJustifiedText(r InlineItemResult, shown *text.ShapeResult, content string, inlinePos, blockPos, textHeight float64, parentNode *html.Node) float64 {
 	style := r.EffectiveStyle()
-	font := resolveFont(style, e.fonts)
-	letterSpacing := style.GetLetterSpacing()
-	wordSpacing := style.GetWordSpacing()
-	features := text.GetFontFeatures(style)
-	orientation := measurementOrientation(style, e.wdm)
-	// offsetAt is where byte k of content starts in the unexpanded run: the
-	// advance of the text before it, measured as the line breaker measured
-	// the run, plus the letter spacing that follows that text.
+	// offsetAt is where byte k of content starts in the unexpanded run.
 	offsetAt := func(k int) float64 {
 		if k <= 0 {
 			return 0
@@ -583,8 +579,7 @@ func (e subLineEmitter) emitJustifiedText(r InlineItemResult, content string, in
 		if k >= len(content) {
 			return r.InlineSize
 		}
-		before := measureTextContent(content[:k], fontSize, font, features, letterSpacing, wordSpacing, orientation)
-		return min(before+letterSpacing, r.InlineSize)
+		return min(advanceBefore(shown, content, k, style), r.InlineSize)
 	}
 	// pos is the unexpanded offset of the next fragment, expanded the
 	// expansion of the spaces emitted so far. emit adds content up to byte
@@ -593,7 +588,7 @@ func (e subLineEmitter) emitJustifiedText(r InlineItemResult, content string, in
 	emit := func(fragmentText string, end int, expansion float64) {
 		next := offsetAt(end)
 		size := next - pos + expansion
-		e.addText(r, fragmentText, end-len(fragmentText), size, textHeight, parentNode, LogicalOffset{InlineOffset: inlinePos + pos + expanded, BlockOffset: blockPos})
+		e.addText(r, shown, fragmentText, end-len(fragmentText), size, textHeight, parentNode, LogicalOffset{InlineOffset: inlinePos + pos + expanded, BlockOffset: blockPos})
 		pos, expanded = next, expanded+expansion
 	}
 	for start := 0; start < len(content); {

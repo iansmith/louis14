@@ -26,19 +26,51 @@ import (
 // InlineNode::ShapeText looks for (:1644/:1656).
 const zeroWidthNonJoiner = "\u200C"
 
-// ensureItemsShaped segments and shapes the text of data, the items of bla's
-// node from collectInlineItems, unless that is done already: the end of
-// InlineNode::PrepareLayout. Blink has the results before it breaks a line.
-// Here the line breaker shapes the text it measures itself, and making them for
-// every layout would cost about 5% of it for nothing; collectInlineItems is to
-// call this once the line breaker reads them.
-func (bla *BlockLayoutAlgorithm) ensureItemsShaped(data *InlineItemsData) {
-	if data.shaped {
-		return
+// prepareInlineLayout makes the inline items of node, resolves their bidi
+// levels, and segments and shapes their text, which gives everything a line is
+// broken from (InlineNode::PrepareLayout, :648/:663). It returns the items
+// and the base direction of the text.
+func prepareInlineLayout(node *LayoutInputNode, fonts text.FontConfig, dir Direction) (*InlineItemsData, Direction) {
+	// The marker of a list item inside its box is a layout child of the list
+	// item, so its text is among the items.
+	data := CollectInlines(node)
+	if len(data.Items) == 0 {
+		return data, dir
 	}
-	data.shaped = true
+	dir = data.segmentBidiRuns(node.Style(), dir)
 	data.segmentText()
-	data.shapeTextIncludingFirstLine(bla.node, bla.ctx.FontConfig)
+	data.shapeTextIncludingFirstLine(node, fonts)
+	return data, dir
+}
+
+// segmentBidiRuns resolves the bidi levels of data, the items of a block of
+// the given style and direction, takes the bidi controls out of the text and
+// cuts the items where the level changes. It returns the base direction
+// (InlineNode::SegmentBidiRuns, :1323/:1333).
+//
+// Per CSS Writing Modes §2.2, when the block container has unicode-bidi:
+// plaintext, each bidi paragraph (separated by forced breaks) determines its
+// base direction from its first strong character (UAX#9 P2/P3), as Blink's
+// BidiParagraph does with UBIDI_DEFAULT_LTR.
+func (data *InlineItemsData) segmentBidiRuns(blockStyle *css.Style, dir Direction) Direction {
+	bidi := ""
+	if blockStyle != nil {
+		bidi, _ = blockStyle.Get("unicode-bidi")
+	}
+	if bidi == "plaintext" {
+		ResolveBidiLevelsPlaintext(data)
+		// The direction of the first paragraph (InlineNode::BaseDirection,
+		// :1343/:1353).
+		dir = DirectionLTR
+		if levels := data.ParagraphLevels; len(levels) > 0 {
+			dir = DirectionFromLevel(levels[0])
+		}
+	} else {
+		ResolveBidiLevels(data, dir)
+	}
+	StripBidiControls(data)
+	SplitItemsAtLevelBoundaries(data)
+	return dir
 }
 
 // segmentText finds where the script, the orientation or the choice of fonts
@@ -46,7 +78,7 @@ func (bla *BlockLayoutAlgorithm) ensureItemsShaped(data *InlineItemsData) {
 // (InlineNode::SegmentText, :1203/:1213, after its SegmentBidiRuns).
 func (data *InlineItemsData) segmentText() {
 	data.segmentScriptRuns()
-	data.segmentItemsFontOrientation()
+	data.segmentFontOrientation()
 	if data.segments != nil {
 		data.segments.ComputeItemIndex(data.Items)
 	}
@@ -106,11 +138,9 @@ func (data *InlineItemsData) isBidiEnabled() bool {
 	return false
 }
 
-// segmentItemsFontOrientation gives the characters of the items in mixed
-// vertical text their orientation (InlineNode::SegmentFontOrientation,
-// :1279/:1289). segmentFontOrientation, which has Blink's name, does this for
-// the text of one fragment, to paint it.
-func (data *InlineItemsData) segmentItemsFontOrientation() {
+// segmentFontOrientation gives the characters of the items in mixed vertical
+// text their orientation (InlineNode::SegmentFontOrientation, :1279/:1289).
+func (data *InlineItemsData) segmentFontOrientation() {
 	if data.ContainerStyle == nil || css.IsHorizontalTypographicMode(data.ContainerStyle) {
 		return
 	}
@@ -135,7 +165,8 @@ func (item *InlineItem) hasCharactersToShape() bool {
 // of its first line if they differ (InlineNode::ShapeTextIncludingFirstLine,
 // :1857/:1887).
 func (data *InlineItemsData) shapeTextIncludingFirstLine(node *LayoutInputNode, fonts text.FontConfig) {
-	data.shapeText(fonts)
+	data.shaper = data.newItemShaper(fonts)
+	data.shapeText(data.shaper)
 	data.shapeTextForFirstLineIfNeeded(node, fonts)
 }
 
@@ -143,11 +174,18 @@ func (data *InlineItemsData) shapeTextIncludingFirstLine(node *LayoutInputNode, 
 // of Blink's ReusingTextShaper (:205/:205) that shapes; results of an earlier
 // layout are not reused, and there is no NGShapeCache.
 type itemShaper struct {
-	data   *InlineItemsData
-	shaper *text.HarfBuzzShaper
-	fonts  text.FontConfig
+	shaper   *text.HarfBuzzShaper
+	segments *InlineItemSegments
+	fonts    text.FontConfig
 	// styleFonts is the Font of each style, which a ComputedStyle holds.
 	styleFonts map[*css.Style]styleFont
+}
+
+func (data *InlineItemsData) newItemShaper(fonts text.FontConfig) *itemShaper {
+	return &itemShaper{
+		shaper: text.NewHarfBuzzShaper(data.TextContent), segments: data.segments, fonts: fonts,
+		styleFonts: map[*css.Style]styleFont{},
+	}
 }
 
 // styleFont is a Font and the part of its FontDescription that a shaper
@@ -157,32 +195,42 @@ type styleFont struct {
 	description text.FontDescription
 }
 
+func newStyleFont(style *css.Style, fonts text.FontConfig) styleFont {
+	f := styleFont{font: resolveFont(style, fonts)}
+	f.description.Size, _, _, _, _ = fontPropsFromStyle(style)
+	if style != nil {
+		f.description.Features = text.GetFontFeatures(style)
+		f.description.Orientation = style.ComputeFontOrientation()
+	}
+	return f
+}
+
+// shape shapes content, a text of its own at bidiLevel.
+func (f styleFont) shape(content string, bidiLevel int) *text.ShapeResult {
+	return text.NewHarfBuzzShaper(content).Shape(f.font, f.description, geometry.Direction(DirectionFromLevel(bidiLevel)), 0, len(content))
+}
+
 func (s *itemShaper) fontOf(style *css.Style) styleFont {
 	f, ok := s.styleFonts[style]
 	if !ok {
-		f.font = resolveFont(style, s.fonts)
-		f.description.Size, _, _, _, _ = fontPropsFromStyle(style)
-		if style != nil {
-			f.description.Features = text.GetFontFeatures(style)
-			f.description.Orientation = style.ComputeFontOrientation()
-		}
+		f = newStyleFont(style, s.fonts)
 		s.styleFonts[style] = f
 	}
 	return f
 }
 
-// shape shapes the characters from the start of the item at index to before
-// end with that item's font, direction and segments, in the context of the
-// whole text (ReusingTextShaper::Reshape, :298/:298).
-func (s *itemShaper) shape(index, end int) *text.ShapeResult {
-	item := s.data.Items[index]
+// shape shapes the characters from start to before end with the font,
+// direction and segments of item, which has the first of them, in the context
+// of the whole text (ReusingTextShaper::Reshape, :298/:298). itemIndex is the
+// index of item or of one before it.
+func (s *itemShaper) shape(item *InlineItem, itemIndex, start, end int) *text.ShapeResult {
 	f := s.fontOf(item.Style)
 	direction := geometry.Direction(item.Direction())
-	if segments := s.data.segments; segments != nil {
-		return segments.ShapeText(s.shaper, f.font, f.description, direction, item.StartOffset, end, index)
+	if s.segments != nil {
+		return s.segments.ShapeText(s.shaper, f.font, f.description, direction, start, end, itemIndex)
 	}
-	return s.shaper.ShapeSegments(f.font, f.description, direction, item.StartOffset, end,
-		[]text.RunSegmenterRange{item.segmentData.toRunSegmenterRange(item.StartOffset, end)})
+	return s.shaper.ShapeSegments(f.font, f.description, direction, start, end,
+		[]text.RunSegmenterRange{item.segmentData.toRunSegmenterRange(start, end)})
 }
 
 // shapeText sets the TextShapeResult of each text item, nil where it has no
@@ -193,11 +241,7 @@ func (s *itemShaper) shape(index, end int) *text.ShapeResult {
 //
 // Not here: reusing the results of an earlier layout, the options of Han
 // kerning, text-autospace, and the spaces that stand for a symbol marker.
-func (data *InlineItemsData) shapeText(fonts text.FontConfig) {
-	shaper := itemShaper{
-		data: data, shaper: text.NewHarfBuzzShaper(data.TextContent), fonts: fonts,
-		styleFonts: map[*css.Style]styleFont{},
-	}
+func (data *InlineItemsData) shapeText(shaper *itemShaper) {
 	for _, item := range data.Items {
 		item.TextShapeResult = nil
 	}
@@ -209,7 +253,7 @@ func (data *InlineItemsData) shapeText(fonts text.FontConfig) {
 			continue
 		}
 		endIndex, endOffset := data.endOfTextShapedWith(index)
-		result := shaper.shape(index, endOffset)
+		result := shaper.shape(start, index, start.StartOffset, endOffset)
 		// Blink adds letter-spacing and word-spacing to the result here
 		// (ShapeResult::ApplySpacing, :1716-1726). In louis14 the results are
 		// without spacing, which the line breaker adds as it measures.
@@ -240,8 +284,10 @@ func (data *InlineItemsData) endOfTextShapedWith(index int) (endIndex, endOffset
 	start := data.Items[index]
 	endOffset = start.EndOffset
 	for endIndex = index + 1; endIndex < len(data.Items); endIndex++ {
-		// Blink has the bidi control as an item, which ends the scan as any
-		// item that is no text or tag does (:1657-1659/:1669-1671).
+		// Blink has a bidi control as an item, which ends the scan as any item
+		// that is no text or tag does (:1657-1659/:1669-1671). The tags of a
+		// box with a unicode-bidi have one beside them, so they stop it even
+		// where the text on their sides has one direction.
 		if data.Items[endIndex-1].bidiControlAfter {
 			return endIndex, endOffset
 		}
@@ -282,45 +328,50 @@ func (data *InlineItemsData) endOfTextShapedWith(index int) (endIndex, endOffset
 
 // shouldBreakShapingBeforeText reports whether item, a text item, is not
 // shaped with start and the items between them (ShouldBreakShapingBeforeText,
-// :472/:472).
-//
-// The bidi levels are compared as canMergeShapingContext does, where Blink
-// compares only their directions.
+// :472/:472). Their bidi levels may differ if their directions do not.
 func shouldBreakShapingBeforeText(item, start *InlineItem) bool {
-	return item.BidiLevel != start.BidiLevel || item.segmentData != start.segmentData ||
+	return item.Direction() != start.Direction() || item.segmentData != start.segmentData ||
 		!equalFont(item.Style, start.Style)
 }
 
 // equalFont reports whether text in the two styles can be shaped as one
-// (Font::operator==, platform/fonts/font.cc:79 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). canMergeShapingContext compares
-// most of what Blink's Font has. It is stricter than Blink in that it compares
-// the direction property, which is no part of a Font.
-func equalFont(a, b *css.Style) bool {
-	return a == b || canMergeShapingContext(&InlineItem{Style: a}, &InlineItem{Style: b}) && equalRestOfFontDescription(a, b)
-}
-
-// equalRestOfFontDescription compares what of Blink's FontDescription
-// canMergeShapingContext leaves out (FontDescription::operator==, platform/
-// fonts/font_description.cc:136-157 @
+// (Font::operator==, platform/fonts/font.cc:79, and FontDescription::
+// operator==, platform/fonts/font_description.cc:136-157, both @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). In Chrome 159 a difference in any
-// of those compared here ends the kerning of "A<span>V</span>". Not compared,
-// so that a difference in them does not:
+// of what is compared here ends the kerning of "A<span>V</span>". Not
+// compared, so that a difference in them does not:
 //
 //   - font-palette, text-rendering and -webkit-font-smoothing, until pkg/css
 //     inherits them. A Style has them only where they are set, so the text of
 //     a block that sets one would differ from that of the boxes in it.
 //   - whether the size came from a keyword and from which, which a Style does
 //     not tell.
-func equalRestOfFontDescription(a, b *css.Style) bool {
-	return a.ComputeFontOrientation() == b.ComputeFontOrientation() &&
+func equalFont(a, b *css.Style) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	aFamily, _ := a.Get("font-family")
+	bFamily, _ := b.Get("font-family")
+	return aFamily == bFamily &&
+		a.GetUsedFontSize() == b.GetUsedFontSize() &&
+		a.GetFontSelectionRequest() == b.GetFontSelectionRequest() &&
+		a.Locale() == b.Locale() &&
+		a.GetLetterSpacing() == b.GetLetterSpacing() &&
+		a.GetWordSpacing() == b.GetWordSpacing() &&
+		a.ComputeFontOrientation() == b.ComputeFontOrientation() &&
 		a.GetFontSynthesis() == b.GetFontSynthesis() &&
 		a.GetFontSizeAdjust() == b.GetFontSizeAdjust() &&
 		a.GetFontOpticalSizing() == b.GetFontOpticalSizing() &&
 		a.GetTextSpacingTrim() == b.GetTextSpacingTrim() &&
 		a.GetFontLanguageOverride() == b.GetFontLanguageOverride() &&
 		a.GetFontVariantAlternates() == b.GetFontVariantAlternates() &&
-		slices.Equal(a.GetFontVariationSettings(), b.GetFontVariationSettings())
+		a.GetFontVariantEmoji() == b.GetFontVariantEmoji() &&
+		slices.Equal(a.GetFontVariationSettings(), b.GetFontVariationSettings()) &&
+		// font-kerning, font-variant-* and font-feature-settings.
+		slices.Equal(text.GetFontFeatures(a), text.GetFontFeatures(b))
 }
 
 // shouldBreakShapingBeforeBox reports whether the start edge of an inline
@@ -386,10 +437,38 @@ func (data *InlineItemsData) shapeTextForFirstLineIfNeeded(node *LayoutInputNode
 
 	// The styles of the inline boxes differ from those of the first line in no
 	// more than the block's does (FirstLineNeedsReshape, :554/:554).
-	if first.TextContent != data.TextContent || !equalFont(firstLineStyle, blockStyle) {
-		first.shapeText(fonts)
+	sameText := first.TextContent == data.TextContent
+	sameFont := equalFont(firstLineStyle, blockStyle)
+	if !sameText {
+		first.shapeText(first.newItemShaper(fonts))
+	} else if !sameFont {
+		first.shapeText(data.shaper)
 	}
 	data.firstLineItems = first
+
+	// The first line is broken from the items of the block, whose offsets are
+	// those of the block's text.
+	onBlockText := first
+	if !sameText {
+		// LOU-1403 replaces this: Blink breaks the first line from
+		// first_line_items_. Until then the breaker measures the block's text
+		// in the styles of the first line.
+		onBlockText = &InlineItemsData{
+			TextContent: data.TextContent, ContainerStyle: firstLineStyle, IsTextCombine: data.IsTextCombine,
+			segments: data.segments, Items: make([]*InlineItem, len(data.Items)),
+		}
+		for i, item := range data.Items {
+			copied := *item
+			copied.Style = first.Items[i].Style
+			onBlockText.Items[i] = &copied
+		}
+		if !sameFont {
+			onBlockText.shapeText(data.shaper)
+		}
+	}
+	for i, item := range data.Items {
+		item.firstLineItem = onBlockText.Items[i]
+	}
 }
 
 // mapOffset is the offset in the text of data, the items of a first line, of

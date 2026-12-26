@@ -686,13 +686,13 @@ type PhysicalFragment struct {
 	// TextContent holds the rendered text for text fragments.
 	TextContent string
 
-	// TextShapeResult is a text fragment's shape result: TextContent
-	// shaped with the fragment's Font, one run for each font a stretch of
-	// it is set in. Paint draws each run in the run's font. Mirrors
+	// TextShapeResult is a text fragment's shape result, one run for each
+	// font a stretch of TextContent is set in: the part of the result of
+	// the text's item, which was shaped with the text around it. Paint draws each run in the run's font. Mirrors
 	// FragmentItem::TextShapeResult (core/layout/inline/fragment_item.cc:
 	// 559-565 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), a
-	// ShapeResultView there; louis14's fragment has its own result
-	// (textShapeResult).
+	// ShapeResultView there; louis14's fragment has its own result, at the
+	// offsets of TextContent (InlineItemResult.fragmentShapeResult).
 	TextShapeResult *text.ShapeResult
 
 	// BidiLevel is the resolved UAX#9 bidi embedding level for text fragments.
@@ -722,8 +722,7 @@ type PhysicalFragment struct {
 
 	// LeftOutSpacing is what Blink's size of a text fragment has beyond this
 	// one's: the letter-spacing after its last character, which
-	// measureTextContent leaves out. It is negative where Size has spacing
-	// for soft hyphens. no Blink analog.
+	// textSpacing leaves out. no Blink analog.
 	LeftOutSpacing float64
 
 	// IsLineBreak marks the fragment of a text's forced line break

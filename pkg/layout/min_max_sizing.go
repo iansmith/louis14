@@ -699,13 +699,12 @@ func ComputeSpannersMinMaxSizes(searchParent *LayoutInputNode, ctx *LayoutContex
 // measureInlineMinMax computes min/max content sizes for a node with
 // only inline-level children by running the line breaker in both modes.
 func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space ConstraintSpace) MinMaxSizes {
-	itemsData := CollectInlines(node)
+	fonts := ctx.FontConfig
+	wdm := space.WritingDirection
+	itemsData, _ := prepareInlineLayout(node, fonts, wdm.Dir)
 	if len(itemsData.Items) == 0 {
 		return MinMaxSizes{}
 	}
-
-	fonts := ctx.FontConfig
-	wdm := space.WritingDirection
 
 	availBlock, blockForPct := nodeChildBlockSizes(node, space)
 
@@ -747,11 +746,11 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	var line LineInfo
 	// The max-content of each block-in-inline, measured with its min.
 	blockInInlineMax := map[*InlineItem]float64{}
-	minLB.appliedTextIndent = indent
+	minLB.appliedTextIndent, minLB.useFirstLineStyle = indent, node.FirstLineStyle != nil
 	minLB.availableWidth -= indent
 	for minLB.NextLine(&line) {
 		lineIndent := minLB.appliedTextIndent
-		minLB.appliedTextIndent = 0
+		minLB.appliedTextIndent, minLB.useFirstLineStyle = 0, false
 		minLB.availableWidth += lineIndent
 		if line.IsBlockInInline {
 			// A block-in-inline line contributes the block's own
@@ -779,10 +778,10 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	maxLB.orthogonalSizes = orthogonal
 	var maxContent float64
 	cbDirection := node.Style().GetDirection()
-	maxLB.appliedTextIndent = indent
+	maxLB.appliedTextIndent, maxLB.useFirstLineStyle = indent, node.FirstLineStyle != nil
 	for maxLB.NextLine(&line) {
 		lineIndent := maxLB.appliedTextIndent
-		maxLB.appliedTextIndent = 0
+		maxLB.appliedTextIndent, maxLB.useFirstLineStyle = 0, false
 		if line.IsBlockInInline {
 			maxContent = math.Max(maxContent, blockInInlineMax[line.Results[0].Item]+lineIndent)
 			continue

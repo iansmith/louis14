@@ -17,7 +17,7 @@ type hyphenResult struct {
 	text       string
 	inlineSize float64
 	// textSpacing is the letter-spacing between the result's text and the
-	// hyphen, which measureTextContent leaves out of a text's size and Blink
+	// hyphen, which textSpacing leaves out of a text's size and Blink
 	// does not (letterSpacingBeforeControl). The text's part of the result
 	// has it, not the hyphen's.
 	textSpacing float64
@@ -46,9 +46,10 @@ func hyphenString(style *css.Style, font *text.Font) string {
 // core/layout/inline/inline_item_result.cc:28-33 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (lb *LineBreaker) shapeHyphen(item *InlineItem, start, end int) hyphenResult {
-	style := lb.measuringStyle(item)
-	s := hyphenString(style, lb.fontFor(style))
-	h := hyphenResult{added: true, text: s, inlineSize: lb.measureInItemStyle(item, s, false)}
+	style := lb.styleOf(item)
+	font := lb.itemsData.shaper.fontOf(style)
+	s := hyphenString(style, font.font)
+	h := hyphenResult{added: true, text: s, inlineSize: font.shape(s, item.BidiLevel).SnappedWidth().Float64()}
 	if lb.letterSpacingBeforeControl(item, start, end) == 0 {
 		h.textSpacing = leftOutLetterSpacing(style, lb.itemsData.TextContent[start:end])
 	}
@@ -81,7 +82,7 @@ func (r *InlineItemResult) leftOutSpacing(textContent string) float64 {
 	if !r.justified && !r.hyphen.added && !r.Item.isTab() && !endsBeforeControl(textContent, r.Item, r.TextEnd) {
 		spacing = leftOutLetterSpacing(r.EffectiveStyle(), textContent[r.TextStart:r.TextEnd])
 	}
-	return spacing - r.softHyphenSpacing
+	return spacing
 }
 
 // hyphenOffset is where the hyphen of r is in the result, from its line-left

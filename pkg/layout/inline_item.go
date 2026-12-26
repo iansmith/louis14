@@ -186,6 +186,21 @@ type InlineItem struct {
 	// item, valid when its InlineItemsData has no segments
 	// (InlineItem::segment_data_, inline/inline_item.h:310 @ same SHA).
 	segmentData segmentData
+
+	// firstLineItem is the item as the block's first formatted line has it,
+	// with the same characters of the same text: another Style and, if that
+	// changes the font, another TextShapeResult. nil when the block's
+	// ::first-line changes nothing. Blink has it at the same index of
+	// first_line_items_ (InlineItemsData.firstLineItems).
+	firstLineItem *InlineItem
+}
+
+// onLine is the item as a line has it, the first formatted one or another.
+func (item *InlineItem) onLine(isFirstFormattedLine bool) *InlineItem {
+	if isFirstFormattedLine && item.firstLineItem != nil {
+		return item.firstLineItem
+	}
+	return item
 }
 
 // Direction is the item's resolved bidi direction, from its BidiLevel.
@@ -316,11 +331,9 @@ type InlineItemsData struct {
 	// character does. Valid only during collection.
 	lastTransformedCharacters map[*LayoutInputNode]rune
 
-	// shaped is whether ensureItemsShaped has set the fields below, and the
-	// TextShapeResult and segmentData of Items. The items of a line of a ruby
-	// column (CreateSubLineInfo) are those of the text around it, so they have
-	// their results, but the InlineItemsData of the line has not these fields.
-	shaped bool
+	// shaper shapes the text of Items again, where a line breaks at a place
+	// that is not safe to break at. nil before shapeText.
+	shaper *itemShaper
 
 	// segments is where script, orientation or the choice of fonts change in
 	// TextContent. nil when they do not: InlineItem.segmentData has them then

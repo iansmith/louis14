@@ -100,28 +100,29 @@ func suppressLineBreaks(s string) string {
 // its own direction. Other text is one run of level 0, shaped in the line's
 // direction. Mirrors LineTruncator::SetupEllipsis (line_truncator.cc:109-142
 // @ feb46ee8).
-func (t *LineTruncator) SetupEllipsis(wdm WritingDirectionMode) {
+func (t *LineTruncator) SetupEllipsis() {
 	t.ellipsisShapeResults, t.ellipsisWidth = nil, 0
 	ellipsisText := t.ComputeEllipsisText()
 	if maybeBidiRtl(ellipsisText) && (!t.isLtr() || isMixedInLtrParagraph(ellipsisText)) {
 		runes := []rune(ellipsisText)
 		levels, _ := resolveBidiRunes(runes, func([]rune) int { return t.lineDirection.level() })
 		for _, run := range visualBidiRuns(levels) {
-			t.addEllipsisShapeResult(string(runes[run.start:run.end]), run.level, run.level, wdm)
+			t.addEllipsisShapeResult(string(runes[run.start:run.end]), run.level, run.level)
 		}
 		return
 	}
-	t.addEllipsisShapeResult(ellipsisText, t.lineDirection.level(), 0, wdm)
+	t.addEllipsisShapeResult(ellipsisText, t.lineDirection.level(), 0)
 }
 
 // addEllipsisShapeResult adds s, shaped in the direction of shapeLevel, to
 // the end of the ellipsis as a run of bidiLevel.
-func (t *LineTruncator) addEllipsisShapeResult(s string, shapeLevel, bidiLevel int, wdm WritingDirectionMode) {
-	width := t.measure(t.lineStyle, s, wdm, false)
+func (t *LineTruncator) addEllipsisShapeResult(s string, shapeLevel, bidiLevel int) {
+	result := textShapeResult(s, t.lineStyle, shapeLevel, t.fonts)
+	width := result.SnappedWidth().Float64()
 	t.ellipsisShapeResults = append(t.ellipsisShapeResults, ellipsisShapeResult{
 		text:        s,
 		bidiLevel:   bidiLevel,
-		shapeResult: textShapeResult(s, t.lineStyle, shapeLevel, t.fonts),
+		shapeResult: result,
 		width:       width,
 	})
 	t.ellipsisWidth += width
@@ -199,23 +200,11 @@ func visualBidiRuns(levels []int) []bidiRun {
 	return runs
 }
 
-// measure is the inline size of s in style. withSpacing adds letter- and
-// word-spacing, as the line breaker measured the line's text.
-func (t *LineTruncator) measure(style *css.Style, s string, wdm WritingDirectionMode, withSpacing bool) float64 {
-	fontSize, _, _, _, _ := fontPropsFromStyle(style)
-	letterSpacing, wordSpacing := 0.0, 0.0
-	if withSpacing {
-		letterSpacing, wordSpacing = style.GetLetterSpacing(), style.GetWordSpacing()
-	}
-	return measureTextContent(s, fontSize, resolveFont(style, t.fonts), text.GetFontFeatures(style),
-		letterSpacing, wordSpacing, measurementOrientation(style, wdm))
-}
-
 // TruncateLine truncates lineBox, whose content is lineWidth wide, and
 // returns the line's new inline size. Mirrors LineTruncator::TruncateLine
 // (line_truncator.cc:173-240).
 func (t *LineTruncator) TruncateLine(lineWidth float64, lineBox *LogicalLineItems, p LineBoxPlacement) float64 {
-	t.SetupEllipsis(p.WritingDirection)
+	t.SetupEllipsis()
 
 	// The in-flow children in visual order: Blink's line box holds them in
 	// that order, louis14's in paint order (inline box backgrounds first).
@@ -405,8 +394,8 @@ func (t *LineTruncator) TruncateChild(spaceForChild float64, isFirstChild bool, 
 		return isFirstChild, nil
 	}
 
-	clusters := text.GraphemeClusterEnds(child.Fragment.TextContent)
-	offsetToFit := t.OffsetToFit(child, clusters, spaceForChild, p.WritingDirection)
+	clusters := clusterEnds(child.Fragment)
+	offsetToFit := t.OffsetToFit(child, clusters, spaceForChild)
 	switch {
 	case offsetToFit == 0 && !isFirstChild:
 		return false, nil
@@ -429,31 +418,50 @@ func (t *LineTruncator) keepsLogicalStart(child *LogicalLineItem) bool {
 	return t.lineDirection == DirectionFromLevel(child.Fragment.BidiLevel)
 }
 
-// keptText is the text truncating child to n grapheme clusters keeps.
-func (t *LineTruncator) keptText(child *LogicalLineItem, clusters []int, n int) string {
-	s := child.Fragment.TextContent
-	if n == 0 {
-		return ""
+// clusterEnds are the offsets in the text of fragment, its end included, it can
+// be cut at: between two grapheme clusters (UAX #29) that no glyph, as that of
+// a ligature, holds both of.
+func clusterEnds(fragment *PhysicalFragment) []int {
+	ends := text.GraphemeClusterEnds(fragment.TextContent)
+	if fragment.TextShapeResult == nil {
+		return ends
 	}
-	if t.keepsLogicalStart(child) {
-		return s[:clusters[n-1]]
-	}
-	if n == len(clusters) {
-		return s
-	}
-	return s[clusters[len(clusters)-n-1]:]
+	glyphs := fragment.TextShapeResult.Clusters()
+	return slices.DeleteFunc(ends, func(end int) bool {
+		_, startsGlyph := slices.BinarySearchFunc(glyphs, end, func(c text.ShapeResultCluster, end int) int { return c.Start - end })
+		return !startsGlyph && end < len(fragment.TextContent)
+	})
 }
 
-// keptInlineSize is the inline size of the text truncating child to n grapheme
-// clusters keeps. Tabs keep the widths their place on the line gave them: only
+// keptRange is the range of the text of child that truncating it to n clusters
+// keeps.
+func (t *LineTruncator) keptRange(child *LogicalLineItem, clusters []int, n int) (from, to int) {
+	size := len(child.Fragment.TextContent)
+	switch {
+	case t.keepsLogicalStart(child):
+		if n == 0 {
+			return 0, 0
+		}
+		return 0, clusters[n-1]
+	case n == len(clusters):
+		return 0, size
+	}
+	return clusters[len(clusters)-n-1], size
+}
+
+// keptInlineSize is the inline size of the text truncating child to n clusters
+// keeps, in the shape result of child. Tabs keep the widths their place on the line gave them: only
 // the leftmost of them, in either direction of the text, can have another width
-// than the tab stops are apart (see measureItemTextAt), and a left-to-right
+// than the tab stops are apart (see LineBreaker.tabsSize), and a left-to-right
 // line keeps the left end of child.
-func (t *LineTruncator) keptInlineSize(child *LogicalLineItem, clusters []int, n int, wdm WritingDirectionMode) float64 {
+func (t *LineTruncator) keptInlineSize(child *LogicalLineItem, clusters []int, n int) float64 {
 	interval := child.Fragment.TabStopInterval
 	switch {
 	case !child.InlineItem.isTab():
-		return t.measure(child.Fragment.Style, t.keptText(child, clusters, n), wdm, true)
+		from, to := t.keptRange(child, clusters, n)
+		result := child.Fragment.TextShapeResult
+		result.EnsurePositionData()
+		return result.CachedWidth(from, to).Float64() + textSpacing(child.Fragment.Style, child.Fragment.TextContent[from:to])
 	case n == 0:
 		return 0
 	case t.lineDirection == DirectionLTR || n == len(clusters):
@@ -462,32 +470,27 @@ func (t *LineTruncator) keptInlineSize(child *LogicalLineItem, clusters []int, n
 	return float64(n) * interval
 }
 
-// OffsetToFit returns how many grapheme clusters of child, counted from the
-// line's start edge, fit in width. Stands in for ShapeResult::OffsetToFit
-// (platform/fonts/shaping/shape_result.cc:683-693), which counts whole
-// glyph clusters; louis14 has no shape result, so it measures grapheme
-// clusters (UAX #29).
-func (t *LineTruncator) OffsetToFit(child *LogicalLineItem, clusters []int, width float64, wdm WritingDirectionMode) int {
+// OffsetToFit returns how many clusters of child, counted from the line's start
+// edge, fit in width. Stands in for ShapeResult::OffsetToFit
+// (platform/fonts/shaping/shape_result.cc:683-693), which reads the positions of
+// the shape result with the spacing in them.
+func (t *LineTruncator) OffsetToFit(child *LogicalLineItem, clusters []int, width float64) int {
 	// The kept width grows with the cluster count: binary-search it.
 	return sort.Search(len(clusters), func(n int) bool {
-		return t.keptInlineSize(child, clusters, n+1, wdm) > width+offsetToFitEpsilon
+		return t.keptInlineSize(child, clusters, n+1) > width+offsetToFitEpsilon
 	})
 }
 
-// TruncateText returns child truncated to n grapheme clusters from the
+// TruncateText returns child truncated to n clusters from the
 // line's start edge, at child's offset, with the range of the text it keeps.
 // Mirrors LineTruncator::TruncateText (line_truncator.cc:612-631 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (t *LineTruncator) TruncateText(child *LogicalLineItem, clusters []int, n int, wdm WritingDirectionMode) LogicalLineItem {
-	kept := t.keptText(child, clusters, n)
-	inlineSize := t.keptInlineSize(child, clusters, n, wdm)
+	from, to := t.keptRange(child, clusters, n)
+	inlineSize := t.keptInlineSize(child, clusters, n)
 	frag := *child.Fragment
+	kept := frag.TextContent[from:to]
 	frag.TextContent = kept
-	from, to := 0, len(kept)
-	if !t.keepsLogicalStart(child) {
-		to = len(child.Fragment.TextContent)
-		from = to - len(kept)
-	}
 	frag.setTextRange(frag.TextOffset, frag.laidText, from, to)
 	// The kept text is measured with no spacing after its last character, and
 	// that of child is another character's. A tab's size is its tab stop's.
@@ -495,7 +498,7 @@ func (t *LineTruncator) TruncateText(child *LogicalLineItem, clusters []int, n i
 	if !child.InlineItem.isTab() {
 		frag.LeftOutSpacing = leftOutLetterSpacing(frag.Style, kept)
 	}
-	frag.TextShapeResult = textShapeResult(kept, frag.Style, frag.BidiLevel, t.fonts)
+	frag.TextShapeResult = shapeResultPart(frag.TextShapeResult, kept, from, frag.Style, t.fonts)
 	frag.Size = oldSizeToGeom(ToPhysicalSize(LogicalSize{
 		InlineSize: inlineSize,
 		BlockSize:  ToLogicalSize(geomSizeToOld(child.Fragment.Size), wdm.WM).BlockSize,

@@ -1,6 +1,13 @@
 package layout
 
-import "louis14/pkg/css"
+import (
+	"strings"
+	"unicode/utf8"
+
+	"louis14/pkg/css"
+	"louis14/pkg/geometry"
+	"louis14/pkg/text"
+)
 
 // InlineItemResult is the measured output of line breaking for one item
 // within a line. Transient — produced by LineBreaker, consumed by
@@ -26,14 +33,6 @@ type InlineItemResult struct {
 	// (InlineItemResult::has_only_pre_wrap_trailing_spaces,
 	// core/layout/inline/inline_item_result.h:171 @ a9f50e52 and @ feb46ee8).
 	hasOnlyPreWrapTrailingSpaces bool
-	// keepsSize is set on text of a line sized to min-content whose InlineSize
-	// is not the size of all its text: it is that of the widest of its words,
-	// or leaves out the preserved spaces that end the line. Measuring the text
-	// again beside its neighbours would lose that (LineBreaker::
-	// HandleTextForFastMinContent and HandleTrailingSpaces,
-	// core/layout/inline/line_breaker.cc:1990-2010 and :2498-2510 @ a9f50e52,
-	// :2031-2051 and :2533-2545 @ feb46ee8).
-	keepsSize bool
 	// expansions is where justification widened the text, in the order it was
 	// given out (LineInfo.justify); InlineSize includes it.
 	expansions []textExpansion
@@ -41,6 +40,12 @@ type InlineItemResult struct {
 	// sub-range of the InlineItem if broken mid-item).
 	TextStart int
 	TextEnd   int
+	// shapeResult is the shape result of the text from TextStart to TextEnd,
+	// without letter-spacing, word-spacing and hyphen; nil for tabs and on a
+	// line that is broken quickly to size its block to min-content
+	// (InlineItemResult::shape_result, core/layout/inline/
+	// inline_item_result.h:130 @ a9f50e52 and @ feb46ee8).
+	shapeResult *text.ShapeResultView
 	// InlineSize is the measured inline size of this result.
 	InlineSize float64
 	// LayoutResult is set for atomic inlines (inline-block, replaced).
@@ -66,9 +71,6 @@ type InlineItemResult struct {
 	// cut from it (cutJustifiedText): their InlineSize is what justification
 	// made of it, with no letter-spacing to add after it.
 	justified bool
-	// softHyphenSpacing is the letter-spacing that InlineSize has for soft
-	// hyphens, where the line's text was shaped as one (leftOutSpacing).
-	softHyphenSpacing float64
 	// hyphenated is set on text a hyphen was added to, and stays when the
 	// hyphen is removed because the line goes on (restoreLastHyphen).
 	// InlineItemResult::is_hyphenated beside hyphen (core/layout/inline/
@@ -147,4 +149,97 @@ func (r *InlineItemResult) advance() float64 {
 		return r.InlineSize
 	}
 	return r.InlineSize + r.Margins.InlineStart + r.Margins.InlineEnd
+}
+
+// usedFonts are the fonts the text of r is set in, which its line metrics and
+// em height are taken from (ShapeResultView::UsedFonts); tabs and line breaks
+// have none.
+func (r *InlineItemResult) usedFonts() []string {
+	if r.shapeResult == nil {
+		return nil
+	}
+	return r.shapeResult.UsedFonts()
+}
+
+// fragmentShapeResult is the shape result a text fragment keeps of the text
+// of r from offset start to end: the part of r's result, which a fragment
+// shows with no soft hyphens, at offsets from 0. Blink's fragment has r's
+// ShapeResultView itself, at the offsets of the text content
+// (LogicalLineItem::shape_result, core/layout/inline/logical_line_item.h:233 @
+// a9f50e52 and @ feb46ee8); louis14's fragments are cut into pieces that have
+// their own text (TextContent). Tabs have no result in r and are shaped here.
+func (r *InlineItemResult) fragmentShapeResult(textContent string, start, end int, fonts text.FontConfig) *text.ShapeResult {
+	laid := textContent[start:end]
+	if r.shapeResult == nil {
+		return textShapeResult(shownText(laid), r.EffectiveStyle(), r.Item.BidiLevel, fonts)
+	}
+	segments := []text.ShapeResultViewSegment{{Result: text.CreateEmptyShapeResult(r.Item.TextShapeResult)}}
+	for start < end {
+		shown := strings.IndexRune(textContent[start:end], text.SoftHyphen)
+		if shown < 0 {
+			shown = end - start
+		}
+		if shown > 0 {
+			segments = append(segments, text.ShapeResultViewSegment{Result: r.shapeResult, StartIndex: start, EndIndex: start + shown})
+		}
+		start += shown + utf8.RuneLen(text.SoftHyphen)
+	}
+	return coverText(text.NewShapeResultView(segments...).CreateShapeResult(), shownText(laid), r.EffectiveStyle(), fonts)
+}
+
+// shapeResultPart is the part of result, that of a text fragment, for content,
+// the text from offset start of the fragment's, at offsets from 0.
+func shapeResultPart(result *text.ShapeResult, content string, start int, style *css.Style, fonts text.FontConfig) *text.ShapeResult {
+	if result == nil || start == 0 && len(content) == result.NumCharacters() {
+		return result
+	}
+	part := text.NewShapeResultView(
+		text.ShapeResultViewSegment{Result: text.CreateEmptyShapeResult(result)},
+		text.ShapeResultViewSegment{Result: result, StartIndex: start, EndIndex: start + len(content)})
+	return coverText(part.CreateShapeResult(), content, style, fonts)
+}
+
+// coverText makes the runs of result, the shape result of content cut out of
+// that of a longer text, hold all characters of content, for paint, which
+// draws a fragment from a result that does not as a string (shapeResultCovers
+// in pkg/render). The characters of a glyph that belongs to the text before
+// content, as the last ones of a ligature over a tag, have no run; they join
+// the one beside them. If content has no others its run has the glyph of a
+// space, of no width, since paint also draws a run without glyphs as a
+// string. No Blink analog: its fragment painter draws the glyphs of any result.
+// S3 (LOU-1292), where paint draws every fragment from its result, removes it.
+func coverText(result *text.ShapeResult, content string, style *css.Style, fonts text.FontConfig) *text.ShapeResult {
+	if content == "" {
+		return result
+	}
+	if len(result.Runs) == 0 {
+		fontSize, _, _, _, _ := fontPropsFromStyle(style)
+		path := resolvePrimaryFontPath(style, fonts)
+		result.Runs = []text.ShapeResultRun{{
+			FontPath: path, NumCharacters: len(content), RTL: result.Direction() == geometry.DirectionRTL,
+			Glyphs: []text.ShapeResultGlyph{{Glyph: uint32(text.GlyphForCharacter(path, fontSize, ' '))}},
+		}}
+		return result
+	}
+	covered := 0
+	for i := range result.Runs {
+		run := &result.Runs[i]
+		if i == 0 {
+			run.NumCharacters += run.StartIndex
+			run.StartIndex = 0
+		} else {
+			result.Runs[i-1].NumCharacters += run.StartIndex - covered
+		}
+		covered = run.EndIndex()
+	}
+	result.Runs[len(result.Runs)-1].NumCharacters += len(content) - covered
+	return result
+}
+
+// advanceBefore is where the character at offset k of content, not its first,
+// starts in the text, whose shape result is result: the positions of the
+// result, the spacing of the text before k and the letter-spacing after it.
+func advanceBefore(result *text.ShapeResult, content string, k int, style *css.Style) float64 {
+	result.EnsurePositionData()
+	return result.CachedWidth(0, k).Float64() + textSpacing(style, content[:k]) + style.GetLetterSpacing()
 }
