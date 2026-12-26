@@ -58,12 +58,38 @@ type Box struct {
 	// from PhysicalFragment.IsEllipsis by fragmentToBox.
 	IsEllipsis bool
 
+	// HyphenOf marks the text box of a hyphen. Copied from
+	// PhysicalFragment.HyphenOf by fragmentToBox.
+	HyphenOf *html.Node
+	// HyphenIsLineLeft is a hyphen's text box's, copied with HyphenOf.
+	HyphenIsLineLeft bool
+
 	// TextNode and BidiLevel are a text box's source DOM text node and
 	// resolved bidi level, copied from its PhysicalFragment by
 	// fragmentToBox. Text holds the content in visual order, reversed for
 	// an odd BidiLevel.
 	TextNode  *html.Node
 	BidiLevel int
+
+	// TextOffset is the range of a text box's text in that of TextNode as
+	// laid out, copied from its PhysicalFragment by fragmentToBox.
+	TextOffset TextOffsetRange
+	// LeftOutSpacing is a text box's PhysicalFragment.LeftOutSpacing.
+	LeftOutSpacing float64
+	// laidText is a text box's PhysicalFragment.laidText (ShownTextOffset).
+	laidText string
+	// IsInlineBox marks the box of a non-atomic inline box's fragment,
+	// copied from PhysicalFragment.IsInlineBox.
+	IsInlineBox bool
+	// IsLineBreak marks the box of a text's forced line break, copied from
+	// PhysicalFragment.IsLineBreak.
+	IsLineBreak bool
+	// HasSoftWrapToNextLine is a line box's, copied from its
+	// PhysicalFragment.
+	HasSoftWrapToNextLine bool
+	// unshown are a line box's fragments that show nothing, which are no
+	// children of it (FragmentItems).
+	unshown []unshownBox
 
 	// TextShapeResult is a text box's shape result, its
 	// PhysicalFragment's: the runs of Text, each with the font its stretch

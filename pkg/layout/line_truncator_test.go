@@ -248,10 +248,7 @@ func TestLineTruncator_EllipsisBidiRuns(t *testing.T) {
 					kept = append(kept, b)
 					continue
 				}
-				logical := b.Text
-				if DirectionFromLevel(b.BidiLevel) == DirectionRTL {
-					logical = ReverseAndMirrorRunes(logical)
-				}
+				logical := logicalText(b)
 				// Paint spaces a box's text as its style says.
 				if ls, ws := b.Style.GetLetterSpacing(), b.Style.GetWordSpacing(); ls != 0 || ws != 0 {
 					t.Errorf("ellipsis box %q is painted with letter-spacing %g and word-spacing %g", b.Text, ls, ws)

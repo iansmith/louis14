@@ -179,8 +179,10 @@ var breakAllLineBreakClassTable = [lineBreakClassCount][lineBreakClassCount/8 + 
 const (
 	// SoftHyphen is invisible but where a line breaks after it.
 	SoftHyphen = '\u00AD'
-	hyphen     = '\u2010'
-	enDash     = '\u2013'
+	// Hyphen is U+2010, which hyphenate-character: auto shows where the font
+	// has it.
+	Hyphen = '\u2010'
+	enDash = '\u2013'
 )
 
 // lineBreakPropertyValue is Blink's LineBreakPropertyValue
@@ -579,7 +581,7 @@ func (it *LazyLineBreakIterator) nextBreakablePosition(pos, length int) int {
 			// and U+2013 after a character of class ID and its like
 			// (https://drafts.csswg.org/css-text-4/#line-break-property).
 			if it.strictness == LineBreakStrictnessLoose &&
-				(context.current.ch == hyphen || context.current.ch == enDash) &&
+				(context.current.ch == Hyphen || context.current.ch == enDash) &&
 				(lastLineBreak == lineBreakNU || lastLineBreak == lineBreakAL ||
 					lastLineBreak == lineBreakSA || lastLineBreak == lineBreakID) {
 				return i

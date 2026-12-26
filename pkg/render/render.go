@@ -245,6 +245,9 @@ type Renderer struct {
 	// box.Node's children in order, and for each text-node child consume
 	// len(fragment text) code units starting at the running counter.
 	selectionTextConsumed map[*html.Node]int
+	// selectionCreditedText is, for an element, the text node that
+	// findOriginatingTextNode gave its latest fragment to.
+	selectionCreditedText map[*html.Node]*html.Node
 }
 
 // newProvider returns the shared GlyphProvider used by both layout-time
@@ -725,6 +728,7 @@ func (r *Renderer) paintBoxes(boxes []*layout.Box) {
 	// other callers, e.g. mancini's WebInteractor).
 	r.selectionStyleCache = nil
 	r.selectionTextConsumed = nil
+	r.selectionCreditedText = nil
 	// LOU-349: same reset for ::target-text's parallel per-render
 	// bookkeeping. targetTextStyleCache is its own map (see that field's
 	// doc comment), but findOriginatingTextNode's consumed-offset tracking

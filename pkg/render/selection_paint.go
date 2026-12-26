@@ -58,21 +58,52 @@ func layoutViewOf(box *layout.Box) *layout.LayoutView {
 	return nil
 }
 
-// textOffsetMap returns the offset map of the text-transform of text, a
-// text laid out in the document of view, and nil where the transform kept
-// the length of the text: LayoutText::GetVariableLengthTransformResult
+// textOffsetMap returns the map from the offsets of a text, laid out in the
+// document of view, to those of what its fragments hold: the text as its
+// text-transform leaves it, without its soft hyphens (U+00AD), which show
+// nothing themselves. It is nil where the two are the same length. The map of
+// the transform is LayoutText::GetVariableLengthTransformResult's
 // (core/layout/layout_text.cc:955-958 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
-func textOffsetMap(view *layout.LayoutView, text *html.Node) *wtf.TextOffsetMap {
-	if result := view.GetVariableLengthTransformResult(text); result != nil {
+// feb46ee808abee961e9321277b70b55697d3f8ad); Blink's fragments keep their
+// soft hyphens, and need no more than it.
+func textOffsetMap(view *layout.LayoutView, t *html.Node) *wtf.TextOffsetMap {
+	transform := transformOffsetMap(view, t)
+	if !strings.ContainsRune(t.Text, text.SoftHyphen) {
+		return transform
+	}
+	var offsetMap wtf.TextOffsetMap
+	entries := transform.Entries()
+	length, removed := utf8.RuneLen(text.SoftHyphen), 0
+	appendEntry := func(e wtf.TextOffsetMapEntry) { offsetMap.Append(e.Source, e.Target-removed) }
+	for i, c := range t.Text {
+		if c != text.SoftHyphen {
+			continue
+		}
+		for ; len(entries) > 0 && entries[0].Source <= i; entries = entries[1:] {
+			appendEntry(entries[0])
+		}
+		// The piece that ends past the soft hyphen ends where it starts.
+		offsetMap.Append(i+length, transform.MapOffset(i)-removed)
+		removed += length
+	}
+	for _, e := range entries {
+		appendEntry(e)
+	}
+	return &offsetMap
+}
+
+// transformOffsetMap returns the map from the offsets of a text to those of
+// the text its transform made, nil if the two are the same length.
+func transformOffsetMap(view *layout.LayoutView, t *html.Node) *wtf.TextOffsetMap {
+	if result := view.GetVariableLengthTransformResult(t); result != nil {
 		return &result.OffsetMap
 	}
 	return nil
 }
 
-// transformedTextOffset returns the offset in the transformed text of a
-// text of a byte offset in the text itself: TextOffsetMap::MapOffset, kept
-// within what the piece of text the offset is in became, as the offset
+// transformedTextOffset returns the offset, in what the fragments of a text
+// hold, of a byte offset in the text itself:
+// TextOffsetMap::MapOffset, kept within what the piece of text the offset is in became, as the offset
 // mapping unit of such a piece keeps it (OffsetMappingUnit::
 // ConvertDOMOffsetToTextContent, core/layout/inline/offset_mapping.cc:
 // 154-171 @ feb46ee808abee961e9321277b70b55697d3f8ad, the same lines @
@@ -110,8 +141,8 @@ func selectionOverlapForFragment(rng *html.Range, node *html.Node, offsetMap *wt
 	return start, end, start < end
 }
 
-// selectionOverlapForTextNode is selectionOverlapForTransformedText for a
-// text whose fragments hold it as it is in the DOM.
+// selectionOverlapForTextNode is selectionOverlapForTransformedText for
+// offsets of node's text as it is in the DOM.
 func selectionOverlapForTextNode(rng *html.Range, node *html.Node, fragStart, fragEnd int) (start, end int, ok bool) {
 	return selectionOverlapForTransformedText(rng, node, nil, fragStart, fragEnd)
 }
@@ -478,8 +509,8 @@ func (r *Renderer) originatingParentStyles(originating *html.Node) []*css.Style 
 // r.selectionTextConsumed to track how much of each text node's content
 // has already been claimed by earlier fragments painted this Render call.
 //
-// Offsets are BYTE offsets into the transformed text of the node (Go
-// string indexing; node.Text where no transform changes its length), NOT
+// Offsets are BYTE offsets into what the fragments of the node hold (Go
+// string indexing; node.Text where textOffsetMap is nil), NOT
 // the UTF-16 code-unit offsets html.Range's StartOffset/EndOffset use
 // (see html.UTF16OffsetToByteOffset's doc comment for where that
 // conversion happens before a Range offset reaches this byte space).
@@ -490,6 +521,7 @@ func (r *Renderer) findOriginatingTextNode(box *layout.Box, fragmentText string)
 	}
 	if r.selectionTextConsumed == nil {
 		r.selectionTextConsumed = make(map[*html.Node]int)
+		r.selectionCreditedText = make(map[*html.Node]*html.Node)
 	}
 	fragLen := len(fragmentText)
 	view := layoutViewOf(box)
@@ -507,6 +539,7 @@ func (r *Renderer) findOriginatingTextNode(box *layout.Box, fragmentText string)
 			fragStart := consumed
 			fragEnd := consumed + fragLen
 			r.selectionTextConsumed[child] = fragEnd
+			r.selectionCreditedText[parent] = child
 			return child, offsetMap, fragStart, fragEnd
 		}
 	}
@@ -517,6 +550,55 @@ func (r *Renderer) findOriginatingTextNode(box *layout.Box, fragmentText string)
 	// falls back to the single-color path, which is
 	// correct-but-unhighlighted rather than wrong.
 	return nil, nil, 0, 0
+}
+
+// hyphenSelectionSegments is computeSelectionSegments for a hyphen, generated
+// text with no DOM offsets of its own: all of it is selected where the
+// character before it is, the soft hyphen it stands for or, hyphenated
+// automatically, the last letter (LayoutSelection::ComputeSelectionStatus,
+// core/editing/layout_selection.cc:663-697 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). That character ends what the
+// fragments before the hyphen in visual order, which are painted before it,
+// hold of the text (FragmentItem::StartOffsetInContainer,
+// core/layout/inline/fragment_item.cc:619-638 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): a hyphen that comes first on
+// the first line, right to left, has none. ::highlight() and ::target-text
+// ranges are of the DOM, and are not painted on it.
+func (r *Renderer) hyphenSelectionSegments(box *layout.Box) (segs []selectionSegment, selectionOnly bool) {
+	whole := []selectionSegment{{start: 0, end: len(box.Text)}}
+	if r.selectionRange == nil {
+		return whole, false
+	}
+	node := box.HyphenOf
+	// A text split for ::first-letter is in text nodes of layout's own, which
+	// the DOM's ranges do not name: the hyphen follows the text before it.
+	if box.Node != nil && !slices.Contains(html.FlatTreeTraversalChildrenOf(box.Node), node) {
+		node = r.selectionCreditedText[box.Node]
+		if node == nil {
+			return whole, false
+		}
+	}
+	offsetMap := textOffsetMap(layoutViewOf(box), node)
+	// Where the fragments so far end, and, in the text itself, past the soft
+	// hyphens there.
+	at := r.selectionTextConsumed[node]
+	end := offsetMap.InverseMapOffset(at)
+	// A line-left hyphen at offset 0 has no fragment before it, though soft
+	// hyphens may lead the text and put end past them.
+	if end == 0 || at == 0 && box.HyphenIsLineLeft {
+		return whole, false
+	}
+	// The character that ends at end is selected where its last byte is.
+	if _, _, ok := selectionOverlapForTextNode(r.selectionRange, node, end-1, end); !ok {
+		return whole, false
+	}
+	logical := fragmentLogicalText(box)
+	segs = r.highlightSegmentsFromLayers(box.Node, logical, []highlightLayer{{
+		id:    highlightLayerName{kind: "selection"},
+		spans: []highlightSpan{{start: 0, end: len(logical)}},
+	}})
+	segs[len(segs)-1].selectsSoftLineBreak = r.selectsSoftLineBreak(box, node, offsetMap, at)
+	return segs, true
 }
 
 // selectionSegment describes one paint segment of a split text run: a
@@ -663,6 +745,9 @@ func (r *Renderer) computeSelectionSegments(box *layout.Box) (segs []selectionSe
 	}
 	if r.selectionRange == nil && len(r.targetTextRanges) == 0 && len(r.customHighlights) == 0 {
 		return whole, false
+	}
+	if box.HyphenOf != nil {
+		return r.hyphenSelectionSegments(box)
 	}
 	text := fragmentLogicalText(box)
 	textNode, offsetMap, fragStart, fragEnd := r.findOriginatingTextNode(box, text)
@@ -1057,20 +1142,17 @@ func containingLineBox(textBox *layout.Box) *layout.Box {
 // Blink ends a forced-break line with a line-break item, so its text is
 // not the last leaf; the selected break item instead gets a space-width
 // rect of its own (CurrentLocalSelectionRectForText, :527-535), painting
-// the same band. louis14 emits no fragment for the break, so widening the
-// text stands in for it.
+// the same band. Selection does not use the fragment louis14 has for the
+// break (Box.FragmentItems), so widening the text stands in for it.
 func isBeforeSoftLineBreak(textBox, line *layout.Box) bool {
-	block := line.Parent
-	lineRTL := block != nil && block.Style != nil && block.Style.GetDirection() == css.DirectionRTL
-	leaf := line
-	for len(leaf.Children) > 0 && (leaf == line || leaf.Style == nil || !leaf.Style.IsAtomicInlineDisplay()) {
-		if lineRTL {
-			leaf = leaf.Children[0]
-		} else {
-			leaf = leaf.Children[len(leaf.Children)-1]
-		}
-	}
-	return leaf == textBox && lineRTL == (layout.DirectionFromLevel(textBox.BidiLevel) == layout.DirectionRTL)
+	leaf := layout.LastLogicalLeaf(line.Children, line.IsRTLLine(), false)
+	return leaf == textBox && runsInBaseDirection(textBox, line)
+}
+
+// runsInBaseDirection reports whether textBox's resolved direction is the
+// base direction of line, its line box.
+func runsInBaseDirection(textBox, line *layout.Box) bool {
+	return line.IsRTLLine() == (layout.DirectionFromLevel(textBox.BidiLevel) == layout.DirectionRTL)
 }
 
 // isLastLineInBlock reports whether no line box follows line among its

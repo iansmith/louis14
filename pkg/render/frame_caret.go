@@ -126,30 +126,25 @@ func lastTextNode(n *html.Node) *html.Node {
 // caretAtTextOffset returns the caret at byte offset in text node t.
 // Mirrors ComputeLocalCaretRectAtTextOffset and
 // ComputeLogicalCaretRectAtTextOffset (core/layout/inline/caret_rect.cc:
-// 180-290 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The text box holding
-// the offset is found by walking t's text boxes in tree order; stand-in for
-// OffsetMapping, which louis14 lacks, so collapsed white space shifts the
-// offset. The text boxes hold the text as text-transform made it, so the
-// offset goes through the offset map of the transform first, and back to
-// the start of the character the map put it in (characterStart).
+// 180-290 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), in the text fragment
+// layout.ComputeInlineCaretPosition gives. The fragments' ranges are in the
+// text as text-transform made it, so the offset goes through the offset map
+// of the transform first, and in the fragment back to the start of the
+// character the map put it in (characterStart). louis14 lacks an
+// OffsetMapping, so collapsed white space shifts the offset.
 func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	// The root editable element's box holds every text box of its text.
-	var boxes []*layout.Box
-	if root := r.nodeBoxIndex[html.RootEditableElementOf(t)]; root != nil {
-		collectTextBoxesForNode(root, t, &boxes)
-		offset = transformedTextOffset(textOffsetMap(layoutViewOf(root), t), offset)
+	root := r.nodeBoxIndex[html.RootEditableElementOf(t)]
+	if root == nil {
+		return nil
 	}
-	var tb *layout.Box
-	local := 0
-	consumed := 0
-	for i, b := range boxes {
-		n := len(b.Text)
-		if offset < consumed+n || (offset == consumed+n && i == len(boxes)-1) {
-			tb, local = b, offset-consumed
-			break
-		}
-		consumed += n
+	textOffset := transformedTextOffset(transformOffsetMap(layoutViewOf(root), t), offset)
+	// The DOM's text has its white space collapsed, and the text laid out may
+	// keep it: the end of the one is still the end of the other.
+	if offset == len(t.Text) {
+		textOffset = max(textOffset, layout.LastTextOffset(root, t))
 	}
+	tb, next := layout.ComputeInlineCaretPosition(root, t, textOffset)
 	if tb == nil {
 		return nil
 	}
@@ -165,12 +160,9 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	}
 	shape := caretShapeFromStyle(tb.Style)
 	vertical := tb.IsVerticalText
-	logical := tb.Text
+	logical := fragmentLogicalText(tb)
 	ltr := layout.DirectionFromLevel(tb.BidiLevel) == layout.DirectionLTR
-	if !ltr {
-		logical = layout.ReverseAndMirrorRunes(logical)
-	}
-	local = characterStart(logical, local)
+	local := characterStart(logical, tb.ShownTextOffset(textOffset))
 
 	// The caret's inline position, and its block extent: the text
 	// fragment's (cursor_block_size, caret_rect.cc:172-176). caretBlockExtent
@@ -181,7 +173,12 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 		inlineLen = tb.Height
 	}
 	blockStart, blockSize := caretBlockExtent(tb, vertical)
-	advance := r.measureSegmentAdvance(logical[:local], fontID, layer)
+	// The end of the text is where the fragment ends, whatever justification
+	// or a tab made of its width, past the letter spacing the width leaves out.
+	advance := inlineLen + tb.LeftOutSpacing
+	if local < len(logical) {
+		advance = r.measureSegmentAdvance(logical[:local], fontID, layer)
+	}
 	caretLeft := advance
 	if !ltr {
 		caretLeft = inlineLen - advance
@@ -198,7 +195,7 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 			// The character is a grapheme cluster (LengthOfGraphemeCluster
 			// in ComputeCharacterWidthAtOffset, caret_rect.cc:58-66).
 			inlineSize = r.measureSegmentVisualWidth(logical[local:local+text.LengthOfGraphemeCluster(logical, local)], fontID, layer)
-		} else if next := nextTextBoxInLine(tb); next != nil {
+		} else if next != nil && next.Text != "" {
 			nextLayer := newPaintLayer(next)
 			if nextFont := r.fontIDForLayer(nextLayer); nextFont >= 0 {
 				inlineSize = r.measureSegmentVisualWidth(next.Text[:text.LengthOfGraphemeCluster(next.Text, 0)], nextFont, nextLayer)
@@ -376,34 +373,6 @@ func caretBlockOf(tb *layout.Box) *layout.Box {
 		return b
 	}
 	return nil
-}
-
-// nextTextBoxInLine returns the text box after tb in its line box, if the
-// very next item is text (InlineCursor::MoveToNext in
-// ComputeNextCharacterLogicalRect).
-func nextTextBoxInLine(tb *layout.Box) *layout.Box {
-	line := tb.Parent
-	if line == nil {
-		return nil
-	}
-	for i, c := range line.Children {
-		if c == tb && i+1 < len(line.Children) {
-			if next := line.Children[i+1]; next.Text != "" {
-				return next
-			}
-			return nil
-		}
-	}
-	return nil
-}
-
-func collectTextBoxesForNode(b *layout.Box, t *html.Node, out *[]*layout.Box) {
-	if b.TextNode == t && b.Text != "" && !b.IsHiddenForPaint {
-		*out = append(*out, b)
-	}
-	for _, c := range b.Children {
-		collectTextBoxesForNode(c, t, out)
-	}
 }
 
 // isFlippedLinesWritingMode mirrors blink::IsFlippedLinesWritingMode

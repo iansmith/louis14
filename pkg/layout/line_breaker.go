@@ -1245,7 +1245,7 @@ func (lb *LineBreaker) breakLine(line *LineInfo) bool {
 // which are zero-width when not at a break point.
 func measureTextContent(content string, fontSize float64, font *text.Font, features []textshape.FontFeature, letterSpacing, wordSpacing float64, orientation css.FontOrientation) float64 {
 	// Strip soft hyphens for measurement — they are invisible when not breaking.
-	visible := strings.ReplaceAll(content, string(text.SoftHyphen), "")
+	visible := shownText(content)
 	if len(visible) == 0 {
 		return 0
 	}
@@ -1395,16 +1395,16 @@ func (lb *LineBreaker) moveToNextOf(r *InlineItemResult) {
 	}
 }
 
-// addHyphen draws a hyphen after the text of result i, and returns how much
+// addHyphen adds a hyphen after the text of result i, and returns how much
 // wider that makes it (LineBreaker::AddHyphen, core/layout/inline/
 // line_breaker.cc:732-765 @ a9f50e52, :736-769 @ feb46ee8).
 func (lb *LineBreaker) addHyphen(line *LineInfo, i int) float64 {
 	r := &line.Results[i]
-	r.hyphenInlineSize = lb.measureItemText(r.Item, "-")
-	r.InlineSize += r.hyphenInlineSize
-	r.HasHyphen, r.hyphenated = true, true
+	r.hyphen = lb.shapeHyphen(r.Item, r.TextStart, r.TextEnd)
+	r.InlineSize += r.hyphen.advance()
+	r.hyphenated = true
 	lb.hyphenEnd = i + 1
-	return r.hyphenInlineSize
+	return r.hyphen.advance()
 }
 
 // removeHyphen takes the hyphen off the line, if it has one, and returns how
@@ -1415,9 +1415,9 @@ func (lb *LineBreaker) removeHyphen(line *LineInfo) float64 {
 		return 0
 	}
 	r := &line.Results[lb.hyphenEnd-1]
-	size := r.hyphenInlineSize
+	size := r.hyphen.advance()
 	r.InlineSize -= size
-	r.HasHyphen, r.hyphenInlineSize = false, 0
+	r.hyphen = hyphenResult{}
 	lb.hyphenEnd = 0
 	return size
 }
@@ -1448,7 +1448,7 @@ func (lb *LineBreaker) breakText(line *LineInfo, i int, position, available, ava
 	settings := lb.lineBreakSettingsFor(r.Item.Style)
 	lb.known.cut(i)
 	r.CanBreakAfter, r.breakAfterKnown = false, false
-	r.HasHyphen, r.hyphenated, r.hyphenInlineSize = false, false, 0
+	r.hyphenated, r.hyphen = false, hyphenResult{}
 	var shaped shapedLine
 	for {
 		shaped = lb.shapeLine(r.Item, settings, r.TextStart, position, max(available, 0))
@@ -1458,7 +1458,7 @@ func (lb *LineBreaker) breakText(line *LineInfo, i int, position, available, ava
 			r.hasOnlyPreWrapTrailingSpaces, r.mayBreakInside = false, false
 			return false
 		}
-		r.InlineSize = max(shaped.size, 0)
+		r.TextEnd, r.InlineSize = shaped.end, max(shaped.size, 0)
 		if shaped.hyphenated {
 			space := availableWithHyphens - r.InlineSize
 			fits := !shaped.overflow && r.InlineSize <= available
@@ -1471,7 +1471,6 @@ func (lb *LineBreaker) breakText(line *LineInfo, i int, position, available, ava
 		}
 		break
 	}
-	r.TextEnd = shaped.end
 	r.hasOnlyPreWrapTrailingSpaces = shaped.trailingSpaces
 	lb.trailingWhitespace = whitespaceUnknown
 	if r.TextEnd < r.Item.EndOffset {
@@ -1719,8 +1718,7 @@ func (lb *LineBreaker) handleTextForFastMinContent(r *InlineItemResult, settings
 	canBreakAfterItem := lb.canBreakAfterMinContentWord(settings, textEnd)
 	forcedBreakFollows := strings.HasPrefix(content[textEnd:], "\n")
 	it := lb.breakIterator(settings)
-	hyphen := func() float64 { return lb.measureItemText(r.Item, "-") }
-	size, wordHyphen, end, wordEnd, canBreakAfter := 0.0, 0.0, r.TextStart, r.TextStart, true
+	size, wordHyphen, end, wordEnd, canBreakAfter := 0.0, hyphenResult{}, r.TextStart, r.TextStart, true
 	for end < textEnd && !(firstOnly && end > r.TextStart) {
 		it.SetPhraseStartOffset(end)
 		next := lb.nextBreakOpportunity(it, settings, end, textEnd)
@@ -1732,29 +1730,29 @@ func (lb *LineBreaker) handleTextForFastMinContent(r *InlineItemResult, settings
 		}
 		word := settings.withoutBreakableSpaces(content[end:next])
 		start := end
-		wordHyphen = 0
+		wordHyphen = hyphenResult{}
 		if settings.autoHyphenate {
 			points := hyphenLocations(word)
 			if firstOnly && len(points) > 0 {
 				word, next = word[:points[0]], end+points[0]
-				wordHyphen, canBreakAfter = hyphen(), true
+				wordHyphen, canBreakAfter = lb.shapeHyphen(r.Item, start, next), true
 				points = nil
 			}
 			for _, point := range points {
-				size = max(size, lb.measureItemTextAt(r.Item, shapedAt, start, end+point)+hyphen())
+				size = max(size, lb.measureItemTextAt(r.Item, shapedAt, start, end+point)+lb.shapeHyphen(r.Item, start, end+point).advance())
 				start = end + point
 			}
 		}
 		wordEnd = end + len(word)
 		wordSize := lb.measureItemTextAt(r.Item, shapedAt, start, wordEnd)
 		if canBreakAfter && endsInSoftHyphen(word) {
-			wordHyphen = hyphen()
+			wordHyphen = lb.shapeHyphen(r.Item, start, wordEnd)
 		}
-		size = max(size, wordSize+wordHyphen)
+		size = max(size, wordSize+wordHyphen.advance())
 		r.keepsSize = start > r.TextStart
 		end = next
 	}
-	r.TextEnd, r.InlineSize, r.hyphenInlineSize = wordEnd, size, wordHyphen
+	r.TextEnd, r.InlineSize, r.hyphen = wordEnd, size, wordHyphen
 	lb.trailingWhitespace = whitespaceNone
 	if wordEnd != end {
 		lb.trailingWhitespace = whitespaceCollapsed
@@ -3161,7 +3159,7 @@ func (lb *LineBreaker) removeTrailingCollapsibleSpaceIn(line *LineInfo) bool {
 // handleText measured the result in.
 func (lb *LineBreaker) trimResultText(line *LineInfo, i, end int) {
 	r := &line.Results[i]
-	size := lb.measureResultText(r, lb.itemsData.TextContent[r.TextStart:end]) + r.hyphenInlineSize
+	size := lb.measureResultText(r, lb.itemsData.TextContent[r.TextStart:end]) + r.hyphen.advance()
 	line.Width -= r.InlineSize - size
 	r.TextEnd, r.InlineSize = end, size
 	// The text ends elsewhere, and its flag is of the text that is left. A
@@ -3398,10 +3396,16 @@ func (lb *LineBreaker) measureResultText(r *InlineItemResult, content string) fl
 // measureItemText is measureResultText for text of item that is not yet a
 // result of the line. It does not measure tabs (measureItemTextAt).
 func (lb *LineBreaker) measureItemText(item *InlineItem, content string) float64 {
+	return lb.measureInItemStyle(item, content, true)
+}
+
+// measureInItemStyle measures content in the style the line measures item in,
+// with that style's letter- and word-spacing if spaced.
+func (lb *LineBreaker) measureInItemStyle(item *InlineItem, content string, spaced bool) float64 {
 	measureStyle := lb.measuringStyle(item)
 	fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
 	letterSpacing, wordSpacing := 0.0, 0.0
-	if measureStyle != nil {
+	if spaced && measureStyle != nil {
 		letterSpacing = measureStyle.GetLetterSpacing()
 		wordSpacing = measureStyle.GetWordSpacing()
 	}
@@ -3452,15 +3456,27 @@ func (lb *LineBreaker) measureItemTextAt(item *InlineItem, position float64, sta
 // one's out where an element ends the item.
 func (lb *LineBreaker) letterSpacingBeforeControl(item *InlineItem, start, end int) float64 {
 	content := lb.itemsData.TextContent
-	next, _ := utf8.DecodeRuneInString(content[end:])
-	if end != item.EndOffset || next != '\t' && next != zeroWidthSpace {
+	if !endsBeforeControl(content, item, end) {
 		return 0
 	}
-	style := lb.measuringStyle(item)
+	return leftOutLetterSpacing(lb.measuringStyle(item), content[start:end])
+}
+
+// endsBeforeControl reports whether a text of item that ends at end has a tab
+// or a break opportunity after it, at the item's end.
+func endsBeforeControl(textContent string, item *InlineItem, end int) bool {
+	next, _ := utf8.DecodeRuneInString(textContent[end:])
+	return end == item.EndOffset && (next == '\t' || next == zeroWidthSpace)
+}
+
+// leftOutLetterSpacing returns the letter-spacing after the last character of
+// content, a text in style, that measureTextContent leaves out of its size:
+// the letter-spacing, or 0 where a character of content gets none.
+func leftOutLetterSpacing(style *css.Style, content string) float64 {
 	if style == nil || style.GetLetterSpacing() == 0 {
 		return 0
 	}
-	visible := strings.ReplaceAll(content[start:end], string(text.SoftHyphen), "")
+	visible := shownText(content)
 	unspaced := func(c rune) bool { return text.TreatAsZeroWidthSpace(c) || text.IsCursiveScriptCharacter(c) }
 	if visible == "" || strings.ContainsFunc(visible, unspaced) || len(text.GraphemeClusterEnds(visible)) < runeLen(visible) {
 		return 0
@@ -3681,6 +3697,8 @@ func (lb *LineBreaker) applyCrossSpanKerning(line *LineInfo) {
 				if rc > 1 {
 					segmentWidth += letterSpacing * float64(rc-1)
 				}
+				// Unlike measureTextContent, this spaces the soft hyphens too.
+				r.softHyphenSpacing = letterSpacing * float64(rc-runeLen(shownText(content)))
 			}
 			if wordSpacing != 0 {
 				segmentWidth += wordSpacing * float64(strings.Count(content, " "))
@@ -3688,7 +3706,7 @@ func (lb *LineBreaker) applyCrossSpanKerning(line *LineInfo) {
 
 			segmentWidth += lb.letterSpacingBeforeControl(r.Item, r.TextStart, r.TextEnd)
 
-			segmentWidth += r.hyphenInlineSize
+			segmentWidth += r.hyphen.advance()
 
 			line.Width += segmentWidth - r.InlineSize
 			r.InlineSize = segmentWidth

@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"louis14/pkg/css"
+	"louis14/pkg/geometry"
 	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/html"
 	"louis14/pkg/text"
@@ -608,6 +609,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	// inline item — not per line a span spans across — so a per-line
 	// stack would miss spans that wrap across multiple lines.
 	positionedInlineMap, atomicInlineContainers := bla.inlineItemsCache.positionedInlineMap, bla.inlineItemsCache.atomicInlineContainers
+	textOffsets := bla.inlineItemsCache.textOffsets
 
 	// Phase 1c: Lay out inline floats (compute their size only). Positioning
 	// is deferred until line breaking so that floats declared after a forced
@@ -1039,7 +1041,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			})
 			lineFragment, _, _, lineOffsetForTextAlign, _ := createLineBoxEx(
 				itemsData, &emptyLine, effectiveWDM, lineAvailableInline, fonts, wdm.UsesCentralBaselineWithStyle(bla.style),
-				bla.containerBuilder.ChildAvailableSize(), bla.style, openInlineStack, nil, isFirstLine, atomicInlineContainers, nil, true,
+				bla.containerBuilder.ChildAvailableSize(), bla.style, openInlineStack, nil, isFirstLine, atomicInlineContainers, nil, true, textOffsets,
 			)
 			lineOffset := LogicalOffset{InlineOffset: lineBoxInlineOffset(lineOffsetForTextAlign, 0), BlockOffset: blockOffset}
 			for i := range emptyLine.Results {
@@ -1326,7 +1328,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			}
 		}
 		lineFragment, lineHeight, lineAscent, lineOffsetForTextAlign, lineOOFCandidates := createLineBoxEx(
-			itemsData, &line, effectiveWDM, lineAvailableInline, fonts, centralBaseline, relativeAvailableSize, bla.style, openInlineStack, firstLineBgStyle, isFirstLineForCreate, atomicInlineContainers, truncator, false,
+			itemsData, &line, effectiveWDM, lineAvailableInline, fonts, centralBaseline, relativeAvailableSize, bla.style, openInlineStack, firstLineBgStyle, isFirstLineForCreate, atomicInlineContainers, truncator, false, textOffsets,
 		)
 		clearanceAfterLine, lineStatus := addAnyClearanceAfterLine(
 			lb.space, lastLogicalItem, bfcBlockOrigin+blockOffset+lineHeight)
@@ -1752,6 +1754,8 @@ type inlineItems struct {
 	atomicInlineContainers map[*InlineItem]AtomicInlineContainers
 	// blockInInline maps each block-in-inline wrapper to its item.
 	blockInInline map[*LayoutInputNode]blockInInlineItem
+	// textOffsets gives where each item of a text node starts in its text.
+	textOffsets nodeTextOffsets
 
 	// floats are the measured floats (inlineFloats, built on first use).
 	floats              map[*InlineItem]*pendingFloat
@@ -1787,7 +1791,7 @@ func (bla *BlockLayoutAlgorithm) prepareInlineItems(wdm WritingDirectionMode) (*
 		return c.data, c.baseDir
 	}
 	itemsData, baseDir := bla.collectInlineItems(wdm)
-	c := &inlineItems{data: itemsData, baseDir: baseDir}
+	c := &inlineItems{data: itemsData, baseDir: baseDir, textOffsets: newNodeTextOffsets(itemsData)}
 	c.positionedInlineMap, c.atomicInlineContainers = BuildPositionedInlineMap(itemsData.Items)
 	var open []*InlineItem
 	openEnd := 0
@@ -2532,7 +2536,7 @@ func createLineBox(
 	availableInline float64,
 	fonts text.FontConfig,
 ) (*PhysicalFragment, float64, float64) {
-	frag, h, a, _, _ := createLineBoxEx(itemsData, line, wdm, availableInline, fonts, wdm.UsesCentralBaseline(), LogicalSize{}, nil, nil, nil, true, nil, nil, false)
+	frag, h, a, _, _ := createLineBoxEx(itemsData, line, wdm, availableInline, fonts, wdm.UsesCentralBaseline(), LogicalSize{}, nil, nil, nil, true, nil, nil, false, nil)
 	return frag, h, a
 }
 
@@ -2566,6 +2570,7 @@ func createLineBoxEx(
 	atomicInlineContainers map[*InlineItem]AtomicInlineContainers,
 	truncator *LineTruncator,
 	isEmptyLine bool,
+	textOffsets nodeTextOffsets,
 ) (*PhysicalFragment, float64, float64, float64, []OutOfFlowCandidate) { // returns (fragment, lineHeight, maxAscent, lineOffsetForTextAlign, oofCandidates)
 	// Step 1: Compute line height from font metrics of all items.
 	//
@@ -3091,7 +3096,7 @@ func createLineBoxEx(
 			// annotation (emitRubyColumnFragments emits those).
 			annotationMetrics := textEmphasisAnnotationMetrics(rStyle, wdm, fonts, itemsData.TextContent[r.TextStart:r.TextEnd], nil)
 			tabInterval := tabStopInterval(r, itemsData.ContainerStyle, fonts, wdm)
-			emitSegment := func(segment orientationSegment, pieceInline, pieceOffset float64) {
+			emitSegment := func(segment orientationSegment, bidiLevel int, tds []css.AppliedTextDecoration, pieceInline, pieceOffset float64) *PhysicalFragment {
 				frag := &PhysicalFragment{
 					Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
 						InlineSize: segment.size,
@@ -3099,9 +3104,9 @@ func createLineBoxEx(
 					}, wdm.WM)),
 					Type:              FragmentText,
 					TextContent:       segment.text,
-					TextShapeResult:   textShapeResult(segment.text, segment.style, r.Item.BidiLevel, fonts),
+					TextShapeResult:   textShapeResult(segment.text, segment.style, bidiLevel, fonts),
 					TextNode:          r.Item.Node,
-					BidiLevel:         r.Item.BidiLevel,
+					BidiLevel:         bidiLevel,
 					Node:              parentNode,
 					Style:             segment.style,
 					WritingDirection:  wdm,
@@ -3114,7 +3119,7 @@ func createLineBoxEx(
 				// the painter draws a continuous line across bidi-split, line-
 				// wrapped, and nested-inline fragments instead of restarting at
 				// each fragment boundary.
-				frag.AppliedTextDecorations = segment.decorations(decoratingBoxMetadata[r.Item], pieceInline)
+				frag.AppliedTextDecorations = segment.decorations(tds, pieceInline)
 
 				lineBox.AddChild(LogicalLineItem{
 					Fragment:       frag,
@@ -3123,26 +3128,64 @@ func createLineBoxEx(
 					RelativeOffset: textRelativeOffset,
 					InlineSize:     segment.size,
 				})
+				return frag
 			}
+			decorations := decoratingBoxMetadata[r.Item]
 
 			// Blink widens the glyphs' advances within the line's one shape
 			// result (JustifyResults, core/layout/inline/
 			// justification_utils.cc:115-178 @ a9f50e52, :116-179 @
 			// feb46ee8); louis14 draws each text fragment as it is shaped,
 			// so a justified item is a fragment for each piece.
-			for _, piece := range pieces(r) {
-				// CSS Text 3 §5.2: a soft hyphen (U+00AD) shows only where
-				// the line breaks at it, as a "-".
-				content := strings.ReplaceAll(itemsData.TextContent[piece.start:piece.end], string(text.SoftHyphen), "")
-				if r.HasHyphen && piece.end == r.TextEnd {
-					content += "-"
+
+			// addUnshown adds a fragment of the text that shows nothing.
+			addUnshown := func(fragment PhysicalFragment, offset float64) {
+				lineBox = append(lineBox, unshownTextItem(fragment, r.Item, rStyle, wdm, textHeight,
+					LogicalOffset{InlineOffset: offset, BlockOffset: blockPos}, textRelativeOffset))
+			}
+			emitHyphen := func() {
+				if !r.hyphen.added {
+					return
 				}
+				level := r.hyphenBidiLevel(rStyle)
+				offset, size := r.hyphenOffset(), r.hyphen.inlineSize
+				if r.hyphen.text == "" {
+					addUnshown(PhysicalFragment{HyphenOf: r.Item.Node}, inlinePos+offset)
+					return
+				}
+				tds := r.partDecorations(decorations, rStyle, offset, size)
+				for _, segment := range segmentFontOrientation(r.hyphen.text, size, unspacedStyle(rStyle), wdm, level, fonts) {
+					frag := emitSegment(segment, level, tds, size, inlinePos+offset)
+					frag.TextNode, frag.HyphenOf, frag.HyphenIsLineLeft = nil, r.Item.Node, r.hyphenLeft()
+				}
+			}
+			// A line's fragments are in visual order.
+			if r.hyphenLeft() {
+				emitHyphen()
+			}
+			for _, piece := range pieces(r) {
+				// CSS Text 3 §5.2: a soft hyphen (U+00AD) does not show
+				// itself; where the line breaks at it, the hyphen follows.
+				laid := itemsData.TextContent[piece.start:piece.end]
+				offsets := textOffsets.of(r.Item, piece.start, piece.end)
+				content := shownText(laid)
 				if content == "" {
+					if laid != "" {
+						addUnshown(PhysicalFragment{TextNode: r.Item.Node, TextOffset: offsets}, inlinePos+piece.inlineOffset)
+					}
 					continue
 				}
+				tds := r.partDecorations(decorations, rStyle, piece.inlineOffset, piece.inlineSize)
 				for _, segment := range segmentFontOrientation(content, piece.inlineSize, rStyle, wdm, r.Item.BidiLevel, fonts) {
-					emitSegment(segment, piece.inlineSize, inlinePos+piece.inlineOffset)
+					frag := emitSegment(segment, r.Item.BidiLevel, tds, piece.inlineSize, inlinePos+piece.inlineOffset)
+					frag.setTextRange(offsets, laid, segment.start, segment.start+len(segment.text))
+					if piece.end == r.TextEnd && segment.start+len(segment.text) == len(content) {
+						frag.LeftOutSpacing = r.leftOutSpacing(itemsData.TextContent)
+					}
 				}
+			}
+			if !r.hyphenLeft() {
+				emitHyphen()
 			}
 
 		case InlineItemOpenRubyColumn:
@@ -3168,6 +3211,7 @@ func createLineBoxEx(
 					lineHeight:      lineHeight,
 					maxAscent:       maxAscent,
 					textContent:     itemsData.TextContent,
+					textOffsets:     textOffsets,
 					blockStyle:      itemsData.ContainerStyle,
 					wdm:             wdm,
 					fonts:           fonts,
@@ -3259,6 +3303,18 @@ func createLineBoxEx(
 
 		case InlineItemControl:
 			// A forced break or a break opportunity: nothing to position.
+			// A text's forced break has a fragment that shows nothing
+			// (PlaceControlItem, logical_line_builder.cc:409-450 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad); that of a <br>
+			// has no text node.
+			if item := r.Item; item.TextType == TextItemForcedLineBreak && item.Node != nil && item.Node.Type == html.TextNode {
+				_, ascent, textHeight := textFragmentMetrics(rStyle, fonts, wdm, centralBaseline)
+				lineBox = append(lineBox, unshownTextItem(PhysicalFragment{
+					TextNode:    item.Node,
+					TextOffset:  textOffsets.of(item, item.StartOffset, item.EndOffset),
+					IsLineBreak: true,
+				}, item, rStyle, wdm, textHeight, LogicalOffset{InlineOffset: inlinePos, BlockOffset: maxAscent - ascent + baselineShifts.result(i)}, relativeOffset))
+			}
 			continue
 		}
 
@@ -3299,13 +3355,33 @@ func createLineBoxEx(
 	}
 	lineBuilder.SetInlineSize(inlineSize)
 	markTextOnLineEnds(lineBox, line.Results, enteringSpanStack, itemsData, fonts)
-	for _, c := range lineBox {
+	// The items that show nothing are no children of the line box; each is
+	// kept with the number of children before it.
+	type unshownItem struct {
+		before int
+		item   LogicalLineItem
+	}
+	var unshown []unshownItem
+	for i, c := range lineBox {
 		c.Offset.InlineOffset -= lineOffset
+		if c.Fragment.showsNothing {
+			unshown = append(unshown, unshownItem{i - len(unshown), c})
+			continue
+		}
 		lineBuilder.AddChildWithRelativeOffset(c.Fragment, c.Offset, c.RelativeOffset)
 	}
 
 	result := lineBuilder.Build()
 	result.Fragment.IsEmptyLineBox = isEmptyLine
+	result.Fragment.HasSoftWrapToNextLine = !line.IsLastLine && !line.HasForcedBreak
+	conv := NewConverter(lineWDM, geomSizeToOld(result.Fragment.Size))
+	for _, u := range unshown {
+		offset := conv.ToPhysicalOffset(u.item.Offset.Add(u.item.RelativeOffset), geomSizeToOld(u.item.Fragment.Size))
+		result.Fragment.unshown = append(result.Fragment.unshown, unshownFragment{u.before, ChildLink{
+			Offset:   geometry.PhysicalOffsetFromF64Round(offset.X, offset.Y),
+			Fragment: u.item.Fragment,
+		}})
+	}
 	return result.Fragment, lineHeight, maxAscent, lineOffset, lineOOFCandidates
 }
 
@@ -3951,9 +4027,14 @@ func (j *lineJustification) visitCharacters(r *InlineItemResult, backwards bool,
 // @ a9f50e52, :81-112 and :38-78 @ feb46ee8).
 func (j *lineJustification) count(line *LineInfo) {
 	order := logicalOrder(line.Results)
+	if len(order) == 0 {
+		return
+	}
+	last := &line.Results[order[len(order)-1]]
 	rtl := line.BaseDirection == DirectionRTL
 	if rtl {
 		slices.Reverse(order)
+		j.countHyphen(last, true)
 	}
 	for _, i := range order {
 		r := &line.Results[i]
@@ -3962,18 +4043,30 @@ func (j *lineJustification) count(line *LineInfo) {
 		}
 		switch {
 		case r.Item.hasTextFragment():
-			if r.HasHyphen && rtl {
-				j.context.isAfterOpportunity = false
-			}
 			j.visitCharacters(r, rtl, func(_ int, c rune) { j.opportunities += j.context.countOpportunities(c) })
-			if r.HasHyphen && !rtl {
-				j.context.isAfterOpportunity = false
-			}
 		case r.isJustifiedRubyColumn():
 			j.count(r.RubyColumn.BaseLine)
 		case r.Item.Type == InlineItemAtomicInline || r.RubyColumn != nil:
 			j.opportunities += j.context.countOpportunities(objectReplacementCharacter)
 		}
+	}
+	if !rtl {
+		j.countHyphen(last, false)
+	}
+}
+
+// countHyphen counts the opportunities of the hyphen string of last, the last
+// result of a line, which come after the line's text (before it in an RTL
+// line). widen gives the hyphen none: its share of the space is left at the
+// line's end (SetupJustificationOpportunity and JustifyResults,
+// justification_utils.cc:92-95, :106-110 and :131-133 @ feb46ee8).
+func (j *lineJustification) countHyphen(last *InlineItemResult, backwards bool) {
+	characters := []rune(last.hyphen.text)
+	if backwards {
+		slices.Reverse(characters)
+	}
+	for _, c := range characters {
+		j.opportunities += j.context.countOpportunities(c)
 	}
 }
 
@@ -3996,6 +4089,7 @@ func (j *lineJustification) widen(line *LineInfo) (added float64) {
 				j.opportunities -= n
 				r.expansions = append(r.expansions, textExpansion{offset, offset + utf8.RuneLen(c), float64(n) * j.expansion})
 				r.InlineSize += float64(n) * j.expansion
+				r.justified = true
 			})
 		case r.isJustifiedRubyColumn():
 			baseAdded := j.widen(r.RubyColumn.BaseLine)
@@ -4057,18 +4151,17 @@ type textPiece struct {
 	inlineOffset, inlineSize float64
 }
 
-// textPieces cuts the text of r at the characters justification widens: such
-// a character is a piece, with the space added to it, and so is the text
-// between two of them. positions gives the positions in text of the item
+// textPieces cuts the text of r, without its hyphen, at the characters
+// justification widens: such a character is a piece, with the space added to
+// it, and so is the text between two of them. positions gives the positions in text of the item
 // (textPositions), from one shape result, as in ShapeResult::
 // ApplySpacingOrExpansion (platform/fonts/shaping/shape_result.cc:992 @
 // a9f50e52, :1116 @ feb46ee8): the pieces keep the widths they had in the text.
 func (r *InlineItemResult) textPieces(positions func(text string) []float64, textContent string) []textPiece {
+	offset, unexpanded := r.textSpan()
 	if len(r.expansions) == 0 {
-		return []textPiece{{r.TextStart, r.TextEnd, 0, r.InlineSize}}
+		return []textPiece{{r.TextStart, r.TextEnd, offset, unexpanded}}
 	}
-	// The hyphen follows the last piece's text.
-	unexpanded := r.InlineSize - r.hyphenInlineSize
 	for _, e := range r.expansions {
 		unexpanded -= e.inlineSize
 	}
@@ -4081,7 +4174,7 @@ func (r *InlineItemResult) textPieces(positions func(text string) []float64, tex
 		// positions does not know: they share the width.
 		tabSize = unexpanded / float64(len(content))
 	} else {
-		shaped = strings.ReplaceAll(content, string(text.SoftHyphen), "")
+		shaped = shownText(content)
 	}
 	countLineWork(len(shaped))
 	shapedPositions := positions(shaped)
@@ -4133,7 +4226,7 @@ func (r *InlineItemResult) textPieces(positions func(text string) []float64, tex
 		add(e.start, 0)
 		add(e.end, e.inlineSize)
 	}
-	add(r.TextEnd, r.hyphenInlineSize)
+	add(r.TextEnd, 0)
 	if rtl {
 		for i := range pieces {
 			pieces[i].inlineOffset = r.InlineSize - pieces[i].inlineOffset - pieces[i].inlineSize
@@ -4169,8 +4262,10 @@ func (line *LineInfo) cutJustifiedText(pieces func(r *InlineItemResult) []textPi
 			part := *r
 			part.expansions = nil
 			part.TextStart, part.TextEnd, part.InlineSize = piece.start, piece.end, piece.inlineSize
-			if piece.end != r.TextEnd {
-				part.HasHyphen, part.hyphenInlineSize = false, 0
+			if piece.end == r.TextEnd {
+				part.InlineSize += part.hyphen.inlineSize
+			} else {
+				part.hyphen, part.softHyphenSpacing = hyphenResult{}, 0
 			}
 			results = append(results, part)
 		}

@@ -358,7 +358,7 @@ func TestBreakAnywhereIfOverflowOfResult(t *testing.T) {
 		// The text that overflows breaks at every character, or has a soft
 		// hyphen.
 		{"20px", "", `X` + anywhere + `X</><span style="word-break:break-all">XX</>`, "20x20 |0:@0XX |10:@0XX"},
-		{"30px", "", anywhere + `XX</>Y&shy;YYY`, "30x30 |0:@0XX |10:@0Y- |20:@0YYY"},
+		{"30px", "", anywhere + `XX</>Y&shy;YYY`, "30x30 |0:@0XX |10:@0Y~ |20:@0YYY"},
 		// These lines end where they did: the text that overflows is the one
 		// that breaks anywhere; the span that breaks anywhere has no text
 		// (Blink breaks that line again for the close tag, to the same line:

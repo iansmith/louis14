@@ -9,13 +9,20 @@ import (
 	"testing"
 )
 
-// lineTexts returns the width of m and the text of each of its lines, with a
-// slash between two lines.
-func lineTexts(m *Box) string {
+// textBoxesByLine returns the text boxes of m, line by line and those of a
+// line from left to right.
+func textBoxesByLine(m *Box) []*Box {
 	boxes := collectTextBoxes(m, nil)
 	slices.SortStableFunc(boxes, func(a, b *Box) int {
 		return cmp.Or(cmp.Compare(a.Y, b.Y), cmp.Compare(a.X, b.X))
 	})
+	return boxes
+}
+
+// lineTexts returns the width of m and the text of each of its lines, with a
+// slash between two lines.
+func lineTexts(m *Box) string {
+	boxes := textBoxesByLine(m)
 	var s strings.Builder
 	fmt.Fprintf(&s, "%g: ", math.Round(m.Width))
 	for i, b := range boxes {

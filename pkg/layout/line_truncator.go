@@ -475,13 +475,26 @@ func (t *LineTruncator) OffsetToFit(child *LogicalLineItem, clusters []int, widt
 }
 
 // TruncateText returns child truncated to n grapheme clusters from the
-// line's start edge, at child's offset. Mirrors LineTruncator::TruncateText
-// (line_truncator.cc:572-586).
+// line's start edge, at child's offset, with the range of the text it keeps.
+// Mirrors LineTruncator::TruncateText (line_truncator.cc:612-631 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (t *LineTruncator) TruncateText(child *LogicalLineItem, clusters []int, n int, wdm WritingDirectionMode) LogicalLineItem {
 	kept := t.keptText(child, clusters, n)
 	inlineSize := t.keptInlineSize(child, clusters, n, wdm)
 	frag := *child.Fragment
 	frag.TextContent = kept
+	from, to := 0, len(kept)
+	if !t.keepsLogicalStart(child) {
+		to = len(child.Fragment.TextContent)
+		from = to - len(kept)
+	}
+	frag.setTextRange(frag.TextOffset, frag.laidText, from, to)
+	// The kept text is measured with no spacing after its last character, and
+	// that of child is another character's. A tab's size is its tab stop's.
+	frag.LeftOutSpacing = 0
+	if !child.InlineItem.isTab() {
+		frag.LeftOutSpacing = leftOutLetterSpacing(frag.Style, kept)
+	}
 	frag.TextShapeResult = textShapeResult(kept, frag.Style, frag.BidiLevel, t.fonts)
 	frag.Size = oldSizeToGeom(ToPhysicalSize(LogicalSize{
 		InlineSize: inlineSize,

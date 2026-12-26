@@ -14,7 +14,8 @@ import (
 // its wants were not measured there: "40x20 |0:@0XX |10:@0YX" is
 // a block 40 wide and 20 high, with XX at the start of the line at y 0 and YX
 // at the start of the one at y 10. A run of characters side by side has one
-// "@x"; the spaces are left out. The content stands for: I U+3000; <n> a nowrap
+// "@x"; the spaces are left out. In the wants "~" is the hyphen of a broken
+// line, U+2010, which Ahem has, and "-" a hyphen-minus of the content. The content stands for: I U+3000; <n> a nowrap
 // span and <PW> a pre-wrap one; <S>, <E> and <B> spans with a padding at the
 // start, one at the end and borders on both sides; <m> a span with margins and
 // <M-8> one with a negative end margin; <ib w> an inline-block w wide; <LD> and
@@ -105,6 +106,9 @@ func linePositions(m *Box) string {
 		}
 		if startsLine || c.x != chars[i-1].x+10 {
 			fmt.Fprintf(&s, "@%g", c.x)
+		}
+		if c.r == '\u2010' {
+			c.r = '~'
 		}
 		s.WriteRune(c.r)
 	}
@@ -226,10 +230,10 @@ func TestHangingSpacesInAlignment(t *testing.T) {
 		{"50px", "direction:rtl", `YXI XX`, "50x20 |0:@30YX |10:@30XX"},
 		{"50px", "direction:rtl;white-space:pre-wrap", `XXXX<b>  </b>X`, "50x20 |0:@10XXXX |10:@40X"},
 		{"50px", "direction:rtl;white-space:pre-wrap", `XX XX  X`, "50x20 |0:@0XX@30XX |10:@40X"},
-		{"60px", "white-space:pre-wrap;text-align:center", `XXX&shy; YYYY`, "60x20 |0:@10XXX- |10:@10YYYY"},
-		{"50px", "white-space:pre-wrap;text-align:right", `XXXX&shy; YYYY`, "50x20 |0:@0XXXX- |10:@10YYYY"},
-		{"60px", "white-space:pre-wrap;direction:rtl", `XXX&shy; YYYY`, "60x20 |0:@20XXX- |10:@20YYYY"},
-		{"min-content", "white-space:pre-wrap", `XXX&shy; X`, "40x20 |0:@0XXX- |10:@0X"},
+		{"60px", "white-space:pre-wrap;text-align:center", `XXX&shy; YYYY`, "60x20 |0:@10XXX~ |10:@10YYYY"},
+		{"50px", "white-space:pre-wrap;text-align:right", `XXXX&shy; YYYY`, "50x20 |0:@0XXXX~ |10:@10YYYY"},
+		{"60px", "white-space:pre-wrap;direction:rtl", `XXX&shy; YYYY`, "60x20 |0:@20XXX~ |10:@20YYYY"},
+		{"min-content", "white-space:pre-wrap", `XXX&shy; X`, "40x20 |0:@0XXX~ |10:@0X"},
 		{"min-content", "white-space:pre-wrap;word-break:break-all", `X&shy;X X`, "20x20 |0:@0XX |10:@0X"},
 	})
 }
@@ -426,15 +430,15 @@ func TestCloseTagTurnsWrappingOn(t *testing.T) {
 // feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
 func TestOverflowAtSoftHyphen(t *testing.T) {
 	checkLinePositions(t, []linePositionCase{
-		{"40px", "", `<FL>YY&shy;YYY`, "40x30 |10:@0YY- |20:@0YYY"},
-		{"50px", "", `<FL>YYY&shy;YYYY YY`, "50x40 |10:@0YYY- |20:@0YYYY |30:@0YY"},
-		{"50px", "", `<FL><E>YYY&shy;YY</>`, "50x30 |10:@0YYY- |20:@0YY"},
-		{"50px", "", `<E>YYY&shy;YY</> Z`, "50x20 |0:@0YYY- |10:@0YY@36Z"},
-		{"40px", "", `<S>XXY&shy;YY</>`, "40x20 |0:@6XXY- |10:@0YY"},
+		{"40px", "", `<FL>YY&shy;YYY`, "40x30 |10:@0YY~ |20:@0YYY"},
+		{"50px", "", `<FL>YYY&shy;YYYY YY`, "50x40 |10:@0YYY~ |20:@0YYYY |30:@0YY"},
+		{"50px", "", `<FL><E>YYY&shy;YY</>`, "50x30 |10:@0YYY~ |20:@0YY"},
+		{"50px", "", `<E>YYY&shy;YY</> Z`, "50x20 |0:@0YYY~ |10:@0YY@36Z"},
+		{"40px", "", `<S>XXY&shy;YY</>`, "40x20 |0:@6XXY~ |10:@0YY"},
 		{"40px", "overflow-wrap:anywhere", `XX<span>YYYY&shy;YY</>`, "40x20 |0:@0XXYY |10:@0YYYY"},
-		{"20px", "", `<ruby><rt></rt></ruby>XXXX&shy;YY`, "20x20 |0:@0XXXX- |10:@0YY"},
-		{"30px", "", `<FL>X&shy;Y<b>XX</b>`, "30x30 |10:@0X- |20:@0YXX"},
-		{"30px", "", `<FL>X&shy;Y<S>!</>`, "30x30 |10:@0X- |20:@0Y@16!"},
+		{"20px", "", `<ruby><rt></rt></ruby>XXXX&shy;YY`, "20x20 |0:@0XXXX~ |10:@0YY"},
+		{"30px", "", `<FL>X&shy;Y<b>XX</b>`, "30x30 |10:@0X~ |20:@0YXX"},
+		{"30px", "", `<FL>X&shy;Y<S>!</>`, "30x30 |10:@0X~ |20:@0Y@16!"},
 		{"90px", "", `<ruby><ruby>X<E>!</>XX !</ruby><rt></rt></ruby>XXX&shy;`, "90x20 |0:@0X!@26XX@56! |10:@0XXX"},
 	})
 }
@@ -454,15 +458,15 @@ func TestSoftHyphenAtTextEnd(t *testing.T) {
 		{"20px", "", `XXX&shy;<bdi></bdi>`, "20x10 |0:@0XXX"},
 		{"20px", "", `XX XXX&shy;<b> </b>`, "20x20 |0:@0XX |10:@0XXX"},
 		{"20px", "", `<FL>XXX&shy;`, "20x20 |10:@0XXX"},
-		{"20px", "", `XXX&shy;YYY&shy;`, "20x20 |0:@0XXX- |10:@0YYY"},
+		{"20px", "", `XXX&shy;YYY&shy;`, "20x20 |0:@0XXX~ |10:@0YYY"},
 		{"20px", "", `xab&shy;<br>X`, "20x20 |0:@0xab |10:@0X"},
 		{"20px", "white-space:pre-line", `xab&shy;&#10;X`, "20x20 |0:@0xab |10:@0X"},
-		{"20px", "", `XXX&shy; &shy; `, "20x20 |0:@0XXX-"},
+		{"20px", "", `XXX&shy; &shy; `, "20x20 |0:@0XXX~"},
 		// The line may end after the text, past the controls of the ruby
 		// column (CanBreakAfter, :1238-1263 @ feb46ee8), so it ends before
 		// the column, with the hyphen (40px of overflow in Chrome 159).
-		{"20px", "", `XXX&shy;<ruby></ruby>`, "20x10 |0:@0XXX-"},
-		{"20px", "", `XXX&shy;<ruby><rt></rt></ruby>`, "20x20 |0:@0XXX-"},
+		{"20px", "", `XXX&shy;<ruby></ruby>`, "20x10 |0:@0XXX~"},
+		{"20px", "", `XXX&shy;<ruby><rt></rt></ruby>`, "20x20 |0:@0XXX~"},
 		{"min-content", "", `XXX&shy;<b></b>`, "40x10 |0:@0XXX"},
 		{"min-content", "", `XX&shy;<b>X</b>`, "30x10 |0:@0XXX"},
 		// Beside text of the same font, which it is measured with.
@@ -808,10 +812,10 @@ func TestJustifiedTabBeforeSpace(t *testing.T) {
 func TestJustifiedTabAndHyphen(t *testing.T) {
 	const style = "text-align:justify;white-space:pre-wrap"
 	checkLinePositions(t, []linePositionCase{
-		{"200px", style, `X Y XXX&#9;Z XX&shy;ZZZZZZZZZZZZZZZZZZZZ`, "200x20 |0:@0X@38Y@75XXX@133Z@170XX- |10:@0ZZZZZZZZZZZZZZZZZZZZ"},
-		{"200px", style + ";tab-size:1", `X Y&#9;Z&#9;XX&shy;ZZZZZZZZZZZZZZZZZZZZ`, "200x20 |0:@0X@57Y@113Z@170XX- |10:@0ZZZZZZZZZZZZZZZZZZZZ"},
-		{"200px", style + ";tab-size:1", `XIY&#9;Z&#9;XX&shy;ZZZZZZZZZZZZZZZZZZZZ`, "200x20 |0:@0X@75Y@123Z@170XX- |10:@0ZZZZZZZZZZZZZZZZZZZZ"},
-		{"200px", style + ";tab-size:1", `X Y&#9;<b>Z&#9;XX&shy;ZZZZZZZZZZZZZZZZZZZZ</b>`, "200x20 |0:@0X@57Y@113Z@170XX- |10:@0ZZZZZZZZZZZZZZZZZZZZ"},
+		{"200px", style, `X Y XXX&#9;Z XX&shy;ZZZZZZZZZZZZZZZZZZZZ`, "200x20 |0:@0X@38Y@75XXX@133Z@170XX~ |10:@0ZZZZZZZZZZZZZZZZZZZZ"},
+		{"200px", style + ";tab-size:1", `X Y&#9;Z&#9;XX&shy;ZZZZZZZZZZZZZZZZZZZZ`, "200x20 |0:@0X@57Y@113Z@170XX~ |10:@0ZZZZZZZZZZZZZZZZZZZZ"},
+		{"200px", style + ";tab-size:1", `XIY&#9;Z&#9;XX&shy;ZZZZZZZZZZZZZZZZZZZZ`, "200x20 |0:@0X@75Y@123Z@170XX~ |10:@0ZZZZZZZZZZZZZZZZZZZZ"},
+		{"200px", style + ";tab-size:1", `X Y&#9;<b>Z&#9;XX&shy;ZZZZZZZZZZZZZZZZZZZZ</b>`, "200x20 |0:@0X@57Y@113Z@170XX~ |10:@0ZZZZZZZZZZZZZZZZZZZZ"},
 	})
 }
 
@@ -1414,14 +1418,14 @@ func TestOverflowBesideFloats(t *testing.T) {
 // tests below are those of Chrome 159.
 func TestBreakAfterSoftHyphenAtItemEnd(t *testing.T) {
 	checkLinePositions(t, []linePositionCase{
-		{"min-content", "", `<span>XXX&shy;</><span>YYY</>`, "40x20 |0:@0XXX- |10:@0YYY"},
-		{"min-content", "", `<b>XXX&shy;</b>YYYYY ZZ`, "50x30 |0:@0XXX- |10:@0YYYYY |20:@0ZZ"},
-		{"min-content", "", `XXX&shy;<b>YYYYY</b>`, "50x20 |0:@0XXX- |10:@0YYYYY"},
-		{"min-content", "", `XXXX&shy;<b>YYYYY</b>ZZ`, "70x20 |0:@0XXXX- |10:@0YYYYYZZ"},
-		{"50px", "", `<span>XXX&shy;</><span>YYY</>`, "50x20 |0:@0XXX- |10:@0YYY"},
-		{"100px", "", `XXXX XXX&shy;<b>XXX</b> XX`, "100x20 |0:@0XXXX@50XXX- |10:@0XXX@40XX"},
-		{"60px", "text-align:right", `XX XX&shy;<span>YY</>`, "60x20 |0:@0XX@30XX- |10:@40YY"},
-		{"30px", "text-align:right", `XXX&shy;<b>YYY</b>`, "30x20 |0:@0XXX- |10:@0YYY"},
+		{"min-content", "", `<span>XXX&shy;</><span>YYY</>`, "40x20 |0:@0XXX~ |10:@0YYY"},
+		{"min-content", "", `<b>XXX&shy;</b>YYYYY ZZ`, "50x30 |0:@0XXX~ |10:@0YYYYY |20:@0ZZ"},
+		{"min-content", "", `XXX&shy;<b>YYYYY</b>`, "50x20 |0:@0XXX~ |10:@0YYYYY"},
+		{"min-content", "", `XXXX&shy;<b>YYYYY</b>ZZ`, "70x20 |0:@0XXXX~ |10:@0YYYYYZZ"},
+		{"50px", "", `<span>XXX&shy;</><span>YYY</>`, "50x20 |0:@0XXX~ |10:@0YYY"},
+		{"100px", "", `XXXX XXX&shy;<b>XXX</b> XX`, "100x20 |0:@0XXXX@50XXX~ |10:@0XXX@40XX"},
+		{"60px", "text-align:right", `XX XX&shy;<span>YY</>`, "60x20 |0:@0XX@30XX~ |10:@40YY"},
+		{"30px", "text-align:right", `XXX&shy;<b>YYY</b>`, "30x20 |0:@0XXX~ |10:@0YYY"},
 	})
 }
 
@@ -1447,8 +1451,8 @@ func TestSoftHyphenBeforeWbr(t *testing.T) {
 		// At the end of the block the hyphen is removed (BreakLine,
 		// core/layout/inline/line_breaker.cc:1050-1052 @ feb46ee8).
 		{"20px", "", `XXX&shy;<wbr>`, "20x10 |0:@0XXX"},
-		{"100px", "text-align:right", `XXX&shy;<wbr>YYYYYYYYY`, "100x20 |0:@60XXX- |10:@10YYYYYYYYY"},
-		{"30px", "text-align:right", `X<wbr>XXX&shy;<wbr>Y`, "30x30 |0:@20X |10:@0XXX- |20:@20Y"},
+		{"100px", "text-align:right", `XXX&shy;<wbr>YYYYYYYYY`, "100x20 |0:@60XXX~ |10:@10YYYYYYYYY"},
+		{"30px", "text-align:right", `X<wbr>XXX&shy;<wbr>Y`, "30x30 |0:@20X |10:@0XXX~ |20:@20Y"},
 	})
 }
 
@@ -1470,8 +1474,8 @@ func TestTabInTextBrokenAgain(t *testing.T) {
 // line_breaker.cc:4212-4215 @ feb46ee8).
 func TestHyphenOfTextBrokenAgainBeforeSpace(t *testing.T) {
 	checkLinePositions(t, []linePositionCase{
-		{"80px", "text-align:right", `XXX&shy; YYY<span>ZZ</>`, "80x20 |0:@40XXX- |10:@30YYYZZ"},
-		{"80px", "text-align:right", `XXX&shy; YYYZZ`, "80x20 |0:@40XXX- |10:@30YYYZZ"},
+		{"80px", "text-align:right", `XXX&shy; YYY<span>ZZ</>`, "80x20 |0:@40XXX~ |10:@30YYYZZ"},
+		{"80px", "text-align:right", `XXX&shy; YYYZZ`, "80x20 |0:@40XXX~ |10:@30YYYZZ"},
 	})
 }
 

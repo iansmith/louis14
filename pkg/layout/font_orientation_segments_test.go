@@ -100,7 +100,7 @@ func TestMixedOrientationLineBreaks(t *testing.T) {
 		{"the trailing space is trimmed", "漢字 ab cd", "height: 4em", "漢字 ab|cd"},
 		{"no line starts with a full stop", "漢字.", "height: 0.9em; word-break: break-all", "漢|字."},
 		{"break-all fills the line", "abc漢字", "height: 2em; word-break: break-all", "abc|漢字"},
-		{"a soft hyphen", "かな&shy;かな", "height: 3em; word-break: keep-all", "かな-|かな"},
+		{"a soft hyphen", "かな&shy;かな", "height: 3em; word-break: keep-all", "かな\u2010|かな"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := strings.Join(orientationTestLines(t, fmt.Sprintf(`<div id="t" style="font: 20px serif; writing-mode: vertical-rl; %s">%s</div>`, tc.css, tc.content)), "|")
