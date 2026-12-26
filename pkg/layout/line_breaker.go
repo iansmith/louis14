@@ -496,12 +496,12 @@ type lineBreakSettings struct {
 	breakIteratorKey
 	breakType  text.LineBreakType
 	breakSpace text.BreakSpaceType
-	// softHyphen is off under hyphens: none; autoHyphenate is hyphens:
-	// auto in a language with a hyphenation dictionary (hyphenation_ is not
-	// null: ComputedStyle::GetHyphenation, core/style/computed_style.cc:
-	// 1786-1794 @ a9f50e52).
-	softHyphen    bool
-	autoHyphenate bool
+	// softHyphen is off under hyphens: none. hyphenation is Blink's
+	// hyphenation_: where words are hyphenated under hyphens: auto, within
+	// the style's limits, and nil where they are not. The limits are set on
+	// this value; the dictionary behind it is shared.
+	softHyphen  bool
+	hyphenation *text.Hyphenation
 	// breakAnywhereIfOverflow lets a line that would overflow break at any
 	// character (Blink's break_anywhere_if_overflow_).
 	breakAnywhereIfOverflow bool
@@ -545,7 +545,7 @@ func endsInSoftHyphen(segment string) bool {
 // feb46ee8). Only under break-spaces: spaces that hang go on the line all the
 // same (handleTrailingSpaces).
 func (s lineBreakSettings) endsWordsBeforeSpaces() bool {
-	return s.autoHyphenate && s.breakSpace == text.BreakAfterEverySpace
+	return s.hyphenation != nil && s.breakSpace == text.BreakAfterEverySpace
 }
 
 // newBreakIterator returns a break iterator over content with settings.
@@ -631,7 +631,16 @@ func (lb *LineBreaker) newLineBreakSettings(style *css.Style) lineBreakSettings 
 		}
 	}
 	settings.softHyphen = hyphens != "none"
-	settings.autoHyphenate = hyphens == "auto" && text.HasHyphenation(settings.locale)
+	if hyphens == "auto" {
+		// ComputedStyle::GetHyphenationWithLimits
+		// (core/style/computed_style.cc:1796-1804 @ a9f50e52, :1805-1813 @
+		// feb46ee8).
+		if hyphenation := text.GetHyphenation(settings.locale); hyphenation != nil {
+			limits := style.GetHyphenateLimitChars()
+			hyphenation.SetLimits(limits.MinBeforeChars(), limits.MinAfterChars(), limits.MinWordChars())
+			settings.hyphenation = hyphenation
+		}
+	}
 	return settings
 }
 
@@ -1548,7 +1557,7 @@ func (lb *LineBreaker) shapeLine(item *InlineItem, settings lineBreakSettings, s
 			return whole(min(measure(textEnd), available))
 		}
 	}
-	if settings.autoHyphenate {
+	if settings.hyphenation != nil {
 		return lb.shapeLineWithHyphenation(item, start, wordStart, wordEnd, measure, func(end int) bool {
 			_, fits := fitsTo(end)
 			return fits
@@ -1621,9 +1630,11 @@ func (lb *LineBreaker) noResultIfOverflow(settings lineBreakSettings) bool {
 
 // shapeLineWithHyphenation is shapeLine for text of hyphens: auto whose word
 // from wordStart to wordEnd is the first not to fit. The text may end inside
-// the word, and keeps the spaces that fit: they do not hang
-// (ShapingLineBreaker::Hyphenate, platform/fonts/shaping/
-// shaping_line_breaker.cc:142-189 @ a9f50e52, :145-193 @ feb46ee8).
+// the word, and keeps the spaces that fit: they do not hang. The end is the
+// last place the word may be hyphenated at that fits, or, for a line that
+// overflows, the first that does not (both ShapingLineBreaker::Hyphenate,
+// platform/fonts/shaping/shaping_line_breaker.cc:110-140 and :142-189 @
+// a9f50e52, :113-143 and :145-193 @ feb46ee8).
 func (lb *LineBreaker) shapeLineWithHyphenation(item *InlineItem, start, wordStart, wordEnd int, measure func(end int) float64, fitsTo func(end int) bool, settings lineBreakSettings) shapedLine {
 	content := lb.itemsData.TextContent
 	// The word ends at the next opportunity, in this item or not, before the
@@ -1645,13 +1656,10 @@ func (lb *LineBreaker) shapeLineWithHyphenation(item *InlineItem, start, wordSta
 	if candidate >= wordStart+len(word) && candidate > start {
 		return at(candidate, false)
 	}
-	var points []int
-	if lb.shouldHyphenate(wordStart, wordStart+len(word), start) {
-		points = hyphenLocations(word)
-	}
-	for i := len(points) - 1; i >= 0; i-- {
-		if end := wordStart + points[i]; end <= candidate {
-			return at(end, true)
+	hyphenates := lb.shouldHyphenate(wordStart, wordStart+len(word), start)
+	if hyphenates {
+		if location := settings.hyphenation.LastHyphenLocation(word, candidate-wordStart+1); location > 0 {
+			return at(wordStart+location, true)
 		}
 	}
 	if wordStart > start {
@@ -1661,8 +1669,14 @@ func (lb *LineBreaker) shapeLineWithHyphenation(item *InlineItem, start, wordSta
 		return shapedLine{end: start}
 	}
 	shaped := at(min(max(wordStart+len(word), ends[0]), wordEnd), false)
-	if len(points) > 0 && wordStart+points[0] < wordEnd {
-		shaped = at(wordStart+points[0], true)
+	if hyphenates {
+		// The first location at or after the first character that does not
+		// fit, which is never the line's first: FirstHyphenLocation looks
+		// after an offset. A location at the item's end is no break inside it.
+		location := settings.hyphenation.FirstHyphenLocation(word, max(candidate-wordStart-1, 0))
+		if location > 0 && wordStart+location < wordEnd {
+			shaped = at(wordStart+location, true)
+		}
 	}
 	shaped.overflow = true
 	return shaped
@@ -1731,16 +1745,21 @@ func (lb *LineBreaker) handleTextForFastMinContent(r *InlineItemResult, settings
 		word := settings.withoutBreakableSpaces(content[end:next])
 		start := end
 		wordHyphen = hyphenResult{}
-		if settings.autoHyphenate {
-			points := hyphenLocations(word)
-			if firstOnly && len(points) > 0 {
-				word, next = word[:points[0]], end+points[0]
-				wordHyphen, canBreakAfter = lb.shapeHyphen(r.Item, start, next), true
-				points = nil
-			}
-			for _, point := range points {
-				size = max(size, lb.measureItemTextAt(r.Item, shapedAt, start, end+point)+lb.shapeHyphen(r.Item, start, end+point).advance())
-				start = end + point
+		if h := settings.hyphenation; h != nil {
+			if firstOnly {
+				if location := h.FirstHyphenLocation(word, 0); location > 0 {
+					word, next = word[:location], end+location
+					wordHyphen, canBreakAfter = lb.shapeHyphen(r.Item, start, next), true
+				}
+			} else {
+				// The parts of the word, from its start: the locations
+				// are listed from the last
+				// (FastMinTextContext::AddHyphenated, line_breaker.cc:
+				// 379-410 @ a9f50e52, :380-411 @ feb46ee8).
+				for _, location := range slices.Backward(h.HyphenLocations(word)) {
+					size = max(size, lb.measureItemTextAt(r.Item, shapedAt, start, end+location)+lb.shapeHyphen(r.Item, start, end+location).advance())
+					start = end + location
+				}
 			}
 		}
 		wordEnd = end + len(word)
@@ -2507,69 +2526,6 @@ func (lb *LineBreaker) canBreakAtBidiControl(line *LineInfo, r *InlineItemResult
 		}
 	}
 	return newBreakIterator(before+firstBreakContext(content[end:]), lb.lineBreakSettingsFor(wrap.style)).IsBreakable(breakAt)
-}
-
-// hyphenLocations returns the byte offsets in word at which it may be
-// hyphenated, in order (Hyphenation::HyphenLocations, platform/text/
-// hyphenation.cc:53 @ a9f50e52, :54 @ feb46ee8).
-// Uses simple English heuristics: common suffixes and double-consonant splits.
-// Minimum 2 chars before break, 3 chars after.
-func hyphenLocations(word string) []int {
-	runes := []rune(strings.ToLower(word))
-	n := len(runes)
-	if n < 5 { // need at least 2+3
-		return nil
-	}
-
-	isConsonant := func(r rune) bool {
-		switch r {
-		case 'b', 'c', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 'm',
-			'n', 'p', 'q', 'r', 's', 't', 'v', 'w', 'x', 'y', 'z':
-			return true
-		}
-		return false
-	}
-
-	var points []int
-	seen := make(map[int]bool)
-
-	addPoint := func(pos int) {
-		if pos >= 2 && pos <= n-3 && !seen[pos] {
-			points = append(points, pos)
-			seen[pos] = true
-		}
-	}
-
-	// Common suffix patterns: break before the suffix.
-	suffixes := []string{"tion", "sion", "ment", "ness", "ing", "ble", "ful", "less", "ous", "ive", "ize", "ise", "ent", "ant", "ance", "ence"}
-	wordLower := string(runes)
-	for _, suf := range suffixes {
-		sufRunes := []rune(suf)
-		pos := n - len(sufRunes)
-		if pos >= 2 && strings.HasSuffix(wordLower, suf) {
-			addPoint(pos)
-		}
-	}
-
-	// Double consonants: break between them.
-	for i := 2; i < n-3; i++ {
-		if isConsonant(runes[i]) && runes[i] == runes[i+1] {
-			addPoint(i + 1)
-		}
-	}
-
-	slices.Sort(points)
-
-	// From characters to bytes.
-	char, next := 0, 0
-	for offset := range word {
-		if next < len(points) && points[next] == char {
-			points[next] = offset
-			next++
-		}
-		char++
-	}
-	return points[:next]
 }
 
 // handleBlockInInline gives a block-in-inline item a line of its own: with
