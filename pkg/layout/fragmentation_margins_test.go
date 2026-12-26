@@ -327,3 +327,240 @@ func TestFragmentationMargins(t *testing.T) {
 		})
 	}
 }
+
+// TestEndMarginAtTheFragmentainerEnd pins, against Chrome 159, that where the
+// end margin of a box's last child extends the box, it collapses with the end
+// of a 30px column: the box ends there instead of running past it. Where the
+// margin does not extend the box (a fixed block-size, a margin that propagates
+// out of the box) nothing is cut, nor is a negative margin; a child that ends
+// past the column leaves no room for any. Blink: FinishLayout with
+// AdjustedMarginAfterFinalChildFragment (block_layout_algorithm.cc:1328-1346,
+// fragmentation_utils.h:594-601 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestEndMarginAtTheFragmentainerEnd(t *testing.T) {
+	child := func(style string) string {
+		return `<div id="k" style="inline-size:4px;` + style + `"></div>`
+	}
+	box := func(tag, style, inner string) string {
+		return `<` + tag + ` id="s" style="margin:0;padding:0;border:2px solid;box-sizing:border-box;` + style + `">` +
+			inner + `</` + tag + `>`
+	}
+	const crossing = `block-size:17px;margin-block-end:20px`
+	const monolithic = `block-size:40px;contain:size;overflow:scroll;`
+	const spanner = `<div id="x" style="column-span:all;block-size:6px"></div>`
+	nested := func(inner string) string {
+		return `<div id="mc" style="columns:2;column-gap:0;column-fill:auto;border:2px solid">` + inner + `</div>`
+	}
+	for _, tc := range []struct {
+		name, writingMode, src string
+		want                   map[string][]fragRect
+	}{
+		{"trapped by the block-end border", "horizontal-tb",
+			box("div", "", child(crossing)),
+			map[string][]fragRect{
+				"s": {{0, 0, 40, 30}, {40, 0, 40, 2}}, "k": {{2, 2, 4, 17}}, "n": {{40, 2, 4, 5}}}},
+		{"trapped by the block-end border, vertical-rl", "vertical-rl",
+			box("div", "", child(crossing)),
+			map[string][]fragRect{
+				"s": {{0, 0, 30, 40}, {28, 40, 2, 40}}, "k": {{11, 2, 17, 4}}, "n": {{23, 40, 5, 4}}}},
+		{"trapped by the cloned block-end border", "horizontal-tb",
+			box("div", "box-decoration-break:clone", child(crossing)),
+			map[string][]fragRect{
+				"s": {{0, 0, 40, 30}}, "k": {{2, 2, 4, 17}}, "n": {{40, 0, 4, 5}}}},
+		{"new formatting context", "horizontal-tb",
+			box("div", "display:flow-root;border:0", child(crossing)),
+			map[string][]fragRect{
+				"s": {{0, 0, 40, 30}}, "k": {{0, 0, 4, 17}}, "n": {{40, 0, 4, 5}}}},
+		{"fieldset", "horizontal-tb",
+			box("fieldset", "", child(crossing)),
+			map[string][]fragRect{
+				"s": {{0, 0, 40, 30}, {40, 0, 40, 2}}, "k": {{2, 2, 4, 17}}, "n": {{40, 2, 4, 5}}}},
+		{"negative margin", "horizontal-tb",
+			box("div", "", child(`block-size:24px;margin-block-end:-6px`)),
+			map[string][]fragRect{
+				"s": {{0, 0, 40, 22}}, "k": {{2, 2, 4, 24}}, "n": {{0, 22, 4, 5}}}},
+		{"the child ends past the column", "horizontal-tb",
+			box("div", "", child(monolithic+`margin-block-end:5px`)),
+			map[string][]fragRect{
+				"s": {{0, 0, 40, 30}, {40, 0, 40, 40}, {80, 0, 40, 2}}, "k": {{42, 0, 4, 40}}, "n": {{80, 2, 4, 5}}}},
+		{"the child ends past the column, negative margin", "horizontal-tb",
+			box("div", "", child(monolithic+`margin-block-end:-6px`)),
+			map[string][]fragRect{
+				"s": {{0, 0, 40, 30}, {40, 0, 40, 34}, {80, 0, 40, 2}}, "k": {{42, 0, 4, 40}}, "n": {{80, 2, 4, 5}}}},
+		{"fixed block-size", "horizontal-tb",
+			box("div", "block-size:28px", child(crossing)),
+			map[string][]fragRect{
+				"s": {{0, 0, 40, 28}}, "k": {{2, 2, 4, 17}}, "n": {{0, 28, 4, 2}, {40, 0, 4, 3}}}},
+		{"fixed block-size, new formatting context", "horizontal-tb",
+			box("div", "display:flow-root;block-size:50px", child(`block-size:20px;margin-block-end:20px`)),
+			map[string][]fragRect{
+				"s": {{0, 0, 40, 30}, {40, 0, 40, 20}}, "k": {{2, 2, 4, 20}}, "n": {{40, 20, 4, 5}}}},
+		{"propagates out", "horizontal-tb",
+			box("div", "border-block-end:0", child(crossing)),
+			map[string][]fragRect{
+				"s": {{0, 0, 40, 19}}, "k": {{2, 2, 4, 17}}, "n": {{40, 0, 4, 5}}}},
+		{"nested columns", "horizontal-tb",
+			nested(box("div", "", child(crossing))),
+			map[string][]fragRect{
+				"mc": {{0, 0, 40, 30}, {40, 0, 40, 2}}, "s": {{2, 2, 18, 28}, {20, 2, 18, 2}},
+				"k": {{4, 4, 4, 17}}, "n": {{40, 2, 4, 5}}}},
+		{"nested columns, interrupted by a spanner", "horizontal-tb",
+			nested(box("div", "", child(crossing)+spanner+
+				`<div id="k2" style="inline-size:4px;block-size:8px;margin-block-end:20px"></div>`)),
+			map[string][]fragRect{
+				"mc": {{0, 0, 40, 30}, {40, 0, 40, 27}},
+				"s":  {{2, 2, 18, 19.5}, {2, 27.5, 18, 2.5}, {20, 27.5, 18, 2.5}, {42, 0, 18, 25}},
+				"k":  {{4, 4, 4, 17}}, "x": {{2, 21.5, 36, 6}},
+				"k2": {{4, 27.5, 4, 2.5}, {22, 27.5, 4, 2.5}, {44, 0, 4, 3}},
+				"n":  {{40, 27, 4, 3}, {80, 0, 4, 2}}}},
+		// The margin of a spanner that ends a multicol is not cut (a TODO in
+		// Blink, column_layout_algorithm.cc:702-703 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		{"after a trailing spanner", "horizontal-tb",
+			nested(`<div id="x" style="column-span:all;block-size:17px;margin-block-end:20px"></div>`),
+			map[string][]fragRect{
+				"mc": {{0, 0, 40, 39}, {40, 0, 40, 2}}, "x": {{2, 2, 36, 17}}, "n": {{40, 2, 4, 5}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expectFragmentsFrom(t, inLogicalColumns(tc.writingMode, tc.src+nextBlock), tc.want, "Chrome 159")
+		})
+	}
+}
+
+// nextBlock follows the box under test: its place shows where the box ends.
+const nextBlock = `<div id="n" style="inline-size:4px;block-size:5px"></div>`
+
+// TestMarginsAtABreakBeforeAChild pins, against Chrome 159, which margins count
+// where a box breaks before a child: the end margin of the last child placed,
+// not the start margin of the child that moves on. In balanced columns this
+// decides how tall the columns get: in endMargin the 2px border, the first child
+// and its margin are 41px, more than the 40px child after the break. Only while
+// the box itself has no place yet does the moving child's margin count: it places the
+// box. A box that ends before its content passes no margin of the content on to
+// the next block. Clearance of the moving child does not count either. Blink:
+// FinishLayout takes the margin strut of previous_inflow_position, which a child
+// that is not placed leaves alone (block_layout_algorithm.cc:1212, :1322-1348,
+// :2501 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestMarginsAtABreakBeforeAChild(t *testing.T) {
+	const bordered = `border:2px solid;box-sizing:border-box`
+	const endMargin = `<div id="a" style="inline-size:4px;block-size:30px;margin-block-end:9px"></div>` +
+		`<div id="b" style="inline-size:4px;block-size:40px;break-before:column"></div>` +
+		`<div id="c" style="inline-size:4px;block-size:10px"></div>`
+	const startMargin = `<div id="a" style="inline-size:4px;block-size:17px"></div>` +
+		`<div id="b" style="inline-size:4px;block-size:28px;margin-block-start:10px;break-before:column"></div>`
+	const shortChild = `<div id="a" style="inline-size:4px;block-size:10px;margin-block-end:9px"></div>`
+	for _, tc := range []struct {
+		name                   string
+		columns                func(writingMode, inner string) string
+		tag, style, inner      string
+		horizontal, verticalRL map[string][]fragRect
+	}{
+		{name: "end margin before a forced break, balanced",
+			columns: inBalancedLogicalColumns,
+			tag:     "div", style: bordered, inner: endMargin,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 0, 40, 41}, {40, 0, 40, 41}, {80, 0, 40, 11}},
+				"a": {{2, 2, 4, 30}},
+				"b": {{42, 0, 4, 40}},
+				"c": {{42, 40, 4, 1}, {82, 0, 4, 9}},
+				"n": {{80, 11, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{259, 0, 41, 40}, {259, 40, 41, 40}, {289, 80, 11, 40}},
+				"a": {{268, 2, 30, 4}},
+				"b": {{260, 42, 40, 4}},
+				"c": {{259, 42, 1, 4}, {291, 82, 9, 4}},
+				"n": {{284, 80, 5, 4}}}},
+		{name: "end margin before a forced break in a fieldset, balanced",
+			columns: inBalancedLogicalColumns,
+			tag:     "fieldset", style: bordered, inner: endMargin,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 0, 40, 43}, {40, 0, 40, 43}, {80, 0, 40, 9}},
+				"a": {{2, 2, 4, 30}},
+				"b": {{42, 0, 4, 40}},
+				"c": {{42, 40, 4, 3}, {82, 0, 4, 7}},
+				"n": {{80, 9, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{257, 0, 43, 40}, {257, 40, 43, 40}, {291, 80, 9, 40}},
+				"a": {{268, 2, 30, 4}},
+				"b": {{260, 42, 40, 4}},
+				"c": {{257, 42, 3, 4}, {293, 82, 7, 4}},
+				"n": {{286, 80, 5, 4}}}},
+		{name: "start margin after a forced break, balanced",
+			columns: inBalancedLogicalColumns,
+			tag:     "div", style: bordered, inner: startMargin,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 0, 40, 22.5}, {40, 0, 40, 22.5}, {80, 0, 40, 17.5}},
+				"a": {{2, 2, 4, 17}},
+				"b": {{42, 10, 4, 12.5}, {82, 0, 4, 15.5}},
+				"n": {{80, 17.5, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{277.5, 0, 22.5, 40}, {277.5, 40, 22.5, 40}, {282.5, 80, 17.5, 40}},
+				"a": {{281, 2, 17, 4}},
+				"b": {{277.5, 42, 12.5, 4}, {284.5, 82, 15.5, 4}},
+				"n": {{277.5, 80, 5, 4}}}},
+		{name: "start margin that places the box",
+			columns: inLogicalColumns,
+			tag:     "div", style: `border-block-end:5px solid`,
+			inner: `<div id="b" style="inline-size:4px;block-size:28px;margin-block-start:5px;contain:size;overflow:scroll"></div>`,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 5, 40, 25}, {40, 0, 40, 28}, {80, 0, 40, 5}},
+				"b": {{40, 0, 4, 28}},
+				"n": {{80, 5, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{0, 0, 25, 40}, {2, 40, 28, 40}, {25, 80, 5, 40}},
+				"b": {{2, 40, 28, 4}},
+				"n": {{20, 80, 5, 4}}}},
+		{name: "box that ends before its content",
+			columns: inLogicalColumns,
+			tag:     "div", style: `block-size:12px`,
+			inner: shortChild + `<div id="b" style="inline-size:4px;block-size:8px;break-before:column;margin-block-start:4px"></div>`,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 0, 40, 12}, {40, 0, 40, 0}},
+				"a": {{0, 0, 4, 10}},
+				"b": {{40, 4, 4, 8}},
+				"n": {{0, 12, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{18, 0, 12, 40}, {30, 40, 0, 40}},
+				"a": {{20, 0, 10, 4}},
+				"b": {{18, 40, 8, 4}},
+				"n": {{13, 0, 5, 4}}}},
+		{name: "size-limited box that ends before its content",
+			columns: inLogicalColumns,
+			tag:     "div", style: `max-block-size:12px`,
+			inner: shortChild + `<div id="b" style="inline-size:4px;block-size:8px;break-before:column;margin-block-start:-9px"></div>`,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 0, 40, 12}, {40, 0, 40, 0}},
+				"a": {{0, 0, 4, 10}},
+				"b": {{40, -9, 4, 8}},
+				"n": {{0, 12, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{18, 0, 12, 40}, {30, 40, 0, 40}},
+				"a": {{20, 0, 10, 4}},
+				"b": {{31, 40, 8, 4}},
+				"n": {{13, 0, 5, 4}}}},
+		{name: "clearance undone by a forced break, balanced",
+			columns: inBalancedLogicalColumns,
+			tag:     "div", style: bordered,
+			inner: shortChild + `<div id="f" style="float:left;inline-size:4px;block-size:30px"></div>` +
+				`<div id="b" style="clear:both;inline-size:4px;block-size:20px;break-before:column"></div>`,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 0, 40, 27}, {40, 0, 40, 27}, {80, 0, 40, 22}},
+				"a": {{2, 2, 4, 10}},
+				"f": {{2, 21, 4, 6}, {42, 0, 4, 24}},
+				"b": {{82, 0, 4, 20}},
+				"n": {{80, 22, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{273, 0, 27, 40}, {273, 40, 27, 40}, {278, 80, 22, 40}},
+				"a": {{288, 2, 10, 4}},
+				"f": {{273, 2, 6, 4}, {276, 42, 24, 4}},
+				"b": {{280, 82, 20, 4}},
+				"n": {{273, 80, 5, 4}}}},
+	} {
+		src := `<` + tc.tag + ` id="s" style="margin:0;padding:0;` + tc.style + `">` + tc.inner + `</` + tc.tag + `>` + nextBlock
+		t.Run(tc.name+"/horizontal-tb", func(t *testing.T) {
+			expectFragmentsFrom(t, tc.columns("horizontal-tb", src), tc.horizontal, "Chrome 159")
+		})
+		t.Run(tc.name+"/vertical-rl", func(t *testing.T) {
+			expectFragmentsFrom(t, tc.columns("vertical-rl", src), tc.verticalRL, "Chrome 159")
+		})
+	}
+}

@@ -2017,6 +2017,50 @@ func TestSubgridGeometry(t *testing.T) {
 				"a": {{0, 0, 12, 10}},
 			},
 		},
+		{
+			// A subgrid is as wide as its columns even when its padding is wider. Its
+			// children are placed from its right edge, 8px of padding inside it.
+			name: "padding: a right-to-left subgrid narrower than its padding",
+			src: `<div class=grid id=g style="width:200px; grid-template-columns:10px">
+					<div class=sc id=s style="direction:rtl; padding:0 8px"><div id=y><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 200, 10}},
+				"s": {{0, 0, 10, 10}},
+				"y": {{2, 0, 0, 10}},
+			},
+		},
+		{
+			name: "padding: a positioned child of a right-to-left subgrid narrower than its padding",
+			src: `<div class=grid id=g style="width:200px; grid-template-columns:10px">
+					<div class=sc id=s style="position:relative; direction:rtl; padding:0 8px"><div id=y style="position:absolute; width:4px; height:4px"></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 200, 0}},
+				"s": {{0, 0, 10, 0}},
+				"y": {{6, 0, 4, 4}},
+			},
+		},
+		{
+			// The same from the bottom edge. The block size of a subgrid always holds its
+			// padding, so in both directions it is the inline axis that is too short.
+			name: "padding: a vertical right-to-left subgrid shorter than its padding",
+			src: `<div class=grid id=g style="width:200px; grid-template-columns:10px; grid-template-rows:10px">
+					<div class=sc id=s style="writing-mode:vertical-lr; direction:rtl; padding:8px 0"><div id=y style="width:4px; height:4px"></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 200, 10}},
+				"s": {{0, 0, 10, 10}},
+				"y": {{0, -2, 4, 4}},
+			},
+		},
+		{
+			name: "padding: a sideways-lr subgrid shorter than its padding",
+			src: `<div class=grid id=g style="width:200px; grid-template-columns:10px; grid-template-rows:10px">
+					<div class=sc id=s style="writing-mode:sideways-lr; padding:8px 0"><div id=y style="width:4px; height:4px"></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 200, 10}},
+				"s": {{0, 0, 10, 10}},
+				"y": {{0, -2, 4, 4}},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
