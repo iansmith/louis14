@@ -133,13 +133,13 @@ test("author position", function () {
 	return styles(e, ["position"]);
 });
 test("box", function () {
-	var e = add("manual"), rects = [];
+	var e = add("manual"), boxes = [];
 	e.textContent = "x";
 	["showPopover", "hidePopover"].forEach(function (method) {
-		rects.push(e.getBoundingClientRect().height > 0);
+		boxes.push(e.offsetHeight > 0);
 		e[method]();
 	});
-	return rects.concat(e.getBoundingClientRect().height > 0).join();
+	return boxes.concat(e.offsetHeight > 0).join();
 });
 test("hidden input", function () {
 	var e = add("manual", host, "input");

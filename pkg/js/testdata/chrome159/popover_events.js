@@ -1,5 +1,7 @@
 // The beforetoggle and toggle events of popovers, what their listeners can
 // do, and the auto and hint popovers that showing or hiding one closes.
+// louis14 stops at the screenshot, which this class puts off.
+document.documentElement.className = "reftest-wait";
 // The log is not laid out, as it would be again for every style read.
 document.getElementById("log").style.display = "none";
 var host = document.createElement("div");
@@ -39,7 +41,10 @@ var steps = [];
 function step(name, functions) { steps.push([name, functions]); }
 function runSteps() {
 	var s = steps.shift();
-	if (!s) return;
+	if (!s) {
+		document.documentElement.className = "";
+		return;
+	}
 	host.textContent = "";
 	log("# " + s[0]);
 	(function next() {

@@ -99,6 +99,13 @@ type domContext struct {
 	computedStyleMapFunction *goja.Object
 	computedStyleMaps        map[*html.Node]*goja.Object
 
+	// popoverOperations are HTMLElement's methods of the Popover API, by
+	// name, popoverData the data of the elements that are popovers, and
+	// documentPopovers the open ones (html_element_popover.go).
+	popoverOperations map[string]*goja.Object
+	popoverData       map[*html.Node]*popoverData
+	documentPopovers  map[*html.Document]*documentPopovers
+
 	// ranges maps each JS Range proxy (from document.createRange() or `new
 	// Range()`) back to its Go-side *html.Range, the same
 	// proxy-identity-to-Go-state pattern the node cache above uses (and
@@ -143,6 +150,10 @@ func newDOMContext(vm *goja.Runtime, doc *html.Document) *domContext {
 		cache: make(map[*html.Node]goja.Value),
 
 		computedStyleMaps: make(map[*html.Node]*goja.Object),
+
+		popoverOperations: make(map[string]*goja.Object),
+		popoverData:       make(map[*html.Node]*popoverData),
+		documentPopovers:  make(map[*html.Document]*documentPopovers),
 
 		url:    documentURL(doc),
 		window: &html.Node{TagName: "#window"},
@@ -221,6 +232,7 @@ func (e *elementAccessor) urlAttribute(name string) string {
 // registerDocument sets up the global `document` object on the goja runtime.
 func registerDocument(vm *goja.Runtime, doc *html.Document) *domContext {
 	ctx := newDOMContext(vm, doc)
+	ctx.registerPopoverOperations()
 
 	docObj := vm.NewObject()
 	registerDocumentNodeMethods(ctx, docObj, doc)
@@ -900,6 +912,17 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		if e.hasInterfaceMember(key) {
 			return crossOriginIDLValue(vm, e.node.CrossOriginAttribute())
 		}
+	case "popover":
+		if e.hasInterfaceMember(key) {
+			if state := popoverTypeFromAttribute(e.node); state != popoverNone {
+				return vm.ToValue(string(state))
+			}
+			return goja.Null()
+		}
+	case "showPopover", "hidePopover", "togglePopover":
+		if e.hasInterfaceMember(key) {
+			return e.ctx.popoverOperations[key]
+		}
 	case "name", "content", "srcset", "sizes", "href":
 		// HTMLTemplateElement::content (html_template_element.idl).
 		if key == "content" && e.isHTMLElement("template") {
@@ -1324,15 +1347,15 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		}
 		e.setAttribute(key, val.String())
 		return true
-	case "crossOrigin":
+	case "crossOrigin", "popover":
 		// A `DOMString?`: null and undefined remove the attribute.
 		if !e.hasInterfaceMember(key) {
 			return e.setExpando(key, val) // script's own, on any other node
 		}
-		if goja.IsNull(val) || goja.IsUndefined(val) {
-			e.removeAttribute("crossorigin")
+		if name := asciiLower(key); goja.IsNull(val) || goja.IsUndefined(val) {
+			e.removeAttribute(name)
 		} else {
-			e.setAttribute("crossorigin", val.String())
+			e.setAttribute(name, val.String())
 		}
 		return true
 	case "name", "content", "srcset", "sizes", "href":
@@ -1527,7 +1550,7 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 			e.scrollLayoutBoxTo(nil, &v)
 		}
 		return true
-	case "onload", "onerror":
+	case "onload", "onerror", "onbeforetoggle", "ontoggle":
 		// Event handler IDL attributes: entries in the element's listener
 		// list (setAttributeEventListener). The engine dispatches an
 		// <img>'s load / error from its ImageLoader and other elements'
@@ -1584,7 +1607,7 @@ func (e *elementAccessor) Has(key string) bool {
 		"remove", "append", "prepend", "before", "after", "replaceChild", "replaceWith", "replaceChildren",
 		"cloneNode", "contains", "hasChildNodes",
 		"getElementsByTagName", "getElementsByClassName",
-		"onload", "onerror",
+		"onload", "onerror", "onbeforetoggle", "ontoggle",
 		"focus", "blur",
 		"scrollLeft", "scrollTop", "scrollTo", "scrollIntoView", "scrollIntoViewIfNeeded", "scrollWidth", "scrollHeight",
 		"getBoundingClientRect", "getClientRects",
@@ -1647,7 +1670,7 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 	// of <link> and <style> are not ported.
 	case "tabIndex":
 		return true, e.node.Type == html.ElementNode
-	case "contentEditable", "inert":
+	case "contentEditable", "inert", "popover", "showPopover", "hidePopover", "togglePopover":
 		return true, e.isHTMLElement()
 	case "controls":
 		return true, e.isHTMLElement("audio", "video")
@@ -1700,8 +1723,7 @@ func (e *elementAccessor) lacksMember(key string) bool {
 // isHTMLElement reports whether the node is an HTML element, with one of the
 // tag names if there are any.
 func (e *elementAccessor) isHTMLElement(tags ...string) bool {
-	return e.node.Type == html.ElementNode && e.node.NamespaceURI() == html.XHTMLNamespaceURI &&
-		(len(tags) == 0 || slices.Contains(tags, e.node.TagName))
+	return e.node.IsHTMLElement() && (len(tags) == 0 || slices.Contains(tags, e.node.TagName))
 }
 
 // reflectsMedia reports whether the node's interface has a media member that
@@ -1773,6 +1795,9 @@ func (e *elementAccessor) setContentEditable(enabled string) {
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (e *elementAccessor) attributeChanged(name string, added bool) {
 	e.ctx.parseEventHandlerAttribute(e.node, name)
+	if name == "popover" {
+		e.ctx.updatePopoverAttribute(e.node)
+	}
 	switch e.node.TagName {
 	case "img":
 		if e.ctx.engine == nil {
@@ -1880,7 +1905,7 @@ func (e *elementAccessor) Keys() []string {
 		"remove", "append", "prepend", "before", "after", "replaceChild", "replaceWith", "replaceChildren",
 		"cloneNode", "contains", "hasChildNodes",
 		"getElementsByTagName", "getElementsByClassName",
-		"onload", "onerror",
+		"onload", "onerror", "onbeforetoggle", "ontoggle",
 		"focus", "blur",
 		"getBoundingClientRect", "getClientRects",
 		"animate", "getAnimations", "addEventListener", "removeEventListener",
@@ -1888,7 +1913,7 @@ func (e *elementAccessor) Keys() []string {
 	keys = append(keys, shadowMembers(e.node)...)
 	// The members Has reports for one interface only.
 	for _, key := range []string{"data", "src", "type", "value", "checked", "defaultChecked", "indeterminate", "length", "splitText", "substringData", "appendData", "insertData", "deleteData", "replaceData", "content", "contentDocument", "contentWindow", "name",
-		"tabIndex", "contentEditable", "inert", "controls", "href", "disabled", "open",
+		"tabIndex", "contentEditable", "inert", "popover", "showPopover", "hidePopover", "togglePopover", "controls", "href", "disabled", "open",
 		"currentSrc", "crossOrigin", "naturalWidth", "naturalHeight", "complete", "width", "height"} {
 		if e.hasInterfaceMember(key) {
 			keys = append(keys, key)

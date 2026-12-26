@@ -61,6 +61,12 @@ type Node struct {
 	// focused element.
 	IsFocused bool
 
+	// IsPopoverOpen is whether the element is a popover that is showing: what
+	// :popover-open matches (HTMLElement::popoverOpen,
+	// core/html/html_element.h @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	// The Popover API sets it (pkg/js/html_element_popover.go).
+	IsPopoverOpen bool
+
 	// FocusVisibleSuppressed is true while this element holds focus from
 	// focus({focusVisible: false}), which forces :focus-visible off. Stands in
 	// for Blink's Document::GetFocusOptions as
@@ -653,6 +659,12 @@ type Document struct {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	HasListenerType func(eventType string) bool
 
+	// HidePopoversOnRemoval closes the open popovers in the subtree of
+	// removed, which is being removed (HTMLElement::RemovedFrom,
+	// core/html/html_element.cc:4068-4085 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad); nil until script opens one.
+	HidePopoversOnRemoval func(removed *Node)
+
 	// animationFrameEvents is the queue EnqueueAnimationFrameEvent fills.
 	animationFrameEvents []AnimationFrameEvent
 
@@ -914,6 +926,13 @@ func NewDocument() *Document {
 	return d
 }
 
+// IsHTMLElement reports whether n is an element in the HTML namespace
+// (Node::IsHTMLElement, core/dom/node.h:414-416 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (n *Node) IsHTMLElement() bool {
+	return n.Type == ElementNode && n.NamespaceURI() == XHTMLNamespaceURI
+}
+
 // NotifyNodeDetached must be called by DOM mutation paths (JS removeChild,
 // replaceChild, replaceWith, etc.) after a subtree has been removed from
 // the document tree. If the document's focused element is anywhere inside
@@ -935,6 +954,9 @@ func (d *Document) NotifyNodeDetached(removed *Node) {
 	// in a shadow tree of the removed subtree.
 	if d.FocusedElement != nil && removed.IsShadowIncludingInclusiveAncestorOf(d.FocusedElement) {
 		d.SetFocusedElement(nil)
+	}
+	if d.HidePopoversOnRemoval != nil {
+		d.HidePopoversOnRemoval(removed)
 	}
 	// WHATWG DOM §4.2.3 "remove" steps 12-16: live ranges whose boundary
 	// points live inside the removed subtree collapse to (parent, index of
@@ -1504,7 +1526,7 @@ func NeverScrolls(n *Node) bool {
 // HasHTMLTagName reports whether n is the HTML element named tag, in the
 // HTML namespace (Node::HasTagName with an HTML qualified name).
 func (n *Node) HasHTMLTagName(tag string) bool {
-	return n != nil && n.Type == ElementNode && n.TagName == tag && n.NamespaceURI() == XHTMLNamespaceURI
+	return n != nil && n.TagName == tag && n.IsHTMLElement()
 }
 
 // HasSVGTagName reports whether n is the SVG element named tag

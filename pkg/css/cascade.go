@@ -599,6 +599,47 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		style.Set("display", "block")
 		expandShorthand(style, "padding-inline", "2px")
 	}
+
+	applyPopoverUserAgentStyles(node, style)
+}
+
+// applyPopoverUserAgentStyles applies the rules of the UA sheet for an
+// element with a popover attribute. Their specificity is above that of every
+// rule for a tag name, but for display:none of a closed popover, which a
+// <dialog open> is not given (core/html/resources/html.css:1984-2016 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func applyPopoverUserAgentStyles(node *html.Node, style *Style) {
+	if _, isPopover := node.GetAttribute("popover"); !isPopover {
+		return
+	}
+	// The margins and paddings of a tag name's rule may be logical, which
+	// resolveDirectionAwareProperties would put over these.
+	maps.DeleteFunc(style.Properties, func(key, _ string) bool {
+		return strings.HasPrefix(key, "_margin-") || strings.HasPrefix(key, "_padding-")
+	})
+	style.Set("position", "fixed")
+	expandShorthand(style, "inset", "0px")
+	style.Set("width", "fit-content")
+	style.Set("height", "fit-content")
+	expandShorthand(style, "margin", "auto")
+	expandShorthand(style, "border", "solid")
+	expandShorthand(style, "padding", "0.25em")
+	style.Set("color", "canvastext")
+	style.Set("background-color", "canvas")
+
+	// The !important rules for <input> stay above these.
+	isInput := node.TagName == "input"
+	if !isInput {
+		expandShorthand(style, "overflow", "auto")
+	}
+	_, hasOpen := node.GetAttribute("open")
+	switch {
+	case isInput && html.InputTypeName(node) == "hidden":
+	case node.IsPopoverOpen, node.TagName == "dialog" && hasOpen:
+		style.Set("display", "block")
+	default:
+		style.Set("display", "none")
+	}
 }
 
 // buildLayerOrder builds a combined layer order from all stylesheets.
