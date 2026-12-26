@@ -951,6 +951,9 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		if !lb.NextLine(&line) {
 			break
 		}
+		if lineBroken != nil {
+			lineBroken(bla, lb, &line)
+		}
 		// A block-in-inline line ends this run of lines: the block is the
 		// containing block's next in-flow child (see blockInInlineChildren).
 		if line.IsBlockInInline {
@@ -1853,6 +1856,11 @@ func (bla *BlockLayoutAlgorithm) inlineFloats(contentInlineSize, bfcBlockOrigin,
 	return c.floats, c.initialLetterAdjust
 }
 
+// lineBroken, where a test sets it, is called with each line lb has broken for
+// layout. No Blink analog: it lets the tests compare the shape results of the
+// items with what the line breaker measured.
+var lineBroken func(bla *BlockLayoutAlgorithm, lb *LineBreaker, line *LineInfo)
+
 func (bla *BlockLayoutAlgorithm) collectInlineItems(wdm WritingDirectionMode) (*InlineItemsData, Direction) {
 	// Phase 1: Collect inline items from the layout subtree.
 	itemsData := CollectInlines(bla.node)
@@ -1897,6 +1905,9 @@ func (bla *BlockLayoutAlgorithm) collectInlineItems(wdm WritingDirectionMode) (*
 	}
 	StripBidiControls(itemsData)
 	SplitItemsAtLevelBoundaries(itemsData)
+	// Blink segments and shapes the text here (InlineNode::PrepareLayout).
+	// The line breaker does not read the results yet, so they are made when
+	// something asks for them: see ensureItemsShaped.
 	return itemsData, baseDir
 }
 

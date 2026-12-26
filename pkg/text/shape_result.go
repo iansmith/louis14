@@ -103,7 +103,7 @@ func newShapeResult(startIndex, numCharacters int, direction geometry.Direction)
 // characters, to copy ranges of other to (ShapeResult::CreateEmpty, shaping/
 // shape_result.h:141-143 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func CreateEmptyShapeResult(other *ShapeResult) *ShapeResult {
-	return nil
+	return newShapeResult(0, 0, other.direction)
 }
 
 // computeGlyphPositions sets the run's width and whether each of its glyphs

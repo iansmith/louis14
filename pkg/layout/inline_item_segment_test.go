@@ -98,10 +98,13 @@ func TestSegmentText(t *testing.T) {
 		{"vertical mixed Latin", vertical, "ab", []segment{{2, language.Latin, rotate}}, 0},
 		{"vertical upright", vertical + "text-orientation:upright", "ab", nil, language.Latin},
 		{"vertical mixed, two scripts", vertical, "a\u3042b", []segment{{1, language.Latin, rotate}, {4, language.Hiragana, keep}, {5, language.Latin, rotate}}, 0},
-		// An item that is not mixed keeps the orientation the script runs have,
-		// and cuts the segment it is in.
+		// Every mixed item is cut from the text around it, with the orientation
+		// it has just given the segment (PopulateItemsFromFontOrientation sets
+		// it before Split copies it). An item that is not mixed has no use for
+		// the one it is left with.
+		{"vertical mixed, two items", vertical, "ab<i>cd</i>", []segment{{2, language.Latin, rotate}, {4, language.Latin, rotate}}, 0},
 		{"vertical, a sideways item", vertical, `ab<i style="text-orientation:sideways">cd</i>ef`,
-			[]segment{{2, language.Latin, rotate}, {4, language.Latin, keep}, {6, language.Latin, rotate}}, 0},
+			[]segment{{2, language.Latin, rotate}, {4, language.Latin, rotate}, {6, language.Latin, rotate}}, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			data := collectShapedItems(t, fonts, c.style, c.content)

@@ -316,6 +316,12 @@ type InlineItemsData struct {
 	// character does. Valid only during collection.
 	lastTransformedCharacters map[*LayoutInputNode]rune
 
+	// shaped is whether ensureItemsShaped has set the fields below, and the
+	// TextShapeResult and segmentData of Items. The items of a line of a ruby
+	// column (CreateSubLineInfo) are those of the text around it, so they have
+	// their results, but the InlineItemsData of the line has not these fields.
+	shaped bool
+
 	// segments is where script, orientation or the choice of fonts change in
 	// TextContent. nil when they do not: InlineItem.segmentData has them then
 	// (InlineItemsData::segments, inline/inline_items_data.h:40 @

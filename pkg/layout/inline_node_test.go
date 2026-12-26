@@ -49,7 +49,9 @@ func collectShapedItems(t testing.TB, fonts text.FontConfig, style, content stri
 	wdm := NewWritingDirectionMode(tree.Style())
 	space := NewConstraintSpaceBuilder(wdm, wdm, true).
 		SetAvailableSize(LogicalSize{InlineSize: 800, BlockSize: 600}).Build()
-	data, _ := NewBlockLayoutAlgorithm(ctx, tree, space).collectInlineItems(wdm)
+	bla := NewBlockLayoutAlgorithm(ctx, tree, space)
+	data, _ := bla.collectInlineItems(wdm)
+	bla.ensureItemsShaped(data)
 	return data
 }
 
@@ -74,7 +76,7 @@ func collectFirstLineItems(t testing.TB, fonts text.FontConfig, style, content s
 func textItems(data *InlineItemsData) []*InlineItem {
 	var items []*InlineItem
 	for _, item := range data.Items {
-		if item.Type == InlineItemText && item.StartOffset < item.EndOffset {
+		if item.hasCharactersToShape() {
 			items = append(items, item)
 		}
 	}
@@ -127,6 +129,8 @@ func shapedWidth(data *InlineItemsData) float64 {
 func TestShapeText_AcrossItems(t *testing.T) {
 	fonts := notoSerifFonts(t)
 	const joined, apart = "1 0", "1 1"
+	// Mixed text is cut at the items: see TestShapeText_Orientation.
+	const vertical = "writing-mode:vertical-rl;text-orientation:sideways"
 	for _, c := range []struct{ name, style, content, want string }{
 		{"one item", "", `ffi`, "1"},
 		{"open tag", "", `ff<span>i</span>`, joined},
@@ -148,12 +152,23 @@ func TestShapeText_AcrossItems(t *testing.T) {
 		{"another family", "", `ff<span style="font-family:Ahem">i</span>`, apart},
 		{"other features", "", `ff<span style="font-variant-numeric:tabular-nums">i</span>`, apart},
 		{"another word-spacing", "", `ff<span style="word-spacing:1px">i</span>`, apart},
-		{"another orientation", "writing-mode:vertical-rl", `ff<span style="text-orientation:sideways">i</span>`, apart},
+		{"another orientation", vertical, `ff<span style="text-orientation:upright">i</span>`, apart},
 		{"another synthesis", "", `ff<span style="font-synthesis:none">i</span>`, apart},
+		{"another size-adjust", "", `ff<span style="font-size-adjust:0.536">i</span>`, apart},
+		{"another optical sizing", "", `ff<span style="font-optical-sizing:none">i</span>`, apart},
+		{"another variation", "", `ff<span style="font-variation-settings:'wght' 400">i</span>`, apart},
+		{"another palette", "", `ff<span style="font-palette:dark">i</span>`, apart},
+		{"another alternates", "", `ff<span style="font-variant-alternates:historical-forms">i</span>`, apart},
+		{"another language override", "", `ff<span style="font-language-override:'DEU'">i</span>`, apart},
+		{"another text-rendering", "", `ff<span style="text-rendering:geometricPrecision">i</span>`, apart},
+		{"another text-spacing-trim", "", `ff<span style="text-spacing-trim:trim-start">i</span>`, apart},
+		{"another smoothing", "", `ff<span style="-webkit-font-smoothing:antialiased">i</span>`, apart},
+		{"the same text-rendering and palette", "", `ff<span style="text-rendering:auto;font-palette:normal">i</span>`, joined},
 
 		// ShouldBreakShapingBeforeBox (:494-509 @ feb46ee8).
 		{"padding at the open tag", "", `ff<span style="padding-left:1px">i</span>`, apart},
 		{"percentage padding at the open tag", "", `ff<span style="padding-left:1%">i</span>`, apart},
+		{"zero percentage at the open tag", "", `ff<span style="padding-left:0%">i</span>`, joined},
 		{"margin at the open tag", "", `ff<span style="margin-left:1px">i</span>`, apart},
 		{"negative margin at the open tag", "", `ff<span style="margin-left:-1px">i</span>`, apart},
 		{"border at the open tag", "", `ff<span style="border-left:1px solid">i</span>`, apart},
@@ -163,8 +178,8 @@ func TestShapeText_AcrossItems(t *testing.T) {
 		{"margin of the other edge at the open tag", "", `ff<span style="margin-right:1px">i</span>`, joined},
 		{"border of the other edge at the open tag", "", `ff<span style="border-right:1px solid">i</span>`, joined},
 		{"block padding", "", `ff<span style="padding-top:1px">i</span>`, joined},
-		{"block padding, vertical", "writing-mode:vertical-rl", `ff<span style="padding-left:1px">i</span>`, joined},
-		{"inline padding, vertical", "writing-mode:vertical-rl", `ff<span style="padding-top:1px">i</span>`, apart},
+		{"block padding, vertical", vertical, `ff<span style="padding-left:1px">i</span>`, joined},
+		{"inline padding, vertical", vertical, `ff<span style="padding-top:1px">i</span>`, apart},
 		{"start edge of a right-to-left box", "", `ff<span style="direction:rtl;padding-right:1px"></span>i`, apart},
 		{"border of no style", "", `ff<span style="border-left:1px none">i</span>`, joined},
 
@@ -190,6 +205,44 @@ func TestShapeText_AcrossItems(t *testing.T) {
 				t.Errorf("%s: the text items have %s glyphs, want %s", c.content, got, c.want)
 			}
 		})
+	}
+}
+
+// TestEndOfTextShapedWith_ItemType: an item of any type but text and tags ends
+// the text that is shaped as one, whether or not something else would beside
+// it, and a text item without characters does not, whatever its font (:1635-
+// 1659 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestEndOfTextShapedWith_ItemType(t *testing.T) {
+	base, other := css.NewStyle(), css.NewStyle()
+	other.Set("font-size", "40px")
+	for _, c := range []struct {
+		itemType InlineItemType
+		stops    bool
+	}{
+		{InlineItemText, false},
+		{InlineItemOpenTag, false},
+		{InlineItemCloseTag, false},
+		{InlineItemControl, true},
+		{InlineItemAtomicInline, true},
+		{InlineItemFloat, true},
+		{InlineItemOutOfFlow, true},
+		{InlineItemOpenRubyColumn, true},
+		{InlineItemCloseRubyColumn, true},
+		{InlineItemRubyLinePlaceholder, true},
+		{InlineItemBlockInInline, true},
+	} {
+		data := &InlineItemsData{TextContent: "ffi", ContainerStyle: base, Items: []*InlineItem{
+			{Type: InlineItemText, Style: base, StartOffset: 0, EndOffset: 2},
+			{Type: c.itemType, Style: other, StartOffset: 2, EndOffset: 2},
+			{Type: InlineItemText, Style: base, StartOffset: 2, EndOffset: 3},
+		}}
+		wantIndex, wantOffset := 3, 3
+		if c.stops {
+			wantIndex, wantOffset = 1, 2
+		}
+		if index, offset := data.endOfTextShapedWith(0); index != wantIndex || offset != wantOffset {
+			t.Errorf("an item of type %v: the text ends at item %d, offset %d; want %d, %d", c.itemType, index, offset, wantIndex, wantOffset)
+		}
 	}
 }
 
@@ -281,26 +334,29 @@ func TestShapeText_RunSegment(t *testing.T) {
 }
 
 // TestShapeText_Orientation: the upright and the rotated characters of mixed
-// vertical text are in one result, each standing its way, also when they are
-// of different items (InlineItemSegments::ShapeText, core/layout/inline/
-// inline_item_segment.cc:246 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// vertical text are in one result, each standing its way (InlineItemSegments::
+// ShapeText, core/layout/inline/inline_item_segment.cc:246 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Each item has segments of its
+// own there, so no letters join or kern over a tag as they do in other text:
+// in Chrome 159, a 200px "ffi" is 200px long and "ff<span>i</span>" 206px.
 func TestShapeText_Orientation(t *testing.T) {
 	fonts := notoSerifFonts(t)
 	for _, c := range []struct {
 		content string
-		upright []bool // of each text item
+		upright bool // whether any of the text shaped as one is
 		counts  string
 	}{
-		{"\u3042", []bool{true}, "1"},
-		{"ffi", []bool{false}, "1"},
-		{"\u3042ffi", []bool{true}, "2"},
-		{"\u3042<span>ff</span>i", []bool{true, false, false}, "1 1 0"},
+		{"\u3042", true, "1"},
+		{"ffi", false, "1"},
+		{"ff<span>i</span>", false, "1 1"},
+		{"\u3042ffi", true, "2"},
+		{"\u3042<span>ffi</span>", true, "1 1"},
 	} {
 		data := collectShapedItems(t, fonts, "writing-mode:vertical-rl", c.content)
 		checkItemResults(t, data)
 		for i, item := range textItems(data) {
-			if got := item.TextShapeResult.HasVerticalOffsets(); got != c.upright[i] {
-				t.Errorf("%s: text item %d has upright glyphs: %v, want %v", c.content, i, got, c.upright[i])
+			if got := item.TextShapeResult.HasVerticalOffsets(); got != c.upright {
+				t.Errorf("%s: text item %d has upright glyphs: %v, want %v", c.content, i, got, c.upright)
 			}
 		}
 		if got := glyphCounts(data); got != c.counts {
