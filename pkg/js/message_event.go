@@ -87,7 +87,7 @@ func (ctx *domContext) constructMessageEvent(context string, arguments []goja.Va
 		})
 	}
 	if source := init.get("source"); !isUndefinedOrNull(source) {
-		if !ctx.isEventTarget(source) {
+		if object, ok := source.(*goja.Object); !ok || !ctx.isEventTarget(object) {
 			init.throwForMember("source", notConverted+"EventTarget'.")
 		}
 		event.source = source
@@ -95,18 +95,21 @@ func (ctx *domContext) constructMessageEvent(context string, arguments []goja.Va
 	if activation := init.get("userActivation"); !isUndefinedOrNull(activation) {
 		init.throwForMember("userActivation", notConverted+"UserActivation'.")
 	}
+	// Once every member is converted: MessageEvent::Create and IsValidSource (message_event.cc:235-244 and
+	// :47-50 @ feb46ee808abee961e9321277b70b55697d3f8ad, :232-241 and
+	// :47-50 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 has no
+	// MessagePort and no ServiceWorker.
+	if source, ok := event.source.(*goja.Object); ok && !ctx.isWindow(source) {
+		throwTypeError(vm, context+"The optional 'source' property is neither a Window nor MessagePort.")
+	}
 	return event
 }
 
-// isEventTarget reports whether v is an EventTarget: a window, or an object
-// script can listen at.
-func (ctx *domContext) isEventTarget(v goja.Value) bool {
-	object, ok := v.(*goja.Object)
-	if !ok {
-		return false
-	}
-	_, listens := goja.AssertFunction(object.Get("addEventListener"))
-	return listens || ctx.isWindow(object)
+// isEventTarget reports whether object is an EventTarget: a window, a document, or
+// the wrapper of a node or of a FileReader, which stands in the cache as one
+// (fileReader.target).
+func (ctx *domContext) isEventTarget(object *goja.Object) bool {
+	return ctx.isWindow(object) || isProxyIn(ctx.documentProxies, object) || isProxyIn(ctx.cache, object)
 }
 
 // dispatchMessageEvent dispatches the event of a message at the window of

@@ -217,9 +217,9 @@ func (ctx *domContext) isWindow(object *goja.Object) bool {
 	return object == ctx.vm.GlobalObject() || isProxyIn(ctx.windowProxies, object)
 }
 
-// isProxyIn reports whether object is one of proxies: the windowProxies or
-// documentProxies of a context.
-func isProxyIn(proxies map[*html.Document]goja.Value, object *goja.Object) bool {
+// isProxyIn reports whether object is one of proxies: the windowProxies,
+// documentProxies or cache of a context.
+func isProxyIn[K comparable](proxies map[K]goja.Value, object *goja.Object) bool {
 	for _, proxy := range proxies {
 		if proxy.SameAs(object) {
 			return true

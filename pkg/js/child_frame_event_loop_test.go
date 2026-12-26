@@ -235,6 +235,15 @@ func TestFrameMessageIntrinsics(t *testing.T) {
 	}
 }
 
+// A task of one document sees the present time on the animation clocks of all
+// of them: a frame's timer that seeks an animation of the page starts it from
+// now, not from the page's last frame, and the page's timer one of the frame.
+func TestFrameSeeksAnimation(t *testing.T) {
+	if err := runChrome159Page(t, "frame_seeks_animation"); err != nil {
+		t.Error(err)
+	}
+}
+
 // The end of a frame's script context leaves the interrupt of a task that
 // was given up in place: the frame's script that removed the frame is still
 // running then.

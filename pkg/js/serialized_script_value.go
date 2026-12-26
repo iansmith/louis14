@@ -13,13 +13,17 @@ import (
 
 // This file is the structured clone of a message: what
 // V8ScriptValueSerializer and V8ScriptValueDeserializer
-// (bindings/core/v8/serialization/v8_script_value_serializer.cc; its lines and
-// those of serialized_script_value.cc beside it are cited @
+// (bindings/core/v8/serialization/v8_script_value_serializer.cc) do over V8's
+// ValueSerializer and ValueDeserializer (src/objects/value-serializer.cc in
+// V8). The serialized form in between is not observable, so there is none: the
+// clone is made in the receiving runtime as the source is read.
+//
+// Lines are cited at two revisions. Those of v8_script_value_serializer.cc
+// and of serialized_script_value.cc beside it are @
 // feb46ee808abee961e9321277b70b55697d3f8ad, then @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) do over V8's ValueSerializer and
-// ValueDeserializer (src/objects/value-serializer.cc). The serialized form in
-// between is not observable, so there is none: the clone is made in the
-// receiving runtime as the source is read.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; those of value-serializer.cc are
+// @ V8 f2f87d7723b08e31fde6cca9148937ce907309cf, then @ V8
+// 656758a06c15addc37d10be10801718391848998, which the DEPS of the two name.
 //
 // Not ported: the [Serializable] and [Transferable] interfaces (Blob,
 // DOMMatrix, ImageBitmap, MessagePort and so on), which throw as the other
@@ -28,7 +32,8 @@ import (
 // cloneIntrinsics are the built-in functions of a runtime a clone uses, as
 // they were before any script ran: what script does to Map or Map.prototype
 // does not change the clone of a Map. frozenArray is MessageEvent's
-// (messageEvent.ports).
+// (messageEvent.ports), and the errors the bindings throw are made here too
+// (namedError).
 type cloneIntrinsics struct {
 	vm        *goja.Runtime
 	functions map[string]goja.Callable
@@ -36,26 +41,32 @@ type cloneIntrinsics struct {
 	objectPrototype *goja.Object
 }
 
-// cloneIntrinsicsProgram makes the functions of cloneIntrinsics.
+// cloneIntrinsicsProgram makes the functions of cloneIntrinsics. What they
+// use when they are called was read here.
 var cloneIntrinsicsProgram = goja.MustCompile("cloneIntrinsics", `(function () {
 	var uncurry = Function.prototype.bind.bind(Function.prototype.call);
 	var getterOf = (prototype, key) => uncurry(Object.getOwnPropertyDescriptor(prototype, key).get);
 	var getPrototypeOf = Object.getPrototypeOf, getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 	var getOwnPropertySymbols = Object.getOwnPropertySymbols, toStringTag = Symbol.toStringTag;
-	var freeze = Object.freeze;
+	var freeze = Object.freeze, setPrototypeOf = Object.setPrototypeOf, newInstance = Reflect.construct, toString = String;
+	// A list to fill by index: no setter script gave Array.prototype sees it.
+	var newList = () => setPrototypeOf([], null);
+	var hasOwn = uncurry(Object.prototype.hasOwnProperty);
 	var mapForEach = uncurry(Map.prototype.forEach), mapSet = uncurry(Map.prototype.set);
 	var setForEach = uncurry(Set.prototype.forEach), setAdd = uncurry(Set.prototype.add);
 	var typedArrayPrototype = getPrototypeOf(Uint8Array.prototype);
 	var typedArrayName = getterOf(typedArrayPrototype, toStringTag);
 	var typedArrayView = ["buffer", "byteOffset", "length"].map(key => getterOf(typedArrayPrototype, key));
 	var dataView = ["buffer", "byteOffset", "byteLength"].map(key => getterOf(DataView.prototype, key));
-	var constructors = {Date, RegExp, Map, Set, Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError, DataView,
+	var errors = {__proto__: null, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError};
+	var constructors = {...errors, Date, RegExp, Map, Set, Error, DataView,
 		Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array,
 		BigInt64Array, BigUint64Array};
-	var isError = name => /^(Eval|Range|Reference|Syntax|Type|URI)Error$/.test(name);
+	// The value of an own data property in an array, an empty one for any other.
+	var ownData = (object, key) => { var d = getOwnPropertyDescriptor(object, key); return d && hasOwn(d, "value") ? [d.value] : []; };
 	return {
 		frozenArray: () => freeze([]),
-		construct: (name, ...args) => new constructors[name](...args),
+		construct: (name, ...args) => newInstance(constructors[name], args),
 		sourceText: uncurry(Function.prototype.toString),
 		primitiveNumber: uncurry(Number.prototype.valueOf),
 		primitiveString: uncurry(String.prototype.valueOf),
@@ -65,8 +76,8 @@ var cloneIntrinsicsProgram = goja.MustCompile("cloneIntrinsics", `(function () {
 		regExpSource: getterOf(RegExp.prototype, "source"),
 		regExpFlags: getterOf(RegExp.prototype, "flags"),
 		// The keys and values in turn.
-		mapEntries: map => { var n = 0, entries = []; mapForEach(map, (value, key) => { entries[n++] = key; entries[n++] = value; }); return entries; },
-		setValues: set => { var n = 0, values = []; setForEach(set, value => { values[n++] = value; }); return values; },
+		mapEntries: map => { var n = 0, entries = newList(); mapForEach(map, (value, key) => { entries[n++] = key; entries[n++] = value; }); return entries; },
+		setValues: set => { var n = 0, values = newList(); setForEach(set, value => { values[n++] = value; }); return values; },
 		mapSet, setAdd,
 		// An array buffer view as its constructor's name and arguments, none for another object.
 		view: object => {
@@ -77,13 +88,16 @@ var cloneIntrinsicsProgram = goja.MustCompile("cloneIntrinsics", `(function () {
 			} catch (e) { return []; }
 		},
 		// The constructor an error's name stands for.
-		errorConstructor: error => { var name = error.name; return name !== undefined && isError(name = String(name)) ? name : "Error"; },
-		// The value of an own data property in an array, an empty one for any other.
-		ownData: (object, key) => { var d = getOwnPropertyDescriptor(object, key); return d && "value" in d ? [d.value] : []; },
+		errorConstructor: error => { var name = toString(error.name); return errors[name] ? name : "Error"; },
+		ownData,
 		// The class string the object's prototype gives it.
-		classString: object => { try { return String(getPrototypeOf(object)[toStringTag]); } catch (e) { return ""; } },
+		classString: object => { try { return toString(getPrototypeOf(object)[toStringTag]); } catch (e) { return ""; } },
 		// The values the object has under symbols, where a wrapper holds what it wraps.
-		symbolValues: object => getOwnPropertySymbols(object).map(symbol => getOwnPropertyDescriptor(object, symbol).value),
+		symbolValues: object => {
+			var symbols = getOwnPropertySymbols(object), values = newList();
+			for (var i = 0; i < symbols.length; i++) values[i] = ownData(object, symbols[i])[0];
+			return values;
+		},
 	};
 })()`, false)
 
@@ -106,6 +120,11 @@ func (i *cloneIntrinsics) call(name string, arguments ...goja.Value) goja.Value 
 		panic(err)
 	}
 	return value
+}
+
+// construct returns a new object of the built-in class name.
+func (i *cloneIntrinsics) construct(name string, arguments ...goja.Value) goja.Value {
+	return i.call("construct", append([]goja.Value{i.vm.ToValue(name)}, arguments...)...)
 }
 
 // list calls the function name, whose result is an array, and returns the
@@ -211,7 +230,7 @@ func (c *structuredCloner) clone(value goja.Value) goja.Value {
 		return clone
 	}
 	if c.depth++; c.depth > maxCloneDepth {
-		panic(must(c.from.vm.New(c.from.vm.Get("RangeError"), c.from.vm.ToValue("Maximum call stack size exceeded"))))
+		panic(c.from.construct("RangeError", c.from.vm.ToValue("Maximum call stack size exceeded")))
 	}
 	defer func() { c.depth-- }()
 	return c.cloneObject(object)
@@ -224,10 +243,10 @@ func (c *structuredCloner) add(object *goja.Object, clone goja.Value) *goja.Obje
 }
 
 // cloneObject returns the clone of an object met for the first time. The
-// cases are those of V8's ValueSerializer::WriteJSReceiver, told apart by
-// goja's class names and Go types, which script cannot change; a platform
-// object is WriteHostObject's (:956, :959), whose message names the
-// interface.
+// cases are those of V8's ValueSerializer::WriteJSReceiver (:611, :587), told
+// apart by goja's class names and Go types, which script cannot change; a
+// platform object is V8ScriptValueSerializer::WriteHostObject's (:956, :959),
+// whose message names the interface.
 func (c *structuredCloner) cloneObject(object *goja.Object) *goja.Object {
 	if c.ctx.isWindow(object) {
 		c.throwNotCloneable("#<Window>")
@@ -252,9 +271,9 @@ func (c *structuredCloner) cloneObject(object *goja.Object) *goja.Object {
 		_ = clone.Set("length", object.Get("length"))
 		return c.cloneProperties(object, clone)
 	case "Date":
-		return c.add(object, c.construct(class, c.from.call("time", object)))
+		return c.add(object, c.to.construct(class, c.from.call("time", object)))
 	case "RegExp":
-		return c.add(object, c.construct(class, c.from.call("regExpSource", object), c.from.call("regExpFlags", object)))
+		return c.add(object, c.to.construct(class, c.from.call("regExpSource", object), c.from.call("regExpFlags", object)))
 	case "Number", "String", "Boolean":
 		return c.add(object, c.from.call("primitive"+class, object))
 	case "Error":
@@ -274,14 +293,14 @@ func (c *structuredCloner) cloneObject(object *goja.Object) *goja.Object {
 	case promiseType:
 		c.throwNotCloneable("#<Promise>")
 	case mapType:
-		entries, clone := c.from.list("mapEntries", object), c.add(object, c.construct("Map"))
+		entries, clone := c.from.list("mapEntries", object), c.add(object, c.to.construct("Map"))
 		for i := 0; i < len(entries); i += 2 {
 			key := c.clone(entries[i])
 			c.to.call("mapSet", clone, key, c.clone(entries[i+1]))
 		}
 		return clone
 	case setType:
-		values, clone := c.from.list("setValues", object), c.add(object, c.construct("Set"))
+		values, clone := c.from.list("setValues", object), c.add(object, c.to.construct("Set"))
 		for _, value := range values {
 			c.to.call("setAdd", clone, c.clone(value))
 		}
@@ -298,7 +317,7 @@ func (c *structuredCloner) cloneObject(object *goja.Object) *goja.Object {
 	if kind.Kind() == reflect.Slice || class == "DataView" {
 		if view := c.from.list("view", object); view != nil {
 			view[1] = c.clone(view[1])
-			return c.add(object, c.construct(view[0].String(), view[1:]...))
+			return c.add(object, c.to.construct(view[0].String(), view[1:]...))
 		}
 	}
 	if hasOwnPrototype {
@@ -318,16 +337,10 @@ var (
 	setType           = reflect.TypeFor[[]any]()
 )
 
-// construct returns a new object of the receiving runtime, of the built-in
-// class name.
-func (c *structuredCloner) construct(name string, arguments ...goja.Value) goja.Value {
-	return c.to.call("construct", append([]goja.Value{c.to.vm.ToValue(name)}, arguments...)...)
-}
-
 // cloneProperties clones the own enumerable properties of object that have a
 // string for a name into clone, and returns it. The names are listed before
 // the first getter runs; a property gone by its turn is left out
-// (ValueSerializer::WriteJSObjectPropertiesSlow).
+// (ValueSerializer::WriteJSObjectPropertiesSlow, :1306, :1283).
 func (c *structuredCloner) cloneProperties(object, clone *goja.Object) *goja.Object {
 	for _, key := range object.Keys() {
 		if value := object.Get(key); value != nil {
@@ -338,10 +351,10 @@ func (c *structuredCloner) cloneProperties(object, clone *goja.Object) *goja.Obj
 }
 
 // cloneError clones an error: its class by its name, and its own message,
-// cause and stack (ValueSerializer::WriteJSError). Its other properties are
-// lost.
+// cause and stack (ValueSerializer::WriteJSError, :1152, :1116). Its other
+// properties are lost.
 func (c *structuredCloner) cloneError(object *goja.Object) *goja.Object {
-	clone := c.construct(c.from.call("errorConstructor", object).String()).ToObject(c.to.vm)
+	clone := c.to.construct(c.from.call("errorConstructor", object).String()).ToObject(c.to.vm)
 	define := func(name string, value goja.Value) {
 		_ = clone.DefineDataProperty(name, value, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE)
 	}

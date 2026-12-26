@@ -243,7 +243,19 @@ func (l *eventLoop) runReadyTask() bool {
 	return true
 }
 
-// runTask runs step as one task: the animation clock learns that a new task
+// notifyTaskStart tells the animation clocks of all the page's documents with
+// an engine that a new task begins: the task may read the time of any of
+// them, and the count of tasks is one for all clocks in Blink
+// (AnimationClock::NotifyTaskStart and the static currently_running_task_,
+// core/animation/animation_clock.h:86, :101 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (l *eventLoop) notifyTaskStart() {
+	for _, e := range l.engines {
+		e.doc.AnimationClock.NotifyTaskStart()
+	}
+}
+
+// runTask runs step as one task: the animation clocks learn that a new task
 // began, the tasks step posts (image load and error events) run after it,
 // and the wait for the screenshot sees what it did to the root element.
 // Script has run, so style needs an update.
@@ -266,7 +278,7 @@ func (e *Engine) runTask(step func() error) (err error) {
 			panic(r)
 		}
 	}()
-	e.doc.AnimationClock.NotifyTaskStart()
+	e.notifyTaskStart()
 	e.needsLayoutTreeUpdate = true
 	err = step()
 	e.runPostedTasks()

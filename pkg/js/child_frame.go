@@ -155,7 +155,7 @@ func (e *Engine) nameFrame(err error) error {
 // answer for a top-level document and for the document of a frame that is
 // gone. Mirrors Document::LocalOwner → Frame::DeprecatedLocalOwner, which a
 // frame detached from its owner no longer has (Frame::Detach,
-// core/frame/frame.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// core/frame/frame.cc:112 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (l *eventLoop) frameOwner(doc *html.Document) *html.Node {
 	container := doc.Source.Container
 	if container == nil {
@@ -203,12 +203,17 @@ func (l *eventLoop) isAttached(doc *html.Document) bool {
 // is gone: removed from its page, pointed at another source, or in a frame
 // that is. The first call to find that ends the script context
 // (contextDestroyed) and takes the engine from the event loop, for good.
-// Mirrors ExecutionContext::IsContextDestroyed, which is true from
-// LocalDOMWindow::FrameDestroyed on.
+// Mirrors ContextLifecycleNotifier::IsContextDestroyed
+// (platform/context_lifecycle_notifier.h:26), which is true from
+// LocalDOMWindow::FrameDestroyed on (core/frame/local_dom_window.cc:1116-1148 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1114-1147 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
-// Divergence: louis14 has no hook at the removal, so a frame removed and
-// inserted again in one task, before anything asks, stays what it was; Blink
-// destroys its document and loads another.
+// Divergence: Blink destroys the document at the removal, and loads another
+// when the frame owner is inserted again. louis14 has a hook at neither: a
+// frame removed and inserted again in one task, before anything asks, stays
+// what it was, and one inserted again later keeps its old document, whose
+// scripts no longer run.
 func (e *Engine) isContextDestroyed() bool {
 	if e.destroyed || !e.isChildFrame || e.isAttached(e.doc) {
 		return e.destroyed

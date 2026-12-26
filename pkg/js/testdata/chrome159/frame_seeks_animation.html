@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<style>
+@keyframes move { to { margin-left: 10px } }
+#box { animation: move 100ms forwards }
+</style>
+<div id="log"></div>
+<div id="box">page</div>
+<!-- The page and the frame each seek the animation of the other to its start, long after it has ended: it plays and ends again. -->
+<iframe id="frame" srcdoc='<!DOCTYPE html>
+<style>
+@keyframes move { to { margin-left: 10px } }
+#box { animation: move 100ms forwards }
+</style>
+<div id="box">frame</div>
+<script>
+function log(s) { top.document.getElementById("log").textContent += s + ";"; }
+var pageBox = parent.document.getElementById("box"), ends = 0;
+function seekPage() {
+  log("frame seeks");
+  pageBox.getAnimations()[0].currentTime = 0;
+}
+document.getElementById("box").addEventListener("animationend", () => {
+  if (++ends == 1) return setTimeout(seekPage, 303);
+  log("frame ends again");
+  top.document.documentElement.classList.remove("reftest-wait");
+});
+</script>'></iframe>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+var ends = 0;
+function seekFrame() {
+  log("page seeks");
+  document.getElementById("frame").contentDocument.getElementById("box").getAnimations()[0].currentTime = 0;
+}
+document.getElementById("box").addEventListener("animationend", () => {
+  if (++ends == 1) return;
+  log("page ends again");
+  setTimeout(seekFrame, 303);
+});
+</script>

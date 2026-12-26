@@ -23,6 +23,10 @@ func TestPostMessageTransfer(t *testing.T) { runChrome159Scenario(t, "post_messa
 // window, window.onmessage.
 func TestMessageEvent(t *testing.T) { runChrome159Scenario(t, "message_event") }
 
+// The source of a script's MessageEvent is a window: another EventTarget is
+// refused, and an object that only looks like one is none.
+func TestMessageEventSource(t *testing.T) { runChrome159Scenario(t, "message_event_source") }
+
 // A message reaches a window whose origin is the target origin only, and
 // tells the origin of the window that sent it, "null" for one that has none
 // to tell (LocalDOMWindow::DispatchMessageEventWithOriginCheck,

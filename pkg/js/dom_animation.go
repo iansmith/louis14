@@ -358,10 +358,7 @@ func (w *animationWrapper) effect() goja.Value {
 // namedError builds an Error object with the given name, the shape of a
 // DOMException.
 func (ctx *domContext) namedError(name, message string) goja.Value {
-	ex, err := ctx.vm.New(ctx.vm.Get("Error"), ctx.vm.ToValue(message))
-	if err != nil {
-		return ctx.vm.ToValue(message)
-	}
+	ex := ctx.engine.cloneIntrinsics.construct("Error", ctx.vm.ToValue(message)).ToObject(ctx.vm)
 	_ = ex.Set("name", name)
 	return ex
 }
@@ -574,9 +571,9 @@ func (l *eventLoop) runAnimationFrame() {
 		})
 	}()
 	l.lastFrameTime = l.now
+	l.notifyTaskStart()
 	l.forEachEngine(func(e *Engine) {
 		clock := &e.doc.AnimationClock
-		clock.NotifyTaskStart()
 		clock.SetAllowedToDynamicallyUpdateTime(false)
 		clock.UpdateTime(l.now)
 	})

@@ -21,3 +21,6 @@ log. The `reftest-wait` class keeps louis14's event loop running until the page
 is done and means nothing to Chrome. Chrome's `--dump-dom` runs no
 frame callback in a frame, so the logs of `frame_animation_order.html` and
 `frame_removed_in_listener.html` were read off screenshots of the pages.
+`frame_seeks_animation.html` was dumped without `--virtual-time-budget`, under
+which Chrome dispatches no animation event, with a slow image added that kept
+the load event, and so the dump, waiting for 4 seconds.
