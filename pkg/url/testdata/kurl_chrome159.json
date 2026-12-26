@@ -1356,6 +1356,169 @@
     "search": "",
     "hash": ""
    }
+  },
+  {
+   "url": "http://ab--c.\u00e9.test/",
+   "base": null,
+   "want": {
+    "href": "http://ab--c.xn--9ca.test/",
+    "origin": "http://ab--c.xn--9ca.test",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "ab--c.xn--9ca.test",
+    "hostname": "ab--c.xn--9ca.test",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://-a.\u00e9.test/",
+   "base": null,
+   "want": {
+    "href": "http://-a.xn--9ca.test/",
+    "origin": "http://-a.xn--9ca.test",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "-a.xn--9ca.test",
+    "hostname": "-a.xn--9ca.test",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://a-.\u00e9.test/",
+   "base": null,
+   "want": {
+    "href": "http://a-.xn--9ca.test/",
+    "origin": "http://a-.xn--9ca.test",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "a-.xn--9ca.test",
+    "hostname": "a-.xn--9ca.test",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://\u00e9--x.test/",
+   "base": null,
+   "want": {
+    "href": "http://xn----x-9la.test/",
+    "origin": "http://xn----x-9la.test",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "xn----x-9la.test",
+    "hostname": "xn----x-9la.test",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://a.-\u00e9.test/",
+   "base": null,
+   "want": {
+    "href": "http://a.xn----bga.test/",
+    "origin": "http://a.xn----bga.test",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "a.xn----bga.test",
+    "hostname": "a.xn----bga.test",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://\u00e9-.test/",
+   "base": null,
+   "want": {
+    "href": "http://xn----9fa.test/",
+    "origin": "http://xn----9fa.test",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "xn----9fa.test",
+    "hostname": "xn----9fa.test",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://ab--\u00e9.test/",
+   "base": null,
+   "want": {
+    "href": "http://xn--ab---epa.test/",
+    "origin": "http://xn--ab---epa.test",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "xn--ab---epa.test",
+    "hostname": "xn--ab---epa.test",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://xn--9ca-.test/",
+   "base": null,
+   "want": {
+    "href": "http://xn--9ca-.test/",
+    "origin": "http://xn--9ca-.test",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "xn--9ca-.test",
+    "hostname": "xn--9ca-.test",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://-.\u00e9/",
+   "base": null,
+   "want": {
+    "href": "http://-.xn--9ca/",
+    "origin": "http://-.xn--9ca",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "-.xn--9ca",
+    "hostname": "-.xn--9ca",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://xn--a.\u00e9.test/",
+   "base": null,
+   "error": "TypeError: Failed to construct 'URL': Invalid URL"
+  },
+  {
+   "url": "http://a\u200db.\u00e9/",
+   "base": null,
+   "error": "TypeError: Failed to construct 'URL': Invalid URL"
   }
  ],
  "set": [

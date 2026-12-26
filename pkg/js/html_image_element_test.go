@@ -12,6 +12,7 @@ import (
 	"louis14/pkg/network/cors"
 	"louis14/pkg/weborigin"
 	"maps"
+	"strings"
 	"testing"
 )
 
@@ -178,7 +179,9 @@ func TestImageParsedLoadBeforeWindowLoad(t *testing.T) {
 }
 
 // new Image(w, h) converts its arguments with WebIDL ToUint32 (unsigned
-// long): non-finite → 0, truncate, modulo 2^32 (#355 review).
+// long): non-finite → 0, truncate, modulo 2^32 (#355 review); a value above
+// 0x7fffffff is then written as 0, as in Chrome 159
+// (TestImageUnsignedAttributesMatchChrome159).
 func TestImageConstructorToUint32(t *testing.T) {
 	got := runImageScript(t, New(), `
 		var a = new Image(Infinity, NaN);
@@ -186,7 +189,7 @@ func TestImageConstructorToUint32(t *testing.T) {
 		var b = new Image(-1, 4294967297.9);
 		log(b.getAttribute("width") + "," + b.getAttribute("height"));
 	`)
-	if want := "0,0;4294967295,1;"; got != want {
+	if want := "0,0;0,1;"; got != want {
 		t.Errorf("log = %q, want %q", got, want)
 	}
 }
@@ -435,6 +438,72 @@ func TestImageSrcIsAnAbsoluteURL(t *testing.T) {
 		"https://[bad;"
 	if got != want {
 		t.Errorf("log = %q, want %q", got, want)
+	}
+}
+
+// width and height of an <img>, and the arguments of Image(), reflect as an
+// IDL unsigned long limited to 0x7fffffff: a larger value is written as the
+// default, 0, and a <canvas> writes its own defaults
+// (Element::SetUnsignedIntegralAttribute, core/dom/element.cc:12057 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :11536 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, from HTMLImageElement::setWidth
+// and setHeight, core/html/html_image_element.cc:931, :927 @ feb46ee8, :809,
+// :805 @ a9f50e52).
+func TestImageUnsignedAttributesMatchChrome159(t *testing.T) {
+	runChrome159Scenario(t, "image_unsigned_attributes")
+}
+
+// A clone of an image element and an image element the fragment parser made
+// request their image when they get their attributes, connected or not, so
+// they fire load or error with nothing asking for their state first
+// (Element::CloneAttributesFrom and ParserSetAttributes notify each
+// attribute, core/dom/element.cc:12752, :4250 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :12221, :4166 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; HTMLImageElement::ParseAttribute,
+// core/html/html_image_element.cc:337 @ feb46ee8, :323 @ a9f50e52). In a
+// document that is not active, as a <template>'s contents, nothing is
+// requested (ImageLoader::UpdateFromElement, core/loader/image_loader.cc:627
+// @ feb46ee8, :648 @ a9f50e52).
+func TestImageCloneMatchesChrome159(t *testing.T) { runChrome159Scenario(t, "image_clone") }
+
+// A document starts with nothing of the document the engine ran before it
+// (as its event loop does, TestExecuteStartsWithNothingOfThePreviousDocument):
+// no image loader, no available image (an image the earlier document loaded
+// is not complete at once) and no blob: URL, which a document's destruction
+// revokes (PublicURLManager::ContextDestroyed,
+// core/fileapi/public_url_manager.cc:259 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :227 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestExecuteStartsWithoutTheLastDocumentsImagesOrBlobURLs(t *testing.T) {
+	engine := New()
+	// %s is an expression for the blob: URL to fetch.
+	script := fmt.Sprintf(`
+		var img = new Image();
+		img.src = %q;
+		log("complete:" + img.complete);
+		img.onload = function() {
+			var again = new Image();
+			again.src = img.src;
+			log("available:" + again.complete);
+			fetch(%%s).then(function() { log("fetched"); }, function(e) { log(e.name); });
+		};
+	`, pngDataURL(t, 2, 2))
+	first := parseHTMLAt(t, scenarioDocumentURL, logMarkup)
+	got := strings.Split(runLoggingScript(t, engine, first,
+		`var url = URL.createObjectURL(new Blob(["x"])); log(url);`+fmt.Sprintf(script, "url")), ";")
+	if len(got) != 5 || !strings.HasPrefix(got[0], "blob:") ||
+		strings.Join(got[1:], ";") != "complete:false;available:true;fetched;" {
+		t.Fatalf("first document: log = %q", got)
+	}
+	blobURL := fmt.Sprintf("%q", got[0])
+	if got, want := runScriptAt(t, engine, scenarioDocumentURL, "", fmt.Sprintf(script, blobURL)),
+		"complete:false;available:true;TypeError;"; got != want {
+		t.Errorf("second document: log = %q, want %q", got, want)
+	}
+	for node := range engine.imageLoaders {
+		if node.GetDocument() == first {
+			t.Errorf("the engine keeps the image loader of an element of the first document")
+		}
 	}
 }
 

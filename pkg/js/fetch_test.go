@@ -21,6 +21,13 @@ import (
 // a9f50e52).
 func TestFetch(t *testing.T) { runChrome159Scenario(t, "fetch") }
 
+// json() parses with v8::JSON::Parse and rejects with the exception it
+// threw, which a page's own JSON.parse and SyntaxError do not replace
+// (BodyJsonConsumer::DidFetchDataLoadedString, core/fetch/body.cc:189 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :182 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFetchJSON(t *testing.T) { runChrome159Scenario(t, "fetch_json") }
+
 // pageFetcher is a page's resource fetcher that keeps the requests it was
 // asked, in order, answers the URLs in data with a response of responseType,
 // and knows the MIME type of each. The type is asked of the fetcher by URL
