@@ -52,9 +52,26 @@ func computeMinMaxSizesOfGeometry(ctx *LayoutContext, node *LayoutInputNode, spa
 	// under a percentage inline-size: its content sizes answer for that
 	// (contentMinimumInlineSize).
 	if node.IsReplaced() {
-		if compressesAsReplaced(node.DOMNode) || !hasPercentLogicalWidth(style, wdm) {
-			return ComputeMinAndMaxContentContributionForReplaced(ctx, node, space)
+		// A textarea's sizes here hold its scrollbar, which the caller adds
+		// again with geom. Take it out of the contribution; under a
+		// percentage inline-size, out of the content sizes, so that the min
+		// and max lengths, which already resolve without it, lose nothing
+		// (CalculateMinMaxSizesIgnoringChildren, length_utils.cc:1917-1924 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1923-1930 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		withoutScrollbar := func(sizes MinMaxSizes) MinMaxSizes {
+			if node.DOMNode.HasHTMLTagName("textarea") {
+				scrollbar := geom.Scrollbar.InlineSum()
+				sizes.MinContent = max(0, sizes.MinContent-scrollbar)
+				sizes.MaxContent = max(0, sizes.MaxContent-scrollbar)
+			}
+			return sizes
 		}
+		if compressesAsReplaced(node.DOMNode) || !hasPercentLogicalWidth(style, wdm) {
+			return withoutScrollbar(ComputeMinAndMaxContentContributionForReplaced(ctx, node, space))
+		}
+		measured := contentSizes
+		contentSizes = func() MinMaxSizes { return withoutScrollbar(measured()) }
 		// A percentage min or max inline-size beside it does not resolve: a
 		// child's contribution has no percentage resolution inline-size
 		// (MinMaxConstraintSpaceBuilder::SetPercentageResolutionBlockSize,
@@ -503,9 +520,12 @@ func measureNodeContentMinMax(node *LayoutInputNode, ctx *LayoutContext, style *
 	// ComputeMinMaxSizes, column_layout_algorithm.cc:433-441 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Without one the algorithm
 	// ignores the children (length_utils.cc:1929-1934), except where it
-	// handles containment itself (handlesSizeContainmentItself).
+	// handles containment itself (handlesSizeContainmentItself). A subgrid whose
+	// grid is being sized is measured by its columns even so
+	// (ComputeSubgridMinMaxSizes, grid_layout_algorithm.cc:337-345 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad, reads no override).
 	override, hasLength, contained := overrideIntrinsicContentInlineSize(style, wdm)
-	if hasLength {
+	if hasLength && !space.GridLayoutSubtree.isBeingSized() {
 		return MinMaxSizes{MinContent: override, MaxContent: override}
 	}
 	if contained && !handlesSizeContainmentItself(node, style) {

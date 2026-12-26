@@ -449,15 +449,9 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 			style.Set("display", "inline-block")
 		}
 		// Blink/Firefox/Safari: textarea defaults to content-box (border-box is
-		// gated behind the experimental AppearanceBase feature). Default width
-		// 173px and height 54px are border-box-ish approximations of 20 cols × 2 rows
-		// but we express them as content-box to match the standard box model.
-		if _, ok := style.Get("width"); !ok {
-			style.Set("width", "167px")
-		}
-		if _, ok := style.Get("height"); !ok {
-			style.Set("height", "48px")
-		}
+		// gated behind the experimental AppearanceBase feature). The UA sheet
+		// gives it no width or height: its default size is layout's
+		// (textareaNaturalSize), so containers can size it.
 		setFormPadding(style, "2px", "2px", "2px", "2px")
 		setFormBorder(style, "1px", "solid", "#767676")
 		if _, ok := style.Get("background-color"); !ok {

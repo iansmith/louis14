@@ -41,8 +41,8 @@ type GridBreakTokenData struct {
 	// (grid_items).
 	GridItems []*gridItem
 	// GridLayoutSubtree is the sized grid (grid_layout_subtree). Blink's is
-	// the root of a subtree of layout data, one node per subgrid; louis14
-	// has no subgrid yet and carries the grid's own data.
+	// the root of a subtree of layout data, one node per subgrid; this is the
+	// grid's own data, and a subgrid's is with its item (gridItem.subgrid).
 	GridLayoutSubtree *gridTrackGeometry
 	// IntrinsicBlockSize is the stitched grid's intrinsic block size
 	// (intrinsic_block_size), growing as rows expand or move to the next

@@ -18,10 +18,12 @@ import (
 // (LayoutReplaced::ComputeNaturalSizingInfo, layout_replaced.cc:505-516 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An inline <svg> ignores
 // object-view-box (LayoutSVGRoot::ShouldApplyObjectViewBox,
-// layout_svg_root.h:166-169).
+// layout_svg_root.h:166-169), and so does a default size: a <textarea> is not
+// a LayoutReplaced (layout_text_control_multi_line.h:13 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func GetNaturalSizingInfo(ctx *LayoutContext, node *LayoutInputNode) NaturalSizingInfo {
 	info := getNaturalDimensions(ctx, node)
-	if node.DOMNode == nil || node.DOMNode.TagName == "svg" {
+	if node.DOMNode == nil || node.DOMNode.TagName == "svg" || info.IsDefaultSize {
 		return info
 	}
 	s := node.Style()
@@ -80,10 +82,7 @@ func getNaturalDimensions(ctx *LayoutContext, node *LayoutInputNode) NaturalSizi
 		// define a natural ratio between width and height.
 		return MakeSizeNaturalSizingInfo(geometry.SizeF{Width: 300, Height: 150})
 	case "textarea":
-		// Form controls have intrinsic dimensions but no aspect ratio.
-		// Textarea default: ~173×54 border-box per UA stylesheet; content-box
-		// is 167×48 (minus 2×1px border + 2×2px padding).
-		return MakeSizeNaturalSizingInfo(geometry.SizeF{Width: 167, Height: 48})
+		return textareaNaturalSizingInfo(node)
 	case "input":
 		if isCheckboxOrRadio(node.DOMNode) {
 			return toggleNaturalDimensions(node.Style())
@@ -97,6 +96,46 @@ func getNaturalDimensions(ctx *LayoutContext, node *LayoutInputNode) NaturalSizi
 	default:
 		return MakeSizeNaturalSizingInfo(geometry.SizeF{Width: 300, Height: 150})
 	}
+}
+
+// textareaNaturalSizingInfo is a textarea's default size, with no aspect
+// ratio, and the scrollbars and gutters its box has.
+func textareaNaturalSizingInfo(node *LayoutInputNode) NaturalSizingInfo {
+	style := node.Style()
+	info := MakeSizeNaturalSizingInfo(textareaNaturalSize(style))
+	info.IsDefaultSize = true
+	wdm := NewWritingDirectionMode(style)
+	scrollbars := ToPhysicalEdges(computeScrollbarsForNode(node, style, wdm), wdm)
+	info.Scrollbar = geometry.SizeF{Width: scrollbars.Left + scrollbars.Right, Height: scrollbars.Top + scrollbars.Bottom}
+	return info
+}
+
+// textareaNaturalSize is a textarea's default content-box size, the classic
+// scrollbar it may have included: the inline-size adds its thickness under
+// block-direction overflow scroll or auto, the block-size only under
+// inline-direction overflow scroll. Mirrors TextAreaIntrinsicInlineSize and
+// TextAreaIntrinsicBlockSize (core/layout/layout_box.cc:167-180 and 227-254 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :170-183 and 230-257 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) for the scrollbar; the size
+// without it, 167×48, stands in for their cols and rows.
+func textareaNaturalSize(style *css.Style) geometry.SizeF {
+	inline, block := 167.0, 48.0
+	if style == nil {
+		return geometry.SizeF{Width: inline, Height: block}
+	}
+	wdm := NewWritingDirectionMode(style)
+	if isOverflowAutoOrScrollInBlockDirection(style, wdm) {
+		inline += classicScrollbarWidth(style)
+	}
+	inlineOverflow := style.GetOverflowX()
+	if wdm.IsVertical() {
+		inlineOverflow = style.GetOverflowY()
+	}
+	if inlineOverflow == css.OverflowScroll {
+		block += classicScrollbarWidth(style)
+	}
+	size := ToPhysicalSize(LogicalSize{InlineSize: inline, BlockSize: block}, wdm.WM)
+	return geometry.SizeF{Width: size.Width, Height: size.Height}
 }
 
 // isCheckboxOrRadio reports whether node is an <input> in the checkbox or

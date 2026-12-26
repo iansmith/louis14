@@ -320,6 +320,12 @@ type ConstraintSpace struct {
 	// TableSectionData.Sections, or -1 when not layout-ing a section.
 	// Mirrors Blink's TableSectionIndex accessor.
 	TableSectionIndex int
+
+	// GridLayoutSubtree is set for a subgrid: its node of the sizing tree of
+	// the grid it takes tracks from. Mirrors ConstraintSpace::
+	// GetGridLayoutSubtree (constraint_space.h:797-799 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	GridLayoutSubtree *gridLayoutSubtree
 }
 
 // AutoSizeBehavior is the behaviour of the 'auto' keyword on a main size.
@@ -844,6 +850,15 @@ func (b *ConstraintSpaceBuilder) SetShouldIgnoreForcedBreaks() *ConstraintSpaceB
 // (table_layout_algorithm.cc ~L979-1044).
 func (b *ConstraintSpaceBuilder) SetTableSectionData(d *TableConstraintSpaceData) *ConstraintSpaceBuilder {
 	b.space.TableSectionData = d
+	return b
+}
+
+// SetGridLayoutSubtree gives a subgrid its node of its grid's sizing tree
+// (ConstraintSpaceBuilder::SetGridLayoutSubtree,
+// constraint_space_builder.h:628-632 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (b *ConstraintSpaceBuilder) SetGridLayoutSubtree(subtree *gridLayoutSubtree) *ConstraintSpaceBuilder {
+	b.space.GridLayoutSubtree = subtree
 	return b
 }
 
