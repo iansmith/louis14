@@ -1,0 +1,64 @@
+package render_test
+
+import (
+	"fmt"
+	"image"
+	"testing"
+
+	"louis14/pkg/html"
+	"louis14/pkg/render"
+)
+
+// A caret beside a soft hyphen the line breaks at, as Chrome 159 paints it:
+// before the soft hyphen at the end of the broken line; after it there too,
+// unless the next line's text runs against the block's direction and no white
+// space follows. Where the soft hyphen only splits a line into pieces, the
+// break has nothing to say.
+//
+// Where on its line Chrome paints the caret after a soft hyphen in left to
+// right text of a right to left block turns on Blink's bidi adjustment,
+// which louis14 does not have, so those rows check the line alone. X may be a
+// pixel off: a justified line's positions are fractions, which the two round
+// differently.
+func TestFrameCaret_OffsetAtSoftHyphen(t *testing.T) {
+	// Chrome's UA style for contenteditable changes where lines break, which
+	// louis14 does not have: the page sets the two properties back.
+	const style = `<!doctype html><style>@font-face{font-family:Ar;src:url(NotoKufiArabic-Regular.ttf)}body{margin:0;background:white}#t{font:20px/20px Ahem;color:transparent;outline:none;line-break:auto;overflow-wrap:normal;caret-color:lime;caret-animation:manual;hyphenate-character:"Z"}</style>`
+	for _, tc := range []struct {
+		name, css, attr, body string
+		offsets               []int       // UTF-16
+		lineOnly              bool        // only the caret's line is checked: want.Y
+		want                  image.Point // the caret's top left corner
+	}{
+		{name: "at the break", css: "width:70px", body: "XX&shy;YYYY", offsets: []int{2, 3}, want: image.Pt(40, 0)},
+		{name: "two at the break", css: "width:70px", body: "XX&shy;&shy;YYYY", offsets: []int{2, 3, 4}, want: image.Pt(40, 0)},
+		{name: "leading", css: "width:280px", body: "&shy;XXYYYY", offsets: []int{0, 1}, want: image.Pt(0, 0)},
+		{name: "after a transform that changes lengths", css: "width:110px;text-transform:uppercase", body: "ßß&shy;YYYY", offsets: []int{2, 3}, want: image.Pt(80, 0)},
+		{name: "before a forced break", css: "width:280px;white-space:pre", body: "XX&shy;\nYY", offsets: []int{2, 3}, want: image.Pt(40, 0)},
+		{name: "vertical", css: "writing-mode:vertical-rl;height:70px;width:100px", body: "XX&shy;YYYY", offsets: []int{2, 3}, want: image.Pt(80, 40)},
+		{name: "right to left text in a right to left block", css: "width:70px;unicode-bidi:bidi-override", attr: "dir=rtl", body: "XX&shy;YYYY", offsets: []int{2, 3}, want: image.Pt(30, 0)},
+		{name: "before, left to right text in a right to left block", css: "width:70px", attr: "dir=rtl", body: "XX&shy;&shy;YYY", offsets: []int{2, 3}, want: image.Pt(50, 0)},
+		{name: "after, left to right text in a right to left block", css: "width:70px", attr: "dir=rtl", body: "XX&shy;YYY", offsets: []int{3}, lineOnly: true, want: image.Pt(0, 20)},
+		{name: "after, white space following in a right to left block", css: "width:70px", attr: "dir=rtl", body: "XX&shy; YY", offsets: []int{3}, lineOnly: true, want: image.Pt(0, 0)},
+		{name: "mid-line, between justified pieces", css: "width:200px;text-align:justify", body: "aa &shy;bb cc ddddddd", offsets: []int{3, 4}, want: image.Pt(80, 0)},
+		{name: "mid-line, where the text changes direction", css: "width:280px;font-family:Ahem,Ar", body: "abc&shy;ابت", offsets: []int{4}, want: image.Pt(88, 0)},
+	} {
+		for _, off := range tc.offsets {
+			t.Run(fmt.Sprintf("%s/%d", tc.name, off), func(t *testing.T) {
+				img := render.RenderWithCaret(t, style+`<div id=t contenteditable `+tc.attr+` style="`+tc.css+`">`+tc.body+`</div>`, true,
+					func(target *html.Node) (*html.Node, int) { return target.Children[0], off })
+				caret := pixelBounds(img, isGreen)
+				if caret.Empty() {
+					t.Fatal("no caret")
+				}
+				d := caret.Min.Sub(tc.want)
+				if tc.lineOnly {
+					d.X = 0
+				}
+				if d.X < -1 || d.X > 1 || d.Y != 0 {
+					t.Errorf("caret at %v, want %v", caret, tc.want)
+				}
+			})
+		}
+	}
+}

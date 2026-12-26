@@ -9,11 +9,11 @@ import (
 	"louis14/pkg/html"
 )
 
-// renderWithCaret renders src after focusing #t, the way HTMLElement.focus()
+// RenderWithCaret renders src after focusing #t, the way HTMLElement.focus()
 // does (Document::SetFocusedElement, then Element::UpdateSelectionOnFocus).
 // collapseAt, when non-nil, then collapses the selection there, as
 // Selection.collapse(node, offset) does.
-func renderWithCaret(t *testing.T, src string, focus bool, collapseAt func(t *html.Node) (*html.Node, int)) *image.RGBA {
+func RenderWithCaret(t *testing.T, src string, focus bool, collapseAt func(t *html.Node) (*html.Node, int)) *image.RGBA {
 	t.Helper()
 	doc := ParsePage(t, src)
 	target := doc.Root.ElementByID("t")
@@ -109,7 +109,7 @@ func TestFrameCaret_Paint(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			img := renderWithCaret(t, base+tc.body, tc.focus, tc.collapseAt)
+			img := RenderWithCaret(t, base+tc.body, tc.focus, tc.collapseAt)
 			for _, p := range tc.pixels {
 				got := img.RGBAAt(p.x, p.y)
 				if !approxColor(got, p.want, 2) {
@@ -127,7 +127,7 @@ func TestFrameCaret_OffsetPastSoftHyphen(t *testing.T) {
 	const style = `<!doctype html><style>body{margin:0;background:white}#t{font:20px/20px Ahem;color:transparent;width:70px;outline:none;caret-color:lime;caret-animation:manual;hyphenate-character:"Z"}</style>`
 	// The caret at offset off of the child of #t at index child.
 	caretAt := func(src string, child, off int) *image.RGBA {
-		return renderWithCaret(t, style+`<div id=t contenteditable>`+src+`</div>`, true,
+		return RenderWithCaret(t, style+`<div id=t contenteditable>`+src+`</div>`, true,
 			func(target *html.Node) (*html.Node, int) { return target.Children[child], off })
 	}
 	got := caretAt("XX&shy;YYYY", 0, 4)

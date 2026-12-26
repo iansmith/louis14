@@ -33,7 +33,7 @@ func TestFrameCaret_OffsetMapsThroughTextTransform(t *testing.T) {
 		{"at the end", 3, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			img := renderWithCaret(t, page, true,
+			img := RenderWithCaret(t, page, true,
 				func(target *html.Node) (*html.Node, int) { return target.Children[0], tc.offset })
 			for cell := range 6 {
 				want := white
@@ -96,9 +96,9 @@ func TestSelection_TransformedOffsetsAreAtCharacterStarts(t *testing.T) {
 func TestFrameCaret_TransformedOffsetIsAtCharacterStart(t *testing.T) {
 	const style = `<!doctype html><style>body{margin:0;background:white}#t{font:50px/1 serif;color:transparent;width:300px;outline:none;caret-color:lime;caret-animation:manual}</style>`
 	caretAfterLetter := func(target *html.Node) (*html.Node, int) { return target.Children[0], 1 }
-	got := renderWithCaret(t, style+`<div id=t contenteditable lang=el style="text-transform:uppercase">`+greekUpperSource+`</div>`, true, caretAfterLetter)
-	want := renderWithCaret(t, style+`<div id=t contenteditable lang=el>`+greekUpperTransformed+`</div>`, true, caretAfterLetter)
-	if bytes.Equal(want.Pix, renderWithCaret(t, style+`<div id=t contenteditable lang=el>`+greekUpperTransformed+`</div>`, true,
+	got := RenderWithCaret(t, style+`<div id=t contenteditable lang=el style="text-transform:uppercase">`+greekUpperSource+`</div>`, true, caretAfterLetter)
+	want := RenderWithCaret(t, style+`<div id=t contenteditable lang=el>`+greekUpperTransformed+`</div>`, true, caretAfterLetter)
+	if bytes.Equal(want.Pix, RenderWithCaret(t, style+`<div id=t contenteditable lang=el>`+greekUpperTransformed+`</div>`, true,
 		func(target *html.Node) (*html.Node, int) { return target.Children[0], 0 }).Pix) {
 		t.Fatal("the caret after the letter paints where the caret before it does: the test tells nothing")
 	}

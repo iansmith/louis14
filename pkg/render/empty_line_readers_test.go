@@ -22,7 +22,7 @@ func TestCaretInBlockWithOnlyEmptyLines(t *testing.T) {
 		{"out-of-flow child of the block", `<div id=t contenteditable style="position:relative"><div style="position:absolute"></div></div>`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			img := renderWithCaret(t, page+tc.body, true, nil)
+			img := RenderWithCaret(t, page+tc.body, true, nil)
 			if got := img.RGBAAt(0, 50); got != lime {
 				t.Errorf("pixel (0,50) = %v, want the caret %v", got, lime)
 			}
