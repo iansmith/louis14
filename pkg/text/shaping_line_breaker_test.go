@@ -127,6 +127,18 @@ func naskhFont(t *testing.T) *Font {
 	return wptFont(t, "LOU1497-Naskh", "noto/NotoNaskhArabic-regular.woff2")
 }
 
+// resultOfRun is the shape result of one run, whose glyphs are in logical
+// order.
+func resultOfRun(run ShapeResultRun, direction geometry.Direction) *ShapeResult {
+	if direction == geometry.DirectionRTL {
+		run.RTL = true
+		slices.Reverse(run.Glyphs)
+	}
+	result := newShapeResult(run.StartIndex, run.NumCharacters, direction)
+	result.insertRun(run)
+	return result
+}
+
 // stickyShaper is a shape function whose glyphs depend on what is shaped
 // with them, as kerning and joining make them: a glyph of advance 10 for
 // each character, but a sticky character (a capital or a space) right after
@@ -136,8 +148,7 @@ func naskhFont(t *testing.T) *Font {
 // advance in the cluster of the character before it.
 func stickyShaper(text string, direction geometry.Direction) func(start, end int) *ShapeResult {
 	return func(start, end int) *ShapeResult {
-		rtl := direction == geometry.DirectionRTL
-		run := ShapeResultRun{FontPath: "sticky", StartIndex: start, NumCharacters: end - start, RTL: rtl}
+		run := ShapeResultRun{FontPath: "sticky", StartIndex: start, NumCharacters: end - start}
 		base, baseIsSticky := -1, false
 		for i, c := range text[start:end] {
 			if unicode.Is(unicode.Mn, c) && base >= 0 {
@@ -154,12 +165,7 @@ func stickyShaper(text string, direction geometry.Direction) func(start, end int
 			base, baseIsSticky = len(run.Glyphs), sticky
 			run.Glyphs = append(run.Glyphs, glyph)
 		}
-		if rtl {
-			slices.Reverse(run.Glyphs)
-		}
-		result := newShapeResult(start, end-start, direction)
-		result.insertRun(run)
-		return result
+		return resultOfRun(run, direction)
 	}
 }
 
@@ -559,6 +565,50 @@ func TestShapingLineBreakerUnsafeResultStart(t *testing.T) {
 	}
 }
 
+// A break before the first safe offset has the line shaped whole, without the
+// reshaped line start. When that does not fit either, the overflowing line
+// breaks after the first safe offset again and needs the reshaped line start
+// back: Blink's DCHECKs at :620-625 and :653 say that no text is missing.
+func TestShapingLineBreakerOverflowAfterBreakBeforeFirstSafe(t *testing.T) {
+	const text = "ab-cd-ef"
+	for _, direction := range bothDirections {
+		// "b-c" is a ligature of advance 10, unsafe to break before and
+		// inside, and its characters without the others are 20 each. The
+		// second hyphen is 4 narrower before an "e", which is unsafe to
+		// break before. All the other advances are 10.
+		shape := func(start, end int) *ShapeResult {
+			run := ShapeResultRun{FontPath: "ligature", StartIndex: start, NumCharacters: end - start}
+			hasLigature := start <= 1 && end >= 4
+			for i := start; i < end; i++ {
+				glyph := ShapeResultGlyph{Glyph: uint32(text[i]), CharacterIndex: i, Advance: 10}
+				switch {
+				case i == 1 && hasLigature:
+					glyph.unsafeToBreakBefore = i > start
+				case (i == 2 || i == 3) && hasLigature:
+					glyph.Advance = 0
+					glyph.unsafeToBreakBefore = true
+				case i >= 1 && i <= 3:
+					glyph.Advance = 20
+				case i == 5 && end > 6:
+					glyph.Advance = 6
+				case i == 6:
+					glyph.unsafeToBreakBefore = i > start
+				}
+				run.Glyphs = append(run.Glyphs, glyph)
+			}
+			return resultOfRun(run, direction)
+		}
+		b := newTestBreaker(t, shape, NewLazyLineBreakIterator(text, "", LineBreakNormal), nil, 0, len(text))
+		b.SetLineStart(1)
+		b.checkLine(fmt.Sprint(direction), 1, layoutunit.New(28), ShapingLineBreakerResult{BreakOffset: 6, IsOverflow: true}, 30, []breakerCall{
+			{1, 4, lineStartOptions},
+			{5, 6, ShapeOptions{}}, // 30 wide
+			{1, 3, ShapeOptions{}}, // 40 wide
+			{5, 6, ShapeOptions{}},
+		})
+	}
+}
+
 // A result that fits whole is returned before anything is looked up in it
 // (:284-300 come before EnsurePositionData, :304).
 func TestShapingLineBreakerWholeResult(t *testing.T) {
@@ -626,6 +676,8 @@ func TestShapingLineBreakerShapeLineAt(t *testing.T) {
 		// "abCDEf" is 10, 10, 8, 7 (unsafe), 9 (unsafe), 10.
 		{name: "no safe offset before the end (:707-710)", text: "abCDEf", start: 3, end: 4, wrapped: true, width: 10,
 			calls: []breakerCall{{3, 4, lineStartOptions}}},
+		{name: "no safe offset from a start that is not the line's to the end (:720)", text: "abCDEf", start: 3, end: 4, width: 10,
+			calls: []breakerCall{{3, 4, ShapeOptions{}}}},
 		// "abC De" is 10, 10, 8, 7 (unsafe), 9 (unsafe), 10.
 		{name: "end at a space", text: "abC De", end: 4, width: 37, calls: []breakerCall{{2, 4, ShapeOptions{}}}},
 		{name: "end at a space, not to be reshaped", text: "abC De", end: 4, dontReshapeEnd: true, width: 35},
@@ -859,10 +911,10 @@ func TestShapingLineBreakerAfterApplySpacing(t *testing.T) {
 //   - the ranges it shapes again are inside the line's part of the result;
 //   - a line of trailing spaces is spaces only;
 //   - a line fits the available width, unless it is marked as overflow or
-//     as trailing spaces, or its start was shaped again. Blink does not
-//     hold the last for a reshaped line start: the line whole is then
-//     shaped without a check (:511-526), or checked against the space less
-//     what the start grew by (:322-326 with :552-556).
+//     as trailing spaces, or its start was shaped again (see
+//     ShapingLineBreakerResult.IsOverflow).
+//
+// ShapeLineAt's line of the same range is held to the second and the third.
 func TestShapingLineBreakerInvariants(t *testing.T) {
 	random := rand.New(rand.NewPCG(1, 2))
 	english := hyphenationOf(t, "en-us")
@@ -964,6 +1016,9 @@ func TestShapingLineBreakerInvariants(t *testing.T) {
 				}
 				if !out.IsOverflow && !out.HasTrailingSpaces && !startReshaped && line.Width() > available.Float64() {
 					t.Fatalf("%s: width %v does not fit", at, line.Width())
+				}
+				if line := breaker.ShapeLineAt(start, out.BreakOffset); line.StartIndex() != start || line.EndIndex() != out.BreakOffset || line.NumCharacters() != out.BreakOffset-start {
+					t.Fatalf("%s: ShapeLineAt gives %d-%d of %d bytes", at, line.StartIndex(), line.EndIndex(), line.NumCharacters())
 				}
 				start = out.BreakOffset
 			}
