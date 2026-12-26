@@ -76,5 +76,10 @@ func TestCanvasPatternPixels(t *testing.T) {
 }
 
 // The text of a colour as fillStyle gives it back: #rrggbb when opaque, and
-// otherwise as CSS serializes it.
-func TestCanvasFillStyleSerialization(t *testing.T) { runChrome159Scenario(t, "canvas_fill_style") }
+// otherwise as CSS serializes it. An alpha of 99.9% that Blink's parser does
+// not round to 8 bits is opaque here (eightBitAlpha).
+func TestCanvasFillStyleSerialization(t *testing.T) {
+	runChrome159Scenario(t, "canvas_fill_style",
+		" = rgba(1, 2, 3, 1)", " = #010203",
+		" = rgba(71, 112, 133, 1)", " = #477085")
+}

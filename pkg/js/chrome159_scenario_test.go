@@ -75,6 +75,13 @@ func runChrome159Scenario(t *testing.T, name string, missing ...string) {
 	doc := parseHTMLAt(t, scenarioDocumentURL, logMarkup)
 	engine := New()
 	setTestLayout(engine, doc)
+	compareWithChrome159(t, engine, doc, name, missing...)
+}
+
+// compareWithChrome159 is runChrome159Scenario in a document and an engine
+// the caller made.
+func compareWithChrome159(t *testing.T, engine *Engine, doc *html.Document, name string, missing ...string) {
+	t.Helper()
 	got := strings.Split(runLoggingScript(t, engine, doc, readChrome159File(t, name+".js")), ";")
 	recorded := strings.TrimRight(readChrome159File(t, name+".txt"), "\n")
 	want := strings.Split(strings.NewReplacer(missing...).Replace(recorded), ";")
