@@ -290,7 +290,7 @@ func (fla *FieldsetLayoutAlgorithm) finishFragmentation(fragmentsTotal float64, 
 	if !fla.space.IsInitialColumnBalancingPass {
 		spaceLeft = FragmentainerSpaceLeft(fla.containerBuilder, false)
 	}
-	return FinishFragmentation(FinishFragmentationInput{
+	finish := FinishFragmentation(FinishFragmentationInput{
 		SpaceLeft:                             spaceLeft,
 		FragmentainerCapacity:                 FragmentainerCapacity(fla.containerBuilder, false),
 		HasBlockFragmentation:                 fla.space.HasBlockFragmentation,
@@ -308,6 +308,10 @@ func (fla *FieldsetLayoutAlgorithm) finishFragmentation(fragmentsTotal float64, 
 		IsKnownToFitInFragmentainer:           fla.containerBuilder.IsKnownToFitInFragmentainer(),
 		ShouldCloneBoxEndDecorations:          fla.containerBuilder.ShouldCloneBoxEndDecorations(),
 	})
+	if finish.ClampAppealToLastResort {
+		fla.containerBuilder.ClampBreakAppeal(BreakAppealLastResort)
+	}
+	return finish
 }
 
 // layoutChildren lays out the rendered legend and the fieldset content box.
