@@ -28,6 +28,20 @@ func TestFetch(t *testing.T) { runChrome159Scenario(t, "fetch") }
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestFetchJSON(t *testing.T) { runChrome159Scenario(t, "fetch_json") }
 
+// A request resolves its blob: URL when it is made, so the fetch succeeds
+// though the URL is revoked before the fetch starts
+// (Request::CreateRequestWithRequestOrString, core/fetch/request.cc:410 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :419 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFetchOfARevokedBlobURL(t *testing.T) { runChrome159Scenario(t, "fetch_revoked_blob") }
+
+// The method and body members of init: a method that is no token or is
+// forbidden and a body with GET or HEAD reject the promise with a TypeError
+// (Request::CreateRequestWithRequestOrString, core/fetch/request.cc:696 and
+// :805 @ feb46ee8, :758 and :881 @ a9f50e52), a data: URL is fetched with
+// any method, a blob: URL with GET alone.
+func TestFetchMethodAndBody(t *testing.T) { runChrome159Scenario(t, "fetch_method_body") }
+
 // pageFetcher is a page's resource fetcher that keeps the requests it was
 // asked, in order, answers the URLs in data with a response of responseType,
 // and knows the MIME type of each. The type is asked of the fetcher by URL

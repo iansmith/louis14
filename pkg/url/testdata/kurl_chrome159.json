@@ -1519,6 +1519,646 @@
    "url": "http://a\u200db.\u00e9/",
    "base": null,
    "error": "TypeError: Failed to construct 'URL': Invalid URL"
+  },
+  {
+   "url": "http://\u00e9.xn--ss-.de/",
+   "base": null,
+   "error": "TypeError: Failed to construct 'URL': Invalid URL"
+  },
+  {
+   "url": "http://\u00e9.xn--a-.test/",
+   "base": null,
+   "error": "TypeError: Failed to construct 'URL': Invalid URL"
+  },
+  {
+   "url": "http://\u00e9.xn--/",
+   "base": null,
+   "error": "TypeError: Failed to construct 'URL': Invalid URL"
+  },
+  {
+   "url": "http://\u00e9.xn--.test/",
+   "base": null,
+   "error": "TypeError: Failed to construct 'URL': Invalid URL"
+  },
+  {
+   "url": "http://\u00ad/",
+   "base": null,
+   "error": "TypeError: Failed to construct 'URL': Invalid URL"
+  },
+  {
+   "url": "http://a\u00adb.test/",
+   "base": null,
+   "want": {
+    "href": "http://ab.test/",
+    "origin": "http://ab.test",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "ab.test",
+    "hostname": "ab.test",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://\u00ad.test/",
+   "base": null,
+   "want": {
+    "href": "http://.test/",
+    "origin": "http://.test",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": ".test",
+    "hostname": ".test",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://xn--/",
+   "base": null,
+   "want": {
+    "href": "http://xn--/",
+    "origin": "http://xn--",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "xn--",
+    "hostname": "xn--",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://xn--a-.test/",
+   "base": null,
+   "want": {
+    "href": "http://xn--a-.test/",
+    "origin": "http://xn--a-.test",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "xn--a-.test",
+    "hostname": "xn--a-.test",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://xn--ss-.de/",
+   "base": null,
+   "want": {
+    "href": "http://xn--ss-.de/",
+    "origin": "http://xn--ss-.de",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "xn--ss-.de",
+    "hostname": "xn--ss-.de",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://xn--9ca.test/",
+   "base": null,
+   "want": {
+    "href": "http://xn--9ca.test/",
+    "origin": "http://xn--9ca.test",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "xn--9ca.test",
+    "hostname": "xn--9ca.test",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://xn--abc-.test/",
+   "base": null,
+   "want": {
+    "href": "http://xn--abc-.test/",
+    "origin": "http://xn--abc-.test",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "xn--abc-.test",
+    "hostname": "xn--abc-.test",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://\u00e9.xn--abc.test/",
+   "base": null,
+   "error": "TypeError: Failed to construct 'URL': Invalid URL"
+  },
+  {
+   "url": "http://xn--a.test/",
+   "base": null,
+   "want": {
+    "href": "http://xn--a.test/",
+    "origin": "http://xn--a.test",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "xn--a.test",
+    "hostname": "xn--a.test",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://\u200d/",
+   "base": null,
+   "error": "TypeError: Failed to construct 'URL': Invalid URL"
+  },
+  {
+   "url": "http://\u3002/",
+   "base": null,
+   "want": {
+    "href": "http://./",
+    "origin": "http://.",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": ".",
+    "hostname": ".",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://a.\u3002b/",
+   "base": null,
+   "want": {
+    "href": "http://a..b/",
+    "origin": "http://a..b",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "a..b",
+    "hostname": "a..b",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "//",
+   "base": "x://h/a/b/c",
+   "want": {
+    "href": "x://",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "",
+    "hostname": "",
+    "port": "",
+    "pathname": "",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "?q",
+   "base": "x://h",
+   "want": {
+    "href": "x://h?q",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "h",
+    "hostname": "h",
+    "port": "",
+    "pathname": "",
+    "search": "?q",
+    "hash": ""
+   }
+  },
+  {
+   "url": "\\\\g",
+   "base": "x://h/a/b/c",
+   "want": {
+    "href": "x:/\\\\g",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "",
+    "hostname": "",
+    "port": "",
+    "pathname": "/\\\\g",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "#f",
+   "base": "x://h",
+   "want": {
+    "href": "x://h#f",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "h",
+    "hostname": "h",
+    "port": "",
+    "pathname": "",
+    "search": "",
+    "hash": "#f"
+   }
+  },
+  {
+   "url": "/p",
+   "base": "x://h",
+   "want": {
+    "href": "x://h/p",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "h",
+    "hostname": "h",
+    "port": "",
+    "pathname": "/p",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "p",
+   "base": "x://h",
+   "want": {
+    "href": "x://h/p",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "h",
+    "hostname": "h",
+    "port": "",
+    "pathname": "/p",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "..",
+   "base": "x://h/a/b",
+   "want": {
+    "href": "x://h/",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "h",
+    "hostname": "h",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "",
+   "base": "x://h",
+   "want": {
+    "href": "x://h",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "h",
+    "hostname": "h",
+    "port": "",
+    "pathname": "",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "//g",
+   "base": "x://h/a",
+   "want": {
+    "href": "x://g",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "g",
+    "hostname": "g",
+    "port": "",
+    "pathname": "",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "\\p",
+   "base": "x://h/a/b",
+   "want": {
+    "href": "x://h/p",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "h",
+    "hostname": "h",
+    "port": "",
+    "pathname": "/p",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "?q",
+   "base": "x:/p",
+   "want": {
+    "href": "x:/p?q",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "",
+    "hostname": "",
+    "port": "",
+    "pathname": "/p",
+    "search": "?q",
+    "hash": ""
+   }
+  },
+  {
+   "url": "p",
+   "base": "x:opaque",
+   "error": "TypeError: Failed to construct 'URL': Invalid URL"
+  },
+  {
+   "url": "#f",
+   "base": "x:opaque",
+   "want": {
+    "href": "x:opaque#f",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "",
+    "hostname": "",
+    "port": "",
+    "pathname": "opaque",
+    "search": "",
+    "hash": "#f"
+   }
+  },
+  {
+   "url": "a\\b",
+   "base": "x://h/c/d",
+   "want": {
+    "href": "x://h/c/a/b",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "h",
+    "hostname": "h",
+    "port": "",
+    "pathname": "/c/a/b",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "//g\\p",
+   "base": "x://h/a",
+   "error": "TypeError: Failed to construct 'URL': Invalid URL"
+  },
+  {
+   "url": "/\\g",
+   "base": "x://h/a",
+   "want": {
+    "href": "x:/\\g",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "",
+    "hostname": "",
+    "port": "",
+    "pathname": "/\\g",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "../..",
+   "base": "x://h",
+   "want": {
+    "href": "x://h/",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "h",
+    "hostname": "h",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": ".",
+   "base": "x://h",
+   "want": {
+    "href": "x://h/",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "h",
+    "hostname": "h",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "?",
+   "base": "x://h",
+   "want": {
+    "href": "x://h?",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "h",
+    "hostname": "h",
+    "port": "",
+    "pathname": "",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "//",
+   "base": "x://h",
+   "want": {
+    "href": "x://",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "",
+    "hostname": "",
+    "port": "",
+    "pathname": "",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "///p",
+   "base": "x://h/a",
+   "want": {
+    "href": "x:///p",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "",
+    "hostname": "",
+    "port": "",
+    "pathname": "/p",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "x:p",
+   "base": "x://h/a/b",
+   "want": {
+    "href": "x:p",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "",
+    "hostname": "",
+    "port": "",
+    "pathname": "p",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "x:/p",
+   "base": "x://h/a/b",
+   "want": {
+    "href": "x:/p",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "",
+    "hostname": "",
+    "port": "",
+    "pathname": "/p",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "p",
+   "base": "x:///",
+   "want": {
+    "href": "x:///p",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "",
+    "hostname": "",
+    "port": "",
+    "pathname": "/p",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "p",
+   "base": "x://",
+   "want": {
+    "href": "x:///p",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "",
+    "hostname": "",
+    "port": "",
+    "pathname": "/p",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "?q",
+   "base": "x://",
+   "want": {
+    "href": "x://?q",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "",
+    "hostname": "",
+    "port": "",
+    "pathname": "",
+    "search": "?q",
+    "hash": ""
+   }
+  },
+  {
+   "url": "/",
+   "base": "x://h?q#f",
+   "want": {
+    "href": "x://h?q#f/",
+    "origin": "null",
+    "protocol": "x:",
+    "username": "",
+    "password": "",
+    "host": "h",
+    "hostname": "h",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
   }
  ],
  "set": [
@@ -2661,6 +3301,96 @@
    "property": "href",
    "value": "not a url",
    "error": "TypeError: Failed to set the 'href' property on 'URL': Invalid URL"
+  },
+  {
+   "url": "x://u:p@h/",
+   "property": "protocol",
+   "value": "file",
+   "want": {
+    "href": "file://u:p%40h/",
+    "origin": "null",
+    "protocol": ":",
+    "username": "",
+    "password": "",
+    "host": "",
+    "hostname": "",
+    "port": "",
+    "pathname": "",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "x://h:5/",
+   "property": "protocol",
+   "value": "file",
+   "want": {
+    "href": "file://h:5/",
+    "origin": "null",
+    "protocol": ":",
+    "username": "",
+    "password": "",
+    "host": "",
+    "hostname": "",
+    "port": "",
+    "pathname": "",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "x://h/",
+   "property": "protocol",
+   "value": "http",
+   "want": {
+    "href": "http://h/",
+    "origin": "http://h",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "h",
+    "hostname": "h",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "http://h/",
+   "property": "protocol",
+   "value": "x",
+   "want": {
+    "href": "http://h/",
+    "origin": "http://h",
+    "protocol": "http:",
+    "username": "",
+    "password": "",
+    "host": "h",
+    "hostname": "h",
+    "port": "",
+    "pathname": "/",
+    "search": "",
+    "hash": ""
+   }
+  },
+  {
+   "url": "x://u:p@h:5/p?q#f",
+   "property": "protocol",
+   "value": "file",
+   "want": {
+    "href": "file://u:p%40h:5/p?q#f",
+    "origin": "null",
+    "protocol": ":",
+    "username": "",
+    "password": "",
+    "host": "",
+    "hostname": "",
+    "port": "",
+    "pathname": "",
+    "search": "",
+    "hash": ""
+   }
   }
  ]
 }

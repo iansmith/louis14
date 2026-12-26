@@ -148,3 +148,11 @@ func TestLocationIsTheDocumentURL(t *testing.T) {
 // The same attributes as Chrome 159 reads them in a document loaded from a
 // file: URL.
 func TestLocationMatchesChrome159(t *testing.T) { runChrome159Scenario(t, "location") }
+
+// window.location and document.location are [PutForwards=href,
+// LegacyUnforgeable] (core/frame/window.idl:43 @ feb46ee8 and @ a9f50e52;
+// core/dom/document.idl:94 @ feb46ee8, :98 @ a9f50e52): setting either sets
+// location.href, and neither can be deleted or redefined.
+func TestLocationPutForwardsMatchesChrome159(t *testing.T) {
+	runChrome159Scenario(t, "location_put_forwards")
+}
