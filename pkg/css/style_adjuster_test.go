@@ -205,3 +205,32 @@ func TestAdjustComputedStyle_DocumentElement(t *testing.T) {
 		}
 	}
 }
+
+// An inline-type display of a <foreignObject> computes to block, whatever
+// kind of box it asks for inside (StyleAdjuster::AdjustStyleForSvgElement,
+// core/css/resolver/style_adjuster.cc:221-225 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Chrome 159's getComputedStyle.
+func TestAdjustStyleForSvgElement_ForeignObjectDisplay(t *testing.T) {
+	for _, tt := range []struct{ specified, want string }{
+		{"", "block"}, {"inline-block", "block"}, {"inline-flex", "block"},
+		{"flex", "flex"}, {"grid", "grid"}, {"none", "none"}, {"contents", "none"},
+	} {
+		styles := cascadeHTML(t, `<svg><foreignObject id="fo" style="display:`+tt.specified+`"></foreignObject></svg>`, nil)
+		if got, _ := styleByID(t, styles, "fo").Get("display"); got != tt.want {
+			t.Errorf("display:%s of a foreignObject computes to %q, want %q", tt.specified, got, tt.want)
+		}
+	}
+}
+
+// An <svg> directly in a <foreignObject> is an outermost one, which honors
+// position (SVGElement::IsOutermostSVGSVGElement, core/svg/
+// svg_element.cc:116-140 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestAdjustStyleForSvgElement_SVGInForeignObject(t *testing.T) {
+	styles := cascadeHTML(t, `<style>svg { position: relative }</style>
+	<svg><svg id="nested"></svg><foreignObject><svg id="outermost"></svg></foreignObject></svg>`, nil)
+	for id, want := range map[string]string{"nested": "static", "outermost": "relative"} {
+		if got, _ := styleByID(t, styles, id).Get("position"); got != want {
+			t.Errorf("position of the %s svg = %q, want %q", id, got, want)
+		}
+	}
+}

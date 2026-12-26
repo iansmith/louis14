@@ -42,3 +42,17 @@ func TestUserAgentSVGOverflowAxis(t *testing.T) {
 		t.Errorf("overflow-y = %v, want hidden", got)
 	}
 }
+
+// The x, y, width and height attributes of a <foreignObject> are the CSS
+// properties (SVGForeignObjectElement, core/svg/
+// svg_foreign_object_element.cc:34-63 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which a declaration overrides.
+func TestSVGForeignObjectGeometryAttributes(t *testing.T) {
+	styles := cascadeHTML(t, `<svg><foreignObject id="fo" x="-5" y="10%" width="50" height="20" style="height:30px"></foreignObject></svg>`, nil)
+	fo := styleByID(t, styles, "fo")
+	for property, want := range map[string]string{"x": "-5px", "y": "10%", "width": "50px", "height": "30px"} {
+		if got, _ := fo.Get(property); got != want {
+			t.Errorf("%s = %q, want %q", property, got, want)
+		}
+	}
+}
