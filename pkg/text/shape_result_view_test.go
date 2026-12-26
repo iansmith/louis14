@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"louis14/pkg/geometry"
+	"louis14/pkg/geometry/layoutunit"
 )
 
 // The cases of this file are those of
@@ -401,6 +402,21 @@ func TestShapeResultViewForEachGlyphOffsets(t *testing.T) {
 		}
 		if advance != 30.25 {
 			t.Errorf("%s: advance %v, want 30.25", name, advance)
+		}
+	}
+}
+
+// SnappedWidth is the width rounded up to a layout unit, as that of the
+// view's result is.
+func TestShapeResultViewSnappedWidth(t *testing.T) {
+	for _, direction := range bothDirections {
+		result := advancesResult(direction, "a", 0, 10.01, 5)
+		if got, want := result.View().SnappedWidth(), result.SnappedWidth(); got != want || got != layoutunit.FromRaw(15*layoutunit.FixedPointDenominator+1) {
+			t.Errorf("%v: whole view %v, want the result's %v, 15 and a unit", direction, got.Float64(), want.Float64())
+		}
+		part := NewShapeResultView(ShapeResultViewSegment{Result: result, StartIndex: 0, EndIndex: 1})
+		if got, want := part.SnappedWidth(), layoutunit.FromRaw(10*layoutunit.FixedPointDenominator+1); got != want {
+			t.Errorf("%v: view of the first character %v, want %v", direction, got.Float64(), want.Float64())
 		}
 	}
 }
