@@ -100,8 +100,13 @@ function run(record) {
       c.fillRect(0, 0, 12, 10);
     });
     var unread = background(base + "plain.png?unread");
+    var shared = background(base + "plain.png?shared"), sharedImage = new Image();
+    paint1("shared with an img, pending", value(shared));
+    sharedImage.onload = function() { paint1("shared with an img, in its load event", value(shared)); };
+    sharedImage.src = base + "plain.png?shared";
     Promise.resolve().then(function() { paint1("late in a microtask, pending", held); });
     setTimeout(function() {
+      paint1("set in a later task, pending", value(background(base + "plain.png?later")));
       paint1("late, held value again", held);
       paint1("late again", value(late));
       paint("late pattern, made pending, again", function(c) {

@@ -49,9 +49,21 @@ func readChrome159Canvases(t *testing.T, name string) []chrome159Canvas {
 	return canvases
 }
 
-// compare holds the canvas chrome159CanvasRecorder left in doc for c to
+// compare holds the canvas keepChrome159Canvas left in doc for c to
 // Chrome's pixels, each within tolerance (premultipliedDistance).
 func (c chrome159Canvas) compare(t *testing.T, doc *html.Document, tolerance int) {
+	t.Helper()
+	differ := c.differences(t, doc, tolerance)
+	for _, difference := range differ[:min(len(differ), 5)] {
+		t.Error(difference)
+	}
+	if len(differ) > 5 {
+		t.Errorf("%d pixels differ", len(differ))
+	}
+}
+
+// differences returns a line for each pixel compare finds different.
+func (c chrome159Canvas) differences(t *testing.T, doc *html.Document, tolerance int) []string {
 	t.Helper()
 	canvas := doc.Root.ElementByID("case " + c.name)
 	if canvas == nil {
@@ -65,19 +77,15 @@ func (c chrome159Canvas) compare(t *testing.T, doc *html.Document, tolerance int
 	if bitmap := canvas.CanvasBitmap; bitmap != nil {
 		got = bitmap.Pix
 	}
-	differ := 0
+	var differ []string
 	for p := 0; p < len(c.pixels); p += 4 {
 		g, w := [4]byte(got[p:p+4]), [4]byte(c.pixels[p:p+4])
 		if g == w || tolerance > 0 && premultipliedDistance(g, w) <= tolerance {
 			continue
 		}
-		if differ++; differ <= 5 {
-			t.Errorf("pixel (%d, %d) = %v, Chrome 159 has %v", p/4%c.width, p/4/c.width, g, w)
-		}
+		differ = append(differ, fmt.Sprintf("pixel (%d, %d) = %v, Chrome 159 has %v", p/4%c.width, p/4/c.width, g, w))
 	}
-	if differ > 5 {
-		t.Errorf("%d pixels differ", differ)
-	}
+	return differ
 }
 
 // premultipliedDistance is the largest difference between the channels of two

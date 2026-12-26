@@ -23,3 +23,10 @@ func TestComputedStyleMapValues(t *testing.T) {
 		"CSSPositionValue(", "CSSStyleValue(",
 		"CSSTransformValue(", "CSSStyleValue(")
 }
+
+// The names Chrome 159 has a property, an alias or a descriptor for.
+func TestComputedStyleMapNames(t *testing.T) { runChrome159Scenario(t, "computed_style_map_names") }
+
+// A property declared under an alias has its value under both names, in
+// getComputedStyle and in the map.
+func TestComputedStyleAliases(t *testing.T) { runChrome159Scenario(t, "computed_style_aliases") }

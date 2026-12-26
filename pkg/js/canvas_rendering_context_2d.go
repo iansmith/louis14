@@ -12,6 +12,7 @@ import (
 	"louis14/pkg/geometry"
 	"louis14/pkg/graphics"
 	"louis14/pkg/html"
+	"louis14/pkg/images"
 
 	"github.com/dop251/goja"
 )
@@ -244,12 +245,15 @@ func canvasNRGBA(c css.Color) color.NRGBA {
 // proportion (ClipRectsToImageRect); images are smoothed (the default
 // imageSmoothingEnabled). An image that has not loaded draws nothing.
 func (c *canvasRenderingContext2D) drawImage(ctx *domContext, call goja.FunctionCall) {
-	// WebIDL overload resolution: drawImage takes 3, 5 or 9 arguments.
-	switch n := len(call.Arguments); n {
-	case 3, 5, 9:
-	default:
-		throwTypeError(ctx.vm, failedToExecute("drawImage", canvasRenderingContext2DInterface)+fmt.Sprintf("Valid arities are: [3, 5, 9], but %d arguments provided.", n))
+	// WebIDL overload resolution: drawImage takes 3, 5 or 9 arguments and
+	// ignores those after the ninth.
+	context := failedToExecute("drawImage", canvasRenderingContext2DInterface)
+	requireArgumentCount(ctx.vm, context, call.Arguments, 3)
+	switch len(call.Arguments) {
+	case 4, 6, 7, 8:
+		throwTypeError(ctx.vm, context+"Overload resolution failed.")
 	}
+	source := toCanvasImageSource(ctx, context, call.Argument(0))
 	bm := c.bitmap()
 	if bm == nil {
 		return
@@ -257,7 +261,7 @@ func (c *canvasRenderingContext2D) drawImage(ctx *domContext, call goja.Function
 	// The default object size of an image with no natural size is the
 	// canvas's (Canvas2DRecorderContext::drawImage passes
 	// gfx::SizeF(Width(), Height())).
-	src, _ := canvasImageSource(ctx, c.canvas, ctx.unwrapNode(call.Argument(0)), geometry.SizeF{Width: float64(bm.Rect.Dx()), Height: float64(bm.Rect.Dy())})
+	src, _ := canvasImageSource(ctx, c.canvas, source, geometry.SizeF{Width: float64(bm.Rect.Dx()), Height: float64(bm.Rect.Dy())})
 	if src == nil {
 		return
 	}
@@ -305,13 +309,37 @@ const (
 	invalidSourceImageStatus
 )
 
+// canvasSource is a CanvasImageSource louis14 has: an element, a <canvas>, an
+// image element (isImageElement) or an HTML <video>, or the image of a
+// CSSImageValue.
+type canvasSource struct {
+	element  *html.Node
+	cssImage *cssURLImageValue
+}
+
+// toCanvasImageSource converts v, the image argument of the method context
+// names, to its CanvasImageSource, and throws TypeError for any other value
+// (V8UnionCSSImageValueOr...::Create in the bindings, then
+// ToCanvasImageSource, modules/canvas/canvas2d/canvas_image_source_util.cc:28
+// @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func toCanvasImageSource(ctx *domContext, context string, v goja.Value) canvasSource {
+	if value := ctx.cssImageValueType.toImpl(v); value != nil {
+		return canvasSource{cssImage: value.image}
+	}
+	element := ctx.unwrapNode(v)
+	if !element.HasHTMLTagName("canvas") && !isImageElement(element) && !element.HasHTMLTagName("video") {
+		throwTypeError(ctx.vm, context+"The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.")
+	}
+	return canvasSource{element: element}
+}
+
 // canvasImageSource returns the pixels of a CanvasImageSource drawn into
 // canvas and the source's status: the image of an <img> or an SVG <image>
 // (isImageElement), once its request has ended with one
-// (ImageLoader::ImageComplete and an image without error), or another
-// <canvas>'s bitmap. The image is nil when there is nothing to draw: a
-// status that is not normal, a canvas nothing was drawn on, or an SVG image
-// in an engine with no painter. An element
+// (ImageLoader::ImageComplete and an image without error), another
+// <canvas>'s bitmap, or the image of a CSSImageValue. The image is nil when
+// there is nothing to draw: a status that is not normal, a canvas nothing was
+// drawn on, or an SVG image in an engine with no painter. An element
 // whose image is an SVG document is that document drawn at its concrete
 // object size under defaultObjectSize
 // (ImageElementBase::GetSourceImageForCanvas, core/html/canvas/
@@ -328,11 +356,33 @@ const (
 // (RespectImageOrientationInternal, :880 @ feb46ee8, :856 @ a9f50e52, over
 // ImageElementBase::WouldTaintOrigin), which imageContent.unoriented
 // already holds.
-func canvasImageSource(ctx *domContext, canvas, node *html.Node, defaultObjectSize geometry.SizeF) (image.Image, sourceImageStatus) {
-	if node == nil || node.Type != html.ElementNode {
-		return nil, invalidSourceImageStatus
-	}
+//
+// The image of a CSSImageValue (CSSURLImageValue::GetSourceImageForCanvas,
+// core/css/cssom/css_url_image_value.cc:39 @ feb46ee8, :37 @ a9f50e52) is
+// invalid until it has loaded, and when it is broken. It is always oriented,
+// one of the page's origin too: the canvas may read none of them
+// (CSSStyleImageValue::WouldTaintOrigin, css_style_image_value.h:33 @
+// feb46ee8 and @ a9f50e52). It gets no default object size: an SVG image
+// has its natural size, and draws nothing without a width and a height
+// (SVGImage::SizeWithConfig, core/svg/graphics/svg_image.cc:206 @ feb46ee8,
+// :188 @ a9f50e52).
+func canvasImageSource(ctx *domContext, canvas *html.Node, source canvasSource, defaultObjectSize geometry.SizeF) (image.Image, sourceImageStatus) {
+	node := source.element
 	switch {
+	case source.cssImage != nil:
+		content := source.cssImage.getImage(ctx)
+		if content == nil {
+			return nil, invalidSourceImageStatus
+		}
+		if content.svg == nil {
+			return content.oriented, normalSourceImageStatus
+		}
+		width, height, hasWidth, hasHeight := content.svg.Sizing.NaturalSize()
+		if !hasWidth || !hasHeight || width <= 0 || height <= 0 {
+			return nil, normalSourceImageStatus
+		}
+		drawn, _ := ctx.drawSVGImageForCanvas(content.svg, geometry.SizeF{Width: width, Height: height})
+		return drawn, normalSourceImageStatus
 	case node.HasHTMLTagName("canvas"):
 		if node.CanvasBitmap == nil {
 			return nil, normalSourceImageStatus
@@ -353,15 +403,7 @@ func canvasImageSource(ctx *domContext, canvas, node *html.Node, defaultObjectSi
 			return nil, incompleteSourceImageStatus
 		}
 		if svg := loader.content.svg; svg != nil {
-			draw := ctx.engine.svgImageForCanvas
-			if draw == nil {
-				// An engine with no painter draws no SVG image.
-				return nil, normalSourceImageStatus
-			}
-			if drawn := draw(svg, defaultObjectSize); drawn != nil {
-				return drawn, normalSourceImageStatus
-			}
-			return nil, zeroSizeImageSourceStatus
+			return ctx.drawSVGImageForCanvas(svg, defaultObjectSize)
 		}
 		if canvasRespectImageOrientation(ctx, canvas) == graphics.RespectImageOrientation {
 			return loader.content.oriented, normalSourceImageStatus
@@ -369,6 +411,20 @@ func canvasImageSource(ctx *domContext, canvas, node *html.Node, defaultObjectSi
 		return loader.content.unoriented, normalSourceImageStatus
 	}
 	return nil, invalidSourceImageStatus
+}
+
+// drawSVGImageForCanvas returns svg drawn at its concrete object size under
+// defaultObjectSize, and the source's status: an empty size is
+// zeroSizeImageSourceStatus. An engine with no painter draws no SVG image.
+func (ctx *domContext) drawSVGImageForCanvas(svg *images.SVGImage, defaultObjectSize geometry.SizeF) (image.Image, sourceImageStatus) {
+	draw := ctx.engine.svgImageForCanvas
+	if draw == nil {
+		return nil, normalSourceImageStatus
+	}
+	if drawn := draw(svg, defaultObjectSize); drawn != nil {
+		return drawn, normalSourceImageStatus
+	}
+	return nil, zeroSizeImageSourceStatus
 }
 
 // canvasRespectImageOrientation mirrors HTMLCanvasElement::

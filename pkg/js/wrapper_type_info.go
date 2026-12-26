@@ -10,7 +10,7 @@ import (
 
 // This file is the part of Blink's bindings that the interfaces written as
 // classes of their own share (URL, Blob, FileReader, Response, DOMMatrix,
-// CanvasPattern): the
+// CanvasPattern, StylePropertyMapReadOnly, CSSStyleValue): the
 // interface object, its prototype, and the test that tells a wrapper of the
 // interface from any other object. Blink generates this per interface from
 // the IDL (V8URL and the like) over WrapperTypeInfo
@@ -85,9 +85,14 @@ func newWrapperTypeInfo[T any](vm *goja.Runtime, name string, length int, constr
 	defineFunctionNameAndLength(vm, info.constructor, name, length)
 	info.prototype = info.constructor.Get("prototype").ToObject(vm)
 	_ = info.constructor.DefineDataProperty("prototype", info.prototype, goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_FALSE)
-	_ = info.prototype.DefineDataPropertySymbol(goja.SymToStringTag, vm.ToValue(name), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+	info.defineToStringTag()
 	_ = vm.GlobalObject().DefineDataProperty(name, info.constructor, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE)
 	return info
+}
+
+// defineToStringTag gives the prototype its class string, the info's name.
+func (info *wrapperTypeInfo[T]) defineToStringTag() {
+	_ = info.prototype.DefineDataPropertySymbol(goja.SymToStringTag, info.vm.ToValue(info.name), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
 }
 
 // inherit makes the interface one that inherits from parent: its interface
@@ -251,6 +256,82 @@ func promiseOperation(vm *goja.Runtime, operation *goja.Object) *goja.Object {
 	return wrapped
 }
 
+// iterationPair is the key and the value of one entry of a pair iterable.
+type iterationPair struct{ key, value goja.Value }
+
+// pairIterable defines the members of an interface the IDL declares
+// `iterable<K, V>`: entries (which is @@iterator too), forEach, keys and
+// values. pairsOf returns the entries when an iteration starts, and the
+// iteration goes over those. Mirrors PairSyncIterable
+// (bindings/core/v8/iterable.h:204 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :192 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (info *wrapperTypeInfo[T]) pairIterable(pairsOf func(impl *T) []iterationPair) {
+	vm := info.vm
+	iterators := newPairIteratorTypeInfo(vm, info.name)
+	iteratorMethod := func(name string, item func(iterationPair) goja.Value) {
+		info.method(name, 0, func(impl *T, _ goja.FunctionCall) goja.Value {
+			return iterators.wrap(&pairIterator{pairs: pairsOf(impl), item: item})
+		})
+	}
+
+	iteratorMethod("entries", func(pair iterationPair) goja.Value { return vm.NewArray(pair.key, pair.value) })
+	_ = info.prototype.DefineDataPropertySymbol(goja.SymIterator, info.prototype.Get("entries"), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+	// PairSyncIterationSource::ForEach (iterable.h:105 @ feb46ee8, :93 @
+	// a9f50e52).
+	info.method("forEach", 1, func(impl *T, call goja.FunctionCall) goja.Value {
+		context := failedToExecute("forEach", info.name)
+		requireArgumentCount(vm, context, call.Arguments, 1)
+		callback, ok := goja.AssertFunction(call.Argument(0))
+		if !ok {
+			throwTypeError(vm, context+"parameter 1 is not of type 'Function'.")
+		}
+		for _, pair := range pairsOf(impl) {
+			if _, err := callback(call.Argument(1), pair.value, pair.key, call.This); err != nil {
+				panic(err)
+			}
+		}
+		return goja.Undefined()
+	})
+	iteratorMethod("keys", func(pair iterationPair) goja.Value { return pair.key })
+	iteratorMethod("values", func(pair iterationPair) goja.Value { return pair.value })
+}
+
+// pairIterator is an iterator of a pair iterable: the entries it has not
+// returned yet, and what it returns of one (SyncIteratorBase::Kind).
+type pairIterator struct {
+	pairs []iterationPair
+	item  func(iterationPair) goja.Value
+}
+
+// iteratorPrototype returns %IteratorPrototype%.
+var iteratorPrototype = goja.MustCompile("iteratorPrototype",
+	`Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()))`, false)
+
+// newPairIteratorTypeInfo makes the iterator objects of the interface
+// iterable. Their prototype is not an interface prototype object: it
+// inherits from %IteratorPrototype% and no interface object leads to it
+// (Web IDL, "iterator prototype object").
+func newPairIteratorTypeInfo(vm *goja.Runtime, iterable string) *wrapperTypeInfo[pairIterator] {
+	name := iterable + " Iterator"
+	info := &wrapperTypeInfo[pairIterator]{vm: vm, name: name, slot: goja.NewSymbol(name)}
+	info.prototype = vm.CreateObject(must(vm.RunProgram(iteratorPrototype)).ToObject(vm))
+	info.defineToStringTag()
+	info.method("next", 0, func(iterator *pairIterator, _ goja.FunctionCall) goja.Value {
+		value, done := goja.Undefined(), len(iterator.pairs) == 0
+		if !done {
+			value = iterator.item(iterator.pairs[0])
+			iterator.pairs = iterator.pairs[1:]
+		}
+		// ESCreateIterResultObject defines done first.
+		result := vm.NewObject()
+		_ = result.Set("done", done)
+		_ = result.Set("value", value)
+		return result
+	})
+	return info
+}
+
 // staticMethod defines a static operation on the interface object.
 func (info *wrapperTypeInfo[T]) staticMethod(name string, length int, fn func(call goja.FunctionCall) goja.Value) {
 	_ = info.constructor.DefineDataProperty(name, newFunction(info.vm, name, length, fn), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE)
@@ -308,21 +389,31 @@ func isUndefinedOrNull(v goja.Value) bool {
 	return isUndefined(v) || goja.IsNull(v)
 }
 
-// toUSVString converts v to an IDL USVString: its string, a lone surrogate
-// replaced by U+FFFD, which is what a Go string holds of a DOMString and a
-// ByteString too. The conversion is ECMAScript's ToString
+// toDOMString converts v to an IDL DOMString, which keeps a lone surrogate.
+// The conversion is ECMAScript's ToString
 // (NativeValueTraits<IDLUSVStringBase>::NativeValue,
 // bindings/core/v8/native_value_traits_impl.h:425 @ feb46ee8, :444 @
 // a9f50e52, and of IDLStringBase, :363, :382), which throws for a Symbol,
 // also one an object's toString returns: V8's kSymbolToString
 // (src/common/message-template.h:372 @ v8 f2f87d77, :379 @ v8 656758a0, the
 // revisions of DEPS @ feb46ee8 and @ a9f50e52), after context.
-func toUSVString(vm *goja.Runtime, context string, v goja.Value) string {
-	s := v.ToString()
-	if _, isSymbol := s.(*goja.Symbol); isSymbol {
+func toDOMString(vm *goja.Runtime, context string, v goja.Value) goja.String {
+	switch s := v.ToString().(type) {
+	case goja.String:
+		return s
+	case *goja.Symbol:
 		throwTypeError(vm, context+"Cannot convert a Symbol value to a string")
 	}
-	return s.String()
+	// goja's ToString leaves a number, a boolean, null and undefined as they
+	// are.
+	return vm.ToValue(v.String()).(goja.String)
+}
+
+// toUSVString converts v to an IDL USVString: its DOMString, a lone surrogate
+// replaced by U+FFFD, which is what a Go string holds of a DOMString and a
+// ByteString too.
+func toUSVString(vm *goja.Runtime, context string, v goja.Value) string {
+	return toDOMString(vm, context, v).String()
 }
 
 // toUnrestrictedDouble converts v to an IDL unrestricted double: ECMAScript's
