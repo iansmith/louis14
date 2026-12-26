@@ -139,6 +139,9 @@ func TestTextDecorationSkipSpaces_Horizontal(t *testing.T) {
 			`XXX<ruby>XXX   <rt>x</rt></ruby>`, [][][2]int{{{0, 120}}}},
 		{"an annotation follows the line's text", pre,
 			`<ruby>XXX<rt>x</rt></ruby>   `, [][][2]int{{{0, 120}}}},
+		// The line's annotations follow its own items in the walk.
+		{"spaces before an annotation on the line", pre,
+			`<ruby>XX<rt>yy</rt></ruby>XXX  `, [][][2]int{{{0, 140}}}},
 		{"two lines", pre,
 			"<span>   </span>XXX<span>   </span>\n   XXX   ", [][][2]int{{{60, 120}}, {{60, 120}}}},
 		{"lines broken by br", pre,
@@ -155,7 +158,14 @@ func TestTextDecorationSkipSpaces_Horizontal(t *testing.T) {
 		// Blink trims the width of the logical leading spaces from
 		// line-left and of the trailing ones from line-right.
 		{"rtl override", pre + "; direction: rtl; unicode-bidi: bidi-override",
-			`   XXX`, [][][2]int{{{340, 400}}}},
+			`   XXX `, [][][2]int{{{320, 380}}}},
+		{"rtl override, spaces at both ends", pre + "; direction: rtl; unicode-bidi: bidi-override",
+			`   XXX   `, [][][2]int{{{280, 340}}}},
+		// A <wbr> is a text of its own, a zero width space, which is no
+		// skip space: the spaces before it are not at the line's end.
+		{"wbr at a wrap", pre + "; width: 100px",
+			`XXX   <wbr>XXXXX`, [][][2]int{{{0, 120}}, {{0, 100}}}},
+		{"wbr at the line's end", pre, `XXX   <wbr>`, [][][2]int{{{0, 120}}}},
 		// The edge clamp that keeps an rtl line's skipped spaces bare is for
 		// pages that skip them: without, a negative inset still extends.
 		{"negative inset on an rtl line", pre + "; direction: rtl; width: 300px" +

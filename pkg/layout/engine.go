@@ -660,6 +660,8 @@ func fragmentToBox(frag *PhysicalFragment, parent *Box, absX, absY float64) *Box
 		IsFieldsetContainer:           frag.IsFieldsetContainer,
 		IsRenderedLegend:              frag.IsRenderedLegend(),
 		AppliedTextDecorations:        frag.AppliedTextDecorations,
+		IsFirstTextOnLine:             frag.IsFirstTextOnLine,
+		IsLastTextOnLine:              frag.IsLastTextOnLine,
 		OutOfFlowContainer:            frag.OutOfFlowContainingNode,
 		HasCollapsedBorders:           frag.HasCollapsedBorders,
 		TableGridRect:                 frag.TableGridRect,

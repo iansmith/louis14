@@ -831,6 +831,11 @@ type PhysicalFragment struct {
 	// decoration list (inline_paint_context.h:20-26 @ SHA 4883d11f).
 	AppliedTextDecorations []css.AppliedTextDecoration
 
+	// IsFirstTextOnLine and IsLastTextOnLine say that only text of skip
+	// spaces is before, or after, a text fragment on its line, as
+	// text-decoration-skip-spaces reads it (markTextOnLineEnds).
+	IsFirstTextOnLine, IsLastTextOnLine bool
+
 	// HasCollapsedBorders is set on a border-collapse:collapse table's
 	// fragment and its cells' fragments, which paint no border of their own
 	// (PhysicalFragment::HasCollapsedBorders; BoxDecorationData,
