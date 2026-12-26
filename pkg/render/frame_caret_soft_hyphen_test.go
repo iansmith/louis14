@@ -1,12 +1,8 @@
 package render_test
 
 import (
-	"fmt"
 	"image"
 	"testing"
-
-	"louis14/pkg/html"
-	"louis14/pkg/render"
 )
 
 // A caret beside a soft hyphen the line breaks at, as Chrome 159 paints it:
@@ -21,19 +17,9 @@ import (
 //
 // Where on its line Chrome paints the caret after a soft hyphen in left to
 // right text of a right to left block turns on Blink's bidi adjustment,
-// which louis14 does not have, so those rows check the line alone. X may be a
-// pixel off: the bar straddles the offset, and the two can round it to
-// different pixels.
+// which louis14 does not have, so those rows check the line alone.
 func TestFrameCaret_OffsetAtSoftHyphen(t *testing.T) {
-	// Chrome's UA style for contenteditable changes where lines break, which
-	// louis14 does not have: the page sets the two properties back.
-	const style = `<!doctype html><style>@font-face{font-family:Ar;src:url(NotoKufiArabic-Regular.ttf)}body{margin:0;background:white}#t{font:20px/20px Ahem;color:transparent;outline:none;line-break:auto;overflow-wrap:normal;caret-color:lime;caret-animation:manual;hyphenate-character:"Z"}</style>`
-	for _, tc := range []struct {
-		name, css, attr, body string
-		offsets               []int       // UTF-16
-		lineOnly              bool        // only the caret's line is checked: want.Y
-		want                  image.Point // the caret's top left corner
-	}{
+	runCaretCases(t, []caretCase{
 		{name: "at the break", css: "width:70px", body: "XX&shy;YYYY", offsets: []int{2, 3}, want: image.Pt(40, 0)},
 		{name: "two at the break", css: "width:70px", body: "XX&shy;&shy;YYYY", offsets: []int{2, 3, 4}, want: image.Pt(40, 0)},
 		{name: "leading", css: "width:280px", body: "&shy;XXYYYY", offsets: []int{0, 1}, want: image.Pt(0, 0)},
@@ -70,23 +56,5 @@ func TestFrameCaret_OffsetAtSoftHyphen(t *testing.T) {
 		{name: "leading collapsed white space", css: "width:280px", body: " &shy;XX", offsets: []int{0, 1, 2}, want: image.Pt(0, 0)},
 		{name: "mid-line, left to right text then right to left", css: "width:280px;font-family:Ahem,Ar", body: "abc&shy;ابت", offsets: []int{3}, want: image.Pt(60, 0)},
 		{name: "mid-line, right to left text then left to right", css: "width:280px;font-family:Ahem,Ar", body: "ابت&shy;abc", offsets: []int{3}, want: image.Pt(28, 0)},
-	} {
-		for _, off := range tc.offsets {
-			t.Run(fmt.Sprintf("%s/%d", tc.name, off), func(t *testing.T) {
-				img := render.RenderWithCaret(t, style+`<div id=t contenteditable `+tc.attr+` style="`+tc.css+`">`+tc.body+`</div>`, true,
-					func(target *html.Node) (*html.Node, int) { return target.Children[0], off })
-				caret := pixelBounds(img, isGreen)
-				if caret.Empty() {
-					t.Fatal("no caret")
-				}
-				d := caret.Min.Sub(tc.want)
-				if tc.lineOnly {
-					d.X = 0
-				}
-				if d.X < -1 || d.X > 1 || d.Y != 0 {
-					t.Errorf("caret at %v, want %v", caret, tc.want)
-				}
-			})
-		}
-	}
+	})
 }

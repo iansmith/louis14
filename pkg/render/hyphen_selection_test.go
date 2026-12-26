@@ -1,6 +1,8 @@
 package render_test
 
 import (
+	"image"
+	"image/color"
 	"testing"
 
 	"louis14/pkg/render"
@@ -18,11 +20,6 @@ import (
 // on the first line, right to left, is never selected. Every want is what
 // Chrome 159 paints.
 func TestSelection_HyphenString(t *testing.T) {
-	const page = `<!DOCTYPE html><style>
-	body { margin: 0 }
-	div { font: 20px/20px Ahem; width: 70px; color: transparent; hyphenate-character: "Z" }
-	div::selection { background: lime; color: transparent }
-</style>`
 	type want struct {
 		x, y     int
 		selected bool
@@ -70,10 +67,7 @@ func TestSelection_HyphenString(t *testing.T) {
 		{"right to left, an earlier soft hyphen", rtl, two, 2, 4, []want{
 			{60, 10, false, "the first X"}, {40, 10, true, "the second X"}, {20, 10, false, "the hyphen"}}},
 	} {
-		doc := render.ParsePage(t, page+`<div id="d" style="`+tc.style+`">`+tc.text+`</div>`)
-		text := doc.Root.ElementByID("d").Children[0]
-		highlightRange(doc, "selection", text, tc.from, tc.to)
-		img, _ := render.RenderDocument(t, doc, 100, 60, render.WithEditingState())
+		img := renderHyphenSelection(t, "", tc.style, tc.text, tc.from, tc.to)
 		for _, w := range tc.wants {
 			pixel := canvasWhite
 			if w.selected {
@@ -82,4 +76,35 @@ func TestSelection_HyphenString(t *testing.T) {
 			wantPixel(t, img, w.x, w.y, pixel, tc.name+": "+w.why)
 		}
 	}
+}
+
+// A ::first-letter splits its text. The hyphen of a later break is still
+// selected with the text's soft hyphen, as Chrome 159 does.
+func TestSelection_HyphenStringAfterFirstLetter(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		from, to int // UTF-16 offsets in the text.
+		want     color.RGBA
+	}{
+		{"all", 0, 7, inlineLayerLime},
+		{"past the soft hyphen", 3, 7, canvasWhite},
+	} {
+		img := renderHyphenSelection(t, "div::first-letter { color: transparent }", "", "XX&shy;YYYY", tc.from, tc.to)
+		wantPixel(t, img, 50, 10, tc.want, tc.name+": the hyphen")
+	}
+}
+
+// renderHyphenSelection renders a 70px block of text in 20px Ahem, hyphenated
+// with "Z", with the UTF-16 range [from, to) of its first text selected.
+func renderHyphenSelection(t *testing.T, sheet, style, text string, from, to int) *image.RGBA {
+	t.Helper()
+	doc := render.ParsePage(t, `<!DOCTYPE html><style>
+	body { margin: 0 }
+	div { font: 20px/20px Ahem; width: 70px; color: transparent; hyphenate-character: "Z" }
+	div::selection { background: lime; color: transparent }
+	`+sheet+`
+</style><div id="d" style="`+style+`">`+text+`</div>`)
+	highlightRange(doc, "selection", doc.Root.ElementByID("d").Children[0], from, to)
+	img, _ := render.RenderDocument(t, doc, 100, 60, render.WithEditingState())
+	return img
 }
