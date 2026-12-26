@@ -145,24 +145,35 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 		boxOffset = transformedTextOffset(textOffsetMap(layoutViewOf(root), t), offset)
 	}
 	// The offsets either side of a soft hyphen are one offset in the boxes'
-	// text, which leaves it out. Where a line breaks there, Chrome 159 paints
-	// the caret before the soft hyphen on the broken line, and after it there
-	// too, unless the next line's text runs against the block's direction and
-	// no white space follows. Its bidi adjustment (core/layout/inline/
-	// inline_caret_position.cc) is not ported.
+	// text, which leaves it out. The soft hyphen is on the earlier line if
+	// white space follows it (no line breaks before white space), or if that
+	// line broke at it: the line shows the hyphen, or could not have broken
+	// before the soft hyphen.
+	// Chrome 159 paints the caret before such a soft hyphen on that line, and
+	// after it there too, unless the next line's text runs against the block's
+	// direction and no white space follows. Its bidi adjustment (core/layout/
+	// inline/inline_caret_position.cc:247-253 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad) is not ported.
 	holdsCaret := func(b, next *layout.Box) bool {
-		nextLine := containingLineBox(next)
-		if containingLineBox(b) == nextLine {
+		line, nextLine := containingLineBox(b), containingLineBox(next)
+		if line == nextLine {
 			return false
 		}
-		if strings.HasPrefix(t.Text[offset:], string(text.SoftHyphen)) {
+		softHyphen := string(text.SoftHyphen)
+		before := strings.TrimRight(t.Text[:offset], softHyphen)
+		after := strings.TrimLeft(t.Text[offset:], softHyphen)
+		if len(before)+len(after) == len(t.Text) {
+			return false // no soft hyphen beside the offset
+		}
+		following, _ := utf8.DecodeRuneInString(after)
+		if text.IsASCIISpace(following) {
 			return true
 		}
-		if !strings.HasSuffix(t.Text[:offset], string(text.SoftHyphen)) {
+		if !holdsHyphenOf(line, t) &&
+			text.NewLazyLineBreakIterator(t.Text, "", text.LineBreakNormal).IsBreakable(len(before)) {
 			return false
 		}
-		following, _ := utf8.DecodeRuneInString(t.Text[offset:])
-		return text.IsASCIISpace(following) || runsInBaseDirection(next, nextLine)
+		return strings.HasPrefix(t.Text[offset:], softHyphen) || runsInBaseDirection(next, nextLine)
 	}
 	var tb *layout.Box
 	local := 0

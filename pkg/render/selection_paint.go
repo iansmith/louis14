@@ -1113,6 +1113,13 @@ func containingLineBox(textBox *layout.Box) *layout.Box {
 	return nil
 }
 
+// holdsHyphenOf reports whether b is, or has inside it, the hyphen after text
+// of node t.
+func holdsHyphenOf(b *layout.Box, t *html.Node) bool {
+	return b != nil && (b.HyphenOf == t ||
+		slices.ContainsFunc(b.Children, func(c *layout.Box) bool { return holdsHyphenOf(c, t) }))
+}
+
 // isBeforeSoftLineBreak mirrors InlineCursor::IsBeforeSoftLineBreak
 // (core/layout/inline/inline_cursor.cc:367-392 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), less its last-line-of-an-
