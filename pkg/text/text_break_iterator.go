@@ -1062,31 +1062,8 @@ func isPhraseLetter(r rune) bool {
 	return isKanaKanji(r) && !unicode.In(r, unicode.Mn, unicode.Mc)
 }
 
-// hyphenationLanguages are the languages Chromium has a hyphenation
-// dictionary for, by the language subtag alone: the hyph-<locale>.hyb files
-// of its hyphen-data component, and the languages HyphenationMinikin maps to
-// one (CreateLocaleFallbackMap, platform/text/hyphenation/
-// hyphenation_minikin.cc:197-265 @ a9f50e52), as "no" to nb and "am" to
-// und-ethi.
-var hyphenationLanguages = strings.Fields(`af am as be bg bn byn cs cu cy da de el
-	en es et eu fr ga gez gl gu hi hr hu hy it ka kn la lt lv ml mn mr nb nl
-	nn no or pa pt ru sk sl sq sv ta te ti tk uk wal`)
-
-// hyphenationScripts are the scripts with a dictionary for text of an
-// undetermined language, "und-Deva".
-var hyphenationScripts = strings.Fields("beng deva ethi gujr guru knda mlym orya taml telu")
-
 // HasHyphenation reports whether text of locale is hyphenated under hyphens:
-// auto: whether LayoutLocale::GetHyphenation is not null, which is whether
-// HyphenationMinikin::MapLocale gives a locale with a dictionary
-// (platform/text/hyphenation/hyphenation_minikin.cc:268-299 @ a9f50e52;
-// :269-300 @ feb46ee8). It drops subtags from the end until it finds a
-// mapped locale or one subtag is left.
+// auto: whether it has a Hyphenation (GetHyphenation).
 func HasHyphenation(locale string) bool {
-	language, rest, _ := strings.Cut(strings.ToLower(locale), "-")
-	if language == "und" {
-		script, _, _ := strings.Cut(rest, "-")
-		return slices.Contains(hyphenationScripts, script)
-	}
-	return slices.Contains(hyphenationLanguages, language)
+	return GetHyphenation(locale) != nil
 }
