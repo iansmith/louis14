@@ -4418,32 +4418,30 @@ func inlineBoxWritingDirection(style *css.Style, wm WritingMode) WritingDirectio
 }
 
 // newLineSpace is the constraint space of a block container's lines: the
-// line's available inline size, the container's percentage resolution
-// sizes, its orthogonal sizes (orthogonalChildBlockSizes), and its
-// exclusions.
+// line's available inline size, the available and percentage resolution
+// block sizes the container gives its block-level children too, its
+// orthogonal sizes (orthogonalChildBlockSizes), and its exclusions.
+//
+// Blink builds a line's space as it builds a block child's:
+// BlockLayoutAlgorithm::CreateConstraintSpaceForChild sets
+// child_available_size and PercentageSizeForChild
+// (core/layout/block_layout_algorithm.cc:3510-3511 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :3455-3456 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and an atomic inline or a float
+// in the line takes both from it (BlockNode::LayoutAtomicInline,
+// core/layout/block_node.cc:1504-1508 @ feb46ee8, :1477-1481 @ a9f50e52). So
+// a block of auto block size gives its lines no block size to resolve a
+// percentage against, unless it passes its own on
+// (childPercResolutionBlockSize).
 func (bla *BlockLayoutAlgorithm) newLineSpace(contentInlineSize, lineAvailableWidth float64, exclusionSpace *ExclusionSpace) ConstraintSpace {
 	wdm := bla.space.WritingDirection
-	// Compute the percentage resolution block-size for inline children.
-	// CSS 2.1 §10.5: percentage heights resolve against the containing block's
-	// content height. The containing block is THIS element, so if it has a
-	// definite (explicit) block-size, use that — not the parent's percentage
-	// resolution size. This mirrors what block_layout.go does for block children
-	// at lines 40-48 + 374-376.
-	geomForPct := CalculateInitialFragmentGeometry(bla.ctx, bla.node, bla.style, wdm, bla.space)
-	pctBlockSize := bla.space.PercentageResolutionSize.BlockSize.Float64()
-	ownContentBlock, hasOwnBlock := explicitContentBlockSize(geomForPct.BorderBoxSize.BlockSize, geomForPct.BlockBorderPadding())
-	if hasOwnBlock {
-		pctBlockSize = ownContentBlock
-	}
+	geom := CalculateInitialFragmentGeometry(bla.ctx, bla.node, bla.style, wdm, bla.space)
+	ownContentBlock, hasOwnBlock := explicitContentBlockSize(geom.BorderBoxSize.BlockSize, geom.BlockBorderPadding())
+	childAvailableBlock := bla.childAvailableBlockSize(wdm, geom, ownContentBlock, hasOwnBlock)
+	lineAvailBlock := anonymousChildAvailableBlockSize(bla.space, bla.node, childAvailableBlock)
+	pctBlockSize := childPercResolutionBlockSize(bla, childAvailableBlock)
 
-	lineAvailBlock := Indefinite
-	if pctBlockSize > 0 {
-		lineAvailBlock = pctBlockSize
-	} else if bla.space.AvailableSize.BlockSize.Float64() >= 0 {
-		lineAvailBlock = bla.space.AvailableSize.BlockSize.Float64()
-	}
-
-	orthogonalAvailableBlock, orthogonalFallbackBlock := orthogonalChildBlockSizes(bla.ctx, bla.style, wdm, bla.space, geomForPct, hasOwnBlock, ownContentBlock)
+	orthogonalAvailableBlock, orthogonalFallbackBlock := orthogonalChildBlockSizes(bla.ctx, bla.style, wdm, bla.space, geom, hasOwnBlock, ownContentBlock)
 	replacedBlock, hasReplacedBlock := bla.replacedChildPercentageBlockSize()
 
 	return ConstraintSpace{

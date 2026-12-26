@@ -1,6 +1,7 @@
 package html
 
 import (
+	"fmt"
 	"image"
 	"maps"
 	"slices"
@@ -471,6 +472,9 @@ type Document struct {
 	// core/dom/document.h:628 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
 	// :656 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 	IsXML bool
+	// compatibilityMode is what the document's doctype, or its absence,
+	// asks for: read it with GetCompatibilityMode.
+	compatibilityMode CompatibilityMode
 
 	// BaseDir is the document's base directory for resolving relative
 	// `url()` references inside CSS values, mirroring Blink's
@@ -804,6 +808,88 @@ func UTF16OffsetToByteOffset(text string, utf16Offset int) int {
 func (d *Document) IsSVGDocument() bool {
 	return d.MIMEType == "image/svg+xml"
 }
+
+// CompatibilityMode is Document::CompatibilityMode (core/dom/document.h:1116
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, :1096 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink lists kQuirksMode first
+// and starts a document at kNoQuirksMode (compatibility_mode_, :2836 @
+// feb46ee8, :2773 @ a9f50e52); here NoQuirksMode comes first so that it is
+// the zero value, and a document nothing has set a mode on (NewDocument, an
+// XML document) is in no-quirks mode as it is in Blink.
+type CompatibilityMode uint8
+
+const (
+	NoQuirksMode CompatibilityMode = iota
+	LimitedQuirksMode
+	QuirksMode
+)
+
+func (m CompatibilityMode) String() string {
+	switch m {
+	case NoQuirksMode:
+		return "NoQuirksMode"
+	case LimitedQuirksMode:
+		return "LimitedQuirksMode"
+	case QuirksMode:
+		return "QuirksMode"
+	}
+	return fmt.Sprintf("CompatibilityMode(%d)", uint8(m))
+}
+
+// SetCompatibilityMode is Document::SetCompatibilityMode (core/dom/
+// document.cc:1214 @ feb46ee808abee961e9321277b70b55697d3f8ad, :1201 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which the HTML tree builder
+// calls for the doctype or for its absence.
+func (d *Document) SetCompatibilityMode(mode CompatibilityMode) {
+	d.compatibilityMode = mode
+}
+
+// IsSrcdocDocument reports whether d is the document of an <iframe srcdoc>
+// (Document::IsSrcdocDocument, core/dom/document.h:677 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :651 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An <iframe> whose srcdoc is the
+// empty string loads its src instead (frameOwnerSource in pkg/layout), so a
+// srcdoc document always has text.
+func (d *Document) IsSrcdocDocument() bool {
+	return d.Source.Srcdoc != ""
+}
+
+// GetCompatibilityMode is Document::GetCompatibilityMode (core/dom/
+// document.h:1119 @ feb46ee808abee961e9321277b70b55697d3f8ad, :1099 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An <iframe srcdoc> document is
+// in no-quirks mode whatever its doctype: HTMLDocument's constructor locks
+// the mode of one (LockCompatibilityMode, core/html/html_document.cc:71-74 @
+// a9f50e52), and SetCompatibilityMode then changes nothing. louis14 learns
+// that a document is a srcdoc one only after parsing it (Document.Source), so
+// the lock is applied where the mode is read: the parser must not ask for the
+// mode while it parses, it would see a srcdoc document unlocked. A nil
+// document, such as that of a node in no document, is in no-quirks mode.
+func (d *Document) GetCompatibilityMode() CompatibilityMode {
+	if d == nil || d.IsSrcdocDocument() {
+		return NoQuirksMode
+	}
+	return d.compatibilityMode
+}
+
+// InQuirksMode is Document::InQuirksMode (core/dom/document.h:1123 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1103 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (d *Document) InQuirksMode() bool { return d.GetCompatibilityMode() == QuirksMode }
+
+// InLimitedQuirksMode is Document::InLimitedQuirksMode (document.h:1124 @
+// feb46ee8, :1104 @ a9f50e52).
+func (d *Document) InLimitedQuirksMode() bool {
+	return d.GetCompatibilityMode() == LimitedQuirksMode
+}
+
+// InNoQuirksMode is Document::InNoQuirksMode (document.h:1127 @ feb46ee8,
+// :1107 @ a9f50e52).
+func (d *Document) InNoQuirksMode() bool { return d.GetCompatibilityMode() == NoQuirksMode }
+
+// InLineHeightQuirksMode is Document::InLineHeightQuirksMode (document.h:1128
+// @ feb46ee8, :1108 @ a9f50e52): the line-height quirk applies in quirks and
+// in limited-quirks mode.
+func (d *Document) InLineHeightQuirksMode() bool { return !d.InNoQuirksMode() }
 
 func NewDocument() *Document {
 	d := &Document{

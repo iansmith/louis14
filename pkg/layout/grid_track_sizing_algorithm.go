@@ -903,46 +903,24 @@ func gridItemHasPercentageSize(style *css.Style, prop string) bool {
 }
 
 // gridItemDependsOnPercentageBlockSize reports whether node's layout may
-// depend on the percentage resolution block size it is given: node, or an
-// inline-level or floating box in its lines at any depth of such boxes, has
-// a percentage block size that reaches it. A fieldset's anonymous content box
-// is handed the fieldset's percentage size and hands it to its block children
-// too, so those are read as well. Blink's layout cache asks
-// PhysicalFragment::DependsOnPercentageBlockSize (physical_fragment.cc:
-// 742-773 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which for a
-// standards-mode box reads its own style only: its children get an
-// indefinite percentage size. louis14's inline layout (newLineSpace) instead
-// gives an auto-height block's percentage size on to the inline-level boxes
-// of its lines, so those are read too.
+// depend on the percentage resolution block size it is given: its own block
+// size, or its min or max, is a percentage, or it passes the size on to its
+// children (useParentPercentageResolutionBlockSizeForChildren: in a
+// quirks-mode document, a box of auto block size) and one that it reaches
+// depends on it. A box that does not pass it on gives its children, its
+// lines included (newLineSpace), an indefinite size or its own. Mirrors what
+// Blink's layout cache asks, PhysicalFragment::DependsOnPercentageBlockSize
+// (core/layout/physical_fragment.cc:742-775 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
-// Not gridItemHasDescendantThatDependsOnPercentageBlockSize, which asks of
-// the item's children and for another purpose: see there for what each of
-// the two answers.
+// Not gridItemHasDescendantThatDependsOnPercentageBlockSize, which asks
+// only of node's children (Blink's
+// has_descendant_that_depends_on_percentage_block_size_), for
+// MinBlockSizeShouldEncompassIntrinsicSize too.
 func gridItemDependsOnPercentageBlockSize(node *LayoutInputNode, wdm WritingDirectionMode) bool {
-	prop := logicalBlockSizeProperty(wdm)
-	style := node.Style()
-	// A block size does not apply to an inline box; on another box a length
-	// is what the percentages inside it resolve against.
-	if !isInlineBox(node) {
-		if gridItemHasPercentageSize(style, prop) {
-			return true
-		}
-		if _, fixed := style.GetLength(prop); fixed {
-			return false
-		}
-	}
-	contentBox := node.IsAnonymousFieldsetContentBox()
-	for _, child := range node.Children() {
-		childStyle := child.Style()
-		if child.IsText() || childStyle == nil || childStyle.HasOutOfFlowPosition() ||
-			isBlockLevel(child) && !contentBox && !child.IsAnonymousFieldsetContentBox() {
-			continue
-		}
-		if gridItemDependsOnPercentageBlockSize(child, wdm) {
-			return true
-		}
-	}
-	return false
+	return gridItemHasPercentageSize(node.Style(), logicalBlockSizeProperty(wdm)) ||
+		(useParentPercentageResolutionBlockSizeForChildren(node) &&
+			gridItemHasDescendantThatDependsOnPercentageBlockSize(node, wdm))
 }
 
 // measureItemAtColumns is a parallel item's block size laid out at its

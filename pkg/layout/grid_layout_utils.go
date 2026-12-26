@@ -428,11 +428,14 @@ func staticEdgeAlong(edge AxisEdge, size float64, offset *float64) StaticPositio
 // DependsOnPercentageBlockSize, physical_fragment.cc:742-775), and for a
 // relatively positioned child with a percentage inset in the block axis. An
 // inline box, a ruby or a ruby text one included (IsLayoutInline), passes
-// the question on to its own children (:744-746), and so does an anonymous
-// block (:762-765,
-// useParentPercentageResolutionBlockSizeForChildren). The child's block size
-// is its own writing mode's (ComputedStyle::LogicalHeight, :768-770); the
-// insets are those of node's block axis (fragment_builder.cc:421-433).
+// the question on to its own children (:744-746). A box that passes its
+// percentage size on, an anonymous block or, in a quirks-mode document, one
+// of auto block size, answers for its children as well as for its own min
+// and max block size (:762-765,
+// useParentPercentageResolutionBlockSizeForChildren): a block child is
+// asked gridItemDependsOnPercentageBlockSize. The child's block size is its
+// own writing mode's (ComputedStyle::LogicalHeight, :768-770); the insets
+// are those of node's block axis (fragment_builder.cc:421-433).
 //
 // The insets of an inline box are read as a block's are. A relatively
 // positioned one has a box fragment (LayoutInline::
@@ -456,7 +459,8 @@ func staticEdgeAlong(edge AxisEdge, size float64, offset *float64) StaticPositio
 // 150-157).
 //
 // Not gridItemDependsOnPercentageBlockSize: that one asks of the item
-// itself, its own percentage block size included, to tell whether its
+// itself, its own percentage block size included, and of its children
+// through this one where it passes its size on, to tell whether its
 // first-pass layout can stand for its row contribution; this one asks of
 // the item's children (and, for a fieldset, of the size its content box
 // takes), to tell whether the item may grow as it fragments
@@ -494,16 +498,12 @@ func gridItemHasDescendantThatDependsOnPercentageBlockSize(node *LayoutInputNode
 			(propertyHasPercent(style, insetStart) || propertyHasPercent(style, insetEnd)) {
 			return true
 		}
-		if IsLayoutInline(style, child.DOMNode) || useParentPercentageResolutionBlockSizeForChildren(child) {
+		if IsLayoutInline(style, child.DOMNode) {
 			if gridItemHasDescendantThatDependsOnPercentageBlockSize(child, wdm) {
 				return true
 			}
-			continue
-		}
-		if gridItemHasPercentageSize(style, logicalBlockSizeProperty(NewWritingDirectionMode(style))) {
-			return true
-		}
-		if isColumnFlex && propertyHasPercent(style, "flex-basis") {
+		} else if gridItemDependsOnPercentageBlockSize(child, NewWritingDirectionMode(style)) ||
+			(isColumnFlex && propertyHasPercent(style, "flex-basis")) {
 			return true
 		}
 	}
@@ -521,22 +521,40 @@ func resolvedIsColumnFlexDirection(style *css.Style) bool {
 
 // useParentPercentageResolutionBlockSizeForChildren reports whether node's
 // children resolve their percentage block sizes against what node's parent
-// gives it: an anonymous block, inline-block or flow-root that is not a
-// fieldset's content box. An anonymous box of another display, as a table
-// part, is like a box that is not anonymous. Mirrors the standards-mode
-// part of BlockNode::UseParentPercentageResolutionBlockSizeForChildren
-// (block_node.cc:1253-1274 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not
-// ported: the quirks-mode pass-through of an auto-height box that is not
-// anonymous (:1276-1301).
+// gives it. An anonymous block, inline-block or flow-root does, unless it
+// is a fieldset's content box in a document that is not in quirks mode; an
+// anonymous box of another display, as a table part, is like a box that is
+// not anonymous. A box that is not anonymous does only in a quirks-mode
+// document, when its block size is auto and it does not fill the viewport
+// (https://quirks.spec.whatwg.org/#the-percentage-height-calculation-quirk),
+// unless it is replaced, a table cell, out of flow, or a flex or grid
+// container. Mirrors BlockNode::UseParentPercentageResolutionBlockSizeForChildren
+// (core/layout/block_node.cc:1280-1330 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1253-1303 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not ported: the thumb of an
+// <input type=range> (:1313-1325 @ feb46ee8), which louis14 does not lay
+// out as a box of the page, and layout-custom boxes, which it does not
+// have. The document is read last: it is the only test that walks the tree.
 func useParentPercentageResolutionBlockSizeForChildren(node *LayoutInputNode) bool {
-	if !node.IsAnonymous() || node.IsAnonymousFieldsetContentBox() {
+	if !isLayoutBlock(node) {
 		return false
 	}
-	switch node.Style().GetDisplay() {
-	case css.DisplayBlock, css.DisplayInlineBlock, css.DisplayFlowRoot:
-		return true
+	style := node.Style()
+	if node.IsAnonymous() {
+		switch style.GetDisplay() {
+		case css.DisplayBlock, css.DisplayInlineBlock, css.DisplayFlowRoot:
+			return !node.IsAnonymousFieldsetContentBox() || nodeDocument(node).InQuirksMode()
+		}
+		return false
 	}
-	return false
+	if style.HasOutOfFlowPosition() {
+		return false
+	}
+	switch style.GetDisplay() {
+	case css.DisplayTableCell, css.DisplayFlex, css.DisplayInlineFlex, css.DisplayGrid, css.DisplayInlineGrid:
+		return false
+	}
+	return hasAutoLogicalHeight(style) && nodeDocument(node).InQuirksMode() && !isQuirkyAndFillsViewport(node)
 }
 
 // hasAutoOrContentOrIntrinsicBlockSize reports whether style's block size
