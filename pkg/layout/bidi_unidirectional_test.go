@@ -71,6 +71,11 @@ func TestResolveBidiLevels_Unidirectional(t *testing.T) {
 		// stays on for what follows and counts towards the direction.
 		{"stray PDI in an rtl override", ltr, rlo + pdi + "abc", "11111"},
 		{"stray PDI after an isolate", ltr, lri + "a" + pdi + rlo + pdi, "02000"},
+		// X10: the end of a sequence whose last character is an isolate
+		// initiator without a PDI takes the paragraph level.
+		{"space before an isolate never closed", ltr, "\u05d0 " + rli + "\u05d0 \u05d0", "100111"},
+		{"space before an isolate never closed, rtl", rtl, "a " + lri + "\u05d0", "2113"},
+		{"isolate never closed after a stray PDI", ltr, lre + "\u05d0" + pdi + rli + "a", "33224"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
