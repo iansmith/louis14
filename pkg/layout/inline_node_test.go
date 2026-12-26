@@ -25,12 +25,19 @@ func notoSerifFonts(t testing.TB) text.FontConfig {
 	t.Helper()
 	fonts := text.DefaultFontConfig()
 	fonts.Registry = text.NewFontRegistry()
-	if _, err := fonts.Registry.RegisterFontFace(css.FontFaceRule{Family: notoSerifFamily}, "NotoSerif-Regular.ttf", func(url string) ([]byte, error) {
+	registerTestFont(t, fonts, notoSerifFamily, "NotoSerif-Regular.ttf")
+	return fonts
+}
+
+// registerTestFont adds a file of the default fonts' directory to fonts as
+// family.
+func registerTestFont(t testing.TB, fonts text.FontConfig, family, file string) {
+	t.Helper()
+	if _, err := fonts.Registry.RegisterFontFace(css.FontFaceRule{Family: family}, file, func(url string) ([]byte, error) {
 		return os.ReadFile(filepath.Join(text.DefaultFontsDir(), url))
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return fonts
 }
 
 // collectShapedItems returns the items layout breaks into lines for a block
@@ -289,6 +296,7 @@ func TestShapeText_KerningAcrossItems(t *testing.T) {
 		// A soft hyphen stays in the text and takes no room.
 		{`A&shy;V`, kerned},
 		{`A<span>&shy;V</span>`, kerned},
+		{`of&shy;fice`, width("office")},
 	} {
 		if got := width(c.content); math.Abs(got-c.want) > 1e-6 {
 			t.Errorf("%s is %v wide, want %v", c.content, got, c.want)
@@ -317,6 +325,13 @@ func TestShapeText_Direction(t *testing.T) {
 		{"direction:rtl", "ab" + hebrew + "ff<span>i</span>", "2 2 1 0"},
 		{"", "\u05D0<span>\u05D1</span>", "1 1"},
 		{"", `ff<bdo dir="rtl">i</bdo>`, "1 1"},
+		// A box that starts no embedding does not change the direction of
+		// its text; one that does ends the text that is shaped as one, also
+		// where the direction stays (Blink has a bidi control item there).
+		{"", `ff<span style="direction:rtl;unicode-bidi:normal">i</span>`, "1 0"},
+		{"", `ff<span style="unicode-bidi:embed">i</span>`, "1 1"},
+		{"", `<span style="unicode-bidi:embed">ff</span>i`, "1 1"},
+		{"", `ff<span style="direction:rtl;unicode-bidi:embed">i</span>`, "1 1"},
 	} {
 		data := collectShapedItems(t, fonts, c.style, c.content)
 		checkItemResults(t, data)

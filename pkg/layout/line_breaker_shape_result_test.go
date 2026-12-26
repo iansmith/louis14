@@ -1,0 +1,179 @@
+package layout
+
+import (
+	"math"
+	"slices"
+	"testing"
+
+	"louis14/pkg/html"
+	"louis14/pkg/text"
+)
+
+// kufiFamily and myanmarFamily are the families of shapeResultFonts beside
+// notoSerifFamily. The letters of the first join, and U+1038 has no advance of
+// its own in the second after another.
+const (
+	kufiFamily    = "LOU1513Kufi"
+	myanmarFamily = "LOU1513Myanmar"
+)
+
+func shapeResultFonts(t testing.TB) text.FontConfig {
+	t.Helper()
+	fonts := notoSerifFonts(t)
+	registerTestFont(t, fonts, kufiFamily, "NotoKufiArabic-Regular.ttf")
+	registerTestFont(t, fonts, myanmarFamily, "NotoSansMyanmar-Regular.ttf")
+	return fonts
+}
+
+// layoutTextBoxes lays out a block of 200px notoSerifFamily text that shrinks
+// to fit, with style and content, in a wide viewport. style may close the
+// block's rule and open another: see firstLine. It returns the block's box and
+// the boxes of its text, in the order of the text.
+func layoutTextBoxes(t testing.TB, fonts text.FontConfig, style, content string) (block *Box, texts []*Box) {
+	t.Helper()
+	page := `<!DOCTYPE html><html lang="en"><style>body { margin:0 } #m { float:left; font:200px/1 ` + notoSerifFamily + `;` + style +
+		`}</style><div id="m">` + content + `</div>`
+	doc, err := html.Parse(page)
+	if err != nil {
+		t.Fatalf("parse %q: %v", page, err)
+	}
+	engine := NewLayoutEngine(2000, 600)
+	engine.SetFontConfig(fonts)
+	root := engine.Layout(doc)[0]
+	if block = findBoxByID(root, "m"); block == nil {
+		t.Fatalf("%q: no box for #m", page)
+	}
+	var walk func(box *Box)
+	walk = func(box *Box) {
+		if box.Text != "" {
+			texts = append(texts, box)
+		}
+		for _, child := range box.Children {
+			walk(child)
+		}
+	}
+	walk(root)
+	return block, texts
+}
+
+// textLines returns the widths of texts, grouped by line. A box that is not
+// below the one before is on its line.
+func textLines(texts []*Box) [][]float64 {
+	var lines [][]float64
+	bottom := math.Inf(-1)
+	for _, box := range texts {
+		if box.Y+box.Height/2 > bottom {
+			lines = append(lines, nil)
+			bottom = box.Y + box.Height
+		}
+		lines[len(lines)-1] = append(lines[len(lines)-1], box.Width)
+	}
+	return lines
+}
+
+// nearChrome reports whether a length is the one that Chrome has, which rounds
+// each advance to a pixel: louis14's may be off by one for each glyph, where
+// kerning makes a difference of 16.
+func nearChrome(got, want float64) bool { return math.Abs(got-want) <= 2.5 }
+
+// checkTextLines compares the width of the block and those of the text on each
+// of its lines with Chrome's.
+func checkTextLines(t *testing.T, block *Box, texts []*Box, wantBlock float64, want [][]float64) {
+	t.Helper()
+	got := textLines(texts)
+	if !nearChrome(block.Width, wantBlock) || !slices.EqualFunc(got, want, func(got, want []float64) bool {
+		return slices.EqualFunc(got, want, nearChrome)
+	}) {
+		t.Errorf("a block %.2f wide with lines of %.2f (%q), want %v and %v",
+			block.Width, got, textsOf(texts), wantBlock, want)
+	}
+}
+
+// TestLineBreaker_ItemShapeResults: a line is broken by the shape results of
+// the items, which are shaped with their neighbours, and the block that shrinks
+// to fit is sized by the same ones, so that its text stays on one line
+// (LineBreaker::BreakText and HandleTextForFastMinContent, core/layout/inline/
+// line_breaker.cc:1639 and :1884 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// The widths are Chrome 159's, of a page with the same fonts.
+func TestLineBreaker_ItemShapeResults(t *testing.T) {
+	fonts := shapeResultFonts(t)
+	const (
+		av       = `<span>A</span><span>V</span>`
+		arabic   = `<span>ع</span><span>ع</span><span>ع</span>`
+		kufi     = "font-family:" + kufiFamily + ";"
+		visarga  = "\u1038"
+		breakAll = "width:0;word-break:break-all;"
+	)
+	for _, c := range []struct {
+		name, style, content string
+		block                float64
+		lines                [][]float64
+	}{
+		{"kerning over a tag", "", av, 260, [][]float64{{125, 135}}},
+		{"kerning over a tag, two words", "", av + ` ` + av, 572, [][]float64{{125, 135, 52, 125, 135}}},
+		{"kerning over a tag, min-content", "width:min-content", av + ` ` + av, 260, [][]float64{{125, 135}, {125, 135}}},
+		// The opportunity at the soft hyphen is not taken: all of it fits.
+		{"kerning over a tag and a soft hyphen", "", `A&shy;<span>V</span>`, 260, [][]float64{{125, 135}}},
+		{"kerning over a tag and a soft hyphen, more after it", "", `A&shy;<span>V</span> x`, 428, [][]float64{{125, 135, 168}}},
+		{"no kerning of different sizes", "", `A<span style="font-size:100px">V</span>`, 209, [][]float64{{141, 68}}},
+
+		{"ligature over tags", "", `<span>of</span><span>f</span><span>ice</span>`, 520, [][]float64{{315, 0, 205}}},
+		{"ligature over a soft hyphen", "", `of&shy;fice`, 520, [][]float64{{520}}},
+
+		// Letters join over a tag also at a bidi level other than 0.
+		{"Arabic over tags", kufi, arabic, 345, [][]float64{{103, 119, 123}}},
+		{"Arabic over tags, right to left", kufi + "direction:rtl", arabic, 345, [][]float64{{103, 119, 123}}},
+		{"Arabic over tags, two lines", kufi + "direction:rtl;width:0", `<span>ع</span><span>ع</span> <span>ع</span>`, 0, [][]float64{{103, 123}, {107}}},
+
+		// Only the direction of the embedding counts, and where it changes.
+		{"direction without an embedding", "", `A<span style="direction:rtl;unicode-bidi:normal">V</span>`, 260, [][]float64{{125, 135}}},
+		{"embedding of the same direction", "", `A<span style="unicode-bidi:embed">V</span>`, 276, [][]float64{{141, 135}}},
+
+		// A line that starts or ends between two characters that are shaped
+		// as one has the text there shaped alone, with the text beside it as
+		// its context (ShapingLineBreaker::ShapeLine).
+		{"lines between kerned characters", "width:200px;word-break:break-all", `AVAV`, 200, [][]float64{{141}, {135}, {141}, {135}}},
+		{"lines between joined letters", kufi + breakAll, `ععع`, 0, [][]float64{{103}, {119}, {123}}},
+		{"lines between joined letters over tags", kufi + breakAll, arabic, 0, [][]float64{{103}, {119}, {123}}},
+		{"characters of no advance on one line", "font-family:" + myanmarFamily, visarga + visarga + visarga, 326, [][]float64{{326}}},
+
+		// The width that a block shrinks to is that of its first line too.
+		{"first line of another size", firstLine("font-size:300px"), `A<span>V</span>`, 389, [][]float64{{187, 202}}},
+		{"first line of another size, two lines", "width:500px;" + firstLine("font-size:300px"), `A<span>V</span> A<span>V</span>`, 500, [][]float64{{187, 202}, {125, 135}}},
+		{"first line of another size, min-content", "width:min-content;" + firstLine("font-size:300px"), `AV AV AV`, 389, [][]float64{{389}, {260}, {260}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			block, texts := layoutTextBoxes(t, fonts, c.style, c.content)
+			checkTextLines(t, block, texts, c.block, c.lines)
+		})
+	}
+}
+
+// TestFirstLineShapeResults_Boxes: a float, an atomic inline and a positioned
+// box on a first line whose text has another font than the block's are placed,
+// and have a font of their own, as without one: the line only takes the shape
+// results from the first line's items. The numbers are Chrome 159's, where the
+// first line is 300px and the block 200px.
+func TestFirstLineShapeResults_Boxes(t *testing.T) {
+	_, texts := layoutTextBoxes(t, notoSerifFonts(t), "position:relative;width:1400px;"+firstLine("font-size:300px"),
+		`A<span>V</span><span style="float:right">X</span><span style="display:inline-block">Y</span><span style="position:absolute">Z</span>A<span>V</span>`)
+	want := map[string][][2]float64{ // left edge and width
+		"A": {{0, 187}, {514, 187}}, "V": {{187, 202}, {701, 202}},
+		"X": {{1268, 132}}, "Y": {{389, 125}}, "Z": {{514, 118}},
+	}
+	got := map[string][][2]float64{}
+	for _, box := range texts {
+		got[box.Text] = append(got[box.Text], [2]float64{box.X, box.Width})
+	}
+	for name, boxes := range want {
+		if len(got[name]) != len(boxes) {
+			t.Errorf("%s is in %d places, want %d", name, len(got[name]), len(boxes))
+			continue
+		}
+		for i, box := range boxes {
+			if !nearChrome(got[name][i][0], box[0]) || !nearChrome(got[name][i][1], box[1]) {
+				t.Errorf("%s: left edge and width %.2f, want %v", name, got[name][i], box)
+			}
+		}
+	}
+}
