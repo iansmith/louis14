@@ -672,6 +672,7 @@ func fragmentToBox(frag *PhysicalFragment, parent *Box, absX, absY float64) *Box
 		IsHiddenForPaint:              frag.IsHiddenForPaint || (parent != nil && parent.IsHiddenForPaint),
 		IsEllipsis:                    frag.IsEllipsis,
 		HyphenOf:                      frag.HyphenOf,
+		HyphenIsLineLeft:              frag.HyphenIsLineLeft,
 		TextNode:                      frag.TextNode,
 		BidiLevel:                     frag.BidiLevel,
 		TextShapeResult:               frag.TextShapeResult,

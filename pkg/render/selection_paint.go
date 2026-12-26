@@ -567,7 +567,9 @@ func (r *Renderer) hyphenSelectionSegments(box *layout.Box) (segs []selectionSeg
 	// hyphens there.
 	at := r.selectionTextConsumed[node]
 	end := offsetMap.InverseMapOffset(at)
-	if end == 0 {
+	// A line-left hyphen at offset 0 has no fragment before it, though soft
+	// hyphens may lead the text and put end past them.
+	if end == 0 || at == 0 && box.HyphenIsLineLeft {
 		return whole, false
 	}
 	// The character that ends at end is selected where its last byte is.

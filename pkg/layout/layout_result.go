@@ -746,6 +746,9 @@ type PhysicalFragment struct {
 	// no DOM text of its own (FragmentItem::kGeneratedText), so TextNode is
 	// nil.
 	HyphenOf *html.Node
+	// HyphenIsLineLeft says that the line has the hyphen before its text,
+	// as bidi reordering puts that of an RTL item.
+	HyphenIsLineLeft bool
 
 	// ClipContentToBorderBox forces the renderer to clip this fragment's
 	// children to its border-box, independent of the CSS `overflow`

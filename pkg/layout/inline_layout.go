@@ -3141,7 +3141,7 @@ func createLineBoxEx(
 				tds := r.partDecorations(decorations, rStyle, offset, size)
 				for _, segment := range segmentFontOrientation(r.hyphen.text, size, unspacedStyle(rStyle), wdm, level, fonts) {
 					frag := emitSegment(segment, level, tds, size, inlinePos+offset)
-					frag.TextNode, frag.HyphenOf = nil, r.Item.Node
+					frag.TextNode, frag.HyphenOf, frag.HyphenIsLineLeft = nil, r.Item.Node, r.hyphenLeft()
 				}
 			}
 			// A line's fragments are in visual order.

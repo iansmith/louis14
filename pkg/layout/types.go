@@ -61,6 +61,8 @@ type Box struct {
 	// HyphenOf marks the text box of a hyphen. Copied from
 	// PhysicalFragment.HyphenOf by fragmentToBox.
 	HyphenOf *html.Node
+	// HyphenIsLineLeft is a hyphen's text box's, copied with HyphenOf.
+	HyphenIsLineLeft bool
 
 	// TextNode and BidiLevel are a text box's source DOM text node and
 	// resolved bidi level, copied from its PhysicalFragment by
