@@ -2,6 +2,7 @@ package layout
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -1493,6 +1494,26 @@ func TestSubgridGeometry(t *testing.T) {
 				"n2": {{400, 0, 400, 0}},
 			},
 		},
+		{
+			// #t is measured twice while the rows of #g are sized: in the whole
+			// width of #s, which is laid out as a grid of its own there, and in
+			// #s's first column.
+			name: "baselines: a subgrid measured in two spaces",
+			src: `<div class=grid id=g style="width:110px;grid-template-columns:20px 80px 10px;align-items:baseline">
+					<div id=y style="grid-area:1/3"><i></i></div>
+					<div class=sc id=s style="grid-area:1/1/2/3;grid-template-rows:60px;align-items:baseline">
+					<div class=sc id=t style="grid-column:1/2;grid-template-rows:50px;align-items:baseline">
+					<div id=p style="padding-top:50%"><i></i></div></div>
+					<div id=x style="grid-area:1/2"><i></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"g": {{0, 0, 110, 60}},
+				"y": {{100, 10, 10, 10}},
+				"s": {{0, 0, 100, 60}},
+				"t": {{0, 0, 20, 50}},
+				"p": {{0, 0, 20, 20}},
+				"x": {{20, 10, 80, 10}},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1531,25 +1552,50 @@ func TestSubgridItemWithoutSharedBaseline(t *testing.T) {
 }
 
 // A nested subgrid is measured for the baselines of each grid around it, but
-// the layouts do not double at every level: 16 levels take at most 8 times
-// those of 8 (cubic in the depth), not 256 times. Blink has the measure cache
-// of the box for this.
+// the layouts do not double at every level, also where an ordinary grid lies
+// between each two subgrids: 16 levels take at most 8 times those of 8 (cubic
+// in the depth), not 256 or 16 times. Blink has the measure cache of the box
+// for this.
 func TestSubgrid_NestedBaselineSubgridsDoNotDouble(t *testing.T) {
-	const columns = "display:grid;grid-template-columns:subgrid;align-self:baseline;align-items:baseline;"
-	for _, tt := range []struct{ name, style string }{
-		{"rows of its own", columns + "grid-column:1/3;grid-template-rows:20px 20px"},
-		{"auto rows", columns + "grid-column:1/3"},
-		{"one column", columns + "grid-column:1/2;grid-template-rows:20px"},
-		{"orthogonal", columns + "grid-column:1/3;writing-mode:vertical-lr"},
-		{"both axes", columns + "grid-column:1/3;grid-template-rows:subgrid"},
+	const (
+		baseline = "display:grid;align-self:baseline;align-items:baseline;"
+		columns  = baseline + "grid-template-columns:subgrid;"
+		ordinary = baseline + "grid-column:1/3;"
+	)
+	for _, tt := range []struct {
+		name   string
+		styles []string // of the levels, in turn
+	}{
+		{"rows of its own", []string{columns + "grid-column:1/3;grid-template-rows:20px 20px"}},
+		{"auto rows", []string{columns + "grid-column:1/3"}},
+		{"one column", []string{columns + "grid-column:1/2;grid-template-rows:20px"}},
+		{"orthogonal", []string{columns + "grid-column:1/3;writing-mode:vertical-lr"}},
+		{"both axes", []string{columns + "grid-column:1/3;grid-template-rows:subgrid"}},
+		{"in turn with ordinary grids", []string{columns + "grid-column:1/3;grid-template-rows:20px 20px", ordinary}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			open := func(int) string { return `<div style="` + tt.style + `">` }
+			open := func(level int) string { return `<div style="` + tt.styles[level%len(tt.styles)] + `">` }
 			const container = "display:grid;grid-template-columns:50px 50px;align-items:baseline"
 			r8, r16 := nestedLayoutRuns(t, container, open, 8), nestedLayoutRuns(t, container, open, 16)
 			if r16 > 8*r8 {
 				t.Errorf("layout runs at depths 8, 16 = %d, %d; want at most 8 times as many", r8, r16)
 			}
 		})
+	}
+}
+
+// A grid with a subgrid measures its items once for its min-content and
+// max-content sizes, so that grids nested in subgrids are not measured twice as
+// often at every other level: 24 levels take at most 4 times the allocations of
+// 12, not 64 times. The layouts, which stay linear, would not show it.
+func TestSubgrid_NestedMinMaxSizesDoNotDouble(t *testing.T) {
+	allocs := func(depth int) float64 {
+		src := `<div class=grid style="width:100px">` +
+			strings.Repeat(`<div class=sc style="align-self:start"><div class=grid style="align-self:start">`, depth/2) +
+			`<i></i>` + strings.Repeat(`</div></div>`, depth/2) + `</div>`
+		return testing.AllocsPerRun(1, func() { layoutRootTestHTML(t, gridPage(subgridStyle+src)) })
+	}
+	if a12, a24 := allocs(12), allocs(24); a24 > 4*a12 {
+		t.Errorf("allocations at depths 12, 24 = %v, %v; want at most 4 times as many", a12, a24)
 	}
 }
