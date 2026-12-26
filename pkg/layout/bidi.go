@@ -292,7 +292,7 @@ func resolveExplicitLevels(runes []rune, classes []xbidi.Class, baseLevelFn func
 			if classes[i] == xbidi.FSI {
 				// getDirProps flags an undecided one still open at the
 				// text's end, not one still open at a separator.
-				dir := determineFSIDirection(runes[i+1 : para.limit])
+				dir := determineFirstStrongDirection(runes[i+1:para.limit], true)
 				if dir == 1 {
 					flags |= dirPropFlag(xbidi.RLI)
 				} else if dir == 0 || para.limit == len(runes) {
@@ -378,7 +378,7 @@ func ResolveBidiLevels(itemsData *InlineItemsData, baseDir Direction) {
 // SegmentBidiRuns passes a null base direction).
 func ResolveBidiLevelsPlaintext(itemsData *InlineItemsData) {
 	resolveBidiParagraphs(itemsData, func(content []rune) int {
-		if len(content) > 0 && determineFSIDirection(content) == 1 {
+		if determineFirstStrongDirection(content, false) == 1 {
 			return 1
 		}
 		return 0
@@ -852,7 +852,7 @@ func computeEmbeddingLevels(runes []rune, baseLevel int, classes []xbidi.Class) 
 		// X5a, X5b, X5c: an isolate's initiator stays at the level before it.
 		case leftToRightIsolate, rightToLeftIsolate, firstStrongIsolate:
 			newLevel, class := (cur.level|1)+1, xbidi.LRI // next even level
-			if r == rightToLeftIsolate || r == firstStrongIsolate && determineFSIDirection(runes[i+1:]) == 1 {
+			if r == rightToLeftIsolate || r == firstStrongIsolate && determineFirstStrongDirection(runes[i+1:], true) == 1 {
 				newLevel, class = (cur.level+1)|1, xbidi.RLI // next odd level
 			}
 			levels[i] = cur.level
@@ -907,10 +907,16 @@ func computeEmbeddingLevels(runes []rune, baseLevel int, classes []xbidi.Class) 
 	return levels, flags
 }
 
-// determineFSIDirection implements UAX#9 P2/P3 for FSI: 1 for a first strong
-// character that is right-to-left, 0 for a left-to-right one or none before
-// the isolate's PDI, -1 when runes end with neither.
-func determineFSIDirection(runes []rune) int {
+// determineFirstStrongDirection implements UAX#9 P2/P3: 1 for a first strong
+// character that is right-to-left, 0 for a left-to-right one, -1 when runes
+// end with neither. Characters inside isolates do not count.
+//
+// forFSI means the search is for a first-strong isolate, and runes starts
+// with its content: the isolate's own PDI ends the search, with 0. A
+// paragraph's search ignores a PDI that matches no isolate (getDirProps,
+// third_party/icu/source/common/ubidi.cpp:553-567 @
+// d3c612f4414600bd06a68db89944df130b5bc248).
+func determineFirstStrongDirection(runes []rune, forFSI bool) int {
 	isolateDepth := 0
 	for _, r := range runes {
 		switch r {
@@ -919,7 +925,7 @@ func determineFSIDirection(runes []rune) int {
 		case popDirectionalIsolate:
 			if isolateDepth > 0 {
 				isolateDepth--
-			} else {
+			} else if forFSI {
 				return 0
 			}
 		default:
