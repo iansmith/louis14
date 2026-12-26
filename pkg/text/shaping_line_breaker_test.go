@@ -902,6 +902,22 @@ func TestShapingLineBreakerAfterApplySpacing(t *testing.T) {
 	}
 }
 
+// A line fits by the difference of two positions, each rounded up to a
+// LayoutUnit, so it can be wider than the available space by less than one.
+func TestShapingLineBreakerFitsByRoundedPositions(t *testing.T) {
+	const text = "ab"
+	b := stickyBreaker(t, text, geometry.DirectionLTR, NewLazyLineBreakIterator(text, "", LineBreakBreakAll), nil, 0, 0)
+	spacing := NewShapeResultSpacing(text, false)
+	spacing.SetSpacing(1.0/128, 0)
+	b.result.ApplySpacing(spacing, 0)
+	// In LayoutUnits of 1/64: "ab" is 1281 and "a" 640.5, rounded up to 641,
+	// so "b" counts as 640, which is 10 pixels, and fits.
+	line := b.checkLine("b", 1, layoutunit.New(10), ShapingLineBreakerResult{BreakOffset: 2}, 10+1.0/128, nil)
+	if got, want := line.SnappedWidth(), layoutunit.FromRaw(641); got != want {
+		t.Errorf("snapped width %v, want %v", got.Float64(), want.Float64())
+	}
+}
+
 // What holds for every line ShapeLine gives, checked over random texts,
 // break rules, ranges and available widths:
 //   - the break is after the start, not after the end of the result, and

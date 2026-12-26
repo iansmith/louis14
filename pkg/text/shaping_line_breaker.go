@@ -39,7 +39,9 @@ type ShapingLineBreakerResult struct {
 	// line is at most as wide as the available space, but for a line of
 	// trailing spaces (:454-466) and for one whose start was shaped again:
 	// that can be shaped whole without a check (:511-526), or checked against
-	// the space less what its start grew by (:322-326 with :552-556).
+	// the space less what its start grew by (:322-326 with :552-556). Any line
+	// can also be wider by less than one LayoutUnit: the breaker compares the
+	// difference of two positions, each rounded up.
 	IsOverflow bool
 	// IsHyphenated says that the break is hyphenated, by the dictionary or by
 	// a soft hyphen. The line has no glyph for the hyphen, and adding one may
