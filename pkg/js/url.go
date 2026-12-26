@@ -30,15 +30,9 @@ const urlInterface = "URL"
 // resolved against base when there is one, and a TypeError for a base or a
 // result that is no URL.
 func newDOMURL(vm *goja.Runtime, url string, base *string) *domURL {
-	var baseURL urlpkg.KURL
-	if base != nil {
-		if baseURL = urlpkg.NewKURL(*base); !baseURL.IsValid() {
-			panic(vm.NewTypeError(failedToConstruct(urlInterface) + "Invalid base URL"))
-		}
-	}
-	u := &domURL{url: urlpkg.NewKURLWithBase(baseURL, url)}
-	if !u.url.IsValid() {
-		panic(vm.NewTypeError(failedToConstruct(urlInterface) + "Invalid URL"))
+	u, invalid := parseURLAndBase(url, base)
+	if u == nil {
+		throwTypeError(vm, failedToConstruct(urlInterface)+invalid)
 	}
 	return u
 }
@@ -47,16 +41,25 @@ func newDOMURL(vm *goja.Runtime, url string, base *string) *domURL {
 // dom_url.cc:85,94 @ a9f50e52): the URL, or nil where the constructor
 // throws.
 func parseDOMURL(url string, base *string) *domURL {
+	u, _ := parseURLAndBase(url, base)
+	return u
+}
+
+// parseURLAndBase is the parsing the constructor and URL::parse share: url
+// resolved against base when there is one, or nil and what the constructor's
+// exception says is invalid, the base or the result.
+func parseURLAndBase(url string, base *string) (u *domURL, invalid string) {
 	var baseURL urlpkg.KURL
 	if base != nil {
 		if baseURL = urlpkg.NewKURL(*base); !baseURL.IsValid() {
-			return nil
+			return nil, "Invalid base URL"
 		}
 	}
-	if parsed := urlpkg.NewKURLWithBase(baseURL, url); parsed.IsValid() {
-		return &domURL{url: parsed}
+	parsed := urlpkg.NewKURLWithBase(baseURL, url)
+	if !parsed.IsValid() {
+		return nil, "Invalid URL"
 	}
-	return nil
+	return &domURL{url: parsed}, ""
 }
 
 // urlAndBaseArguments reads the arguments (USVString url, optional
@@ -75,9 +78,9 @@ func urlAndBaseArguments(call []goja.Value) (url string, base *string) {
 // :30-53 @ a9f50e52) with webkitURL, its legacy alias (url.idl:31, :32).
 func registerURL(ctx *domContext) {
 	vm := ctx.vm
-	info := newWrapperTypeInfo(vm, urlInterface, 1, func(call goja.ConstructorCall) *domURL {
-		requireArgumentCount(vm, failedToConstruct(urlInterface), call.Arguments, 1)
-		url, base := urlAndBaseArguments(call.Arguments)
+	info := newWrapperTypeInfo(vm, urlInterface, 1, func(arguments []goja.Value) *domURL {
+		requireArgumentCount(vm, failedToConstruct(urlInterface), arguments, 1)
+		url, base := urlAndBaseArguments(arguments)
 		return newDOMURL(vm, url, base)
 	})
 	ctx.urlType = info
@@ -106,7 +109,7 @@ func registerURL(ctx *domContext) {
 	info.attribute("href", href, func(u *domURL, value goja.Value) {
 		url := urlpkg.NewKURL(toUSVString(value))
 		if !url.IsValid() {
-			panic(vm.NewTypeError("Failed to set the 'href' property on '" + urlInterface + "': Invalid URL"))
+			throwTypeError(vm, failedToSet("href", urlInterface)+"Invalid URL")
 		}
 		u.url = url
 	})

@@ -90,6 +90,21 @@ func decodeAndCache(request ImageRequest, response ImageResponse) (*cachedImage,
 	return e, nil
 }
 
+// RemoveFragmentIdentifierIfNeeded returns url, a completed URL, as the
+// memory cache keys the resource at it: an HTTP URL without its fragment,
+// any other URL as it is (a data: URL must stay unmodified, and resources of
+// file: and custom schemes may differ by fragment alone). Mirrors
+// MemoryCache::RemoveFragmentIdentifierIfNeeded (platform/loader/fetch/
+// memory_cache.cc:217 @ feb46ee808abee961e9321277b70b55697d3f8ad, :238 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func RemoveFragmentIdentifierIfNeeded(url string) string {
+	if !isNetworkURI(url) {
+		return url
+	}
+	url, _, _ = strings.Cut(url, "#")
+	return url
+}
+
 // load returns the image at path: from the cache, from disk for an absolute
 // path that is there, else through fetcher, which serves every URI, data:
 // URLs included (stdnet.RequestResource). Without a fetcher every path is on

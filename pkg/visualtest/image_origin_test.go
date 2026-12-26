@@ -248,6 +248,36 @@ first.src = "`+loaded+`";
 	}
 }
 
+// The list of available images holds an image by its absolute URL, the one
+// script reads back from img.src, so an SVG <image> given that URL is
+// complete in the same task although the <img> named the image by a relative
+// URL (ImageLoader::ImageSourceToKURL completes the URL before
+// ShouldLoadImmediately asks the memory cache, core/loader/
+// image_loader.cc:705, :732 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :725, :752 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// SVGImageElement::ImageSourceURL, core/svg/svg_image_element.cc:172 @ both).
+// It is what image-orientation-none-cross-origin-svg.html does.
+func TestCanvasDrawImage_SVGImageOfALoadedImagesURLInTheSameTask(t *testing.T) {
+	page := func(script string) *image.RGBA {
+		return imageOriginPage(t, `<img id="i" src="`+exifImage+`" style="display:none"><canvas id="c" width="120" height="120"></canvas>
+<script>
+const img = document.getElementById("i");
+function draw(source) { document.getElementById("c").getContext("2d").drawImage(source, 0, 0); }
+onload = () => {`+script+`};
+</script>`)
+	}
+	got := page(`
+  const image = document.createElementNS("http://www.w3.org/2000/svg", "image");
+  image.setAttribute("href", img.src);
+  draw(image);`)
+	if !samePixels(got, page(`draw(img);`)) {
+		t.Error("want the SVG <image> drawn as the <img> of the same URL is")
+	}
+	if samePixels(got, page("")) {
+		t.Error("nothing was drawn")
+	}
+}
+
 // An SVG image has no orientation to force: only a bitmap is
 // (ImageResourceContent::ForceOrientationIfNecessary asks IsBitmapImage,
 // core/loader/resource/image_resource_content.cc:350 @

@@ -2,6 +2,7 @@ package js
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/dop251/goja"
 )
@@ -27,6 +28,9 @@ type wrapperTypeInfo[T any] struct {
 	slot        *goja.Symbol
 	constructor *goja.Object
 	prototype   *goja.Object
+	// wrapped, when set, is told of each wrapper made and the object it
+	// wraps.
+	wrapped func(impl *T, wrapper *goja.Object)
 }
 
 // scriptWrappable is what a wrapper's slot holds: the Go object and the
@@ -37,28 +41,48 @@ type scriptWrappable[T any] struct {
 	wrapper *goja.Object
 }
 
+// interfaceObjectFactory makes the function object of an interface: one
+// that hands its `this` and arguments to construct when it runs for `new`
+// (or super(), or Reflect.construct), and an undefined `this` when it is
+// called as a function. It is script because goja's native constructors
+// cannot tell the two apart: ConstructorCall.NewTarget is nil for a plain
+// `new` as it is for a call.
+var interfaceObjectFactory = goja.MustCompile("interfaceObjectFactory", `(function(construct) {
+	return function() { construct.apply(new.target === undefined ? undefined : this, arguments); };
+})`, false)
+
 // newWrapperTypeInfo makes the interface name and defines it on the global
 // object. Its constructor takes length arguments and wraps what construct
 // returns; an interface with a nil construct cannot be constructed by script.
-func newWrapperTypeInfo[T any](vm *goja.Runtime, name string, length int, construct func(call goja.ConstructorCall) *T) *wrapperTypeInfo[T] {
+func newWrapperTypeInfo[T any](vm *goja.Runtime, name string, length int, construct func(arguments []goja.Value) *T) *wrapperTypeInfo[T] {
 	info := &wrapperTypeInfo[T]{vm: vm, name: name, slot: goja.NewSymbol(name)}
-	info.constructor = vm.ToValue(func(call goja.ConstructorCall) *goja.Object {
+	factory, _ := goja.AssertFunction(must(vm.RunProgram(interfaceObjectFactory)))
+	info.constructor = must(factory(goja.Undefined(), vm.ToValue(func(call goja.FunctionCall) goja.Value {
 		if construct == nil {
-			panic(vm.NewTypeError("Illegal constructor"))
+			throwTypeError(vm, "Illegal constructor")
 		}
-		if call.NewTarget == nil {
+		wrapper, ok := call.This.(*goja.Object)
+		if !ok {
 			// ExceptionMessages::ConstructorCalledAsFunction, :208, :214.
-			panic(vm.NewTypeError(failedToConstruct(name) + "Please use the 'new' operator, this DOM object constructor cannot be called as a function."))
+			throwTypeError(vm, failedToConstruct(name)+"Please use the 'new' operator, this DOM object constructor cannot be called as a function.")
 		}
-		info.associate(call.This, construct(call))
-		return nil
-	}).ToObject(vm)
+		info.associate(wrapper, construct(call.Arguments))
+		return goja.Undefined()
+	}))).ToObject(vm)
 	defineFunctionNameAndLength(vm, info.constructor, name, length)
 	info.prototype = info.constructor.Get("prototype").ToObject(vm)
 	_ = info.constructor.DefineDataProperty("prototype", info.prototype, goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_FALSE)
 	_ = info.prototype.DefineDataPropertySymbol(goja.SymToStringTag, vm.ToValue(name), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
 	_ = vm.GlobalObject().DefineDataProperty(name, info.constructor, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE)
 	return info
+}
+
+// must returns v; an error is a bug in this package's own script.
+func must[V any](v V, err error) V {
+	if err != nil {
+		panic(err)
+	}
+	return v
 }
 
 // defineFunctionNameAndLength gives a function object its name and length
@@ -79,6 +103,9 @@ func newFunction(vm *goja.Runtime, name string, length int, fn func(call goja.Fu
 func (info *wrapperTypeInfo[T]) associate(wrapper *goja.Object, impl *T) {
 	_ = wrapper.DefineDataPropertySymbol(info.slot, info.vm.ToValue(&scriptWrappable[T]{impl: impl, wrapper: wrapper}),
 		goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_FALSE)
+	if info.wrapped != nil {
+		info.wrapped(impl, wrapper)
+	}
 }
 
 // wrap returns a new wrapper of impl, an object the engine made rather than
@@ -112,7 +139,7 @@ func (info *wrapperTypeInfo[T]) operation(name string, length int, fn func(impl 
 	return newFunction(info.vm, name, length, func(call goja.FunctionCall) goja.Value {
 		impl := info.toImpl(call.This)
 		if impl == nil {
-			panic(info.vm.NewTypeError("Illegal invocation"))
+			throwTypeError(info.vm, "Illegal invocation")
 		}
 		return fn(impl, call)
 	})
@@ -121,6 +148,17 @@ func (info *wrapperTypeInfo[T]) operation(name string, length int, fn func(impl 
 // attribute defines an attribute on the prototype, read-only when set is
 // nil.
 func (info *wrapperTypeInfo[T]) attribute(name string, get func(impl *T) goja.Value, set func(impl *T, value goja.Value)) {
+	info.attributeOn(info.prototype, goja.FLAG_TRUE, name, get, set)
+}
+
+// unforgeableAttribute defines an attribute the IDL marks
+// [LegacyUnforgeable]: on the wrapper itself, where script cannot redefine
+// it.
+func (info *wrapperTypeInfo[T]) unforgeableAttribute(wrapper *goja.Object, name string, get func(impl *T) goja.Value, set func(impl *T, value goja.Value)) {
+	info.attributeOn(wrapper, goja.FLAG_FALSE, name, get, set)
+}
+
+func (info *wrapperTypeInfo[T]) attributeOn(holder *goja.Object, configurable goja.Flag, name string, get func(impl *T) goja.Value, set func(impl *T, value goja.Value)) {
 	getter := info.operation("get "+name, 0, func(impl *T, _ goja.FunctionCall) goja.Value { return get(impl) })
 	var setter goja.Value
 	if set != nil {
@@ -129,12 +167,40 @@ func (info *wrapperTypeInfo[T]) attribute(name string, get func(impl *T) goja.Va
 			return goja.Undefined()
 		})
 	}
-	_ = info.prototype.DefineAccessorProperty(name, getter, setter, goja.FLAG_TRUE, goja.FLAG_TRUE)
+	_ = holder.DefineAccessorProperty(name, getter, setter, configurable, goja.FLAG_TRUE)
 }
 
 // method defines an operation on the prototype.
 func (info *wrapperTypeInfo[T]) method(name string, length int, fn func(impl *T, call goja.FunctionCall) goja.Value) {
 	_ = info.prototype.DefineDataProperty(name, info.operation(name, length, fn), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE)
+}
+
+// promiseMethod defines an operation whose return type is a promise: what
+// it throws, the wrong `this` included, is the reason of a rejected promise.
+func (info *wrapperTypeInfo[T]) promiseMethod(name string, length int, fn func(impl *T, call goja.FunctionCall) goja.Value) {
+	operation := promiseOperation(info.vm, info.operation(name, length, fn))
+	_ = info.prototype.DefineDataProperty(name, operation, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE)
+}
+
+// promiseOperationFactory makes the function of an operation whose return
+// type is a promise: an exception of its steps is not thrown but returned
+// as a rejected promise (Web IDL, "create an operation function": "if op
+// has a return type that is a promise type", the exception is the reason of
+// a new rejected promise). It is a method, which script cannot construct.
+var promiseOperationFactory = goja.MustCompile("promiseOperationFactory", `(function(operation) {
+	var reject = Promise.reject.bind(Promise);
+	return ({
+		f() { try { return operation.apply(this, arguments); } catch (e) { return reject(e); } }
+	}).f;
+})`, false)
+
+// promiseOperation returns operation as one whose return type is a promise,
+// with operation's name and length.
+func promiseOperation(vm *goja.Runtime, operation *goja.Object) *goja.Object {
+	factory, _ := goja.AssertFunction(must(vm.RunProgram(promiseOperationFactory)))
+	wrapped := must(factory(goja.Undefined(), operation)).ToObject(vm)
+	defineFunctionNameAndLength(vm, wrapped, operation.Get("name").String(), int(operation.Get("length").ToInteger()))
+	return wrapped
 }
 
 // staticMethod defines a static operation on the interface object.
@@ -149,15 +215,26 @@ func (info *wrapperTypeInfo[T]) constant(name string, value int) {
 	}
 }
 
-// failedToConstruct and failedToExecute are the context the bindings put
-// before an exception's message (ExceptionMessages::FailedToConstruct, :110,
-// and FailedToExecute, :131, at both SHAs).
+// throwTypeError throws a TypeError with message. (goja's NewTypeError takes
+// a format, which a message that quotes script's own text is not.)
+func throwTypeError(vm *goja.Runtime, message string) {
+	panic(vm.NewTypeError("%s", message))
+}
+
+// failedToConstruct, failedToExecute and failedToSet are the context the
+// bindings put before an exception's message
+// (ExceptionMessages::FailedToConstruct, :110, FailedToExecute, :131, and
+// FailedToSet, :147, at both SHAs).
 func failedToConstruct(iface string) string {
 	return "Failed to construct '" + iface + "': "
 }
 
 func failedToExecute(method, iface string) string {
 	return "Failed to execute '" + method + "' on '" + iface + "': "
+}
+
+func failedToSet(property, iface string) string {
+	return "Failed to set the '" + property + "' property on '" + iface + "': "
 }
 
 // requireArgumentCount throws the bindings' TypeError when fewer than n
@@ -168,7 +245,7 @@ func requireArgumentCount(vm *goja.Runtime, context string, arguments []goja.Val
 		if n > 1 {
 			plural = "s"
 		}
-		panic(vm.NewTypeError(fmt.Sprintf("%s%d argument%s required, but only %d present.", context, n, plural, got)))
+		throwTypeError(vm, fmt.Sprintf("%s%d argument%s required, but only %d present.", context, n, plural, got))
 	}
 }
 
@@ -182,4 +259,66 @@ func isUndefined(v goja.Value) bool {
 // replaced by U+FFFD.
 func toUSVString(v goja.Value) string {
 	return v.String()
+}
+
+// forEachInSequence converts v to an IDL sequence, calling each for every
+// element in order. A value that is not iterable throws the bindings'
+// TypeError.
+func forEachInSequence(vm *goja.Runtime, context string, v goja.Value, each func(element goja.Value)) {
+	object, ok := v.(*goja.Object)
+	if ok {
+		_, ok = goja.AssertFunction(object.GetSymbol(goja.SymIterator))
+	}
+	if !ok {
+		throwTypeError(vm, context+"The provided value cannot be converted to a sequence.")
+	}
+	vm.ForOf(object, func(element goja.Value) bool {
+		each(element)
+		return true
+	})
+}
+
+// dictionary is a value being converted to the IDL dictionary name: the
+// object whose members are read, and the context of the errors reading them
+// throws.
+type dictionary struct {
+	vm      *goja.Runtime
+	context string
+	name    string
+	object  *goja.Object
+}
+
+// toDictionary converts v to the IDL dictionary name. Undefined and null
+// are the dictionary with no member set, which is nil; any other value that
+// is not an object throws.
+func toDictionary(vm *goja.Runtime, context, name string, v goja.Value) *dictionary {
+	if isUndefined(v) || goja.IsNull(v) {
+		return nil
+	}
+	object, ok := v.(*goja.Object)
+	if !ok {
+		throwTypeError(vm, context+"The provided value is not of type '"+name+"'.")
+	}
+	return &dictionary{vm: vm, context: context, name: name, object: object}
+}
+
+// get returns the value of a member, undefined when it is not set.
+func (d *dictionary) get(member string) goja.Value {
+	return d.object.Get(member)
+}
+
+// enumMember reads a member whose type is the IDL enum enumType, none of
+// whose values is the empty string: "" when the member is not set. A value
+// that is not one of values throws.
+func (d *dictionary) enumMember(member, enumType string, values ...string) string {
+	v := d.get(member)
+	if isUndefined(v) {
+		return ""
+	}
+	value := v.String()
+	if !slices.Contains(values, value) {
+		panic(d.vm.NewTypeError("%sFailed to read the '%s' property from '%s': The provided value '%s' is not a valid enum value of type %s.",
+			d.context, member, d.name, value, enumType))
+	}
+	return value
 }

@@ -11,6 +11,7 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
+	urlpkg "louis14/pkg/url"
 
 	"github.com/dop251/goja"
 )
@@ -72,8 +73,11 @@ type domContext struct {
 	// (canvas_rendering_context_2d.go).
 	canvasContexts map[*html.Node]*canvasRenderingContext2D
 
-	// urlType is the URL interface (url.go).
-	urlType *wrapperTypeInfo[domURL]
+	// urlType is the URL interface (url.go), blobType Blob (blob.go),
+	// responseType Response (response.go).
+	urlType      *wrapperTypeInfo[domURL]
+	blobType     *wrapperTypeInfo[blob]
+	responseType *wrapperTypeInfo[response]
 
 	// ranges maps each JS Range proxy (from document.createRange() or `new
 	// Range()`) back to its Go-side *html.Range, the same
@@ -90,13 +94,9 @@ type domContext struct {
 	// the Highlight constructor recorded.
 	highlights []highlightEntry
 
-	// locationFragment / locationHrefValue back window.location's `hash` /
-	// `href` (LOU-349, dom_location.go). locationFragment never includes
-	// the leading '#'; locationHrefValue is the raw string last assigned to
-	// .href (or "" if only .hash was ever touched — see locationHref's doc
-	// comment).
-	locationFragment  string
-	locationHrefValue string
+	// url is the document's URL, Blink's Document::url_ (see documentURL):
+	// what location shows, and what a fragment navigation changes.
+	url urlpkg.KURL
 }
 
 // rangeEntry pairs a Range JS proxy with its backing *html.Range.
@@ -122,11 +122,78 @@ func newDOMContext(vm *goja.Runtime, doc *html.Document) *domContext {
 		doc:   doc,
 		cache: make(map[*html.Node]goja.Value),
 
+		url:    documentURL(doc),
 		window: &html.Node{TagName: "#window"},
 
 		documentProxies: make(map[*html.Document]goja.Value),
 		windowProxies:   make(map[*html.Document]goja.Value),
 	}
+}
+
+// documentURL returns the URL doc starts with: the URL it was loaded from,
+// and about:blank for a document that has none, such as one made from a
+// string (Document::SetURL, core/dom/document.cc:5068 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :4946 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; a document Blink makes with no
+// URL has the blank URL).
+func documentURL(doc *html.Document) urlpkg.KURL {
+	if doc != nil {
+		if url := urlpkg.NewKURL(doc.Source.URL); url.IsValid() {
+			return url
+		}
+	}
+	return urlpkg.BlankURL()
+}
+
+// baseURL mirrors Document::BaseURL (core/dom/document.cc:5210 @ feb46ee8,
+// :5088 @ a9f50e52): the URL a relative URL of script is completed against.
+// html.Document.BaseDir holds it when the document was loaded from a URL or
+// has a <base>; a document loaded from a directory of the file system has
+// none there, and then the document's URL is the fallback base URL
+// (Document::FallbackBaseURL, :5157, :5035).
+func (ctx *domContext) baseURL() urlpkg.KURL { return ctx.documentBaseURL(ctx.doc) }
+
+// documentBaseURL is baseURL for doc, another document the script reaches
+// (a frame's) or, when nil, the script's own.
+func (ctx *domContext) documentBaseURL(doc *html.Document) urlpkg.KURL {
+	if doc == nil {
+		doc = ctx.doc
+	}
+	if doc != nil {
+		if base := urlpkg.NewKURL(doc.BaseDir); base.IsValid() {
+			return base
+		}
+	}
+	if doc == ctx.doc {
+		return ctx.url
+	}
+	return documentURL(doc)
+}
+
+// htmlSpaces are the HTML space characters (IsHTMLSpace,
+// core/html/parser/html_parser_idioms.h:91 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+const htmlSpaces = " \t\n\f\r"
+
+// urlAttribute mirrors Element::GetURLAttribute (core/dom/element.cc:12001 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :11480 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), what a `[Reflect, URL]`
+// attribute reads: the content attribute without its leading and trailing
+// HTML spaces, completed against the base URL of the element's document, or
+// as it is when that is no valid URL. An absent attribute is a null string,
+// which Document::CompleteURLWithOverride completes to the null URL
+// (core/dom/document.cc:7792 @ feb46ee8, :7564 @ a9f50e52), so it reads "".
+func (e *elementAccessor) urlAttribute(name string) string {
+	value, ok := e.node.GetAttribute(name)
+	if !ok {
+		return ""
+	}
+	stripped := strings.Trim(value, htmlSpaces)
+	if url := urlpkg.NewKURLWithBase(e.ctx.documentBaseURL(e.node.GetDocument()), stripped); url.IsValid() {
+		return url.GetString()
+	}
+	return stripped
 }
 
 // registerDocument sets up the global `document` object on the goja runtime.
@@ -470,6 +537,9 @@ func (ctx *domContext) unwrapNode(val goja.Value) *html.Node {
 	obj := val.ToObject(ctx.vm)
 	for node, cached := range ctx.cache {
 		if cached.SameAs(obj) {
+			if isEventTargetStandIn(node) {
+				return nil
+			}
 			return node
 		}
 	}
@@ -514,6 +584,11 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 
 	if e.node.IsHTMLCanvasElement() {
 		if v, ok := e.canvasGet(key); ok {
+			return v
+		}
+	}
+	if e.isHTMLElement("img") {
+		if v, ok := e.imageGet(key); ok {
 			return v
 		}
 	}
@@ -603,8 +678,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		// can land later when a test demands it.
 		return vm.ToValue(getTextContent(e.node))
 	case "src":
-		src, _ := e.node.GetAttribute("src")
-		return vm.ToValue(src)
+		return vm.ToValue(e.urlAttribute("src"))
 	case "poster":
 		// HTMLVideoElement.poster reflects the poster content attribute
 		// ([Reflect, URL] in core/html/media/html_video_element.idl @
@@ -802,17 +876,13 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 			return e.ctx.elementProxy(e.node.TemplateContent())
 		}
 		if key == "href" && e.isHTMLElement("base") {
-			document := e.node.GetDocument()
-			if document == nil {
-				// A custom element's constructor made the tree the <base>
-				// is in, in the script's document
-				// (V8HTMLConstructor::HtmlConstructor, bindings/core/v8/
-				// v8_html_constructor.cc:129 @
-				// feb46ee808abee961e9321277b70b55697d3f8ad, :134 @
-				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-				document = e.ctx.doc
-			}
-			return vm.ToValue(e.node.BaseHref(document))
+			// A <base> in no document is in a tree a custom element's
+			// constructor made, in the script's document
+			// (V8HTMLConstructor::HtmlConstructor, bindings/core/v8/
+			// v8_html_constructor.cc:129 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad, :134 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			return vm.ToValue(e.node.BaseHref(e.ctx.documentOf(e.node)))
 		}
 		// Reflected attributes of the interfaces that have them
 		// (interfaceMember).
@@ -1208,6 +1278,9 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 			return true
 		}
 	}
+	if e.isHTMLElement("img") && e.imageSet(key, val) {
+		return true
+	}
 	if e.node.IsShadowRoot() && !e.Has(key) {
 		// A member of Element, which a shadow root does not have.
 		return false
@@ -1548,10 +1621,15 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 		return true, e.isHTMLElement("button", "fieldset", "input", "optgroup", "option", "select", "textarea")
 	case "open":
 		return true, e.isHTMLElement("details", "dialog")
-	case "currentSrc", "crossOrigin":
+	case "currentSrc", "crossOrigin", "naturalWidth", "naturalHeight", "complete":
 		// HTMLScriptElement, HTMLLinkElement and HTMLMediaElement have a
 		// crossOrigin too, not ported.
 		return true, e.isHTMLElement("img")
+	case "width", "height":
+		// The other interfaces with a width and height (embed, iframe,
+		// input, object, source, video and the table parts) are not
+		// ported.
+		return true, e.isHTMLElement("img", "canvas")
 	case "name":
 		// The interfaces with `[CEReactions, Reflect] attribute DOMString
 		// name` (the .idl files under core/html/, forms/ included, @
@@ -1670,6 +1748,20 @@ func (e *elementAccessor) attributeChanged(name string, added bool) {
 		case "crossorigin":
 			e.ctx.engine.crossOriginAttributeChanged(e.ctx, e.node)
 		}
+	case "image":
+		// SVGImageElement::SvgAttributeChanged and ::ParseAttribute
+		// (core/svg/svg_image_element.cc:121, :134 @ feb46ee8 and @
+		// a9f50e52): a new request for another href (an SVGURIReference
+		// attribute) or another crossorigin state.
+		if e.ctx.engine == nil || !e.node.IsSVGElement() {
+			return
+		}
+		switch name {
+		case "href", "xlink:href":
+			e.ctx.engine.updateImageFromElement(e.ctx, e.node)
+		case "crossorigin":
+			e.ctx.engine.crossOriginAttributeChanged(e.ctx, e.node)
+		}
 	case "source":
 		picture := e.node.Parent
 		if (name == "srcset" || name == "sizes" || name == "media" || name == "type") &&
@@ -1760,7 +1852,8 @@ func (e *elementAccessor) Keys() []string {
 	keys = append(keys, shadowMembers(e.node)...)
 	// The members Has reports for one interface only.
 	for _, key := range []string{"data", "src", "type", "value", "checked", "defaultChecked", "indeterminate", "length", "splitText", "substringData", "appendData", "insertData", "deleteData", "replaceData", "content", "contentDocument", "contentWindow", "name",
-		"tabIndex", "contentEditable", "inert", "controls", "href", "disabled", "open"} {
+		"tabIndex", "contentEditable", "inert", "controls", "href", "disabled", "open",
+		"currentSrc", "crossOrigin", "naturalWidth", "naturalHeight", "complete", "width", "height"} {
 		if e.hasInterfaceMember(key) {
 			keys = append(keys, key)
 		}

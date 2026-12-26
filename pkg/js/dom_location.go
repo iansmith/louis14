@@ -4,141 +4,73 @@ import (
 	"strings"
 
 	"louis14/pkg/html"
+	urlpkg "louis14/pkg/url"
 
 	"github.com/dop251/goja"
 )
 
-// dom_location.go implements the minimal window.location surface (LOU-349)
-// needed to drive ::target-text URL Text Fragment matching: a `.hash`
-// getter/setter and a `.href` getter/setter that supports fragment-only
-// assignment. No single Blink analog — like Range/Selection (see
-// dom_selection.go's file doc comment), Location is an auto-generated IDL
-// interface (third_party/blink/renderer/core/frame/location.idl) with no
-// one .cc file to mirror; this follows louis14's OWN existing goja-closure
-// registration pattern instead.
+// location is script's Location, of the document's window: Blink's Location
+// (core/frame/location.h and location.cc, the same lines @
+// feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, where the getters are those of
+// DOMURLUtilsReadOnly, the older name of UrlUtilsReadOnly).
 //
-// Scope cut: only fragment-only assignment
-// (`location.hash = "#:~:text=..."` / `location.href = "#:~:text=..."`)
-// needs to work for the 14 LOU-349 target tests — confirmed via grep that
-// none assign a full absolute URL. General URL parsing/resolution (origin,
-// pathname, search, etc.) is therefore out of scope; href getter returns
-// whatever was last set (defaulting to "" — about:blank-shaped documents
-// have no real URL in this static-render engine). The href setter special-
-// cases a leading '#' (fragment-only navigation per WHATWG HTML's
-// "navigate to a fragment" algorithm
-// https://html.spec.whatwg.org/#scroll-to-the-fragment) and additionally
-// extracts an EMBEDDED fragment from a longer value (e.g.
-// "/x#:~:text=match") so a directive isn't silently dropped just because
-// it wasn't assigned fragment-only — the rest of the string before '#' is
-// stored verbatim without further URL parsing/resolution.
+// louis14 loads one document and never another, so of a navigation only the
+// one within the document happens: a URL that differs from the document's
+// in its fragment alone becomes the document's URL, and its fragment
+// directive is resolved (notifyFragmentChanged). A navigation to any other
+// URL is not made.
 //
-// Setting EITHER .hash or .href synchronously invokes
-// Engine.OnFragmentDirective (when the new fragment contains a `:~:`
-// marker): louis14 has no navigation, so the setter calls the hook itself
-// instead of queuing a fragment navigation.
-
-// locationAccessor implements goja.DynamicObject for window.location /
-// document.location (the same object is exposed under both names, mirroring
-// Blink's Document.location returning the owning Window's Location).
-type locationAccessor struct {
+// Not ported: assign(), replace(), reload(), ancestorOrigins, the setters of
+// protocol, host, hostname, port, pathname and search, and the hashchange
+// event of a fragment navigation.
+type location struct {
 	ctx *domContext
 }
 
-func (la *locationAccessor) Get(key string) goja.Value {
-	vm := la.ctx.vm
-	switch key {
-	case "hash":
-		return vm.ToValue(la.ctx.locationHash())
-	case "href":
-		return vm.ToValue(la.ctx.locationHref())
+const locationInterface = "Location"
+
+// url mirrors Location::Url (location.cc:85).
+func (l *location) url() urlpkg.KURL {
+	if url := l.ctx.url; url.IsValid() {
+		return url
 	}
-	return goja.Undefined()
+	return urlpkg.BlankURL()
 }
 
-func (la *locationAccessor) Set(key string, val goja.Value) bool {
-	switch key {
-	case "hash":
-		la.ctx.setLocationHash(val.String())
-		return true
-	case "href":
-		la.ctx.setLocationHref(val.String())
-		return true
-	}
-	return false
-}
+// href mirrors Location::href (location.cc:96).
+func (l *location) href() string { return l.url().StrippedForUseAsHref() }
 
-func (la *locationAccessor) Has(key string) bool {
-	switch key {
-	case "hash", "href":
-		return true
-	}
-	return false
-}
-
-func (la *locationAccessor) Delete(key string) bool { return false }
-
-func (la *locationAccessor) Keys() []string {
-	return []string{"hash", "href"}
-}
-
-// locationHash returns the current fragment including its leading '#', or
-// "" if no fragment has been set — mirrors WHATWG HTML's `hash` getter
-// (https://html.spec.whatwg.org/#dom-location-hash): "" when the URL's
-// fragment is null or empty, "#" + fragment otherwise.
-func (ctx *domContext) locationHash() string {
-	if ctx.locationFragment == "" {
-		return ""
-	}
-	return "#" + ctx.locationFragment
-}
-
-// locationHref returns the last value assigned via .href, or a synthesized
-// "#fragment" if only .hash was ever set — there is no real document URL to
-// report in this static-render engine (see this file's doc comment).
-func (ctx *domContext) locationHref() string {
-	if ctx.locationHrefValue != "" {
-		return ctx.locationHrefValue
-	}
-	return ctx.locationHash()
-}
-
-// setLocationHash implements the `hash` setter
-// (https://html.spec.whatwg.org/#dom-location-hash): strips a leading '#'
-// if present, stores the fragment, then triggers fragment-directive
-// matching. URL-decoding is deliberately NOT done here — the 14 LOU-349
-// target tests already pass a pre-encoded string (e.g. "%20" for a space);
-// decoding happens in the directive parser (Checkpoint 2), not at
-// assignment time, matching how a real URL's fragment is stored
-// percent-encoded until something downstream interprets it.
-func (ctx *domContext) setLocationHash(newHash string) {
-	ctx.locationFragment = strings.TrimPrefix(newHash, "#")
-	ctx.locationHrefValue = ctx.locationHash()
-	ctx.notifyFragmentChanged()
-}
-
-// setLocationHref implements the `href` setter for the fragment-only case
-// this engine supports (see file doc comment): a value starting with '#' is
-// treated as fragment-only navigation, delegating to setLocationHash so
-// both setters share one fragment-directive trigger path. A value that
-// carries an EMBEDDED fragment further in (e.g. "/x#:~:text=match" — a full
-// path/URL, not fragment-only) still needs that fragment extracted and
-// matching triggered; general URL parsing/resolution beyond splitting off
-// the fragment is still out of scope (see file doc comment). A value with
-// no '#' at all clears any previous fragment/directive state.
-func (ctx *domContext) setLocationHref(newHref string) {
-	if strings.HasPrefix(newHref, "#") {
-		ctx.setLocationHash(newHref)
+// setHash mirrors Location::setHash (location.cc:225).
+func (l *location) setHash(context, hash string) {
+	url := l.ctx.url
+	oldFragmentIdentifier := url.FragmentIdentifier()
+	url.SetFragmentIdentifier(strings.TrimPrefix(hash, "#"))
+	// Note that by parsing the URL and *then* comparing fragments, we are
+	// comparing fragments post-canonicalization, and so this handles the
+	// cases where fragment identifiers are ignored or invalid.
+	if oldFragmentIdentifier == url.FragmentIdentifier() {
 		return
 	}
-	if idx := strings.IndexByte(newHref, '#'); idx >= 0 {
-		ctx.locationHrefValue = newHref
-		ctx.locationFragment = newHref[idx+1:]
+	l.setLocation(context, url.GetString())
+}
+
+// setLocation mirrors Location::SetLocation (location.cc:274): url completed
+// against the document's base URL is where the frame navigates.
+func (l *location) setLocation(context, url string) {
+	ctx := l.ctx
+	completedURL := urlpkg.NewKURLWithBase(ctx.baseURL(), url)
+	if completedURL.IsNull() {
+		return
+	}
+	if !completedURL.IsValid() {
+		ctx.throwNamedError("SyntaxError", context+"'"+completedURL.GetString()+"' is not a valid URL.")
+	}
+	// A navigation within the document; see location.
+	if urlpkg.EqualIgnoringFragmentIdentifier(completedURL, ctx.url) {
+		ctx.url = completedURL
 		ctx.notifyFragmentChanged()
-		return
 	}
-	ctx.locationHrefValue = newHref
-	ctx.locationFragment = ""
-	ctx.notifyFragmentChanged()
 }
 
 // notifyFragmentChanged parses and resolves a `:~:` Text Fragment directive
@@ -159,12 +91,10 @@ func (ctx *domContext) notifyFragmentChanged() {
 	if ctx.doc != nil {
 		ctx.doc.TargetTextRanges = nil
 	}
-	const marker = ":~:"
-	idx := strings.Index(ctx.locationFragment, marker)
-	if idx < 0 {
+	_, directive, found := strings.Cut(ctx.url.FragmentIdentifier(), ":~:")
+	if !found {
 		return
 	}
-	directive := ctx.locationFragment[idx+len(marker):]
 	if ctx.engine != nil && ctx.engine.OnFragmentDirective != nil {
 		ctx.engine.OnFragmentDirective(directive)
 	}
@@ -175,13 +105,40 @@ func (ctx *domContext) notifyFragmentChanged() {
 	ctx.doc.TargetTextRanges = html.FindTextFragmentMatches(ctx.doc.Root, selectors)
 }
 
-// registerLocationAPI wires window.location and document.location (the
-// same object, per Document.location's IDL — see this file's doc comment)
-// onto the runtime. Called from registerDocument alongside the other
-// document.* bindings.
+// registerLocationAPI defines the Location interface
+// (core/frame/location.idl at both SHAs) and the one Location of the
+// window, which window.location and document.location both return. Every
+// member is [LegacyUnforgeable]: an own property of the object that script
+// cannot redefine.
 func registerLocationAPI(ctx *domContext, docObj *goja.Object) {
 	vm := ctx.vm
-	locProxy := vm.NewDynamicObject(&locationAccessor{ctx: ctx})
-	vm.Set("location", locProxy)
-	docObj.Set("location", locProxy)
+	info := newWrapperTypeInfo[location](vm, locationInterface, 0, nil)
+	wrapper := info.wrap(&location{ctx: ctx})
+	stringAttribute := func(get func(l *location) string) func(l *location) goja.Value {
+		return func(l *location) goja.Value { return vm.ToValue(get(l)) }
+	}
+
+	info.unforgeableAttribute(wrapper, "href", stringAttribute((*location).href), func(l *location, value goja.Value) {
+		// Location::setHref (location.cc:157).
+		l.setLocation(failedToSet("href", locationInterface), toUSVString(value))
+	})
+	// Location::toString (location.cc:149).
+	_ = wrapper.DefineDataProperty("toString", info.operation("toString", 0, func(l *location, _ goja.FunctionCall) goja.Value {
+		return vm.ToValue(l.href())
+	}), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_TRUE)
+	for _, attribute := range urlUtilsReadOnlyAttributes {
+		var set func(l *location, value goja.Value)
+		switch attribute.name {
+		case "username", "password":
+			continue // of URL alone
+		case "hash":
+			set = func(l *location, value goja.Value) {
+				l.setHash(failedToSet("hash", locationInterface), toUSVString(value))
+			}
+		}
+		info.unforgeableAttribute(wrapper, attribute.name, stringAttribute(func(l *location) string { return attribute.get(l.url()) }), set)
+	}
+
+	vm.Set("location", wrapper)
+	docObj.Set("location", wrapper)
 }

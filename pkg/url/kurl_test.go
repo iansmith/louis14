@@ -74,3 +74,81 @@ func TestKURLMatchesChrome159(t *testing.T) {
 		}
 	}
 }
+
+// What Location and the image loader ask a KURL besides its parts
+// (KURL::StrippedForUseAsHref, BlankUrl, KURL::RemoveFragmentIdentifier and
+// EqualIgnoringFragmentIdentifier, platform/weborigin/kurl.cc:159, :181,
+// :738, :825 @ feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestKURLFragmentAndHrefHelpers(t *testing.T) {
+	for url, want := range map[string]string{
+		"http://user:pw@h.test/p?q#f": "http://h.test/p?q#f",
+		"http://user@h.test/":         "http://h.test/",
+		"http://h.test/p#f":           "http://h.test/p#f",
+	} {
+		if got := NewKURL(url).StrippedForUseAsHref(); got != want {
+			t.Errorf("StrippedForUseAsHref of %q = %q, want %q", url, got, want)
+		}
+	}
+	for url, want := range map[string]string{
+		"http://h.test/p?q#f": "http://h.test/p?q",
+		"http://h.test/p#":    "http://h.test/p",
+		"http://h.test/p":     "http://h.test/p",
+		"data:text/plain,a#b": "data:text/plain,a",
+	} {
+		u := NewKURL(url)
+		u.RemoveFragmentIdentifier()
+		if got := u.GetString(); got != want || u.HasFragmentIdentifier() {
+			t.Errorf("%q without its fragment = %q (has one: %v), want %q", url, got, u.HasFragmentIdentifier(), want)
+		}
+	}
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"http://h.test/p#a", "http://h.test/p#b", true},
+		{"http://h.test/p", "http://h.test/p#", true},
+		{"http://h.test/p?q#a", "http://h.test/p#a", false},
+		{"http://h.test/p#a", "http://h.test/q#a", false},
+	} {
+		if got := EqualIgnoringFragmentIdentifier(NewKURL(c.a), NewKURL(c.b)); got != c.want {
+			t.Errorf("EqualIgnoringFragmentIdentifier(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+	if blank := BlankURL(); !blank.IsValid() || blank.GetString() != "about:blank" {
+		t.Errorf("BlankURL() = %q, valid %v; want about:blank", blank.GetString(), blank.IsValid())
+	}
+}
+
+// TestProtocolIs: the function ProtocolIs (platform/weborigin/kurl.cc:880 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) answers as the scheme of the
+// parsed URL does where the URL is valid, and for a text that is no URL
+// too.
+func TestProtocolIs(t *testing.T) {
+	for _, tc := range []struct {
+		url, protocol string
+		want          bool
+	}{
+		{"data:text/plain,x", "data", true},
+		{"DATA:,x", "data", true},
+		{" \n\tda\tta:,x", "data", true},
+		{"blob:https://a.test/1", "blob", true},
+		{"blob:https://a.test/1", "https", false},
+		{"https://a.test/", "http", false},
+		{"http://a.test/", "https", false},
+		{"data", "data", false},
+		{"/data:x", "data", false},
+		{"dat/a:x", "data", false},
+		{":x", "data", false},
+		{"", "data", false},
+		{"x data:,x", "data", false},
+	} {
+		if got := ProtocolIs(tc.url, tc.protocol); got != tc.want {
+			t.Errorf("ProtocolIs(%q, %q) = %v, want %v", tc.url, tc.protocol, got, tc.want)
+		}
+		if u := NewKURL(tc.url); u.IsValid() && u.ProtocolIs(tc.protocol) != tc.want {
+			t.Errorf("NewKURL(%q).ProtocolIs(%q) = %v, want %v", tc.url, tc.protocol, !tc.want, tc.want)
+		}
+	}
+}

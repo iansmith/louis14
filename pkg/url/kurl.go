@@ -72,9 +72,6 @@ func newCanonicalKURL(spec string, p parsed, ok bool) KURL {
 // text that gave nothing is null here too, where Blink's is empty.
 func (u KURL) IsNull() bool { return u.spec == "" && !u.isValid }
 
-// IsEmpty mirrors KURL::IsEmpty (kurl.cc:320 @ feb46ee8).
-func (u KURL) IsEmpty() bool { return u.spec == "" }
-
 // IsValid mirrors KURL::IsValid (kurl.cc:324 @ feb46ee8).
 func (u KURL) IsValid() bool { return u.isValid }
 
@@ -89,6 +86,36 @@ func (u KURL) Protocol() string { return u.parsed.scheme.text }
 // ProtocolIs mirrors KURL::ProtocolIs (kurl.cc @ feb46ee8).
 func (u KURL) ProtocolIs(protocol string) bool {
 	return u.isValid && u.parsed.scheme.text == protocol
+}
+
+// ProtocolIs reports whether the text url, which need be no valid URL, has
+// the scheme protocol, given in lower case. Mirrors the function ProtocolIs
+// (platform/weborigin/kurl.cc:880 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) over DoFindAndCompareScheme
+// (url/url_util.cc:223 at both): the scheme is what is before the first
+// ":" of the text without its tabs and new lines and the spaces and control
+// characters in front (extractSchemeLength). It reads no more of url than
+// its scheme, where a KURL is the canonical form of all of it: the question
+// to ask of a data: URL, which may hold megabytes.
+func ProtocolIs(url, protocol string) bool {
+	i := 0
+	for i < len(url) && url[i] <= ' ' {
+		i++
+	}
+	matched := 0
+	for ; i < len(url); i++ {
+		switch c := url[i]; {
+		case c == '\t' || c == '\n' || c == '\r':
+		case c == ':':
+			return matched == len(protocol)
+		case matched < len(protocol) && (c == protocol[matched] || 'A' <= c && c <= 'Z' && c+('a'-'A') == protocol[matched]):
+			matched++
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // Host mirrors KURL::Host (kurl.cc:379 @ feb46ee8).
@@ -114,10 +141,6 @@ func (u KURL) Pass() string { return u.parsed.password.text }
 
 // GetPath mirrors KURL::GetPath (kurl.cc:457 @ feb46ee8).
 func (u KURL) GetPath() string { return u.parsed.path.text }
-
-// Query returns the query without its "?". Mirrors KURL::Query (kurl.cc:439
-// @ feb46ee8).
-func (u KURL) Query() string { return u.parsed.query.text }
 
 // QueryWithLeadingQuestionMark returns the query with its "?", and "" for
 // none or an empty one. Mirrors KURL::QueryWithLeadingQuestionMark
@@ -147,9 +170,6 @@ func withLeading(delimiter byte, isValid bool, c component) string {
 	}
 	return string(delimiter) + c.text
 }
-
-// HasOpaquePath mirrors KURL::HasOpaquePath (kurl.h @ feb46ee8).
-func (u KURL) HasOpaquePath() bool { return u.parsed.hasOpaquePath }
 
 // IncludesCredentials mirrors KURL::IncludesCredentials (kurl.h @ feb46ee8).
 func (u KURL) IncludesCredentials() bool {
@@ -315,7 +335,7 @@ func (u *KURL) SetPort(input string) bool {
 	if err != nil {
 		return false
 	}
-	if int(port) == defaultPortForScheme(u.Protocol()) {
+	if int(port) == DefaultPortForScheme(u.Protocol()) {
 		u.RemovePort()
 		return true
 	}
@@ -389,3 +409,26 @@ func (u *KURL) SetPath(input string) {
 	source.path = some(doRemoveURLWhitespace(input))
 	u.replaceComponents(source, false)
 }
+
+// StrippedForUseAsHref returns the URL's text without its credentials.
+// Mirrors KURL::StrippedForUseAsHref (kurl.cc:159 @ feb46ee8).
+func (u KURL) StrippedForUseAsHref() string {
+	if u.User() != "" || u.Pass() != "" {
+		u.SetUser("")
+		u.SetPass("")
+	}
+	return u.GetString()
+}
+
+// EqualIgnoringFragmentIdentifier reports whether two URLs have the same
+// text before their fragments. Mirrors EqualIgnoringFragmentIdentifier
+// (kurl.cc:825 @ feb46ee8), which compares the texts up to the "#" that
+// taking the fragment away here removes.
+func EqualIgnoringFragmentIdentifier(a, b KURL) bool {
+	a.RemoveFragmentIdentifier()
+	b.RemoveFragmentIdentifier()
+	return a.spec == b.spec
+}
+
+// BlankURL is about:blank. Mirrors BlankUrl (kurl.cc:181 @ feb46ee8).
+func BlankURL() KURL { return NewKURL("about:blank") }

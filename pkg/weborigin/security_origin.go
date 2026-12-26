@@ -5,9 +5,9 @@
 package weborigin
 
 import (
-	neturl "net/url"
 	"strconv"
-	"strings"
+
+	urlpkg "louis14/pkg/url"
 )
 
 // SecurityOrigin is the origin of a document or a resource
@@ -21,68 +21,92 @@ import (
 // ever stand for one opaque origin.
 type SecurityOrigin struct {
 	protocol string
-	// host is in lower case, an IPv6 address with its brackets.
+	// host is canonical, as KURL::Host has it: in lower case, an IPv6
+	// address with its brackets.
 	host string
 	// port is the effective port: the scheme's default when a URL has none.
 	port   uint16
 	opaque bool
 }
 
-// defaultPorts are the default ports of the schemes whose URLs have a host
-// (DefaultPortForProtocol, platform/weborigin/known_ports.cc:65 @ feb46ee8
-// and a9f50e52).
-var defaultPorts = map[string]uint16{"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21}
+// defaultPortForProtocol returns the default port of a scheme whose URLs
+// have a host, and 0 for any other. Mirrors DefaultPortForProtocol
+// (platform/weborigin/known_ports.cc:65 @ feb46ee8 and a9f50e52), whose
+// ports are those the URL canonicalizer knows.
+func defaultPortForProtocol(protocol string) uint16 {
+	if port := urlpkg.DefaultPortForScheme(protocol); port > 0 {
+		return uint16(port)
+	}
+	return 0
+}
 
-// Create returns the origin of url. Mirrors SecurityOrigin::Create and
-// CreateInternal (security_origin.cc:151 @ feb46ee8 and a9f50e52): a blob:
-// URL has the origin of the URL inside it, a file: URL one without a host;
-// a URL that is not valid or absolute, or whose scheme has no authority
-// (data:, about:), is opaque (ShouldTreatAsOpaqueOrigin, :104).
+// Create returns the origin of the URL the text url is: SecurityOrigin::
+// Create takes a KURL (security_origin.cc:252 @ feb46ee8 and a9f50e52), the
+// canonical form of the text, so the origin's host is the canonical one.
 //
-// A host is only put in lower case, not canonicalized otherwise.
+// Louis14's own: a data: URL is not made canonical first. Its origin is
+// opaque whether or not it is a valid URL (shouldTreatAsOpaqueOrigin), it
+// may hold megabytes, and an origin is asked for with every request.
 func Create(url string) SecurityOrigin {
-	protocol, rest := splitProtocol(url)
-	if protocol == "blob" {
-		// An inner URL that is itself wrapped makes the URL invalid.
-		if protocol, rest = splitProtocol(rest); protocol == "blob" {
-			return SecurityOrigin{opaque: true}
-		}
-	}
-	if protocol == "file" {
-		return SecurityOrigin{protocol: protocol}
-	}
-	defaultPort, ok := defaultPorts[protocol]
-	if !ok {
+	if urlpkg.ProtocolIs(url, "data") {
 		return SecurityOrigin{opaque: true}
 	}
-	authority := strings.TrimLeft(rest, `/\`)
-	if end := strings.IndexAny(authority, `/\?#`); end >= 0 {
-		authority = authority[:end]
-	}
-	hostAndPort := authority[strings.LastIndexByte(authority, '@')+1:]
-	u, err := neturl.Parse("//" + hostAndPort)
-	if err != nil || u.Hostname() == "" {
+	return CreateFromKURL(urlpkg.NewKURL(url))
+}
+
+// CreateFromKURL returns the origin of url. Mirrors SecurityOrigin::Create
+// → CreateWithReferenceOrigin with no reference origin (security_origin.cc:
+// 252, :225 @ feb46ee8 and a9f50e52): an opaque origin for a URL
+// shouldTreatAsOpaqueOrigin names, about:blank among them, else the origin
+// of the URL, or of the one inside a blob: URL (CreateInternal, :151). The
+// host is the canonical one the KURL holds, and the port the URL's, or
+// without one the scheme's default; a file: URL's origin has neither
+// (url::SchemeHostPort::ShouldDiscardHostAndPort).
+func CreateFromKURL(url urlpkg.KURL) SecurityOrigin {
+	if shouldTreatAsOpaqueOrigin(url) {
 		return SecurityOrigin{opaque: true}
 	}
-	origin := SecurityOrigin{protocol: protocol, host: strings.ToLower(u.Hostname()), port: defaultPort}
-	if strings.Contains(origin.host, ":") {
-		origin.host = "[" + origin.host + "]"
+	if shouldUseInnerURL(url) {
+		url = extractInnerURL(url)
 	}
-	if u.Port() != "" {
-		port, err := strconv.ParseUint(u.Port(), 10, 16)
-		if err != nil {
-			return SecurityOrigin{opaque: true}
-		}
-		origin.port = uint16(port)
+	if url.ProtocolIs("file") {
+		return SecurityOrigin{protocol: url.Protocol()}
+	}
+	origin := SecurityOrigin{protocol: url.Protocol(), host: url.Host(), port: defaultPortForProtocol(url.Protocol())}
+	if url.HasPort() {
+		origin.port = url.Port()
 	}
 	return origin
 }
 
-// splitProtocol splits url at its first colon, the scheme in lower case.
-func splitProtocol(url string) (protocol, rest string) {
-	protocol, rest, _ = strings.Cut(url, ":")
-	return strings.ToLower(protocol), rest
+// shouldTreatAsOpaqueOrigin mirrors ShouldTreatAsOpaqueOrigin
+// (security_origin.cc:104 @ feb46ee8 and a9f50e52): a URL that is not
+// valid, a blob: URL whose inner URL is not valid or is itself wrapped, and
+// a URL whose scheme is not standard (data:, about:, javascript: and every
+// scheme that is not registered; of the standard ones none is a no-access
+// scheme).
+func shouldTreatAsOpaqueOrigin(url urlpkg.KURL) bool {
+	if !url.IsValid() {
+		return true
+	}
+	if shouldUseInnerURL(url) {
+		url = extractInnerURL(url)
+		if !url.IsValid() || shouldUseInnerURL(url) {
+			return true
+		}
+	}
+	return !url.IsStandard()
 }
+
+// shouldUseInnerURL mirrors SecurityOrigin::ShouldUseInnerURL
+// (security_origin.cc:77 @ feb46ee8 and a9f50e52) for blob:; louis14 has no
+// filesystem: URLs.
+func shouldUseInnerURL(url urlpkg.KURL) bool { return url.ProtocolIs("blob") }
+
+// extractInnerURL mirrors SecurityOrigin::ExtractInnerURL
+// (security_origin.cc:91 @ feb46ee8 and a9f50e52): the URL the path of a
+// blob: URL is.
+func extractInnerURL(url urlpkg.KURL) urlpkg.KURL { return urlpkg.NewKURL(url.GetPath()) }
 
 // IsZero reports whether the origin is not known.
 func (o SecurityOrigin) IsZero() bool { return o == SecurityOrigin{} }
@@ -108,7 +132,7 @@ func (o SecurityOrigin) ToString() string {
 		return "null"
 	}
 	s := o.protocol + "://" + o.host
-	if o.port != defaultPorts[o.protocol] {
+	if o.port != defaultPortForProtocol(o.protocol) {
 		s += ":" + strconv.Itoa(int(o.port))
 	}
 	return s

@@ -42,10 +42,10 @@ type parsed struct {
 	hasOpaquePath bool
 }
 
-// defaultPortForScheme returns the default port of a canonical scheme, and
-// portUnspecified for a scheme that has none. Mirrors DefaultPortForScheme
-// (url/url_canon_stdurl.cc:122-148 @ feb46ee8).
-func defaultPortForScheme(scheme string) int {
+// DefaultPortForScheme returns the default port of a canonical scheme, and
+// a negative number (portUnspecified) for a scheme that has none. Mirrors
+// DefaultPortForScheme (url/url_canon_stdurl.cc:122-148 @ feb46ee8).
+func DefaultPortForScheme(scheme string) int {
 	switch scheme {
 	case "http", "ws":
 		return 80
@@ -260,7 +260,6 @@ func isASCIIAlphanumeric(c byte) bool {
 // Both empty is none of them; an empty password loses its ":". Mirrors
 // DoUserInfo (url/url_canon_etc.cc:188-223 @ feb46ee8, :193-228 @ a9f50e52).
 func doUserInfo(out []byte, username, password component, np *parsed) []byte {
-	np.username, np.password = component{}, component{}
 	if username.text == "" && password.text == "" {
 		return out
 	}
@@ -281,7 +280,6 @@ func doUserInfo(out []byte, username, password component, np *parsed) []byte {
 // URL invalid. Mirrors DoPort (url/url_canon_etc.cc:226-263 @ feb46ee8,
 // :231-268 @ a9f50e52).
 func doPort(out []byte, port component, defaultPort int, np *parsed) (canonical []byte, ok bool) {
-	np.port = component{}
 	if !port.valid {
 		return out, true
 	}
@@ -773,7 +771,6 @@ func doCanonicalizeIPv6Address(host string) (string, hostFamily) {
 // (url/url_canon_query.cc:102-119 @ feb46ee8) and CanonicalizeRef
 // (url/url_canon_etc.cc:302-330 @ feb46ee8, :307-335 @ a9f50e52).
 func canonicalizeQueryAndRef(out []byte, query, ref component, np *parsed) []byte {
-	np.query, np.ref = component{}, component{}
 	if query.valid {
 		out = append(out, '?')
 		begin := len(out)
@@ -806,7 +803,7 @@ func doCanonicalizeStandardURL(source parsed) (string, parsed, bool) {
 		out = doUserInfo(out, source.username, source.password, &np)
 		var hostOK, portOK bool
 		out, np.host, hostOK = doHost(out, source.host, canonSpecialURL)
-		out, portOK = doPort(out, source.port, defaultPortForScheme(scheme), &np)
+		out, portOK = doPort(out, source.port, DefaultPortForScheme(scheme), &np)
 		ok = ok && hostOK && portOK && source.host.text != ""
 	} else {
 		ok = false

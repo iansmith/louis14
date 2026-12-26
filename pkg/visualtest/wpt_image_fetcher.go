@@ -8,6 +8,7 @@ import (
 
 	"louis14/pkg/images"
 	"louis14/pkg/network/cors"
+	"louis14/pkg/network/mime"
 	urlpkg "louis14/pkg/url"
 	"louis14/pkg/weborigin"
 	stdnet "louis14/std/net"
@@ -59,6 +60,26 @@ func (f wptImageFetcher) Fetch(request images.ImageRequest) (images.ImageRespons
 		Data: data,
 		Type: cors.CalculateResponseTainting(url, request.Mode, origin, corsFlag),
 	}, nil
+}
+
+// ResponseMIMEType returns the Content-Type wptserve answers a request for
+// url with: the header its ?pipe= sets, else the type of the file's
+// extension, "application/octet-stream" for one that has none
+// (FileHandler.get_headers, wptserve/handlers.py:234-238 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, with guess_content_type, :24-29).
+// A script's fetch() reads it (js's responseMIMETyper).
+func (f wptImageFetcher) ResponseMIMEType(url string) string {
+	if contentType := wptPipeHeaders(url).Get("Content-Type"); contentType != "" {
+		return contentType
+	}
+	file, err := f.resolver.filesystemPath(url)
+	if err != nil {
+		return ""
+	}
+	if mimeType := mime.GetWellKnownMIMETypeFromFile(file); mimeType != "" {
+		return mimeType
+	}
+	return "application/octet-stream"
 }
 
 // wptPipeHeaders returns the response headers that the header() functions of

@@ -17,6 +17,7 @@ import (
 	"louis14/pkg/network/mime"
 	"louis14/pkg/render"
 	"louis14/pkg/text"
+	"louis14/pkg/weborigin"
 	stdnet "louis14/std/net"
 )
 
@@ -36,6 +37,10 @@ type Settings struct {
 	HideScrollbars bool
 	// MIMEType is the type of the document; empty when it is not known.
 	MIMEType string
+	// FileName is the name of the document's file in the base path; empty
+	// when it is not known, and then a document of the WPT corpus has its
+	// directory's URL. A document outside the corpus has no URL.
+	FileName string
 }
 
 // RenderHTMLToFileWithBase renders HTML content to a PNG file with the
@@ -65,6 +70,16 @@ func RenderHTMLToFileWithSettings(htmlContent string, outputPath string, width, 
 	}
 	if err != nil {
 		return fmt.Errorf("parse error: %w", err)
+	}
+	if url := resolver.documentURL(settings.FileName); url != "" {
+		// The document is at the URL wptserve serves its file at, and has
+		// that URL's origin (DocumentLoader::CalculateOrigin, as
+		// html.Document.CommitSecurityOrigin cites it): the origin
+		// wptImageFetcher gives the requests of a document that has none.
+		// Relative URLs still resolve in the resolver, so doc.BaseDir stays
+		// empty.
+		doc.Source = html.FrameSource{URL: url}
+		doc.CommitSecurityOrigin(weborigin.SecurityOrigin{})
 	}
 
 	// The document's fonts: the @font-face rules of its active sheets, as
@@ -110,6 +125,9 @@ func RenderHTMLToFileWithSettings(htmlContent string, outputPath string, width, 
 		}
 		jsEng := js.New()
 		jsEng.SetImageFetcher(fetcher)
+		// What a script loads is drawn from what the page fetches and the
+		// blob: URLs the script made.
+		fetcher = jsEng.ImageFetcher()
 		jsEng.SetSVGImageForCanvas(render.SVGImageForCanvas(fonts.Config()))
 		if scriptTaskBudget > 0 {
 			jsEng.SetTaskBudget(scriptTaskBudget)
@@ -194,26 +212,17 @@ func createFileCSSFetcher(resolver wptResourceResolver) html.CSSFetcher {
 
 // createFileDocumentFetcher creates a DocumentFetcher that loads HTML
 // documents from the WPT corpus through resolver, after decoding inline
-// data:text/html, URIs. A fetched file with a `.sub.` stem is run through
-// ApplyWPTSubstitutions.
+// data:text/html, URIs.
 func createFileDocumentFetcher(resolver wptResourceResolver) layout.DocumentFetcher {
 	return func(uri string) (string, string, error) {
 		if content, ok := strings.CutPrefix(uri, "data:text/html,"); ok {
 			return content, "text/html", nil
 		}
-		docPath, err := resolver.filesystemPath(uri)
+		data, docPath, err := resolver.serve(uri)
 		if err != nil {
 			return "", "", err
 		}
-		data, err := os.ReadFile(docPath)
-		if err != nil {
-			return "", "", err
-		}
-		content := string(data)
-		if strings.Contains(filepath.Base(docPath), ".sub.") {
-			content = ApplyWPTSubstitutions(content, docPath, resolver.docRoot)
-		}
-		return content, documentSettings(docPath).MIMEType, nil
+		return string(data), documentSettings(docPath).MIMEType, nil
 	}
 }
 
@@ -251,7 +260,8 @@ func RenderHTMLFile(htmlPath, outputPath string, width, height int) error {
 }
 
 // documentSettings is the Settings a document of the WPT corpus renders
-// with: its MIME type is that of its file extension, as wptserve sends it.
+// with: its MIME type is that of its file extension, as wptserve sends it,
+// and its file name gives it its URL.
 func documentSettings(path string) Settings {
-	return Settings{MIMEType: mime.GetWellKnownMIMETypeFromFile(path)}
+	return Settings{MIMEType: mime.GetWellKnownMIMETypeFromFile(path), FileName: filepath.Base(path)}
 }

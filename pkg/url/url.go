@@ -26,8 +26,9 @@
 // Also louis14's: a fragment-only reference and an empty one are returned
 // as they are (CompleteURL); a reference that begins with "/" keeps its
 // spelling under a base without a scheme or a host (doResolveRelative); an
-// absolute reference is returned as written, there being no canonicalizer
-// for whole URLs here; a host is copied, not canonicalized. Not ported: Windows
+// absolute reference is returned as written and a host is copied, neither
+// made canonical: KURL (kurl.go) is the canonicalizer of whole URLs, and
+// CompleteURL does not go through it. Not ported: Windows
 // drive letters and UNC paths, filesystem: URLs, the query's character
 // encoding, and the separate rules of a scheme that is not special (such a
 // base is read as a special one).

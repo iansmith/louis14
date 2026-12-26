@@ -42,7 +42,7 @@ func urlOrigin(url urlpkg.KURL) string {
 	if url.IsNull() {
 		return ""
 	}
-	return weborigin.Create(url.GetString()).ToString()
+	return weborigin.CreateFromKURL(url).ToString()
 }
 
 // urlHost mirrors UrlUtilsReadOnly::host (url_utils_read_only.cc:50 @
