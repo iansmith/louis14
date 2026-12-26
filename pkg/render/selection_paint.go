@@ -802,7 +802,7 @@ type highlightPainter struct {
 // neighbours, so an edge is where the parts before it end: the sum of their
 // advances from the line-left edge, the last edge being the fragment's own
 // inline size. In a run of tabs only the leftmost can have another width than
-// the tab stops are apart (layout.TabStopInterval), so its edges are counted
+// the tab stops are apart (Box.TabStopInterval), so its edges are counted
 // from the line-right one.
 func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []selectionSegment) *highlightPainter {
 	box := layer.Box
@@ -848,7 +848,7 @@ func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []s
 			edge.x = layer.decorationInlineSize()
 		case isFlowControl(box):
 			tabsAfter := len(box.Text) - edge.visual
-			edge.x = layer.decorationInlineSize() - float64(tabsAfter)*layout.TabStopInterval(box, r.fonts)
+			edge.x = layer.decorationInlineSize() - float64(tabsAfter)*box.TabStopInterval
 		default:
 			edge.x = before.x + r.measureSegmentAdvance(box.Text[before.visual:edge.visual], fontID, layer)
 		}

@@ -450,19 +450,16 @@ func (t *LineTruncator) keptText(child *LogicalLineItem, clusters []int, n int) 
 // than the tab stops are apart (see measureItemTextAt), and a left-to-right
 // line keeps the left end of child.
 func (t *LineTruncator) keptInlineSize(child *LogicalLineItem, clusters []int, n int, wdm WritingDirectionMode) float64 {
-	style := child.Fragment.Style
+	interval := child.Fragment.TabStopInterval
 	switch {
 	case !child.InlineItem.isTab():
-		return t.measure(style, t.keptText(child, clusters, n), wdm, true)
-	case n == len(clusters):
-		return child.InlineSize
+		return t.measure(child.Fragment.Style, t.keptText(child, clusters, n), wdm, true)
+	case n == 0:
+		return 0
+	case t.lineDirection == DirectionLTR || n == len(clusters):
+		return child.InlineSize - float64(len(clusters)-n)*interval
 	}
-	stops := tabStopsOf(style, resolveFont(style, t.fonts), measurementOrientation(style, wdm))
-	start := 0.0
-	if t.lineDirection == DirectionLTR {
-		start = float64(len(clusters))*stops.interval - child.InlineSize
-	}
-	return stops.tabsWidth(start, n)
+	return float64(n) * interval
 }
 
 // OffsetToFit returns how many grapheme clusters of child, counted from the

@@ -3090,6 +3090,7 @@ func createLineBoxEx(
 			// A text item of the line is the base of no ruby column with an
 			// annotation (emitRubyColumnFragments emits those).
 			annotationMetrics := textEmphasisAnnotationMetrics(rStyle, wdm, fonts, itemsData.TextContent[r.TextStart:r.TextEnd], nil)
+			tabInterval := tabStopInterval(r, itemsData.ContainerStyle, fonts, wdm)
 			emitSegment := func(segment orientationSegment, pieceInline, pieceOffset float64) {
 				frag := &PhysicalFragment{
 					Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
@@ -3106,6 +3107,7 @@ func createLineBoxEx(
 					WritingDirection:  wdm,
 					PaintGroup:        flPaintGroup(r.Item.EnclosingPaintGroup),
 					AnnotationMetrics: annotationMetrics,
+					TabStopInterval:   tabInterval,
 					itemResult:        r,
 				}
 				// LOU-149 Phase 4: stamp per-fragment decorating-box metadata so
@@ -3166,6 +3168,7 @@ func createLineBoxEx(
 					lineHeight:      lineHeight,
 					maxAscent:       maxAscent,
 					textContent:     itemsData.TextContent,
+					blockStyle:      itemsData.ContainerStyle,
 					wdm:             wdm,
 					fonts:           fonts,
 					centralBaseline: centralBaseline,

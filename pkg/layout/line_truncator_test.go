@@ -323,10 +323,10 @@ func TestLineTruncator_Tabs(t *testing.T) {
 		{"width:100px;tab-size:33px;direction:rtl", "XXX\t\tXXXX", `"…"@27+10 ellipsis "\t"@37+33 "XXX"@70+30`},
 
 		// The stops are counted in spaces of the block (InlineNode::FontForTab).
-		{"width:200px", `<b style="letter-spacing:4px">X`+"\t\tX\tX</b>XXXX", `"X"@0+14 "\t\t"@14+146 "X"@160+14 "…"@174+10 ellipsis`},
-		{"width:120px", `X<b style="letter-spacing:4px">`+"\t\t</b>XXXX", `"X"@0+10 "\t"@10+70 "…"@80+10 ellipsis`},
-		{"width:120px;direction:rtl", `X<b style="letter-spacing:4px">`+"\t\t</b>XXXX", `"…"@20+10 ellipsis "\t"@30+80 "X"@110+10`},
-		{"width:120px;letter-spacing:2px", `X<b style="letter-spacing:0">`+"\t\t</b>XXXX", `"X"@0+12 "\t"@12+84 "…"@96+10 ellipsis`},
+		{"width:200px", `<b style="letter-spacing:4px">X` + "\t\tX\tX</b>XXXX", `"X"@0+14 "\t\t"@14+146 "X"@160+14 "…"@174+10 ellipsis`},
+		{"width:120px", `X<b style="letter-spacing:4px">` + "\t\t</b>XXXX", `"X"@0+10 "\t"@10+70 "…"@80+10 ellipsis`},
+		{"width:120px;direction:rtl", `X<b style="letter-spacing:4px">` + "\t\t</b>XXXX", `"…"@20+10 ellipsis "\t"@30+80 "X"@110+10`},
+		{"width:120px;letter-spacing:2px", `X<b style="letter-spacing:0">` + "\t\t</b>XXXX", `"X"@0+12 "\t"@12+84 "…"@96+10 ellipsis`},
 
 		// A tab that starts the line stays, and the ellipsis after it is
 		// clipped.

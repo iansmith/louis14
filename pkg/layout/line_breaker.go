@@ -3423,8 +3423,8 @@ func (lb *LineBreaker) measureItemTextAt(item *InlineItem, position float64, sta
 	if !item.isTab() {
 		return lb.measureItemText(item, lb.itemsData.TextContent[start:end]) + lb.letterSpacingBeforeControl(item, start, end)
 	}
-	measureStyle := lb.measuringStyle(item)
-	stops := tabStopsOf(measureStyle, lb.fontFor(measureStyle), lb.measurementOrientation(item.Style))
+	blockStyle := lb.itemsData.ContainerStyle
+	stops := tabStopsOf(lb.measuringStyle(item), blockStyle, lb.fontFor(blockStyle), lb.space.WritingDirection)
 	direction := lb.baseDirection
 	if len(lb.itemsData.ParagraphLevels) > 0 {
 		direction = DirectionFromLevel(item.BidiLevel)
@@ -3983,22 +3983,27 @@ var unshapedCharacters = strings.NewReplacer("\t", "", "\n", "", string(text.Sof
 // of the text's font.
 type tabStops struct{ interval, spaceWidth float64 }
 
-// tabStopsOf returns the tab stops of text of style: tab-size spaces of font
-// apart, their spacing included, or the length it is (TabSize::GetPixelSize,
-// platform/text/tab_size.h:24-33 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
-// :23-29 @ feb46ee808abee961e9321277b70b55697d3f8ad; the spacing is behind the
-// flag TabSizeWithSpacing at the first). Where that is 0 they are the letter
-// spacing apart (Font::TabWidthInternal, platform/fonts/font.cc:303-317,
+// tabStopsOf returns the tab stops of text of style in a block of blockStyle,
+// whose font is font: the text's tab-size spaces of the block's font apart
+// (InlineNode::FontForTab, core/layout/inline/inline_node.cc:2394-2402 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2380-2388 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), their spacing included, or the
+// length it is (TabSize::GetPixelSize, platform/text/tab_size.h:24-33, :23-29 @
+// same SHAs; the block's font is behind the flag TabSizeAncestor and the
+// spacing behind TabSizeWithSpacing at the first). Where that is 0 they are the
+// letter spacing apart (Font::TabWidthInternal, platform/fonts/font.cc:303-317,
 // :365-379 @ same SHAs).
-func tabStopsOf(style *css.Style, font *text.Font, orientation css.FontOrientation) tabStops {
+func tabStopsOf(style, blockStyle *css.Style, font *text.Font, wdm WritingDirectionMode) tabStops {
 	interval, isLength := 8.0, false
-	letterSpacing, wordSpacing := 0.0, 0.0
 	if style != nil {
 		interval, isLength = style.GetTabSize()
-		letterSpacing, wordSpacing = style.GetLetterSpacing(), style.GetWordSpacing()
 	}
-	fontSize, _, _, _, _ := fontPropsFromStyle(style)
-	spaceWidth := measureRun(font, " ", fontSize, text.GetFontFeatures(style), orientation)
+	letterSpacing, wordSpacing := 0.0, 0.0
+	if blockStyle != nil {
+		letterSpacing, wordSpacing = blockStyle.GetLetterSpacing(), blockStyle.GetWordSpacing()
+	}
+	fontSize, _, _, _, _ := fontPropsFromStyle(blockStyle)
+	spaceWidth := measureRun(font, " ", fontSize, text.GetFontFeatures(blockStyle), measurementOrientation(blockStyle, wdm))
 	if spaceWidth <= 0 {
 		spaceWidth = fontSize
 	}
@@ -4011,15 +4016,13 @@ func tabStopsOf(style *css.Style, font *text.Font, orientation css.FontOrientati
 	return tabStops{interval: interval, spaceWidth: spaceWidth}
 }
 
-// TabStopInterval returns how far apart the stops are that the tabs of box, a
-// text fragment, go to, which every tab of it but the leftmost is wide
-// (tabStops.tabsWidth).
-func TabStopInterval(box *Box, fonts text.FontConfig) float64 {
-	orientation := css.FontOrientationHorizontal
-	if box.IsVerticalText && !box.IsSidewaysRL && !box.IsSidewaysLR {
-		orientation = css.FontOrientationVerticalUpright
+// tabStopInterval returns PhysicalFragment.TabStopInterval of the fragments of
+// r in a block of blockStyle.
+func tabStopInterval(r *InlineItemResult, blockStyle *css.Style, fonts text.FontConfig, wdm WritingDirectionMode) float64 {
+	if !r.Item.isTab() {
+		return 0
 	}
-	return tabStopsOf(box.Style, resolveFont(box.Style, fonts), orientation).interval
+	return tabStopsOf(r.EffectiveStyle(), blockStyle, resolveFont(blockStyle, fonts), wdm).interval
 }
 
 // tabsWidth returns the inline size of n tabs that start at start on the line:

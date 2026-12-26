@@ -6842,7 +6842,7 @@ func (r *Renderer) drawTextSmallCaps(layer *PaintLayer, text string, box *layout
 // tab-size as an explicit length uses that length directly; tab-size as a
 // bare number is that many space-character widths (CSS Text 3 §4.2).
 // Only an ellipsis is drawn with it: other tabs are fragments of their own, as
-// wide as layout made them (layout.TabStopInterval).
+// wide as layout made them (Box.TabStopInterval).
 func (r *Renderer) tabStopIntervalPx(layer *PaintLayer, fontID int32) float64 {
 	tabSizeVal := layer.TabSize
 	var tabStopPx float64
