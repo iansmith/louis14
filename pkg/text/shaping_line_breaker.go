@@ -37,9 +37,11 @@ type ShapingLineBreakerResult struct {
 	HasTrailingSpaces bool
 	// IsOverflow says that no break opportunity fits. When it is false, the
 	// line is at most as wide as the available space, but for a line of
-	// trailing spaces (:454-466) and for one whose start was shaped again:
+	// trailing spaces (:454-466), for one whose start was shaped again:
 	// that can be shaped whole without a check (:511-526), or checked against
-	// the space less what its start grew by (:322-326 with :552-556). Any line
+	// the space less what its start grew by (:322-326 with :552-556), and for
+	// one with an auto-spacing at the end of the breaker's result, which stays
+	// in the line and is not counted (:337-343 with :378-391). Any line
 	// can also be wider by less than one LayoutUnit: the breaker compares the
 	// difference of two positions, each rounded up.
 	IsOverflow bool
@@ -62,6 +64,8 @@ type ShapingLineBreaker struct {
 	// auto-spacing in result.
 	font        *Font
 	description FontDescription
+	// spacingWidth is what textAutoSpaceInlineSize returns, 0 before.
+	spacingWidth float64
 	// shape is Blink's virtual Shape (shaping_line_breaker.h:92-94): the
 	// shape result of start to end of the text, shaped by itself.
 	shape func(start, end int, options ShapeOptions) *ShapeResult
@@ -78,6 +82,15 @@ type ShapingLineBreaker struct {
 // (ShapingLineBreaker::ShapingLineBreaker, shaping_line_breaker.h:41-44).
 func NewShapingLineBreaker(result *ShapeResult, breakIterator *LazyLineBreakIterator, hyphenation *Hyphenation, font *Font, description FontDescription, shape func(start, end int, options ShapeOptions) *ShapeResult) *ShapingLineBreaker {
 	return &ShapingLineBreaker{result: result, breakIterator: breakIterator, hyphenation: hyphenation, font: font, description: description, shape: shape}
+}
+
+// textAutoSpaceInlineSize is the width of an auto-spacing in result. It is
+// kept, as Font.TextAutoSpaceInlineSize shapes a character each time.
+func (b *ShapingLineBreaker) textAutoSpaceInlineSize() float64 {
+	if b.spacingWidth == 0 {
+		b.spacingWidth = b.font.TextAutoSpaceInlineSize(b.description)
+	}
+	return b.spacingWidth
 }
 
 // SetLineStart sets the start of the current line (shaping_line_breaker.h:70).
@@ -395,10 +408,13 @@ func (b *ShapingLineBreaker) ShapeLine(start int, availableSpace layoutunit.Layo
 	// valid break preceding the candidate (:332-336).
 	endPosition := startPosition.Add(flipRtl(rtl, availableSpace))
 	candidateBreak := b.result.CachedOffsetForPosition(endPosition) + rangeStart
-	// S6 (auto-spacing): if there is an auto-space after candidateBreak,
-	// check whether it fits without the auto-space (:337-343:
-	// HasAutoSpacingAfter and AdjustOffsetForAutoSpacing with the font's
-	// TextAutoSpaceInlineSize, for which Blink's breaker takes the font).
+	// If there is an auto-spacing after candidateBreak's character, check
+	// whether that fits without it (:337-343). Blink looks at the candidate
+	// itself, which left to right is the last unit of a cluster; here it is
+	// the first byte. AdjustOffsetForAutoSpacing has what differs right to left.
+	if candidateBreak < rangeEnd && b.result.HasAutoSpacingBefore(b.result.clusterEnd(candidateBreak)) {
+		candidateBreak = b.result.AdjustOffsetForAutoSpacing(text, b.textAutoSpaceInlineSize(), candidateBreak, endPosition)
+	}
 
 	// S7 (closing punctuation): extend candidateBreak if the next character
 	// fits by applying the HanKerning at the line end (:345-376). It sets
@@ -597,10 +613,14 @@ func (b *ShapingLineBreaker) ShapeLine(start int, availableSpace layoutunit.Layo
 
 	if lineEndResult == nil {
 		lastSafe = opportunity.offset
-		// S6 (auto-spacing): if there is an auto-space before lastSafe, the
-		// line ends without it (:608-614: HasAutoSpacingBefore, then
-		// lastSafe is the safe offset before, and lineEndResult is
-		// UnapplyAutoSpacing's of lastSafe to the break).
+		// The line ends without the auto-spacing at its end (:608-614).
+		if b.result.HasAutoSpacingBefore(lastSafe) {
+			_, before := characterBefore(text, lastSafe)
+			// Blink has no max, and DCHECKs (:620-625) that fail when firstSafe
+			// is not safe, as the start of a line that is not shaped again.
+			lastSafe = max(firstSafe, b.result.CachedPreviousSafeToBreakOffset(before))
+			lineEndResult = b.result.UnapplyAutoSpacing(b.textAutoSpaceInlineSize(), lastSafe, opportunity.offset)
+		}
 	}
 
 	// It is critical to move forward, or callers may end up in an infinite

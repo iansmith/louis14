@@ -155,11 +155,27 @@ func (d simpleFontData) IdeographicInlineSize() (float64, bool) {
 	return d.IdeographicAdvanceHeight()
 }
 
-// TextAutoSpaceInlineSize is not written yet (LOU-1519).
-func (d simpleFontData) TextAutoSpaceInlineSize() float64 { return 0 }
+// TextAutoSpaceInlineSize is the width of an auto-spacing: an eighth of
+// IdeographicInlineSize, or of the font size with no 水 glyph
+// (SimpleFontData::TextAutoSpaceInlineSize, platform/fonts/
+// simple_font_data.cc:476 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (d simpleFontData) TextAutoSpaceInlineSize() float64 {
+	size, ok := d.IdeographicInlineSize()
+	if !ok {
+		size = EffectiveFontSize(d.platformData.fontPath, d.platformData.size)
+	}
+	return size / 8
+}
 
-// TextAutoSpaceInlineSize is not written yet (LOU-1519).
-func (f *Font) TextAutoSpaceInlineSize(description FontDescription) float64 { return 0 }
+// TextAutoSpaceInlineSize is that of the primary font at the description's
+// size and orientation (Font::TextAutoSpaceInlineSize, platform/fonts/
+// font.cc:358 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (f *Font) TextAutoSpaceInlineSize(description FontDescription) float64 {
+	return simpleFontData{
+		platformData: fontPlatformData{f.FontPathForCharacter(kSpace), description.Size, description.Orientation},
+		ideographic:  new(ideographicAdvance),
+	}.TextAutoSpaceInlineSize()
+}
 
 // HasXHeight reports that the font has a usable x-height. Mirrors
 // FontMetrics::HasXHeight, has_x_height_ && x_height_ > 0

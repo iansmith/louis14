@@ -242,6 +242,33 @@ func TestApplyTextAutoSpacing_Ligature(t *testing.T) {
 	}
 }
 
+// TestApplyTextAutoSpacing_NextOffsetInRunBefore: right to left, a run that got
+// a spacing also gets that of an offset before it. Blink's offset less the
+// run's start wraps around then (fonts/shaping/shape_result.cc:1395-1397), and
+// Chrome 159 draws Aあ国1, in a font with all four, with the 国 wider and not
+// the A.
+func TestApplyTextAutoSpacing_NextOffsetInRunBefore(t *testing.T) {
+	r := newShapeResult(0, 8, rtl)
+	for _, run := range []ShapeResultRun{
+		{NumCharacters: 1, Glyphs: []ShapeResultGlyph{{Glyph: 1, Advance: 10}}},
+		{StartIndex: 1, NumCharacters: 3, Glyphs: []ShapeResultGlyph{{Glyph: 2, CharacterIndex: 1, Advance: 10}}},
+		{StartIndex: 4, NumCharacters: 4, Glyphs: []ShapeResultGlyph{{Glyph: 4, CharacterIndex: 7, Advance: 10}, {Glyph: 3, CharacterIndex: 4, Advance: 10}}},
+	} {
+		run.RTL = true
+		r.insertRun(run)
+	}
+	r.ApplyTextAutoSpacing([]OffsetWithSpacing{{1, 1}, {7, 2}})
+	if got, want := visualAdvances(r), []float64{12, 11, 10, 10}; !slices.Equal(got, want) || r.Width != 43 {
+		t.Errorf("advances %v, width %v, want %v and 43", got, r.Width, want)
+	}
+	checkFlags(t, "", r, 1, 7)
+
+	// An offset at the start is ignored there too.
+	r = ahemResult("国国", rtl)
+	r.ApplyTextAutoSpacing([]OffsetWithSpacing{{0, 1}, {3, 2}})
+	checkFlags(t, "at the start", r, 3)
+}
+
 // TestApplyTextAutoSpacing_AtStart: left to right the glyphs of the first
 // character move, and it has no flag; right to left the offset is ignored
 // (fonts/shaping/shape_result.cc:1297-1338).
