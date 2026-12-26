@@ -57,7 +57,8 @@ func TestWordToHyphenate(t *testing.T) {
 		{"\t\n\u00A0word\u3000\t", "word", 4},
 		// A hyphen is punctuation behind the word, but is neither OP nor QU.
 		{"-word-", "-word", 0},
-		{" ((. ", "", 4},
+		// The full stop is not skipped from the front, but is from the back.
+		{" ((. ", "", 3},
 		{"", "", 0},
 	} {
 		word, leading := wordToHyphenate(c.text)
@@ -66,8 +67,6 @@ func TestWordToHyphenate(t *testing.T) {
 		}
 	}
 }
-
-const hyphenationPatternFiles = "hyphenation-patterns/hyb"
 
 func TestHyphenationDictionariesLoad(t *testing.T) {
 	dictionaries := hyphenationDictionaries()

@@ -1,0 +1,2 @@
+# The dictionaries are bytes: no end-of-line conversion, no text diff.
+*.hyb binary
