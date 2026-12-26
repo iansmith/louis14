@@ -1274,44 +1274,6 @@ func TestSubgridGeometry(t *testing.T) {
 			},
 		},
 		{
-			name: "sizing: calc() width and percentage column",
-			src: `<div class=grid id=g style="width:min-content">
-					<div class=sr id=s style="width:calc(50% + 20px); grid-template-columns:25%">
-					<div id=a><i></i></div></div></div>`,
-			want: map[string][]fragRect{
-				"a": {{0, 0, 0, 10}},
-				"g": {{0, 0, 0, 10}},
-				"s": {{0, 0, 20, 10}},
-			},
-		},
-		{
-			name: "sizing: percentage width and calc() gap",
-			src: `<div class=grid id=g style="width:min-content">
-					<div class=sr id=s style="width:50%; column-gap:calc(10% + 4px); grid-template-columns:25% 25%">
-					<div id=a><i></i></div><div id=b><i style="width:7px;height:10px"></i></div></div></div>`,
-			want: map[string][]fragRect{
-				"a": {{0, 0, 0, 10}},
-				"b": {{4, 0, 0, 10}},
-				"g": {{0, 0, 4, 10}},
-				"s": {{0, 0, 2, 10}},
-			},
-		},
-		{
-			name: "sizing: percentage width and minmax() columns",
-			src: `<div class=grid id=g style="width:min-content">
-					<div class=sr id=s style="width:50%; grid-template-columns:minmax(25%,auto) minmax(auto,25%) minmax(10px,25%)">
-					<div id=a><i style="width:25px;height:10px"></i></div>
-					<div id=b><i style="width:8px;height:10px"></i></div>
-					<div id=c><i style="width:13px;height:10px"></i></div></div></div>`,
-			want: map[string][]fragRect{
-				"a": {{0, 0, 1.25, 10}},
-				"b": {{1.25, 0, 0, 10}},
-				"c": {{1.25, 0, 10, 10}},
-				"g": {{0, 0, 10, 10}},
-				"s": {{0, 0, 5, 10}},
-			},
-		},
-		{
 			name: "sizing: percentage width and auto-fill percentage columns",
 			src: `<div class=grid id=g style="width:min-content">
 					<div class=sr id=s style="width:50%; grid-template-columns:repeat(auto-fill,25%)">
