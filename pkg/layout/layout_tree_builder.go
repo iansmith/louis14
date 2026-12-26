@@ -282,20 +282,29 @@ func isChildAllowed(parentStyle *css.Style, childDisplay css.DisplayType) bool {
 	return true
 }
 
-// isChildAllowedIn is isChildAllowed for a child of element parent, whose
-// layout object may not be built yet. A display: contents parent has none:
-// the child's is in that of the nearest ancestor with another display.
-func (b *LayoutTreeBuilder) isChildAllowedIn(parent *html.Node, childDisplay css.DisplayType) bool {
+// adjustPseudoElementStyle runs StyleAdjuster on a pseudo-element's style and
+// reports whether its layout object can be a child of the one with
+// layoutParentStyle.
+func adjustPseudoElementStyle(pseudoStyle, layoutParentStyle *css.Style) bool {
+	css.AdjustComputedStyle(nil, pseudoStyle, layoutParentStyle)
+	return isChildAllowed(layoutParentStyle, pseudoStyle.GetDisplay())
+}
+
+// layoutParentObjectStyle returns the style of the layout object, which may
+// not be built yet, that the children of element parent are in. A display:
+// contents element has none: it is that of the nearest ancestor with another
+// display. nil if there is no such ancestor.
+func (b *LayoutTreeBuilder) layoutParentObjectStyle(parent *html.Node) *css.Style {
 	for ; parent != nil; parent = html.LayoutTreeBuilderTraversalParent(parent) {
 		style := b.styles[parent]
 		if style == nil {
 			break
 		}
 		if style.GetDisplay() != css.DisplayContents {
-			return isChildAllowed(layoutObjectStyle(parent, style), childDisplay)
+			return layoutObjectStyle(parent, style)
 		}
 	}
-	return true
+	return nil
 }
 
 // linkLayoutParents sets every node's parent link once the tree's children
@@ -1326,8 +1335,7 @@ func (b *LayoutTreeBuilder) createScrollMarkerGroup(node *html.Node, style, layo
 	if pseudoStyle.GetDisplay() == css.DisplayNone {
 		return nil
 	}
-	css.AdjustComputedStyle(nil, pseudoStyle, layoutParentStyle)
-	if !isChildAllowed(layoutParentStyle, pseudoStyle.GetDisplay()) {
+	if !adjustPseudoElementStyle(pseudoStyle, layoutParentStyle) {
 		return nil
 	}
 	css.AdjustStyleForScrollMarkerGroup(pseudoStyle)
@@ -1400,8 +1408,7 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 	// (keeping list-item-ness, so a floated `display: list-item`
 	// ::before/::after still generates its own ::marker below), flex / grid
 	// items blockify, and math values compute to flow values.
-	css.AdjustComputedStyle(nil, pseudoStyle, layoutParentStyle)
-	if !isChildAllowed(layoutParentStyle, pseudoStyle.GetDisplay()) {
+	if !adjustPseudoElementStyle(pseudoStyle, layoutParentStyle) {
 		return nil
 	}
 	if !isChildAllowed(pseudoStyle, css.DisplayInline) {
@@ -1986,7 +1993,7 @@ func (b *LayoutTreeBuilder) computeReversedCounterInitial(resetNode *html.Node, 
 		// Nor do elements their layout parent allows no layout object.
 		// display: contents makes none itself: its children are checked.
 		if st != nil && st.GetDisplay() != css.DisplayContents &&
-			!b.isChildAllowedIn(html.LayoutTreeBuilderTraversalParent(n), layoutObjectDisplay(n, st)) {
+			!isChildAllowed(b.layoutParentObjectStyle(html.LayoutTreeBuilderTraversalParent(n)), layoutObjectDisplay(n, st)) {
 			return false
 		}
 
@@ -2199,7 +2206,7 @@ func (b *LayoutTreeBuilder) computePseudoStyleForScan(n *html.Node, parentSt *cs
 		return nil
 	}
 	style := css.ComputePseudoElementStyle(n, pseudo, b.stylesheets, b.viewportWidth, b.viewportHeight, parentSt)
-	if style != nil && !b.isChildAllowedIn(n, style.GetDisplay()) {
+	if !adjustPseudoElementStyle(style, b.layoutParentObjectStyle(n)) {
 		return nil
 	}
 	return style

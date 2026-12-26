@@ -2,6 +2,7 @@ package layout
 
 import (
 	"sort"
+	"strings"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
@@ -1441,9 +1442,13 @@ func computeColumnCount(rows []tableRow, colStyles []tableColStyle) int {
 	return count
 }
 
+// maxColSpan mirrors kMaxColSpan (core/html/table_constants.h:15 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+const maxColSpan = 1000
+
 // tableColumnSpan returns how many columns a column or column group covers:
-// the span attribute, 1 to 1000, of a <col> or <colgroup>, whichever of the
-// two it is, and 1 for any other element. Mirrors LayoutTableColumn::
+// the span attribute, 1 to maxColSpan, of a <col> or <colgroup>, whichever of
+// the two it is, and 1 for any other element. Mirrors LayoutTableColumn::
 // UpdateFromElement (core/layout/table/layout_table_column.cc:152-172) and
 // HTMLTableColElement::ParseAttribute (core/html/html_table_col_element.cc:
 // 62-74), both @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
@@ -1452,11 +1457,23 @@ func tableColumnSpan(column *LayoutInputNode) int {
 		return 1
 	}
 	value, _ := column.DOMNode.GetAttribute("span")
-	span, ok := html.ParseHTMLNonNegativeInteger(value)
-	if !ok {
-		return 1
+	if span, ok := parseHTMLClampedNonNegativeInteger(value, 1, maxColSpan); ok {
+		return int(span)
 	}
-	return int(min(max(span, 1), 1000))
+	return 1
+}
+
+// parseHTMLClampedNonNegativeInteger is html.ParseHTMLNonNegativeInteger with
+// the value clamped to lo..hi, which is hi for one that overflows. Mirrors
+// Blink's (core/html/parser/html_parser_idioms.cc:224-242 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func parseHTMLClampedNonNegativeInteger(s string, lo, hi uint32) (uint32, bool) {
+	if v, ok := html.ParseHTMLNonNegativeInteger(s); ok {
+		return min(max(v, lo), hi), true
+	}
+	// Digits that do not parse overflow.
+	_, overflows := parseIntAttrWithZero(strings.TrimPrefix(strings.TrimLeft(s, " \t\n\f\r"), "+"))
+	return hi, overflows
 }
 
 // buildRow extracts cells from a table-row element. After tree-build
