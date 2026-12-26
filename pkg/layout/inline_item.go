@@ -905,24 +905,6 @@ func removeTrailingCollapsibleSpace(data *InlineItemsData, text *strings.Builder
 	}
 }
 
-// isAllVerticalScript reports whether content consists entirely of runes from
-// scripts natively written vertically (Mongolian, Phags-Pa) plus ASCII
-// whitespace. Used to decide whether to collapse text-orientation values to
-// `sideways` for this run — see collectTextNode.
-func isAllVerticalScript(content string) bool {
-	sawVerticalScript := false
-	for _, r := range content {
-		if textpkg.IsCollapsibleSpace(r) {
-			continue
-		}
-		if !textpkg.IsVerticalScriptCharacter(r) {
-			return false
-		}
-		sawVerticalScript = true
-	}
-	return sawVerticalScript
-}
-
 // shouldRemoveNewline says whether a collapsible newline between before and
 // after is removed rather than made a space: beside a ZERO WIDTH SPACE
 // (ShouldRemoveNewline, core/layout/inline/inline_items_builder.cc:104-163 @
@@ -973,25 +955,6 @@ func collectTextNode(
 	// written as a character reference is in node.Text too.
 	if node.RawText != "" && !preserveNewlines && !strings.Contains(node.Text, "\f") {
 		content = strings.ReplaceAll(content, "\f", " ")
-	}
-
-	// CSS Writing Modes §5.1 interop: for scripts natively written vertically
-	// (Mongolian, Phags-Pa) the font's vertical metrics equal its horizontal
-	// metrics, so `mixed`, `upright`, and `sideways` produce the same visual.
-	// We mirror Blink's font-driven convergence at the style level by treating
-	// all-vertical-script text runs as text-orientation: sideways — downstream
-	// baseline selection, measurement, and painting then take the unified path.
-	if parentStyle != nil && isAllVerticalScript(content) {
-		if to, _ := parentStyle.Get("text-orientation"); to != "sideways" {
-			clone := parentStyle.Clone()
-			clone.Set("text-orientation", "sideways")
-			// The font's orientation changed, so re-build it, as Blink's
-			// ComputedStyleBuilder::UpdateFontOrientation does
-			// (core/style/computed_style.cc:3274-3287 @
-			// 5992657f556bcd9d207a4aca187488462f027cab).
-			clone.UpdateFont(nil)
-			parentStyle = clone
-		}
 	}
 
 	startOffset := text.Len()
