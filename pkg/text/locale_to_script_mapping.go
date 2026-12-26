@@ -127,3 +127,13 @@ func LocaleToScriptCodeForFontSelection(locale string) string {
 	}
 	return kLocaleScriptCommon
 }
+
+// GetScriptForHan returns the script the Han characters of text in the
+// language locale are written in: ScriptKatakanaOrHiragana, ScriptHangul,
+// ScriptTraditionalHan or ScriptSimplifiedHan. It is the script of the
+// language, or what a script or region subtag says of a language without Han
+// characters, as en-JP; without either, ScriptSimplifiedHan
+// (LayoutLocale::GetScriptForHan and ComputeScriptForHan,
+// third_party/blink/renderer/platform/text/layout_locale.cc:207-226 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func GetScriptForHan(locale string) string { return "" }

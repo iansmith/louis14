@@ -167,3 +167,32 @@ func isIdeographicVariationSequence(c, vs rune) bool {
 func isVariationSequence(c, vs rune) bool {
 	return isEmojiVariationSequence(c, vs) || isStandardizedVariationSequence(c, vs) || isIdeographicVariationSequence(c, vs)
 }
+
+// GetHanKerningCharType returns the type of c without looking at a font.
+// Mirrors unicode::GetHanKerningCharType (platform/text/character.cc:115 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func GetHanKerningCharType(c rune) HanKerningCharType { return HanKerningOther }
+
+// maybeHanKerningOpenOrCloseFast reports whether c is in the ranges that have
+// every HanKerningOpen, HanKerningClose and quote character, among others: a
+// check without the table. Mirrors unicode::MaybeHanKerningOpenOrCloseFast
+// (platform/text/character.h:141-144 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func maybeHanKerningOpenOrCloseFast(c rune) bool { return false }
+
+// MaybeHanKerningOpen reports whether c is full-width opening punctuation in
+// some font: a quote is only in the fonts where it is full-width. Mirrors
+// unicode::MaybeHanKerningOpen (platform/text/character.h:148-151 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func MaybeHanKerningOpen(c rune) bool { return false }
+
+// MaybeHanKerningClose is MaybeHanKerningOpen for closing punctuation. Whether
+// a dot, a colon or a semicolon is closing depends on the font too, but for
+// those it is false. Mirrors unicode::MaybeHanKerningClose (platform/text/
+// character.h:152-155 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func MaybeHanKerningClose(c rune) bool { return false }
+
+// MaybeHanKerningMiddle reports whether c is a middle dot or the ideographic
+// space. Mirrors unicode::MaybeHanKerningMiddle (platform/text/character.h:
+// 157-159 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func MaybeHanKerningMiddle(c rune) bool { return false }

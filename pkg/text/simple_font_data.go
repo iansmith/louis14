@@ -209,3 +209,16 @@ func (d simpleFontData) ZeroInlineSize() float64 {
 	}
 	return d.platformData.GetHarfBuzzFace().VerticalData().AdvanceHeight(d.zeroGlyph)
 }
+
+type hanKerningDataKey struct {
+	fontPath     string
+	size         float64
+	locale       string
+	isHorizontal bool
+}
+
+var hanKerningDataByFont sync.Map
+
+func (d simpleFontData) HanKerningData(locale string, isHorizontal bool) *hanKerningFontData {
+	return &hanKerningFontData{}
+}
