@@ -6,7 +6,6 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
-	"louis14/pkg/html"
 )
 
 // FragmentGeometry holds the resolved box model edges for an element.
@@ -782,25 +781,30 @@ func CalculateInitialFragmentGeometry(
 	// is_intrinsic pass through here, so the mode is always kNormal.
 	if node.IsReplaced() {
 		geom := replacedFragmentGeometry(style, wdm, space)
-		geom.BorderBoxSize = ComputeReplacedSize(ctx, node, space, ReplacedSizeModeNormal)
-		// A textarea is a block container in Blink: its scrollbar takes
-		// room from the content box of the border box its size gives it.
-		if !html.NeverScrolls(node.DOMNode) {
-			// louis14's grid stretches an item by fixing its size, which
-			// ComputeReplacedSize takes as given. Blink's grid passes a
-			// stretch auto behavior (grid_layout_algorithm.cc:1396-1397) and
-			// min and max limit the stretched size (length_utils.cc:594-598 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Flex layout has
-			// limited its items already.
-			if !space.IsInsideFlexibleBox && (space.IsFixedInlineSize || space.IsFixedBlockSize) {
-				inline, block := replacedMinMaxSizes(ctx, node, space)
-				if space.IsFixedInlineSize {
-					geom.BorderBoxSize.InlineSize = inline.ClampSizeToMinAndMax(geom.BorderBoxSize.InlineSize)
-				}
-				if space.IsFixedBlockSize && !space.IsFixedBlockSizeIndefinite {
-					geom.BorderBoxSize.BlockSize = block.ClampSizeToMinAndMax(geom.BorderBoxSize.BlockSize)
-				}
+		// A textarea is a block container in Blink, unlike the other boxes
+		// louis14 sizes here.
+		isTextarea := node.DOMNode.HasHTMLTagName("textarea")
+		// louis14's grid stretches an item by fixing its size, which
+		// ComputeReplacedSize takes as given. Blink's grid passes a stretch
+		// auto behavior (grid_layout_algorithm.cc:1396-1397) and min and max
+		// limit the stretched size (length_utils.cc:594-598 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the limits go on
+		// before the other side follows through an aspect-ratio. Flex layout
+		// has limited its items already.
+		if isTextarea && !space.IsInsideFlexibleBox && (space.IsFixedInlineSize || space.IsFixedBlockSize) {
+			inline, block := replacedMinMaxSizes(ctx, node, space)
+			available := &space.AvailableSize
+			if space.IsFixedInlineSize {
+				available.InlineSize = layoutunit.FromFloat64Round(inline.ClampSizeToMinAndMax(available.InlineSize.Float64()))
 			}
+			if space.IsFixedBlockSize && !space.IsFixedBlockSizeIndefinite {
+				available.BlockSize = layoutunit.FromFloat64Round(block.ClampSizeToMinAndMax(available.BlockSize.Float64()))
+			}
+		}
+		geom.BorderBoxSize = ComputeReplacedSize(ctx, node, space, ReplacedSizeModeNormal)
+		// Its scrollbar takes room from the content box of the border box
+		// its size gives it.
+		if isTextarea {
 			geom.Scrollbar = computeScrollbarsForNode(node, style, wdm)
 			fitInlineScrollbar(&geom)
 		}
