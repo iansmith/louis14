@@ -87,7 +87,7 @@ func paintUpright(t *testing.T, file string, fetch text.FontFetcher, s, settings
 	layer := newPaintLayer(&layout.Box{
 		Style: style, Text: s, X: 8, Y: 8, Width: 2 * size, Height: 5 * size, IsVerticalText: true, BidiLevel: bidiLevel,
 	})
-	r.drawTextSegment(layer, textProperOnly)
+	r.drawTextSegment(layer, textProperOnly, spaceSkipWidths{})
 	return target.Pix
 }
 

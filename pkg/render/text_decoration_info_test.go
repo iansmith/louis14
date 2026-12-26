@@ -223,9 +223,9 @@ func TestDecorationFragmentsMeetAtOnePixelEdge(t *testing.T) {
 	first := &layout.Box{X: 10}
 	second := &layout.Box{X: 15.4}
 	td.IsFirstFragment, td.IsLastFragment, td.JoinedAtRight = true, false, true
-	_, firstEnd, _ := clampDecorationBounds(10, 30, td, first, 5.4)
+	_, firstEnd := clampDecorationBounds(10, 30, td, first, 5.4)
 	td.IsFirstFragment, td.IsLastFragment, td.JoinedAtRight, td.JoinedAtLeft = false, true, false, true
-	secondStart, _, _ := clampDecorationBounds(10, 30, td, second, 14.6)
+	secondStart, _ := clampDecorationBounds(10, 30, td, second, 14.6)
 	if firstEnd != 16 || secondStart != 16 {
 		t.Errorf("joint at 15.4: first fragment ends at %v, second starts at %v; want both 16", firstEnd, secondStart)
 	}
@@ -233,9 +233,9 @@ func TestDecorationFragmentsMeetAtOnePixelEdge(t *testing.T) {
 	// The same fragments with 10px of padding between them: no joint.
 	gapped := &layout.Box{X: 25.4}
 	td.IsFirstFragment, td.IsLastFragment, td.JoinedAtRight, td.JoinedAtLeft = true, false, false, false
-	_, firstEnd, _ = clampDecorationBounds(10, 40, td, first, 5.4)
+	_, firstEnd = clampDecorationBounds(10, 40, td, first, 5.4)
 	td.IsFirstFragment, td.IsLastFragment = false, true
-	gappedStart, _, _ := clampDecorationBounds(10, 40, td, gapped, 14.6)
+	gappedStart, _ := clampDecorationBounds(10, 40, td, gapped, 14.6)
 	if firstEnd != 15.4 || gappedStart != 25.4 {
 		t.Errorf("gap 15.4-25.4: first fragment ends at %v, second starts at %v; want 15.4 and 25.4", firstEnd, gappedStart)
 	}

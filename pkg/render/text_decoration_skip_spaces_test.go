@@ -90,8 +90,21 @@ func TestTextDecorationSkipSpaces_Horizontal(t *testing.T) {
 		{"atomic inlines end the walk", pre,
 			`<i style="display:inline-block;width:20px"></i>   XXX   <i style="display:inline-block;width:20px"></i>`,
 			[][][2]int{{{20, 200}}}},
+		// An inline with padding or margin has a box fragment in Blink even
+		// where nothing of it paints; the block's own padding scopes nothing.
+		{"spaces at a padded inline's end", pre,
+			`<span style="padding-left:20px">XXX   </span>XXX`, [][][2]int{{{20, 80}, {140, 200}}}},
+		{"spaces at a margined inline's start", pre,
+			`XXX<b style="margin-left:20px">   XXX</b>`, [][][2]int{{{0, 60}, {140, 200}}}},
+		{"a padded block scopes nothing", pre + "; padding-left: 20px; width: 360px",
+			`XXX<b>   XXX   </b>XXX`, [][][2]int{{{20, 320}}}},
 		{"an empty inline box is no leaf", pre,
 			`<i style="padding-left:20px;background:#eee"></i>   XXX`, [][][2]int{{{80, 140}}}},
+		{"a float is no leaf", pre,
+			`<i style="float:left;width:20px;height:20px"></i>   XXX   `, [][][2]int{{{80, 140}}}},
+		{"an out-of-flow box is no leaf", pre,
+			`<i style="position:absolute;width:20px;height:20px"></i>   XXX   `, [][][2]int{{{60, 120}}}},
+		{"tabs", pre, "&#9;  XXX  &#9;", [][][2]int{{{200, 260}}}},
 		{"two lines", pre,
 			"<span>   </span>XXX<span>   </span>\n   XXX   ", [][][2]int{{{60, 120}}, {{60, 120}}}},
 		{"lines broken by br", pre,
@@ -108,7 +121,12 @@ func TestTextDecorationSkipSpaces_Horizontal(t *testing.T) {
 		// Blink trims the width of the logical leading spaces from
 		// line-left and of the trailing ones from line-right.
 		{"rtl override", pre + "; direction: rtl; unicode-bidi: bidi-override",
-			`   XXX `, [][][2]int{{{320, 380}}}},
+			`   XXX`, [][][2]int{{{340, 400}}}},
+		// The edge clamp that keeps an rtl line's skipped spaces bare is for
+		// pages that skip them: without, a negative inset still extends.
+		{"negative inset on an rtl line", pre + "; direction: rtl; width: 300px" +
+			"; text-decoration-inset: -10px; text-decoration-skip-spaces: none",
+			`<span>XXX</span> <span>XXX</span>`, [][][2]int{{{150, 310}}}},
 		{"skip-spaces unset", pre + "; text-decoration-skip-spaces: none",
 			`<span>   </span>XXX`, [][][2]int{{{0, 120}}}},
 	}
@@ -140,6 +158,10 @@ func TestTextDecorationSkipSpaces_Vertical(t *testing.T) {
 		{"sideways underline", "writing-mode: vertical-rl", body, 0, 8, [][2]int{{60, 120}}},
 		{"sideways underline above the text", "writing-mode: vertical-rl; text-underline-position: right",
 			body, 32, 40, [][2]int{{60, 120}}},
+		// louis14 paints an rtl sideways underline to the right of the text.
+		{"sideways underline right of rtl text",
+			"writing-mode: sideways-rl; direction: rtl; unicode-bidi: bidi-override",
+			"   XXX", 0, 40, [][2]int{{340, 400}}},
 		// The line-through is the only red in the line: its glyphs are black.
 		{"sideways line-through", "writing-mode: vertical-rl; text-decoration-line: line-through",
 			body, 0, 40, [][2]int{{60, 120}}},

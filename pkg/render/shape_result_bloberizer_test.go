@@ -333,7 +333,7 @@ func TestDrawShapeResult_PaintsThePixelsOfTheString(t *testing.T) {
 func TestDrawTextSegment_PlainTextDrawsItsShapeResult(t *testing.T) {
 	r, rec, _ := recordingRenderer(t)
 	layer := shapedTextLayer(r, serif20, twoFonts)
-	r.drawTextSegment(layer, bothShadowsAndTextProper)
+	r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
 	fontID := r.openFont(r.fontPathForLayer(layer), layer.FontSize)
 	baseline := layer.Box.Y + float64(r.dc.GetFontMetrics(fontID).Ascent)/64
 	if baseline == math.Round(baseline) {
@@ -393,7 +393,7 @@ func TestDrawTextSegment_StringPath(t *testing.T) {
 			if tt.setUp != nil {
 				tt.setUp(r, layer)
 			}
-			r.drawTextSegment(layer, bothShadowsAndTextProper)
+			r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
 			if len(rec.glyphRuns) != 0 {
 				t.Errorf("DrawGlyphs calls = %+v, want none", rec.glyphRuns)
 			}
