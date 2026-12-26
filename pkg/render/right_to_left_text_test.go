@@ -129,6 +129,12 @@ func TestFontRuns_RightToLeft(t *testing.T) {
 	if got := r.fontRuns("בא人", r.fontIDForLayer(layer), layer.featureInputs()); !slices.Equal(got, want) {
 		t.Errorf("font runs = %+v, want %+v", got, want)
 	}
+	// A mark is in its own order.
+	slices.Reverse(want)
+	want[0].start, want[0].end, want[1].start, want[1].end = 0, 3, 3, 7
+	if got := r.fontRuns(layer.Box.Text, r.fontIDForLayer(layer), fontFeatureInputs{layer: layer}); !slices.Equal(got, want) {
+		t.Errorf("font runs of the text in its own order = %+v, want %+v", got, want)
+	}
 }
 
 const (

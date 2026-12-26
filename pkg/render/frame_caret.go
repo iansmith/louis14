@@ -160,9 +160,8 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	}
 	shape := caretShapeFromStyle(tb.Style)
 	vertical := tb.IsVerticalText
-	logical := fragmentLogicalText(tb)
-	ltr := layout.DirectionFromLevel(tb.BidiLevel) == layout.DirectionLTR
-	local := characterStart(logical, tb.ShownTextOffset(textOffset))
+	rtl := layer.isRightToLeft()
+	local := characterStart(tb.Text, tb.ShownTextOffset(textOffset))
 
 	// The caret's inline position, and its block extent: the text
 	// fragment's (cursor_block_size, caret_rect.cc:172-176). caretBlockExtent
@@ -176,11 +175,11 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	// The end of the text is where the fragment ends, whatever justification
 	// or a tab made of its width, past the letter spacing the width leaves out.
 	advance := inlineLen + tb.LeftOutSpacing
-	if local < len(logical) {
-		advance = r.measureSegmentAdvance(logical[:local], fontID, layer)
+	if local < len(tb.Text) {
+		advance = r.measureSegmentAdvance(layer.visualText(tb.Text[:local]), fontID, layer)
 	}
 	caretLeft := advance
-	if !ltr {
+	if rtl {
 		caretLeft = inlineLen - advance
 	}
 
@@ -191,14 +190,14 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 		// character's width; past the box's last character, the next text
 		// box's first character, else 1ch.
 		inlineSize = 0
-		if local < len(logical) {
+		if local < len(tb.Text) {
 			// The character is a grapheme cluster (LengthOfGraphemeCluster
 			// in ComputeCharacterWidthAtOffset, caret_rect.cc:58-66).
-			inlineSize = r.measureSegmentVisualWidth(logical[local:local+text.LengthOfGraphemeCluster(logical, local)], fontID, layer)
+			inlineSize = r.measureSegmentVisualWidth(layer.visualText(tb.Text[local:local+text.LengthOfGraphemeCluster(tb.Text, local)]), fontID, layer)
 		} else if next != nil && next.Text != "" {
 			nextLayer := newPaintLayer(next)
 			if nextFont := r.fontIDForLayer(nextLayer); nextFont >= 0 {
-				inlineSize = r.measureSegmentVisualWidth(next.Text[:text.LengthOfGraphemeCluster(next.Text, 0)], nextFont, nextLayer)
+				inlineSize = r.measureSegmentVisualWidth(nextLayer.visualText(next.Text[:text.LengthOfGraphemeCluster(next.Text, 0)]), nextFont, nextLayer)
 			}
 			blockStart, blockSize = caretBlockExtent(next, vertical)
 		}
@@ -206,7 +205,7 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 			inlineSize = r.measureTextStr("0", fontID, layer.featureInputs())
 		}
 		inlineOffset = caretLeft
-		if !ltr {
+		if rtl {
 			inlineOffset = caretLeft - inlineSize
 		}
 	}

@@ -592,19 +592,18 @@ func (r *Renderer) hyphenSelectionSegments(box *layout.Box) (segs []selectionSeg
 	if _, _, ok := selectionOverlapForTextNode(r.selectionRange, node, end-1, end); !ok {
 		return whole, false
 	}
-	logical := fragmentLogicalText(box)
-	segs = r.highlightSegmentsFromLayers(box.Node, logical, []highlightLayer{{
+	segs = r.highlightSegmentsFromLayers(box.Node, box.Text, []highlightLayer{{
 		id:    highlightLayerName{kind: "selection"},
-		spans: []highlightSpan{{start: 0, end: len(logical)}},
+		spans: []highlightSpan{{start: 0, end: len(box.Text)}},
 	}})
 	segs[len(segs)-1].selectsSoftLineBreak = r.selectsSoftLineBreak(box, node, offsetMap, at)
 	return segs, true
 }
 
 // selectionSegment describes one paint segment of a split text run: a
-// [start,end) byte range of the fragment's text in logical order
-// (fragmentLogicalText), as the DOM ranges over it are, and how the
-// highlight layers active over it paint it. It is Blink's HighlightPart
+// [start,end) byte range of the fragment's text (Box.Text), which is in
+// logical order as the DOM ranges over it are, and how the highlight layers
+// active over it paint it. It is Blink's HighlightPart
 // (core/paint/highlight_overlay.h:179 @
 // feb46ee808abee961e9321277b70b55697d3f8ad and
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose range is in the same
@@ -749,7 +748,7 @@ func (r *Renderer) computeSelectionSegments(box *layout.Box) (segs []selectionSe
 	if box.HyphenOf != nil {
 		return r.hyphenSelectionSegments(box)
 	}
-	text := fragmentLogicalText(box)
+	text := box.Text
 	textNode, offsetMap, fragStart, fragEnd := r.findOriginatingTextNode(box, text)
 	if textNode == nil {
 		return whole, false
@@ -783,21 +782,6 @@ func (r *Renderer) computeSelectionSegments(box *layout.Box) (segs []selectionSe
 	// The segment holding the fragment's logical end.
 	segs[len(segs)-1].selectsSoftLineBreak = breakSelected
 	return segs, selectionOnly
-}
-
-// fragmentLogicalText returns a text fragment's text in logical order, the
-// order of its DOM text. box.Text of a right-to-left fragment is in visual
-// order, left to right along the line, with its characters mirrored
-// (layout's text fragment; layout.ReverseAndMirrorRunes undoes itself).
-// Blink's fragment keeps its text in logical order and a ShapeResult that
-// maps an offset to a position (FragmentItem::Text, core/layout/inline/
-// fragment_item.h:460 @ feb46ee808abee961e9321277b70b55697d3f8ad, :458 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func fragmentLogicalText(box *layout.Box) string {
-	if layout.DirectionFromLevel(box.BidiLevel) == layout.DirectionRTL {
-		return layout.ReverseAndMirrorRunes(box.Text)
-	}
-	return box.Text
 }
 
 // adjustMidCluster says where an offset inside a grapheme cluster goes
@@ -840,12 +824,8 @@ func adjustOffsetMidCluster(clusterEnds []int, offset int, adjust adjustMidClust
 // highlight_painter.h:222 @ feb46ee808abee961e9321277b70b55697d3f8ad, :220 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type highlightEdgeInfo struct {
-	// offset is in the fragment's logical text, at a cluster edge.
+	// offset is in the fragment's text, at a cluster edge.
 	offset int
-	// visual is the same edge's byte offset in box.Text, which a
-	// right-to-left fragment holds in visual order. no Blink analog: its
-	// shape result paints a range of logical offsets.
-	visual int
 	// x is the edge's distance from the fragment's line-left edge:
 	// ShapeResult::CaretPositionForOffset (platform/fonts/shaping/
 	// shape_result.cc:855-861 @ feb46ee808abee961e9321277b70b55697d3f8ad,
@@ -864,10 +844,6 @@ type highlightPainter struct {
 	r      *Renderer
 	layer  *PaintLayer // the whole fragment's
 	fontID int32
-	// text is the fragment's text in logical order (fragmentLogicalText).
-	text string
-	// rtl: the fragment's text runs from line-right to line-left.
-	rtl bool
 	// crossOrigin and crossExtent are the highlight rects' side across the
 	// line (selectionRectCrossAxis).
 	crossOrigin, crossExtent float64
@@ -891,15 +867,12 @@ type highlightPainter struct {
 // from the line-right one.
 func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []selectionSegment) *highlightPainter {
 	box := layer.Box
-	p := &highlightPainter{
-		r: r, layer: layer, fontID: fontID, text: fragmentLogicalText(box),
-		rtl: layout.DirectionFromLevel(box.BidiLevel) == layout.DirectionRTL,
-	}
+	p := &highlightPainter{r: r, layer: layer, fontID: fontID}
 	p.crossOrigin, p.crossExtent = selectionRectCrossAxis(box, layer.IsVerticalText)
 
 	// The first part starts at 0, and every other one where the one before
 	// it ends.
-	clusterEnds := text.GraphemeClusterEnds(p.text)
+	clusterEnds := text.GraphemeClusterEnds(box.Text)
 	offsets := make([]int, 1, 2*len(segs)+1)
 	for _, seg := range segs {
 		offsets = append(offsets,
@@ -909,21 +882,15 @@ func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []s
 	slices.Sort(offsets)
 	offsets = slices.Compact(offsets)
 
-	// The edges are made from line-left to line-right: in logical order, or
-	// last first in a right-to-left fragment, whose visual text is the
-	// logical text with its characters in reverse, so that what is before
-	// an edge in the one is what is after it in the other, and as many
-	// bytes: a character and its mirror are the same length.
-	if p.rtl {
+	// The edges are made from line-left to line-right: in the text's order,
+	// or last first in a right-to-left fragment.
+	if layer.isRightToLeft() {
 		slices.Reverse(offsets)
 	}
 	p.edgesInfo = make([]highlightEdgeInfo, len(offsets))
 	for i, offset := range offsets {
 		edge := &p.edgesInfo[i]
-		edge.offset, edge.visual = offset, offset
-		if p.rtl {
-			edge.visual = len(p.text) - offset
-		}
+		edge.offset = offset
 		if i == 0 {
 			continue
 		}
@@ -932,13 +899,13 @@ func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []s
 		case i == len(offsets)-1:
 			edge.x = layer.decorationInlineSize()
 		case isFlowControl(box):
-			tabsAfter := len(box.Text) - edge.visual
+			tabsAfter := len(box.Text) - p.lineLeftLength(*edge)
 			edge.x = layer.decorationInlineSize() - float64(tabsAfter)*box.TabStopInterval
 		default:
-			edge.x = before.x + r.measureSegmentAdvance(box.Text[before.visual:edge.visual], fontID, layer)
+			edge.x = before.x + r.measureSegmentAdvance(layer.visualText(p.textBetween(before, *edge)), fontID, layer)
 		}
 	}
-	if p.rtl {
+	if layer.isRightToLeft() {
 		slices.Reverse(p.edgesInfo) // by offset, as edge searches them
 	}
 	return p
@@ -963,9 +930,26 @@ func (p *highlightPainter) edge(offset int, adjust adjustMidCluster) highlightEd
 
 // atLineLeft and atLineRight report whether an edge is the fragment's own
 // line-left or line-right edge, not a cut inside it.
-func (p *highlightPainter) atLineLeft(edge highlightEdgeInfo) bool { return edge.visual == 0 }
+func (p *highlightPainter) atLineLeft(edge highlightEdgeInfo) bool {
+	return p.lineLeftLength(edge) == 0
+}
 func (p *highlightPainter) atLineRight(edge highlightEdgeInfo) bool {
-	return edge.visual == len(p.layer.Box.Text)
+	return p.lineLeftLength(edge) == len(p.layer.Box.Text)
+}
+
+// lineLeftLength is how many bytes of the fragment's text are on the line-left
+// side of edge: those after it in a right-to-left fragment.
+func (p *highlightPainter) lineLeftLength(edge highlightEdgeInfo) int {
+	if p.layer.isRightToLeft() {
+		return len(p.layer.Box.Text) - edge.offset
+	}
+	return edge.offset
+}
+
+// textBetween is the fragment's text between two of its edges, in its own
+// (logical) order.
+func (p *highlightPainter) textBetween(a, b highlightEdgeInfo) string {
+	return p.layer.Box.Text[min(a.offset, b.offset):max(a.offset, b.offset)]
 }
 
 // lineLeftAndRightForOffsets returns the line-left and the line-right edge
@@ -976,7 +960,7 @@ func (p *highlightPainter) atLineRight(edge highlightEdgeInfo) bool {
 // fragment_item.cc:1169-1236 @ feb46ee808abee961e9321277b70b55697d3f8ad,
 // :1132-1199 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (p *highlightPainter) lineLeftAndRightForOffsets(startOffset, endOffset int) (lineLeft, lineRight highlightEdgeInfo) {
-	return inLineOrder(p.edge(startOffset, adjustMidClusterToStart), p.edge(endOffset, adjustMidClusterToEnd))
+	return p.inLineOrder(p.edge(startOffset, adjustMidClusterToStart), p.edge(endOffset, adjustMidClusterToEnd))
 }
 
 // partEdges returns the line-left and the line-right edge of the part from
@@ -988,14 +972,14 @@ func (p *highlightPainter) lineLeftAndRightForOffsets(startOffset, endOffset int
 // feb46ee808abee961e9321277b70b55697d3f8ad, :1063-1102 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (p *highlightPainter) partEdges(from, to int) (lineLeft, lineRight highlightEdgeInfo) {
-	return inLineOrder(p.edge(from, adjustMidClusterToEnd), p.edge(to, adjustMidClusterToEnd))
+	return p.inLineOrder(p.edge(from, adjustMidClusterToEnd), p.edge(to, adjustMidClusterToEnd))
 }
 
 // inLineOrder returns two edges, line-left one first.
-func inLineOrder(a, b highlightEdgeInfo) (lineLeft, lineRight highlightEdgeInfo) {
+func (p *highlightPainter) inLineOrder(a, b highlightEdgeInfo) (lineLeft, lineRight highlightEdgeInfo) {
 	// By their place in the text, not their position: two edges with a
 	// cluster of no advance between them are at one position.
-	if a.visual > b.visual {
+	if p.lineLeftLength(a) > p.lineLeftLength(b) {
 		return b, a
 	}
 	return a, b

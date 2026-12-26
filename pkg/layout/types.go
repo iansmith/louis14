@@ -66,8 +66,10 @@ type Box struct {
 
 	// TextNode and BidiLevel are a text box's source DOM text node and
 	// resolved bidi level, copied from its PhysicalFragment by
-	// fragmentToBox. Text holds the content in visual order, reversed for
-	// an odd BidiLevel.
+	// fragmentToBox. Text is in logical order whatever the level, as
+	// FragmentItem::Text is (core/layout/inline/fragment_item.h:460 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad); TextShapeResult has the
+	// glyphs in visual order.
 	TextNode  *html.Node
 	BidiLevel int
 
@@ -93,9 +95,7 @@ type Box struct {
 
 	// TextShapeResult is a text box's shape result, its
 	// PhysicalFragment's: the runs of Text, each with the font its stretch
-	// of Text is set in. For an odd BidiLevel, where Text is the
-	// fragment's text reversed, the runs are the fragment's moved to
-	// Text's offsets, without their glyphs (visualShapeResult).
+	// of Text is set in.
 	TextShapeResult *text.ShapeResult
 
 	// AnnotationMetrics is PhysicalFragment.AnnotationMetrics, copied by

@@ -254,8 +254,8 @@ func TestFragmentRangeCutsAreJoints(t *testing.T) {
 		}},
 	}
 	segs := []selectionSegment{{start: 0, end: 2}, {start: 2, end: 4}, {start: 4, end: 6}}
-	p := &highlightPainter{layer: layer, text: layer.Box.Text, edgesInfo: []highlightEdgeInfo{
-		{offset: 0, visual: 0, x: 0}, {offset: 2, visual: 2, x: 20.4}, {offset: 4, visual: 4, x: 40.4}, {offset: 6, visual: 6, x: 60},
+	p := &highlightPainter{layer: layer, edgesInfo: []highlightEdgeInfo{
+		{offset: 0, x: 0}, {offset: 2, x: 20.4}, {offset: 4, x: 40.4}, {offset: 6, x: 60},
 	}}
 	for _, tc := range []struct {
 		first, last int
