@@ -915,7 +915,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 			return goja.Null()
 		}
 	case "onload", "onerror", "onbeforetoggle", "ontoggle":
-		return e.ctx.attributeEventListener(e.node, key[len("on"):])
+		return e.ctx.eventHandler(e.node, key)
 	case "showPopover", "hidePopover", "togglePopover":
 		if e.hasInterfaceMember(key) {
 			return e.ctx.popoverOperations[key]
@@ -1559,6 +1559,32 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		return false // read only, or not ported
 	}
 	return e.setExpando(key, val)
+}
+
+// eventHandler returns the value of element's event handler IDL attribute
+// name ("onload"), null when it has none. A content attribute's handler is
+// compiled for it, and <body> has the window's for the events they share
+// (EventTarget::GetAttributeEventListener, core/dom/events/
+// event_target.cc:849-856; DEFINE_WINDOW_ATTRIBUTE_EVENT_LISTENER,
+// core/dom/events/event_target.h:93, core/html/html_body_element.h:50-56 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (ctx *domContext) eventHandler(element *html.Node, name string) goja.Value {
+	typ := name[len("on"):]
+	for _, l := range ctx.eventListeners[element][typ] {
+		if l.uncompiled {
+			ctx.compileContentAttributeHandler(element, l)
+		}
+	}
+	// A handler set on <body> is on the element here (dispatchesLoadEvent).
+	handler := ctx.attributeEventListener(element, typ)
+	ofWindow := name == "onload" || name == "onerror"
+	if handler == goja.Null() && ofWindow && reflectsWindowEventHandlers(element) && element.GetDocument() == ctx.doc {
+		handler = ctx.vm.Get(name)
+	}
+	if _, ok := goja.AssertFunction(handler); !ok {
+		return goja.Null()
+	}
+	return handler
 }
 
 // setExpando sets a property of script's own on the wrapper.

@@ -603,38 +603,89 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 	applyPopoverUserAgentStyles(node, style)
 }
 
+// popoverDeclarations are the declarations of [popover]
+// (core/html/resources/html.css:1984-1995 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+var popoverDeclarations = [...]struct{ property, value string }{
+	{"position", "fixed"},
+	{"inset", "0px"},
+	{"width", "fit-content"},
+	{"height", "fit-content"},
+	{"margin", "auto"},
+	{"border", "solid"},
+	{"padding", "0.25em"},
+	{"overflow", "auto"},
+	{"color", "canvastext"},
+	{"background-color", "canvas"},
+}
+
+// propertiesKeptFromPopover returns the popoverDeclarations that rules of the
+// UA sheet for node win over: by an attribute or a pseudo-class besides the
+// tag name, or by !important (core/html/resources/html.css @
+// feb46ee808abee961e9321277b70b55697d3f8ad; every <input> type but checkbox,
+// radio and range has overflow: clip !important, :1062). The ones for
+// :disabled are not here, as louis14 has none of them.
+func propertiesKeptFromPopover(node *html.Node) []string {
+	switch node.TagName {
+	case "a": // a:-webkit-any-link, :1849
+		if isHyperlink(node) {
+			return []string{"color"}
+		}
+	case "select":
+		if node.UsesMenuList() { // :1274, :2164
+			return []string{"border", "padding", "overflow", "color", "background-color"}
+		}
+		return []string{"border", "overflow"} // :1260
+	case "input":
+		switch inputType := html.InputTypeName(node); inputType {
+		case "checkbox", "radio": // :798-835
+			return []string{"margin", "border", "padding", "background-color"}
+		case "range": // :942
+			return []string{"margin", "border", "padding", "color"}
+		case "hidden", "image": // :778
+			return []string{"border", "padding", "overflow", "background-color"}
+		case "file", "button", "submit", "reset": // :778, :786; :896
+			return []string{"border", "padding", "overflow", "color", "background-color"}
+		case "color": // :1101
+			return []string{"width", "height", "border", "padding", "overflow", "color", "background-color"}
+		case "text":
+			// The rule is for the keyword, not for the type an input without
+			// one has (:548).
+			if keyword, _ := node.GetAttribute("type"); !strings.EqualFold(keyword, inputType) {
+				return []string{"overflow"}
+			}
+		}
+		// :548, and for the dates and times input_multiple_fields.css:12-29.
+		return []string{"padding", "overflow"}
+	}
+	return nil
+}
+
 // applyPopoverUserAgentStyles applies the rules of the UA sheet for an
 // element with a popover attribute. Their specificity is above that of every
-// rule for a tag name, but for display:none of a closed popover, which a
-// <dialog open> is not given (core/html/resources/html.css:1984-2016 @
+// rule for a tag name alone, but for display:none of a closed popover, which
+// a <dialog open> is not given (core/html/resources/html.css:1984-2011 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func applyPopoverUserAgentStyles(node *html.Node, style *Style) {
 	if _, isPopover := node.GetAttribute("popover"); !isPopover {
 		return
 	}
-	// The margins and paddings of a tag name's rule may be logical, which
-	// resolveDirectionAwareProperties would put over these.
-	maps.DeleteFunc(style.Properties, func(key, _ string) bool {
-		return strings.HasPrefix(key, "_margin-") || strings.HasPrefix(key, "_padding-")
-	})
-	style.Set("position", "fixed")
-	expandShorthand(style, "inset", "0px")
-	style.Set("width", "fit-content")
-	style.Set("height", "fit-content")
-	expandShorthand(style, "margin", "auto")
-	expandShorthand(style, "border", "solid")
-	expandShorthand(style, "padding", "0.25em")
-	style.Set("color", "canvastext")
-	style.Set("background-color", "canvas")
-
-	// The !important rules for <input> stay above these.
-	isInput := node.TagName == "input"
-	if !isInput {
-		expandShorthand(style, "overflow", "auto")
+	kept := propertiesKeptFromPopover(node)
+	for _, declaration := range popoverDeclarations {
+		if slices.Contains(kept, declaration.property) {
+			continue
+		}
+		// The margins and paddings of a tag name's rule may be logical, which
+		// resolveDirectionAwareProperties would put over these.
+		maps.DeleteFunc(style.Properties, func(key, _ string) bool {
+			return strings.HasPrefix(key, "_"+declaration.property+"-")
+		})
+		expandShorthand(style, declaration.property, declaration.value)
 	}
+
 	_, hasOpen := node.GetAttribute("open")
 	switch {
-	case isInput && html.InputTypeName(node) == "hidden":
+	case node.TagName == "input" && html.InputTypeName(node) == "hidden": // display: none !important, :1075
 	case node.IsPopoverOpen, node.TagName == "dialog" && hasOpen:
 		style.Set("display", "block")
 	default:

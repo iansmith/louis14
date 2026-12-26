@@ -19,7 +19,9 @@ import (
 // louis14 has no top layer: an open popover paints as the fixed-position box
 // its style makes it. ::backdrop, light dismiss, the popovertarget and
 // command invokers, and the focus an opening popover takes are not
-// implemented either.
+// implemented either. The events are fired in the script context that opens
+// or closes the popover, whose listeners alone hear them: a frame's do not
+// when its page does it (child_frame.go).
 
 // popoverTypeFromAttribute returns the state element's popover attribute is
 // in: manual for a value that is not a keyword. Mirrors
@@ -408,6 +410,22 @@ const (
 	popoverClosed = "closed"
 )
 
+// toggleEventSource returns the source an event at element shows: source, or
+// the host of the outermost shadow tree around it that element is not in too.
+// Mirrors ToggleEvent::source (core/events/toggle_event.cc:67-69) and
+// TreeScope::Retarget (core/dom/tree_scope.cc:663-702 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). An event of louis14 reaches no
+// listener in another tree than element's, so one answer is for all of them.
+func toggleEventSource(element, source *html.Node) *html.Node {
+	for scope := element.TreeScope(); ; {
+		host := source.OwnerShadowHost()
+		if host == nil || source.TreeScope().IsInclusiveAncestorTreeScopeOf(scope) {
+			return source
+		}
+		source = host
+	}
+}
+
 // dispatchToggleEvent fires a ToggleEvent (core/events/toggle_event.idl:7-12 @
 // feb46ee808abee961e9321277b70b55697d3f8ad) at element, and returns whether
 // it was canceled.
@@ -419,7 +437,7 @@ func (ctx *domContext) dispatchToggleEvent(element *html.Node, typ string, cance
 		_ = event.Set("source", goja.Null())
 		if source != nil {
 			_ = event.Set("composed", true)
-			_ = event.Set("source", ctx.elementProxy(source))
+			_ = event.Set("source", ctx.elementProxy(toggleEventSource(element, source)))
 		}
 		if cancelable {
 			_ = event.Set("preventDefault", func(goja.FunctionCall) goja.Value {
