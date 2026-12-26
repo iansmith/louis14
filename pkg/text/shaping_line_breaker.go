@@ -36,7 +36,10 @@ type ShapingLineBreakerResult struct {
 	// HasTrailingSpaces says that the line has trailing spaces only.
 	HasTrailingSpaces bool
 	// IsOverflow says that no break opportunity fits. When it is false, the
-	// line is at most as wide as the available space.
+	// line is at most as wide as the available space, but for a line of
+	// trailing spaces (:454-466) and for one whose start was shaped again:
+	// that can be shaped whole without a check (:511-526), or checked against
+	// the space less what its start grew by (:322-326 with :552-556).
 	IsOverflow bool
 	// IsHyphenated says that the break is hyphenated, by the dictionary or by
 	// a soft hyphen. The line has no glyph for the hyphen, and adding one may
@@ -81,12 +84,14 @@ func (b *ShapingLineBreaker) SetLineStart(offset int) { b.lineStart = offset }
 // (shaping_line_breaker.h:74).
 func (b *ShapingLineBreaker) SetDontReshapeEndIfAtSpace() { b.dontReshapeEndIfAtSpace = true }
 
-// NoResultIfOverflow says whether ShapeLine gives no line when the line
-// overflows (shaping_line_breaker.h:78).
+// NoResultIfOverflow says whether SetNoResultIfOverflow was called
+// (shaping_line_breaker.h:78).
 func (b *ShapingLineBreaker) NoResultIfOverflow() bool { return b.noResultIfOverflow }
 
-// SetNoResultIfOverflow makes ShapeLine give no line when the line overflows,
-// for callers that do not need one then (shaping_line_breaker.h:79).
+// SetNoResultIfOverflow lets ShapeLine give no line when the line overflows,
+// for callers that do not need one then (shaping_line_breaker.h:79). An
+// overflow that only shaping the line end again shows still gives a line
+// (:587), so callers check IsOverflow, not the line.
 func (b *ShapingLineBreaker) SetNoResultIfOverflow() { b.noResultIfOverflow = true }
 
 // SetIsAfterForcedBreak says whether the current line follows a forced break
@@ -536,10 +541,9 @@ func (b *ShapingLineBreaker) ShapeLine(start int, availableSpace layoutunit.Layo
 			}
 
 			// Moved the opportunity back enough to require reshaping the
-			// whole line.
+			// whole line. Blink drops lineStartResult here (:555); see below.
 			if lastSafe < firstSafe {
 				lastSafe = start
-				lineStartResult = nil
 			}
 
 			// If previously determined to let it overflow, reshape the line
@@ -598,6 +602,14 @@ func (b *ShapingLineBreaker) ShapeLine(start int, availableSpace layoutunit.Layo
 	// loop.
 	checkBreakOffset(opportunity.offset, start, rangeEnd)
 	setBreakOffset(opportunity, text, resultOut)
+
+	// A line shaped whole has its start in lineEndResult. Blink drops
+	// lineStartResult in the loop above, and does not have it back when the
+	// line overflows and breaks after firstSafe again: the text before
+	// firstSafe is then missing, against its DCHECKs (:620-625, :653).
+	if lastSafe < firstSafe {
+		lineStartResult = nil
+	}
 
 	// Create shape results for the line by copying from the re-shaped result
 	// (if reshaping was needed) and the original shape results.
@@ -667,7 +679,10 @@ func (b *ShapingLineBreaker) ShapeLineAt(start, end int) *ShapeResultView {
 	if c, _ := characterBefore(b.text(), end); b.dontReshapeEndIfAtSpace && isShapingBreakableSpace(c) {
 		lastSafe = end
 	} else {
-		lastSafe = b.result.CachedPreviousSafeToBreakOffset(end)
+		// A start that is not safe and not the line's can have no safe offset
+		// between it and end: the line is then shaped whole, as in ShapeLine
+		// (:552-556). Blink has a DCHECK here (:720).
+		lastSafe = max(firstSafe, b.result.CachedPreviousSafeToBreakOffset(end))
 		if lastSafe != end {
 			lineEndResult = b.shape(lastSafe, end, ShapeOptions{})
 		}
