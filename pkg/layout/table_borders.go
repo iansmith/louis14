@@ -306,7 +306,7 @@ func ComputeTableBorders(rows []tableRow, columns []tableColStyle, tableStyle *c
 	// span (ColgroupBordersMarker::LeaveColgroup, :91-98).
 	boxOrder++
 	for _, col := range columns {
-		if col.isGroup {
+		if col.isGroup() {
 			continue
 		}
 		for i := 0; i < col.span && col.colIndex+i < tableColumnCount; i++ {
@@ -315,7 +315,7 @@ func ComputeTableBorders(rows []tableRow, columns []tableColStyle, tableStyle *c
 	}
 	boxOrder++
 	for _, col := range columns {
-		if !col.isGroup || col.colIndex >= tableColumnCount {
+		if !col.isGroup() || col.colIndex >= tableColumnCount {
 			continue
 		}
 		tb.mergeBorders(0, col.colIndex, tableRowCount, col.span, col.style, TableBordersEdgeSourceColumn, boxOrder, wdm, -1)

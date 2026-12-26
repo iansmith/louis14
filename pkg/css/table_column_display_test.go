@@ -16,8 +16,8 @@ func TestTableColumnElementsComputedDisplay(t *testing.T) {
 		id   string
 		want DisplayType
 	}{
-		{"col", "table-column"},
-		{"colgroup", "table-column-group"},
+		{"col", DisplayTableColumn},
+		{"colgroup", DisplayTableColumnGroup},
 		{"author", DisplayBlock},
 		{"float", DisplayBlock},
 		{"absolute", DisplayBlock},

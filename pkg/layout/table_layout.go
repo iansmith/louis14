@@ -5,6 +5,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
+	"louis14/pkg/html"
 )
 
 // TableLayoutAlgorithm implements CSS 2.1 §17 table layout.
@@ -57,8 +58,8 @@ type tableRow struct {
 	cells      []tableCell
 }
 
-// tableColWidth tracks an explicit column width from a col/colgroup element.
-// Per CSS Tables, col/colgroup width properties establish column widths.
+// tableColWidth is the width a column or column group sets on the columns it
+// covers.
 type tableColWidth struct {
 	colIndex int
 	span     int     // number of columns covered
@@ -77,47 +78,49 @@ type tableColWidth struct {
 	hasPercent bool
 }
 
-// extractColWidthSpec reads width/min-width/max-width constraints from a
-// col/colgroup computed style. Returns the populated spec and true if any
-// concrete constraint is present; (zero, false) otherwise.
-func extractColWidthSpec(style *css.Style, colIndex, span int) (tableColWidth, bool) {
-	w, okWidth := cellFixedLength(style, "width")
-	mw, okMin := cellFixedLength(style, "min-width")
-	xw, okMax := cellFixedLength(style, "max-width")
-	// A percentage width, read as a cell's is (TableTypes::CreateColumn →
-	// InlineSizesFromStyle, table/table_layout_algorithm_types.cc:24-75,
-	// :86-115 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a 0% one is
-	// dropped (:102-103).
-	// Horizontal, as the lengths above are read physically.
-	pct, okPct := cellPercentageInlineSize(style, WritingDirectionMode{})
-	okPct = okPct && pct != 0
-	// Include a spec when ANY of a width, okMin, okMax or a percentage holds
-	// — a min-width-only col must still produce a spec
-	// (col-definite-min-size row 1).
-	if okWidth || okMin || okMax || okPct {
-		return tableColWidth{
-			colIndex:   colIndex,
-			span:       span,
-			width:      w,
-			hasWidth:   okWidth,
-			minWidth:   mw,
-			hasMin:     okMin,
-			maxWidth:   xw,
-			hasMax:     okMax,
-			percent:    pct,
-			hasPercent: okPct,
-		}, true
-	}
-	return tableColWidth{}, false
+// extractColWidthSpec reads the width, min-width and max-width a column or
+// column group sets, in the table's writing mode tableWD: Blink reads them in
+// the column's, which StyleAdjuster makes the table's
+// (TableTypes::CreateColumn and InlineSizesFromStyle, core/layout/table/
+// table_layout_algorithm_types.cc:24-75, :86-115;
+// StyleAdjuster::AdjustStyleForDisplay, core/css/resolver/style_adjuster.cc:
+// 829-840, all @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func extractColWidthSpec(style *css.Style, tableWD WritingDirectionMode) tableColWidth {
+	prop := logicalInlineSizeProperty(tableWD)
+	var spec tableColWidth
+	spec.width, spec.hasWidth = cellFixedLength(style, prop)
+	spec.minWidth, spec.hasMin = cellFixedLength(style, "min-"+prop)
+	spec.maxWidth, spec.hasMax = cellFixedLength(style, "max-"+prop)
+	// A 0% width is dropped (:102-103).
+	spec.percent, spec.hasPercent = cellPercentageInlineSize(style, tableWD)
+	spec.hasPercent = spec.hasPercent && spec.percent != 0
+	return spec
 }
 
-// tableColStyle carries a col/colgroup element's computed style for use in
+// constrainedWidth is the width clamped by the maximum, then the minimum.
+func (cws tableColWidth) constrainedWidth() float64 {
+	width := cws.width
+	if cws.hasMax {
+		width = min(width, cws.maxWidth)
+	}
+	if cws.hasMin {
+		width = max(width, cws.minWidth)
+	}
+	return width
+}
+
+// tableColStyle carries a column's or column group's computed style for use in
 // border-collapse resolution (CSS 2.1 §17.6.2.1).
 type tableColStyle struct {
 	colIndex int
 	span     int
 	style    *css.Style
-	isGroup  bool // true = colgroup (lower priority than col)
+}
+
+// isGroup reports whether it is a column group, of lower priority than a
+// column.
+func (c tableColStyle) isGroup() bool {
+	return c.style.GetDisplay() == css.DisplayTableColumnGroup
 }
 
 // Layout performs table layout and returns the result.
@@ -1226,26 +1229,24 @@ func (tla *TableLayoutAlgorithm) hasSections() bool {
 	return false
 }
 
-// collectRowsAndCaptions extracts table rows, captions, and col/colgroup width specs
-// from the table's children, handling row-groups (thead, tbody, tfoot).
+// collectRowsAndCaptions extracts table rows and captions from the table's
+// children, handling row-groups (thead, tbody, tfoot).
 // Rendering order is the header, the bodies in source order, then the
 // footer. The header is the first table-header-group and the footer the
 // first table-footer-group; later ones are bodies (TableGroupedChildren,
 // table/table_layout_algorithm_types.cc:296-330 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Also returns column width
-// specifications and border styles from col/colgroup elements.
+// specifications and border styles (collectColumns).
 func (tla *TableLayoutAlgorithm) collectRowsAndCaptions() ([]tableRow, []tableCaption, []tableColWidth, []tableColStyle) {
 	var headerRows, bodyRows, footerRows []tableRow
 	hasHeader, hasFooter := false, false // an empty group still takes the slot
 	var captions []tableCaption
-	var colWidths []tableColWidth
-	var colStyleSpecs []tableColStyle
-	colIdx := 0 // tracks current column index as col/colgroup are encountered
+	var columns []*LayoutInputNode
 
 	// Per CSS 2.1 §17.2.1 the layout tree is already normalized at
 	// tree-build time (see LayoutTreeBuilder.wrapAnonymousTableBoxes).
-	// Every direct child of a table is a caption, a row-group, or a
-	// col/colgroup — stray text/inlines/bare rows/bare cells/bare blocks
+	// Every direct child of a table is a caption, a row-group, a column or
+	// a column group — stray text/inlines/bare rows/bare cells/bare blocks
 	// have all been wrapped in anonymous row-groups upstream. Matches
 	// Blink: by the time the table layout algorithm runs, anonymous and
 	// authored row-groups are indistinguishable.
@@ -1260,70 +1261,10 @@ func (tla *TableLayoutAlgorithm) collectRowsAndCaptions() ([]tableRow, []tableCa
 		}
 		display := childStyle.GetDisplay()
 
-		// col/colgroup — affect column widths per CSS Tables §9.1.
-		// These have display:block in louis14 (no dedicated display value),
-		// so detect by tag name.
-		if child.DOMNode != nil && (child.DOMNode.TagName == "col" || child.DOMNode.TagName == "colgroup") {
-			span := 1
-			if spanAttr, ok := child.DOMNode.GetAttribute("span"); ok {
-				if n := parseIntAttr(spanAttr); n > 0 {
-					span = n
-				}
-			}
-			if spec, ok := extractColWidthSpec(childStyle, colIdx, span); ok {
-				colWidths = append(colWidths, spec)
-			}
-			// Collect style for border-collapse resolution (CSS 2.1 §17.6.2.1).
-			groupSpecIdx := len(colStyleSpecs)
-			colStyleSpecs = append(colStyleSpecs, tableColStyle{
-				colIndex: colIdx,
-				span:     span,
-				style:    childStyle,
-				isGroup:  child.DOMNode.TagName == "colgroup",
-			})
-			if child.DOMNode.TagName == "colgroup" {
-				// Check child col elements for per-column widths and styles.
-				colChildIdx := colIdx
-				for _, colChild := range child.Children() {
-					if colChild.IsText() || colChild.DOMNode == nil || colChild.DOMNode.TagName != "col" {
-						continue
-					}
-					colChildStyle := colChild.Style()
-					if colChildStyle == nil {
-						colChildIdx++
-						continue
-					}
-					colChildSpan := 1
-					if spanAttr, ok := colChild.DOMNode.GetAttribute("span"); ok {
-						if n := parseIntAttr(spanAttr); n > 0 {
-							colChildSpan = n
-						}
-					}
-					if spec, ok := extractColWidthSpec(colChildStyle, colChildIdx, colChildSpan); ok {
-						colWidths = append(colWidths, spec)
-					}
-					colStyleSpecs = append(colStyleSpecs, tableColStyle{
-						colIndex: colChildIdx,
-						span:     colChildSpan,
-						style:    colChildStyle,
-						isGroup:  false,
-					})
-					colChildIdx += colChildSpan
-				}
-				if colChildIdx > colIdx {
-					// A colgroup with col children spans exactly them
-					// (VisitLayoutTableColumn, layout_table_column_visitor.h
-					// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-					colStyleSpecs[groupSpecIdx].span = colChildIdx - colIdx
-					colIdx = colChildIdx
-					continue
-				}
-			}
-			colIdx += span
-			continue
-		}
-
 		switch display {
+		case css.DisplayTableColumn, css.DisplayTableColumnGroup:
+			columns = append(columns, child)
+
 		case css.DisplayTableCaption:
 			// caption-side is inherited but may not be in the cascade's
 			// inherited list. Check the caption's own style first, then
@@ -1432,7 +1373,70 @@ func (tla *TableLayoutAlgorithm) collectRowsAndCaptions() ([]tableRow, []tableCa
 	rows = append(rows, headerRows...)
 	rows = append(rows, bodyRows...)
 	rows = append(rows, footerRows...)
+	colWidths, colStyleSpecs := tla.collectColumns(columns)
 	return rows, captions, colWidths, colStyleSpecs
+}
+
+// collectColumns returns the width specs and the border styles of a table's
+// columns, given its column and column group children: a group covers the
+// columns it has, or else as many as its own span. Mirrors
+// VisitLayoutTableColumn (core/layout/table/layout_table_column_visitor.h:
+// 34-79) with ColumnConstraintsBuilder (core/layout/table/
+// table_layout_utils.cc:336-393), both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. Columns past the table's last
+// one are left to the callers to trim.
+func (tla *TableLayoutAlgorithm) collectColumns(columns []*LayoutInputNode) (widths []tableColWidth, styles []tableColStyle) {
+	wdm := tla.space.WritingDirection
+	columnIndex := 0
+	// visitColumn adds a column or a childless group. A column with no width
+	// of its own has that of group, the group it is in.
+	visitColumn := func(column *LayoutInputNode, group tableColWidth) {
+		span := tableColumnSpan(column)
+		spec := extractColWidthSpec(column.Style(), wdm)
+		spec.colIndex, spec.span = columnIndex, span
+		if !spec.hasWidth && group.hasWidth {
+			spec.width, spec.hasWidth = group.constrainedWidth(), true
+		}
+		if spec.hasWidth || spec.hasMin || spec.hasMax || spec.hasPercent {
+			widths = append(widths, spec)
+		}
+		styles = append(styles, tableColStyle{colIndex: columnIndex, span: span, style: column.Style()})
+		columnIndex += span
+	}
+	for _, column := range columns {
+		if len(column.Children()) == 0 {
+			visitColumn(column, tableColWidth{})
+			continue
+		}
+		var group tableColWidth
+		if !tla.isFixedTableLayout() {
+			group = extractColWidthSpec(column.Style(), wdm)
+		}
+		start := columnIndex
+		for _, child := range column.Children() {
+			visitColumn(child, group)
+		}
+		styles = append(styles, tableColStyle{colIndex: start, span: columnIndex - start, style: column.Style()})
+	}
+	return widths, styles
+}
+
+// tableColumnSpan returns how many columns a column or column group covers:
+// the span attribute, 1 to 1000, of a <col> or <colgroup>, whichever of the
+// two it is, and 1 for any other element. Mirrors LayoutTableColumn::
+// UpdateFromElement (core/layout/table/layout_table_column.cc:152-172) and
+// HTMLTableColElement::ParseAttribute (core/html/html_table_col_element.cc:
+// 62-74), both @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+func tableColumnSpan(column *LayoutInputNode) int {
+	if !column.DOMNode.HasHTMLTagName("col") && !column.DOMNode.HasHTMLTagName("colgroup") {
+		return 1
+	}
+	value, _ := column.DOMNode.GetAttribute("span")
+	span, ok := html.ParseHTMLNonNegativeInteger(value)
+	if !ok {
+		return 1
+	}
+	return int(min(max(span, 1), 1000))
 }
 
 // buildRow extracts cells from a table-row element. After tree-build
@@ -1831,19 +1835,7 @@ func (tla *TableLayoutAlgorithm) computeColumnConstraints(rows []tableRow, numCo
 			if ci >= numCols {
 				break
 			}
-			// Compute the effective per-column width: start from cws.width,
-			// apply max then min clamp (CSS used-value order: min wins over smaller max).
-			eff := cws.width
-			if cws.hasMax {
-				if eff > cws.maxWidth {
-					eff = cws.maxWidth
-				}
-			}
-			if cws.hasMin {
-				if eff < cws.minWidth {
-					eff = cws.minWidth
-				}
-			}
+			eff := cws.constrainedWidth()
 			// Fold eff into colMin/colMax (only raise).
 			if eff > colMin[ci] {
 				colMin[ci] = eff

@@ -238,3 +238,25 @@ func TestCountersInsideTableColumns(t *testing.T) {
 		})
 	}
 }
+
+// An <ol reversed> starts at the number of its items that have a layout
+// object, so not those in a column or column group
+// (ListItemOrdinal::NextListItem, core/html/list_item_ordinal.cc:118-145 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestReversedListDoesNotCountItemsInTableColumns(t *testing.T) {
+	cases := []struct{ name, list, src, want string }{
+		{"column", "", `<div class="col"><li>a</li></div>`, "1."},
+		{"column group", "", `<div class="grp"><li>a</li></div>`, "1."},
+		{"through display: contents", "", `<div class="grp"><div style="display: contents"><li>a</li></div></div>`, "1."},
+		{"display: contents list", "display: contents", `<div class="col"><li>a</li></div>`, "1."},
+		{"button, which is never a column", "", `<button style="display: table-column"><li>a</li></button>`, "2. 1."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := layoutRootTestHTML(t, tableColumnCSS+`<ol reversed style="`+tc.list+`">`+tc.src+`<li>b</li></ol>`)
+			if got := strings.Join(pseudoTexts(root, "::marker"), " "); got != tc.want {
+				t.Errorf("markers %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

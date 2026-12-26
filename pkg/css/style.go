@@ -8102,6 +8102,8 @@ const (
 	DisplayTableHeaderGroup DisplayType = "table-header-group"
 	DisplayTableRowGroup    DisplayType = "table-row-group"
 	DisplayTableFooterGroup DisplayType = "table-footer-group"
+	DisplayTableColumn      DisplayType = "table-column"
+	DisplayTableColumnGroup DisplayType = "table-column-group"
 	DisplayListItem         DisplayType = "list-item" // Phase 23
 	// DisplayInlineListItem is an inline-level box with the list-item inner
 	// display type — CSS Display L3 `display: inline list-item` (and the
@@ -8293,6 +8295,10 @@ func (s *Style) GetDisplay() DisplayType {
 			return DisplayTableRowGroup
 		case "table-footer-group":
 			return DisplayTableFooterGroup
+		case "table-column":
+			return DisplayTableColumn
+		case "table-column-group":
+			return DisplayTableColumnGroup
 		case "list-item":
 			return DisplayListItem
 		case "inline-list-item":
@@ -8381,6 +8387,7 @@ func EquivalentBlockDisplay(d DisplayType) DisplayType {
 		return DisplayListItem
 	case DisplayContents, DisplayInline, DisplayInlineBlock,
 		DisplayTableRowGroup, DisplayTableHeaderGroup, DisplayTableFooterGroup,
+		DisplayTableColumn, DisplayTableColumnGroup,
 		DisplayTableRow, DisplayTableCell, DisplayTableCaption, DisplayRubyText:
 		return DisplayBlock
 	}

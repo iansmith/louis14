@@ -198,6 +198,79 @@ func isLineBreakElement(node *html.Node) bool {
 	return node.TagName == "br" || node.TagName == "wbr"
 }
 
+// layoutObjectDisplay returns the display of the layout object node makes.
+// louis14 picks the layout algorithm from display, so an element that makes
+// its own kind of object, whatever its computed style, gets that kind's
+// display.
+//
+// A <br> or <wbr> always makes a text-like LayoutBR or LayoutWordBreak, so
+// one blockified as a flex item still lays out as a line break inside the
+// surrounding text run (HTMLBRElement::CreateLayoutObject, core/html/
+// html_br_element.cc:64-68, and HTMLWBRElement::CreateLayoutObject,
+// html_wbr_element.cc:41-43).
+//
+// A replaced element, a form control or a fieldset is never a table column:
+// a form control with an appearance computes to inline-block
+// (LayoutTheme::AdjustStyle, core/layout/layout_theme.cc:296-309) and the
+// others make a block-level box of their own (HTMLImageElement::
+// CreateLayoutObject, core/html/html_image_element.cc:517;
+// HTMLButtonElement::CreateLayoutObject, core/html/forms/
+// html_button_element.cc:59-74; HTMLFieldSetElement::CreateLayoutObject,
+// core/html/forms/html_field_set_element.cc:223-225), all @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+func layoutObjectDisplay(node *html.Node, style *css.Style) css.DisplayType {
+	display := style.GetDisplay()
+	switch {
+	case isLineBreakElement(node):
+		return css.DisplayInline
+	case !isTableColumnDisplay(display):
+		return display
+	case isThemedFormControl(node, style):
+		return css.DisplayInlineBlock
+	case html.IsReplacedOrFormControl(node) || node.HasHTMLTagName("fieldset"):
+		return css.DisplayBlock
+	}
+	return display
+}
+
+// isThemedFormControl reports whether node is a form control that the theme
+// draws: one of the elements whose `appearance: auto` has an effect, but for
+// an image or file <input>, and whose appearance is not none.
+func isThemedFormControl(node *html.Node, style *css.Style) bool {
+	if node.NamespaceURI() != html.XHTMLNamespaceURI {
+		return false
+	}
+	switch node.TagName {
+	case "input":
+		if t := html.InputTypeName(node); t == "image" || t == "file" {
+			return false
+		}
+	case "button", "select", "textarea", "meter", "progress":
+	default:
+		return false
+	}
+	return hasToggleThemePart(style)
+}
+
+// isChildAllowed reports whether a layout object with display childDisplay
+// can be a child of one with parentStyle: a table column has no children and
+// a column group only columns. A child that is not allowed makes no layout
+// object, so it does not count either. Mirrors LayoutTableColumn::
+// CanHaveChildren and IsChildAllowed (core/layout/table/
+// layout_table_column.cc:118-129 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isChildAllowed(parentStyle *css.Style, childDisplay css.DisplayType) bool {
+	if parentStyle == nil {
+		return true
+	}
+	switch parentStyle.GetDisplay() {
+	case css.DisplayTableColumn:
+		return false
+	case css.DisplayTableColumnGroup:
+		return childDisplay == css.DisplayTableColumn
+	}
+	return true
+}
+
 // linkLayoutParents sets every node's parent link once the tree's children
 // lists are final (the normalize passes above rewrite them). no Blink
 // analog: Blink's LayoutObject::AddChild links parent and siblings as the
@@ -308,17 +381,11 @@ func assignDOMIndices(root *LayoutInputNode) {
 // buildNode recursively wraps a DOM node and its children.
 func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 	style := b.styles[node]
-	// <br> and <wbr> always create a text-like LayoutBR / LayoutWordBreak
-	// whatever their computed display, so a <br> blockified as a flex item
-	// still lays out as a line break inside the surrounding text run.
-	// louis14 picks the layout algorithm from display, so the layout node
-	// gets an inline copy of the style. Mirrors HTMLBRElement::
-	// CreateLayoutObject (core/html/html_br_element.cc:64-68) and
-	// HTMLWBRElement::CreateLayoutObject (html_wbr_element.cc:41-43 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if style != nil && isLineBreakElement(node) && style.GetDisplay() != css.DisplayInline {
-		style = style.Clone()
-		style.Set("display", string(css.DisplayInline))
+	if style != nil {
+		if display := layoutObjectDisplay(node, style); display != style.GetDisplay() {
+			style = style.Clone()
+			style.Set("display", string(display))
+		}
 	}
 
 	lin := &LayoutInputNode{
@@ -410,7 +477,7 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 	}
 
 	// CSS 2.1 §12.1: Generate ::before pseudo-element.
-	if beforeNode := b.createPseudoElement(node, style, "before"); beforeNode != nil {
+	if beforeNode := b.createPseudoElement(node, style, style, "before"); beforeNode != nil {
 		rawChildren = append(rawChildren, unboxPseudoIfContents(beforeNode)...)
 	}
 
@@ -445,6 +512,9 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 		}
 		switch child.Type {
 		case html.TextNode:
+			if !isChildAllowed(style, css.DisplayInline) {
+				continue
+			}
 			// Text nodes always participate in layout (whitespace handled later).
 			rawChildren = append(rawChildren, &LayoutInputNode{
 				DOMNode: child,
@@ -479,7 +549,7 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 				rawChildren = append(rawChildren, b.expandContentsChildren(child, style)...)
 				continue
 			}
-			rawChildren = b.appendElementWithSiblingPseudoElements(rawChildren, child, childStyle)
+			rawChildren = b.appendElementWithSiblingPseudoElements(rawChildren, child, childStyle, style)
 
 		default:
 			// Skip comment nodes, doctype, etc.
@@ -488,7 +558,7 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 	}
 
 	// CSS 2.1 §12.1: Generate ::after pseudo-element.
-	if afterNode := b.createPseudoElement(node, style, "after"); afterNode != nil {
+	if afterNode := b.createPseudoElement(node, style, style, "after"); afterNode != nil {
 		rawChildren = append(rawChildren, unboxPseudoIfContents(afterNode)...)
 	}
 
@@ -667,13 +737,16 @@ func (b *LayoutTreeBuilder) expandContentsChildren(contents *html.Node, layoutPa
 	// CSS 2.1 §12.1 / CSS Display 3 §3: generate ::before for the contents
 	// element. The pseudo-element belongs to the contents element and lives
 	// at the contents element's slot in the effective box tree.
-	if beforeNode := b.createPseudoElement(contents, contentsStyle, "before"); beforeNode != nil {
+	if beforeNode := b.createPseudoElement(contents, contentsStyle, layoutParentStyle, "before"); beforeNode != nil {
 		out = append(out, unboxPseudoIfContents(beforeNode)...)
 	}
 
 	for _, child := range html.FlatTreeTraversalChildrenOf(contents) {
 		switch child.Type {
 		case html.TextNode:
+			if !isChildAllowed(layoutParentStyle, css.DisplayInline) {
+				continue
+			}
 			out = append(out, createTextLayoutObjectForDisplayContents(child, contentsStyle, layoutParentStyle))
 		case html.ElementNode:
 			childStyle := b.styles[child]
@@ -690,7 +763,7 @@ func (b *LayoutTreeBuilder) expandContentsChildren(contents *html.Node, layoutPa
 				out = append(out, b.expandContentsChildren(child, layoutParentStyle)...)
 				continue
 			}
-			out = b.appendElementWithSiblingPseudoElements(out, child, childStyle)
+			out = b.appendElementWithSiblingPseudoElements(out, child, childStyle, layoutParentStyle)
 		default:
 			// Skip comment nodes, doctype, etc.
 			continue
@@ -698,7 +771,7 @@ func (b *LayoutTreeBuilder) expandContentsChildren(contents *html.Node, layoutPa
 	}
 
 	// CSS 2.1 §12.1: generate ::after for the contents element.
-	if afterNode := b.createPseudoElement(contents, contentsStyle, "after"); afterNode != nil {
+	if afterNode := b.createPseudoElement(contents, contentsStyle, layoutParentStyle, "after"); afterNode != nil {
 		out = append(out, unboxPseudoIfContents(afterNode)...)
 	}
 
@@ -764,9 +837,7 @@ func joinsTextRun(child *LayoutInputNode) bool {
 }
 
 // isProperTableChild reports whether a child is a proper table child per
-// CSS 2.1 §17.2.1: table-caption, table-row-group variants, or (because
-// louis14 does not yet map <col>/<colgroup> to dedicated display values)
-// the col/colgroup HTML elements.
+// CSS 2.1 §17.2.1: a caption, a row group, a column or a column group.
 func isProperTableChild(c *LayoutInputNode) bool {
 	s := c.Style()
 	if s == nil {
@@ -774,14 +845,9 @@ func isProperTableChild(c *LayoutInputNode) bool {
 	}
 	switch s.GetDisplay() {
 	case css.DisplayTableCaption, css.DisplayTableRowGroup,
-		css.DisplayTableHeaderGroup, css.DisplayTableFooterGroup:
+		css.DisplayTableHeaderGroup, css.DisplayTableFooterGroup,
+		css.DisplayTableColumn, css.DisplayTableColumnGroup:
 		return true
-	}
-	if c.DOMNode != nil {
-		switch c.DOMNode.TagName {
-		case "col", "colgroup":
-			return true
-		}
 	}
 	return false
 }
@@ -892,24 +958,30 @@ func (b *LayoutTreeBuilder) wrapAnonymousTableBoxes(
 }
 
 // isTablePartDisplay reports whether d is a table-internal display: cell,
-// row, row-group (incl. header/footer groups) or caption. Mirrors Blink
-// LayoutObject::IsTablePart (core/layout/layout_object.h:1050-1054 @
-// d4ecdfed88f962439247c2ad36b8fe47805b1520) minus the column types, which
-// louis14 has no display value for.
+// column, column group, row, row-group (incl. header/footer groups) or
+// caption. Mirrors Blink LayoutObject::IsTablePart (core/layout/
+// layout_object.h:1050-1054 @ d4ecdfed88f962439247c2ad36b8fe47805b1520).
 func isTablePartDisplay(d css.DisplayType) bool {
 	switch d {
 	case css.DisplayTableCell, css.DisplayTableRow, css.DisplayTableRowGroup,
 		css.DisplayTableHeaderGroup, css.DisplayTableFooterGroup,
+		css.DisplayTableColumn, css.DisplayTableColumnGroup,
 		css.DisplayTableCaption:
 		return true
 	}
 	return false
 }
 
+// isTableColumnDisplay reports whether d makes a table column or column
+// group, Blink's LayoutTableColumn.
+func isTableColumnDisplay(d css.DisplayType) bool {
+	return d == css.DisplayTableColumn || d == css.DisplayTableColumnGroup
+}
+
 // requiresAnonymousTableWrappers reports whether child is a table part that
 // needs an anonymous table generated around it (CSS 2.1 §17.2.1 rule 3). The
-// caller has already excluded table / row-group / row parents (they place
-// their own children, see wrapAnonymousTableBoxes) and blockifying parents.
+// caller has already excluded the parents that place their own children (see
+// generateMissingTableParents) and blockifying parents.
 // Floated and absolutely positioned table parts are excluded because Blink
 // blockifies them at style time (style_adjuster.cc:1174-1178 @
 // d4ecdfed88f962439247c2ad36b8fe47805b1520), so they are never table parts.
@@ -963,8 +1035,9 @@ func anonymousTableDisplayFor(parent *css.Style) string {
 //
 // Parents that place their own children are left alone: table, row-group
 // and row (Blink's LayoutTable / LayoutTableSection / LayoutTableRow
-// AddChild overrides; see wrapAnonymousTableBoxes), and flex / grid
-// containers, whose children Blink blockifies so they are not table parts.
+// AddChild overrides; see wrapAnonymousTableBoxes), column group, whose
+// children are all columns (isChildAllowed), and flex / grid containers,
+// whose children Blink blockifies so they are not table parts.
 func (b *LayoutTreeBuilder) generateMissingTableParents(
 	children []*LayoutInputNode, parentStyle *css.Style,
 ) []*LayoutInputNode {
@@ -973,7 +1046,8 @@ func (b *LayoutTreeBuilder) generateMissingTableParents(
 	}
 	switch parentStyle.GetDisplay() {
 	case css.DisplayTable, css.DisplayInlineTable, css.DisplayTableRowGroup,
-		css.DisplayTableHeaderGroup, css.DisplayTableFooterGroup, css.DisplayTableRow:
+		css.DisplayTableHeaderGroup, css.DisplayTableFooterGroup, css.DisplayTableRow,
+		css.DisplayTableColumnGroup:
 		return children
 	}
 	if !slices.ContainsFunc(children, requiresAnonymousTableWrappers) {
@@ -1171,8 +1245,12 @@ func (b *LayoutTreeBuilder) maybeWrapAnonymousBlocks(children []*LayoutInputNode
 // LayoutTreeBuilderTraversal::ParentLayoutObject, :81-106 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The root element's are its
 // children instead and are not built (LOU-1116), nor are those of a
-// display: contents element.
-func (b *LayoutTreeBuilder) appendElementWithSiblingPseudoElements(nodes []*LayoutInputNode, child *html.Node, childStyle *css.Style) []*LayoutInputNode {
+// display: contents element. layoutParentStyle is the style of the box they
+// go in; a child that box does not allow adds nothing.
+func (b *LayoutTreeBuilder) appendElementWithSiblingPseudoElements(nodes []*LayoutInputNode, child *html.Node, childStyle, layoutParentStyle *css.Style) []*LayoutInputNode {
+	if !isChildAllowed(layoutParentStyle, layoutObjectDisplay(child, childStyle)) {
+		return nodes
+	}
 	// A group needs a scroll container (ComputedStyle::
 	// CanGeneratePseudoElement, core/style/computed_style.h:2537-2542).
 	groupPosition := ""
@@ -1180,16 +1258,16 @@ func (b *LayoutTreeBuilder) appendElementWithSiblingPseudoElements(nodes []*Layo
 		groupPosition = childStyle.ScrollMarkerGroupPosition()
 	}
 	if groupPosition == "before" {
-		nodes = appendNode(nodes, b.createScrollMarkerGroup(child, childStyle))
+		nodes = appendNode(nodes, b.createScrollMarkerGroup(child, childStyle, layoutParentStyle))
 	}
 	nodes = append(nodes, b.buildNode(child))
 	if b.hasScrollButtonRules && css.HasScrollButtonStyle(child, b.stylesheets, b.viewportWidth, b.viewportHeight) {
 		for _, button := range css.ScrollButtonPseudoElements {
-			nodes = append(nodes, unboxPseudoIfContents(b.createPseudoElement(child, childStyle, button))...)
+			nodes = append(nodes, unboxPseudoIfContents(b.createPseudoElement(child, childStyle, layoutParentStyle, button))...)
 		}
 	}
 	if groupPosition == "after" {
-		nodes = appendNode(nodes, b.createScrollMarkerGroup(child, childStyle))
+		nodes = appendNode(nodes, b.createScrollMarkerGroup(child, childStyle, layoutParentStyle))
 	}
 	return nodes
 }
@@ -1208,7 +1286,7 @@ func appendNode(nodes []*LayoutInputNode, node *LayoutInputNode) []*LayoutInputN
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It holds the ::scroll-marker
 // boxes of the scroller's content, which louis14 does not build (LOU-1116),
 // so it is empty.
-func (b *LayoutTreeBuilder) createScrollMarkerGroup(node *html.Node, style *css.Style) *LayoutInputNode {
+func (b *LayoutTreeBuilder) createScrollMarkerGroup(node *html.Node, style, layoutParentStyle *css.Style) *LayoutInputNode {
 	pseudoStyle := css.ComputePseudoElementStyle(
 		node, css.PseudoElementScrollMarkerGroup, b.stylesheets,
 		b.viewportWidth, b.viewportHeight, style,
@@ -1216,15 +1294,17 @@ func (b *LayoutTreeBuilder) createScrollMarkerGroup(node *html.Node, style *css.
 	if pseudoStyle.GetDisplay() == css.DisplayNone {
 		return nil
 	}
-	parent := html.LayoutTreeBuilderTraversalParent(node)
-	css.AdjustComputedStyle(nil, pseudoStyle, css.LayoutParentStyle(parent, b.styles))
+	css.AdjustComputedStyle(nil, pseudoStyle, layoutParentStyle)
+	if !isChildAllowed(layoutParentStyle, pseudoStyle.GetDisplay()) {
+		return nil
+	}
 	css.AdjustStyleForScrollMarkerGroup(pseudoStyle)
 	// Its node's parent is its box's, as for a ::scroll-button()
 	// (createPseudoElement).
 	pseudoNode := &html.Node{
 		Type:    html.ElementNode,
 		TagName: "::" + css.PseudoElementScrollMarkerGroup,
-		Parent:  parent,
+		Parent:  html.LayoutTreeBuilderTraversalParent(node),
 	}
 	b.styles[pseudoNode] = pseudoStyle
 	return &LayoutInputNode{DOMNode: pseudoNode, style: pseudoStyle}
@@ -1243,13 +1323,14 @@ func pseudoElementHasBox(pseudoStyle *css.Style) bool {
 // createPseudoElement creates a LayoutInputNode for a ::before, ::after or
 // ::scroll-button() pseudo-element (one of css.ScrollButtonPseudoElements)
 // if the element has matching CSS rules with content. Returns nil if no
-// pseudo-element should be generated.
+// pseudo-element should be generated. layoutParentStyle is the style of the
+// box the pseudo-element's box goes in, past any display:contents.
 //
 // Handles CSS 2.1 §12.2 content values: text strings, url() images,
 // counter(), attr(), open-quote/close-quote. Also implements CSS 2.1 §9.7
 // display blockification for floated pseudo-elements.
 func (b *LayoutTreeBuilder) createPseudoElement(
-	node *html.Node, parentStyle *css.Style, pseudoType string,
+	node *html.Node, parentStyle, layoutParentStyle *css.Style, pseudoType string,
 ) *LayoutInputNode {
 	if node.Type != html.ElementNode || parentStyle == nil {
 		return nil
@@ -1287,22 +1368,24 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 	// (keeping list-item-ness, so a floated `display: list-item`
 	// ::before/::after still generates its own ::marker below), flex / grid
 	// items blockify, and math values compute to flow values.
-	// A ::scroll-button()'s box is a sibling of its originating element's:
-	// its layout parent is the element's, and so is the parent of its
-	// node, which stands for its box's place in the tree (the counter
-	// scopes, and the stacking context and perspective it paints in).
-	layoutParent := node
-	if css.IsScrollButtonPseudoElement(pseudoType) {
-		layoutParent = html.LayoutTreeBuilderTraversalParent(node)
+	css.AdjustComputedStyle(nil, pseudoStyle, layoutParentStyle)
+	if !isChildAllowed(layoutParentStyle, pseudoStyle.GetDisplay()) {
+		return nil
 	}
-	css.AdjustComputedStyle(nil, pseudoStyle, css.LayoutParentStyle(layoutParent, b.styles))
 
 	// Create a synthetic DOM node for the pseudo-element.
 	pseudoNode := &html.Node{
 		Type:    html.ElementNode,
 		TagName: "::" + pseudoType,
+		Parent:  node,
 	}
-	pseudoNode.Parent = layoutParent
+	if css.IsScrollButtonPseudoElement(pseudoType) {
+		// A ::scroll-button()'s box is a sibling of its originating
+		// element's, and so is its node, which stands for its box's place
+		// in the tree (the counter scopes, and the stacking context and
+		// perspective it paints in).
+		pseudoNode.Parent = html.LayoutTreeBuilderTraversalParent(node)
+	}
 
 	// Store the pseudo style in the styles map so it's accessible.
 	b.styles[pseudoNode] = pseudoStyle
@@ -1877,7 +1960,7 @@ func (b *LayoutTreeBuilder) computeReversedCounterInitial(resetNode *html.Node, 
 		// NextListItem :118-142 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		// So <ol reversed><li>A<li style=contain:style>B<li>C counts 2 and
 		// numbers 2, 1, 0, as Chrome does.
-		if skipListOwners && (b.isListOwnerElement(n) || (st != nil && st.ShouldApplyStyleContainment())) {
+		if skipListOwners && b.isSkippedByListItemCount(n, st) {
 			return false
 		}
 
@@ -2626,6 +2709,17 @@ func (b *LayoutTreeBuilder) calcListItemOrdinals(list *html.Node) listItemOrdina
 	return ordinals
 }
 
+// isSkippedByListItemCount reports whether counting the items of an <ol>
+// leaves out element n with all it holds: a list owner (IsListOwner, html/
+// list_item_ordinal.cc:21-36 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// or a table column or column group, in which no list item has a layout
+// object (isChildAllowed) and so none has an ordinal (ListItemOrdinal::Get,
+// :66-74 @ same SHA).
+func (b *LayoutTreeBuilder) isSkippedByListItemCount(n *html.Node, style *css.Style) bool {
+	return b.isListOwnerElement(n) ||
+		style != nil && (style.ShouldApplyStyleContainment() || isTableColumnDisplay(layoutObjectDisplay(n, style)))
+}
+
 // initialCounterForReversedOrderedList is ListItemOrdinal::
 // InitialCounterForReversedOrderedList (html/list_item_ordinal.cc:359-369 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) with CSSListCounterAccounting
@@ -2636,7 +2730,7 @@ func (b *LayoutTreeBuilder) initialCounterForReversedOrderedList(list *html.Node
 	var visit func(parent *html.Node)
 	visit = func(parent *html.Node) {
 		for _, child := range b.listItemTraversalChildren(parent) {
-			if child.node != nil && (b.isListOwnerElement(child.node) || child.style.ShouldApplyStyleContainment()) {
+			if child.node != nil && b.isSkippedByListItemCount(child.node, child.style) {
 				continue
 			}
 			if child.style.IsListItemDisplay() {
