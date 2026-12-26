@@ -1195,7 +1195,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			}
 
 			// For a child that is not placed because a break comes before it.
-			strutBeforeChild, offsetWasUnresolved := prevMarginStrut, isBfcBlockOffsetUnresolved()
+			cursorBeforeChild, strutBeforeChild, offsetWasUnresolved := blockCursor, prevMarginStrut, isBfcBlockOffsetUnresolved()
 
 			// collapsedWithChild is the pending strut collapsed with the
 			// child's block-start margin and childStrut, the margins that
@@ -1812,22 +1812,31 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 						bla.space.FragmentainerBlockSize != Indefinite {
 						bla.containerBuilder.PropagateSpaceShortage(CalculateSpaceShortage(bla.space, childResult, fragOff, bla.fragmentainerCapacityForChildren()))
 					}
-					// The appeal was set by BreakBeforeChildIfNeeded.
-					addBreakBeforeChild(child, nil, isForced)
-					// A child that is not placed leaves the pending margins
-					// as they were (Blink's previous_inflow_position, only
-					// updated past the break, :2740 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
-					// but where its position settled this block's offset
-					// they are used up (ResolveBfcBlockOffset, :3831-3832).
-					// While that offset is still open the child's margins
-					// place this block, below.
+					// A child that is not placed leaves the position and the
+					// pending margins as they were, its clearance undone (Blink's
+					// previous_inflow_position, only updated past the break,
+					// :2740 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+					blockCursor = cursorBeforeChild
 					switch {
 					case isBfcBlockOffsetUnresolved():
+						// The child's margins place this block, below.
 					case offsetWasUnresolved:
+						// Used up: the child's position settled this block's
+						// offset (ResolveBfcBlockOffset, :3831-3832).
+						prevMarginStrut = MarginStrut{}
+					case bla.space.HasKnownFragmentainerBlockSize():
+						// The rest of the fragmentainer is taken up: only a
+						// block that ends before its content has a next sibling
+						// here, and no margin of the content reaches that
+						// (FinishLayout, :1422-1438).
 						prevMarginStrut = MarginStrut{}
 					default:
 						prevMarginStrut = strutBeforeChild
 					}
+					// Records the restored position, then moves it to the end of
+					// the fragmentainer. The appeal was set by
+					// BreakBeforeChildIfNeeded.
+					addBreakBeforeChild(child, nil, isForced)
 					break
 				}
 			}
