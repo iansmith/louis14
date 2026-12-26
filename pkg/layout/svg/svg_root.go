@@ -285,12 +285,14 @@ var svgLayoutObjectTags = map[string]bool{
 	"radialgradient": true, "stop": true, "filter": true,
 }
 
-// svgLeafTag reports whether tag's layout object takes no children: a
+// svgLeafTag reports whether tag's layout object takes no SVG children: a
 // shape, <image> or <stop> has no child list (LayoutObject::CanHaveChildren,
 // core/layout/layout_object.h:531-534 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a <foreignObject> takes
+// none that is an SVG child (LayoutSVGForeignObject::IsChildAllowed,
+// core/layout/svg/layout_svg_foreign_object.cc:32, same SHA).
 func svgLeafTag(tag string) bool {
-	return svgShapeTags[tag] || tag == "image" || tag == "stop"
+	return svgShapeTags[tag] || tag == "image" || tag == "foreignobject" || tag == "stop"
 }
 
 // svgShapeTags are the basic shapes and <path>.
@@ -542,6 +544,14 @@ func BuildSVGTree(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver 
 		return nil
 	}
 	tag := elt.TagName()
+	if tag == "foreignobject" {
+		// The content of a <clipPath>, <mask> or <pattern> is what this walk
+		// builds, and a <foreignObject> creates no layout object in a hidden
+		// container (SVGForeignObjectElement::CreateLayoutObject, core/svg/
+		// svg_foreign_object_element.cc:86-107 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		return nil
+	}
 	if leaf, ok := newSVGLeaf(elt, lengthCtx, styleResolver); ok {
 		// Leaves do not have SVG-element children (text content inside a
 		// <rect> is ignored per SVG 1.1 §5.6). Skip the recursive child

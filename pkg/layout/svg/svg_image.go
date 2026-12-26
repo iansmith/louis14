@@ -193,20 +193,23 @@ func ElementHref(elt ElementAdapter) string {
 }
 
 // newSVGLeaf builds the layout object of a leaf element whose geometry is
-// its own: a basic shape or <path> (SVGShape), or an <image> (SVGImage),
-// with its computed style. ok is false for any other tag. Shared by both
-// tree builders.
+// its own: a basic shape or <path> (SVGShape), an <image> (SVGImage) or a
+// <foreignObject> (SVGForeignObject), with its computed style. ok is false
+// for any other tag. Shared by both tree builders.
 func newSVGLeaf(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver StyleResolver) (node SVGNode, ok bool) {
 	tag := elt.TagName()
-	if tag != "image" && !svgShapeTags[tag] {
+	if tag != "image" && tag != "foreignobject" && !svgShapeTags[tag] {
 		return nil, false
 	}
 	var style *css.Style
 	if styleResolver != nil {
 		style = styleResolver(elt)
 	}
-	if tag == "image" {
+	switch tag {
+	case "image":
 		return NewSVGImage(elt, style, lengthCtx), true
+	case "foreignobject":
+		return NewSVGForeignObject(elt, style, lengthCtx), true
 	}
 	if shape := NewSVGShape(elt, style, lengthCtx); shape != nil {
 		return shape, true

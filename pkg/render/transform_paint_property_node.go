@@ -86,14 +86,15 @@ var willChangeTransformProperties = [...]string{"transform", "perspective", "tra
 // under them), so it takes the inline's backface node; text of any other
 // element gets none (Blink's IsText return).
 func needsTransformNode(box *layout.Box) bool {
-	if box == nil || box.Style == nil {
+	if box == nil || box.Style == nil || isSVGForeignObjectBox(box) {
 		return false
 	}
 	transformable := layout.IsTransformableBox(box.Style, box.Node)
 	if box.Text != "" && transformable {
 		return false
 	}
-	// Blink returns false for any SVG child up front. louis14 has given SVG
+	// Blink returns false for any SVG child up front, as for a
+	// <foreignObject> above. louis14 has given SVG
 	// content boxes with a CSS transform a node since D3 M1, and
 	// enterLayerTransform reads it, so only the backface clause excludes
 	// them here.
@@ -484,7 +485,7 @@ func (r *Renderer) hasUnculledDescendant(layer *PaintLayer) bool {
 }
 
 func (r *Renderer) findUnculledDescendant(layer *PaintLayer) bool {
-	for _, list := range [][]*PaintLayer{layer.NegativeZ, layer.FlowChildren, layer.FloatChildren, layer.AutoZero, layer.PositiveZ} {
+	for _, list := range layer.childLists() {
 		for _, c := range list {
 			if !r.isBackfaceCulled(c) || r.hasUnculledDescendant(c) {
 				return true

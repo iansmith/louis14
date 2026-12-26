@@ -86,6 +86,10 @@ type svgPaintContext struct {
 	// context keeps it (newSVGEffectSource copies the context), as the
 	// buffer's own renderer has no selection.
 	SelectionRenderer *Renderer
+
+	// rootLayer is the outermost <svg>'s layer, which holds the layers of
+	// the <foreignObject>s in its content; nil in resource content.
+	rootLayer *PaintLayer
 }
 
 // setDCColor sets the draw context's color from a css.Color, premultiplied like

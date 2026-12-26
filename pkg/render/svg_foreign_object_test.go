@@ -10,7 +10,7 @@ import (
 // The HTML content of a <foreignObject> is laid out as a block of the size of
 // its x, y, width and height, and painted in the SVG content's order and
 // coordinate system (LayoutSVGForeignObject, core/layout/svg/
-// layout_svg_foreign_object.cc:135-212; SVGRootPainter and
+// layout_svg_foreign_object.cc:96-177; SVGRootPainter and
 // SVGContainerPainter, core/paint/svg_root_painter.cc:83-92 and
 // svg_container_painter.cc:137-146 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The pixels are Chrome 159's.
@@ -84,6 +84,9 @@ func TestSVGForeignObject_Paint(t *testing.T) {
 		{"mask", "",
 			`<svg width=200 height=200 viewBox="0 0 100 100"><mask id=m maskUnits=userSpaceOnUse x=0 y=0 width=100 height=100><rect x=10 y=10 width=20 height=20 fill="white"/></mask><foreignObject x=10 y=10 width=50 height=50 mask="url(#m)"><div class=g style="height:50px"></div></foreignObject><foreignObject x=60 y=60 width=30 height=30 mask="url(#none)"><div class=g style="height:50px"></div></foreignObject></svg>`,
 			[]px{{23, 23, g}, {57, 57, g}, {63, 40, w}, {123, 123, g}, {177, 177, g}, {183, 150, w}}},
+		{"mask of a hidden element with visible content", "",
+			`<svg width=200 height=200><mask id=m maskUnits=userSpaceOnUse x=0 y=0 width=100 height=100><rect width=40 height=40 fill="white"/></mask><foreignObject x=10 y=10 width=50 height=50 mask="url(#m)" visibility=hidden><div class=g style="height:50px;visibility:visible"></div></foreignObject></svg>`,
+			[]px{{12, 12, g}, {38, 38, g}, {42, 20, w}, {20, 42, w}}},
 		{"filter", "",
 			`<svg width=200 height=200 viewBox="0 0 100 100"><filter id=f><feOffset dx=10 dy=5 /></filter><g transform="translate(10 10)"><foreignObject width=30 height=30 filter="url(#f)"><div class=g style="height:30px"></div></foreignObject></g><g filter="url(#f)"><foreignObject x=60 y=60 width=20 height=20><div class=b style="height:30px"></div></foreignObject></g></svg>`,
 			[]px{{43, 33, g}, {83, 83, g}, {37, 50, w}, {60, 27, w}, {89, 50, w}, {60, 89, w}, {143, 133, b}, {160, 160, b}, {137, 140, w}, {150, 127, w}}},

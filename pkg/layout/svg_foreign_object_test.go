@@ -7,7 +7,7 @@ import "testing"
 // those of the SVG content around it are not in it. Its content is laid out in
 // it as in a block of that size, whatever its margin and its min and max sizes
 // (LayoutSVGForeignObject::UpdateSVGLayout, core/layout/svg/
-// layout_svg_foreign_object.cc:135-212 @
+// layout_svg_foreign_object.cc:96-177 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestSVGForeignObject_Boxes(t *testing.T) {
 	for _, tt := range []struct {

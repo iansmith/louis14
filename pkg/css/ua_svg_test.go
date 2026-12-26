@@ -45,7 +45,7 @@ func TestUserAgentSVGOverflowAxis(t *testing.T) {
 
 // The x, y, width and height attributes of a <foreignObject> are the CSS
 // properties (SVGForeignObjectElement, core/svg/
-// svg_foreign_object_element.cc:34-63 @
+// svg_foreign_object_element.cc:33-60 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which a declaration overrides.
 func TestSVGForeignObjectGeometryAttributes(t *testing.T) {
 	styles := cascadeHTML(t, `<svg><foreignObject id="fo" x="-5" y="10%" width="50" height="20" style="height:30px"></foreignObject></svg>`, nil)

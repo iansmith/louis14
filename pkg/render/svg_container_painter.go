@@ -115,9 +115,8 @@ func paintSVGContainer(pctx *svgPaintContext, c *svg.SVGContainer) {
 		return
 	}
 
-	// Filter dispatch runs before the visibility check: a flood-only
-	// filter on a visibility:hidden container still renders. Blink
-	// installs the filter effect node in the paint-property tree
+	// A flood-only filter on a visibility:hidden container still renders.
+	// Blink installs the filter effect node in the paint-property tree
 	// unconditionally — `ScopedSVGPaintState::ComputePaintBehavior`
 	// (core/paint/scoped_svg_paint_state.cc:184-208 @ chromium-main
 	// bf955d02bf0b0c67868b2e62359c0af199af9acc) returns a non-empty
@@ -137,14 +136,8 @@ func paintSVGContainer(pctx *svgPaintContext, c *svg.SVGContainer) {
 		return
 	}
 
-	if !styleIsVisible(c.Style) {
-		// visibility: hidden inhibits paint of this element and its
-		// descendants (no painted output, but the subtree is still
-		// laid out — relevant for future hit-testing and bbox use,
-		// which already happened at layout time).
-		return
-	}
-
+	// Each child checks its own visibility: a visible one in a hidden
+	// container paints.
 	for _, child := range c.Children {
 		paintSVGNode(pctx, child)
 	}
@@ -169,9 +162,6 @@ func paintSVGContainer(pctx *svgPaintContext, c *svg.SVGContainer) {
 // in viewBox units (typically 0..1 or 0..viewBox.Width) — wrong size.
 func paintSVGViewportContainer(pctx *svgPaintContext, vc *svg.SVGViewportContainer) {
 	if vc == nil {
-		return
-	}
-	if !styleIsVisible(vc.Style) {
 		return
 	}
 	if vc.Width <= 0 || vc.Height <= 0 {

@@ -255,9 +255,9 @@ func (n *LayoutInputNode) NextSibling() *LayoutInputNode {
 // including its exclusion of the document element's filter and
 // backdrop-filter (:1854-1863), which offsetParent sees. The exclusion
 // covers their will-change hints, which HasNonInitialFilter and
-// HasNonInitialBackdropFilter include (computed_style.h:2192-2201). Not ported:
-// view-transition roots, foreignObject and text controls (the fieldset
-// content box is handled below).
+// HasNonInitialBackdropFilter include (computed_style.h:2192-2201). A
+// <foreignObject> is one too (:1866-1871). Not ported: view-transition roots
+// and text controls (the fieldset content box is handled below).
 func (n *LayoutInputNode) IsFixedContainer() bool {
 	style := n.Style()
 	if style == nil {
@@ -266,6 +266,9 @@ func (n *LayoutInputNode) IsFixedContainer() bool {
 	// crbug.com/1153042: the anonymous content box of a fixed-container
 	// <fieldset> is a fixed container too (layout_object.cc:1875-1880).
 	if n.IsAnonymousFieldsetContentBox() && n.parent.IsFixedContainer() {
+		return true
+	}
+	if n.DOMNode.HasSVGTagName("foreignobject") {
 		return true
 	}
 	return style.ShouldApplyLayoutContainment() || style.ShouldApplyPaintContainment() ||

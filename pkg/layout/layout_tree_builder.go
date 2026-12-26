@@ -216,13 +216,19 @@ func isLineBreakElement(node *html.Node) bool {
 // CreateLayoutObject, core/html/html_image_element.cc:517;
 // HTMLButtonElement::CreateLayoutObject, core/html/forms/
 // html_button_element.cc:59-74; HTMLFieldSetElement::CreateLayoutObject,
-// core/html/forms/html_field_set_element.cc:223-225), all @
+// core/html/forms/html_field_set_element.cc:223-225).
+//
+// A <foreignObject> always makes a LayoutSVGForeignObject, a block
+// (SVGForeignObjectElement::CreateLayoutObject, core/svg/
+// svg_foreign_object_element.cc:86-107). All @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 func layoutObjectDisplay(node *html.Node, style *css.Style) css.DisplayType {
 	display := style.GetDisplay()
 	switch {
 	case isLineBreakElement(node):
 		return css.DisplayInline
+	case node.HasSVGTagName("foreignobject"):
+		return css.DisplayBlock
 	case !isTableColumnDisplay(display):
 		return display
 	case isThemedFormControl(node, style):
@@ -241,6 +247,21 @@ func layoutObjectStyle(node *html.Node, style *css.Style) *css.Style {
 	}
 	style = style.Clone()
 	style.Set("display", string(display))
+	return style
+}
+
+// withoutSizingProperties returns the style of a <foreignObject> without its
+// sizing properties: the box is the one the SVG layout gives it
+// (SVGRootAlgorithm.foreignObjectLayout), which Blink's layout takes as it is
+// (ComputeInlineSizeForFragment and ComputeInitialBlockSizeForFragment return
+// the constraint space's fixed size, core/layout/length_utils.cc:601-607,
+// 929-938 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and louis14's still
+// limits.
+func withoutSizingProperties(style *css.Style) *css.Style {
+	style = style.Clone()
+	for _, property := range []string{"width", "height", "min-width", "min-height", "max-width", "max-height"} {
+		delete(style.Properties, property)
+	}
 	return style
 }
 
@@ -419,6 +440,9 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 	style := b.styles[node]
 	if style != nil {
 		style = layoutObjectStyle(node, style)
+		if node.HasSVGTagName("foreignobject") {
+			style = withoutSizingProperties(style)
+		}
 	}
 
 	lin := &LayoutInputNode{
