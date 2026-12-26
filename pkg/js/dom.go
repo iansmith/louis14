@@ -28,7 +28,7 @@ type domContext struct {
 	// window is the Window as an event target: the key of the window's
 	// listeners in eventListeners. It is a node of no tree; Blink's
 	// LocalDOMWindow is an EventTarget that is not a Node, and it follows
-	// the document in an event's path (dispatchEventWithInit).
+	// the document in an event's path (dispatchDOMEvent).
 	window *html.Node
 
 	// documentProxies / windowProxies cache nested-document and
@@ -99,6 +99,14 @@ type domContext struct {
 	computedStyleMapFunction *goja.Object
 	computedStyleMaps        map[*html.Node]*goja.Object
 
+	// popoverOperations are HTMLElement's methods of the Popover API, by
+	// name (html_element_popover.go).
+	popoverOperations map[string]*goja.Object
+
+	// eventType makes the objects of the events the engine dispatches
+	// (event_target.go).
+	eventType *wrapperTypeInfo[domEvent]
+
 	// ranges maps each JS Range proxy (from document.createRange() or `new
 	// Range()`) back to its Go-side *html.Range, the same
 	// proxy-identity-to-Go-state pattern the node cache above uses (and
@@ -143,6 +151,10 @@ func newDOMContext(vm *goja.Runtime, doc *html.Document) *domContext {
 		cache: make(map[*html.Node]goja.Value),
 
 		computedStyleMaps: make(map[*html.Node]*goja.Object),
+
+		popoverOperations: make(map[string]*goja.Object),
+
+		eventType: newEventTypeInfo(vm),
 
 		url:    documentURL(doc),
 		window: &html.Node{TagName: "#window"},
@@ -221,6 +233,7 @@ func (e *elementAccessor) urlAttribute(name string) string {
 // registerDocument sets up the global `document` object on the goja runtime.
 func registerDocument(vm *goja.Runtime, doc *html.Document) *domContext {
 	ctx := newDOMContext(vm, doc)
+	ctx.registerPopoverOperations()
 
 	docObj := vm.NewObject()
 	registerDocumentNodeMethods(ctx, docObj, doc)
@@ -900,6 +913,21 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		if e.hasInterfaceMember(key) {
 			return crossOriginIDLValue(vm, e.node.CrossOriginAttribute())
 		}
+	case "popover":
+		if e.hasInterfaceMember(key) {
+			if state := popoverTypeFromAttribute(e.node); state != html.PopoverNone {
+				return vm.ToValue(string(state))
+			}
+			return goja.Null()
+		}
+	case "onload", "onerror", "onbeforetoggle", "ontoggle":
+		if e.hasInterfaceMember(key) {
+			return e.ctx.eventHandler(e.node, key)
+		}
+	case "showPopover", "hidePopover", "togglePopover":
+		if e.hasInterfaceMember(key) {
+			return e.ctx.popoverOperations[key]
+		}
 	case "name", "content", "srcset", "sizes", "href":
 		// HTMLTemplateElement::content (html_template_element.idl).
 		if key == "content" && e.isHTMLElement("template") {
@@ -1324,15 +1352,15 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		}
 		e.setAttribute(key, val.String())
 		return true
-	case "crossOrigin":
+	case "crossOrigin", "popover":
 		// A `DOMString?`: null and undefined remove the attribute.
 		if !e.hasInterfaceMember(key) {
 			return e.setExpando(key, val) // script's own, on any other node
 		}
-		if goja.IsNull(val) || goja.IsUndefined(val) {
-			e.removeAttribute("crossorigin")
+		if name := asciiLower(key); goja.IsNull(val) || goja.IsUndefined(val) {
+			e.removeAttribute(name)
 		} else {
-			e.setAttribute("crossorigin", val.String())
+			e.setAttribute(name, val.String())
 		}
 		return true
 	case "name", "content", "srcset", "sizes", "href":
@@ -1527,18 +1555,46 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 			e.scrollLayoutBoxTo(nil, &v)
 		}
 		return true
-	case "onload", "onerror":
+	case "onload", "onerror", "onbeforetoggle", "ontoggle":
 		// Event handler IDL attributes: entries in the element's listener
 		// list (setAttributeEventListener). The engine dispatches an
 		// <img>'s load / error from its ImageLoader and other elements'
 		// load after the window load event (Engine.Execute).
-		e.ctx.setAttributeEventListener(e.node, key[len("on"):], val)
-		return true
+		if e.hasInterfaceMember(key) {
+			e.ctx.setAttributeEventListener(e.node, key[len("on"):], val)
+			return true
+		}
 	}
 	if e.Has(key) {
 		return false // read only, or not ported
 	}
 	return e.setExpando(key, val)
+}
+
+// eventHandler returns the value of element's event handler IDL attribute
+// name ("onload"), null when it has none. A content attribute's handler is
+// compiled for it, and <body> has the window's for the events they share
+// (EventTarget::GetAttributeEventListener, core/dom/events/
+// event_target.cc:849-856; DEFINE_WINDOW_ATTRIBUTE_EVENT_LISTENER,
+// core/dom/events/event_target.h:93, core/html/html_body_element.h:50-56 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (ctx *domContext) eventHandler(element *html.Node, name string) goja.Value {
+	typ := name[len("on"):]
+	for _, l := range ctx.eventListeners[element][typ] {
+		if l.uncompiled {
+			ctx.compileContentAttributeHandler(element, l)
+		}
+	}
+	// A handler set on <body> is on the element here (dispatchesLoadEvent).
+	handler := ctx.attributeEventListener(element, typ)
+	ofWindow := name == "onload" || name == "onerror"
+	if handler == goja.Null() && ofWindow && reflectsWindowEventHandlers(element) && element.GetDocument() == ctx.doc {
+		handler = ctx.vm.Get(name)
+	}
+	if _, ok := goja.AssertFunction(handler); !ok {
+		return goja.Null()
+	}
+	return handler
 }
 
 // setExpando sets a property of script's own on the wrapper.
@@ -1584,7 +1640,6 @@ func (e *elementAccessor) Has(key string) bool {
 		"remove", "append", "prepend", "before", "after", "replaceChild", "replaceWith", "replaceChildren",
 		"cloneNode", "contains", "hasChildNodes",
 		"getElementsByTagName", "getElementsByClassName",
-		"onload", "onerror",
 		"focus", "blur",
 		"scrollLeft", "scrollTop", "scrollTo", "scrollIntoView", "scrollIntoViewIfNeeded", "scrollWidth", "scrollHeight",
 		"getBoundingClientRect", "getClientRects",
@@ -1600,6 +1655,12 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 	switch key {
 	case "dataset", "computedStyleMap":
 		return true, e.node.Type == html.ElementNode
+	case "onload", "onerror", "onbeforetoggle", "ontoggle":
+		// The interfaces that include GlobalEventHandlers (core/html/
+		// html_element.idl:93, core/svg/svg_element.idl:33, core/mathml/
+		// mathml_element.idl:9 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+		return true, e.isHTMLElement() || e.node.IsSVGElement() ||
+			e.node.Type == html.ElementNode && e.node.NamespaceURI() == html.MathMLNamespaceURI
 	case "select":
 		return true, hasSelectMethod(e.node)
 	case "transform":
@@ -1647,7 +1708,7 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 	// of <link> and <style> are not ported.
 	case "tabIndex":
 		return true, e.node.Type == html.ElementNode
-	case "contentEditable", "inert":
+	case "contentEditable", "inert", "popover", "showPopover", "hidePopover", "togglePopover":
 		return true, e.isHTMLElement()
 	case "controls":
 		return true, e.isHTMLElement("audio", "video")
@@ -1700,8 +1761,7 @@ func (e *elementAccessor) lacksMember(key string) bool {
 // isHTMLElement reports whether the node is an HTML element, with one of the
 // tag names if there are any.
 func (e *elementAccessor) isHTMLElement(tags ...string) bool {
-	return e.node.Type == html.ElementNode && e.node.NamespaceURI() == html.XHTMLNamespaceURI &&
-		(len(tags) == 0 || slices.Contains(tags, e.node.TagName))
+	return e.node.IsHTMLElement() && (len(tags) == 0 || slices.Contains(tags, e.node.TagName))
 }
 
 // reflectsMedia reports whether the node's interface has a media member that
@@ -1773,6 +1833,9 @@ func (e *elementAccessor) setContentEditable(enabled string) {
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (e *elementAccessor) attributeChanged(name string, added bool) {
 	e.ctx.parseEventHandlerAttribute(e.node, name)
+	if name == "popover" {
+		e.ctx.updatePopoverAttribute(e.node)
+	}
 	switch e.node.TagName {
 	case "img":
 		if e.ctx.engine == nil {
@@ -1880,7 +1943,6 @@ func (e *elementAccessor) Keys() []string {
 		"remove", "append", "prepend", "before", "after", "replaceChild", "replaceWith", "replaceChildren",
 		"cloneNode", "contains", "hasChildNodes",
 		"getElementsByTagName", "getElementsByClassName",
-		"onload", "onerror",
 		"focus", "blur",
 		"getBoundingClientRect", "getClientRects",
 		"animate", "getAnimations", "addEventListener", "removeEventListener",
@@ -1888,7 +1950,7 @@ func (e *elementAccessor) Keys() []string {
 	keys = append(keys, shadowMembers(e.node)...)
 	// The members Has reports for one interface only.
 	for _, key := range []string{"data", "src", "type", "value", "checked", "defaultChecked", "indeterminate", "length", "splitText", "substringData", "appendData", "insertData", "deleteData", "replaceData", "content", "contentDocument", "contentWindow", "name",
-		"tabIndex", "contentEditable", "inert", "controls", "href", "disabled", "open",
+		"onload", "onerror", "onbeforetoggle", "ontoggle", "tabIndex", "contentEditable", "inert", "popover", "showPopover", "hidePopover", "togglePopover", "controls", "href", "disabled", "open",
 		"currentSrc", "crossOrigin", "naturalWidth", "naturalHeight", "complete", "width", "height"} {
 		if e.hasInterfaceMember(key) {
 			keys = append(keys, key)

@@ -599,6 +599,118 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		style.Set("display", "block")
 		expandShorthand(style, "padding-inline", "2px")
 	}
+
+	applyPopoverUserAgentStyles(node, style)
+}
+
+// popoverDeclarations are the declarations of [popover]
+// (core/html/resources/html.css:1984-1995 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+var popoverDeclarations = [...]struct{ property, value string }{
+	{"position", "fixed"},
+	{"inset", "0px"},
+	{"width", "fit-content"},
+	{"height", "fit-content"},
+	{"margin", "auto"},
+	{"border", "solid"},
+	{"padding", "0.25em"},
+	{"overflow", "auto"},
+	{"color", "canvastext"},
+	{"background-color", "canvas"},
+}
+
+// propertiesKeptFromPopover returns the popoverDeclarations that rules of the
+// UA sheet for node win over: by an attribute or a pseudo-class besides the
+// tag name, or by !important (core/html/resources/html.css @
+// feb46ee808abee961e9321277b70b55697d3f8ad; every <input> type but checkbox,
+// radio and range has overflow: clip !important, :1062). The ones for
+// :disabled are not here, as louis14 has none of them.
+func propertiesKeptFromPopover(node *html.Node) []string {
+	switch node.TagName {
+	case "a": // a:-webkit-any-link, :1849
+		if isHyperlink(node) {
+			return []string{"color"}
+		}
+	case "select":
+		if node.UsesMenuList() { // :1274, :2164
+			return []string{"border", "padding", "overflow", "color", "background-color"}
+		}
+		return []string{"border", "overflow"} // :1260
+	case "input":
+		switch inputType := html.InputTypeName(node); inputType {
+		case "checkbox", "radio": // :798-835
+			return []string{"margin", "border", "padding", "background-color"}
+		case "range": // :942
+			return []string{"margin", "border", "padding", "color"}
+		case "hidden", "image": // :778
+			return []string{"border", "padding", "overflow", "background-color"}
+		case "file", "button", "submit", "reset": // :778, :786; :896
+			return []string{"border", "padding", "overflow", "color", "background-color"}
+		case "color": // :1101
+			return []string{"width", "height", "border", "padding", "overflow", "color", "background-color"}
+		case "text":
+			// The rule is for the keyword, not for the type an input without
+			// one has (:548).
+			if keyword, _ := node.GetAttribute("type"); !strings.EqualFold(keyword, inputType) {
+				return []string{"overflow"}
+			}
+		}
+		// :548, and for the dates and times input_multiple_fields.css:12-29.
+		return []string{"padding", "overflow"}
+	}
+	return nil
+}
+
+// applyPopoverUserAgentStyles applies the rules of the UA sheet for an
+// element with a popover attribute. Their specificity is above that of every
+// rule for a tag name alone. The display:none of a closed popover, (0,1,0),
+// loses to the rules of <dialog open> and of the summary of a <details>
+// (core/html/resources/html.css:1984-2011 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func applyPopoverUserAgentStyles(node *html.Node, style *Style) {
+	if _, isPopover := node.GetAttribute("popover"); !isPopover {
+		return
+	}
+	kept := propertiesKeptFromPopover(node)
+	for _, declaration := range popoverDeclarations {
+		if slices.Contains(kept, declaration.property) {
+			continue
+		}
+		// The margins and paddings of a tag name's rule may be logical, which
+		// resolveDirectionAwareProperties would put over these.
+		maps.DeleteFunc(style.Properties, func(key, _ string) bool {
+			return strings.HasPrefix(key, "_"+declaration.property+"-")
+		})
+		expandShorthand(style, declaration.property, declaration.value)
+	}
+
+	isMainSummary := applyDetailsSummaryUserAgentStyles(node, style)
+	switch {
+	case node.TagName == "input" && html.InputTypeName(node) == "hidden": // display: none !important, :1075
+	case node.IsPopoverOpen, node.TagName == "dialog" && hasAttribute(node, "open"):
+		style.Set("display", "block")
+	case isMainSummary: // (0,1,2)
+	default:
+		style.Set("display", "none")
+	}
+}
+
+// applyDetailsSummaryUserAgentStyles applies the rules of the UA sheet for
+// details > summary:first-of-type, if they match node, and returns whether
+// they do (core/html/resources/html.css:1925-1933 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Only popovers have them yet.
+func applyDetailsSummaryUserAgentStyles(node *html.Node, style *Style) bool {
+	if !node.HasHTMLTagName("summary") || !node.Parent.HasHTMLTagName("details") || nthOfTypeIndex(node) != 1 {
+		return false
+	}
+	style.Set("display", "list-item")
+	style.Set("counter-increment", "list-item 0")
+	marker := ListStyleTypeDisclosureClosed
+	if hasAttribute(node.Parent, "open") {
+		marker = ListStyleTypeDisclosureOpen
+	}
+	expandShorthand(style, "list-style", string(marker)+" inside")
+	return true
 }
 
 // buildLayerOrder builds a combined layer order from all stylesheets.

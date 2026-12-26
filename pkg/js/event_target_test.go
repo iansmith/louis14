@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/dop251/goja"
 )
 
 // runEventLog runs script in an empty page and returns the window global
@@ -160,5 +162,64 @@ func TestEventTarget_BooleanObjectOptionsIsADictionary(t *testing.T) {
 		root.addEventListener("TestRendered", function () { log.push("capture"); }, true);`)
 	if want := "capture boolean-object"; got != want {
 		t.Errorf("log = %q, want %q", got, want)
+	}
+}
+
+// What cancels an event: Event::preventDefault (core/dom/events/event.cc:
+// 243-260), which does nothing in a passive listener (EventTarget::
+// FireEventListeners, core/dom/events/event_target.cc:1091), and the value an
+// event handler returns (JSEventHandler::InvokeInternal, bindings/core/v8/
+// js_event_handler.cc:54-209 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestEventListenersCancel(t *testing.T) {
+	doc := parseHTMLAt(t, scenarioDocumentURL, logMarkup)
+	engine := New()
+	setTestLayout(engine, doc)
+	engine.vm.Set("fire", func(call goja.FunctionCall) goja.Value {
+		ctx := engine.ctx
+		target := ctx.unwrapNode(call.Argument(0))
+		event := ctx.newDOMEvent(call.Argument(1).String(), true, call.Argument(2).ToBoolean(), call.Argument(0))
+		ctx.dispatchDOMEvent(target, event)
+		return engine.vm.ToValue(event.defaultPrevented)
+	})
+	compareWithChrome159(t, engine, doc, "event_listeners")
+}
+
+// Script can cancel the events of transitions and animations (TransitionEvent's
+// and AnimationEvent's constructors, core/events/transition_event.cc:42 and
+// core/events/animation_event.cc:50) but not those of a FileReader
+// (ProgressEvent's, core/events/progress_event.cc:47 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestWhichEventsCanBeCanceled(t *testing.T) {
+	doc, _ := runLayoutScripts(t, `<style>
+		@keyframes move { from { margin-left: 0px; } to { margin-left: 100px; } }
+		#a { animation: move 50ms linear 2; }
+		#t { transition: margin-left 50ms linear; margin-left: 0px; }
+		#t.on { margin-left: 100px; }
+	</style>`, waiting, `<div id="a">x</div><div id="t">x</div>`, `
+		var log = [];
+		function note(e) {
+			var before = e.defaultPrevented;
+			e.preventDefault();
+			log.push([e.type, e.cancelable, before, e.defaultPrevented].join(" "));
+		}
+		["animationstart", "animationiteration", "animationend", "transitionrun", "transitionstart", "transitionend"].forEach(function (type) {
+			document.addEventListener(type, note);
+		});
+		var reader = new FileReader();
+		reader.onload = note;
+		reader.readAsText(new Blob(["x"]));
+		var t = document.getElementById("t");
+		t.offsetTop;
+		t.className = "on";
+		setTimeout(function () {
+			document.body.setAttribute("data-log", log.sort().join(","));
+			takeScreenshot();
+		}, 1000);
+	`)
+	want := "animationend true false true,animationiteration true false true,animationstart true false true," +
+		"load false false false," +
+		"transitionend true false true,transitionrun true false true,transitionstart true false true"
+	if got := bodyAttr(t, doc, "data-log"); got != want {
+		t.Errorf("type, cancelable, defaultPrevented before and after preventDefault() =\n%q, want\n%q", got, want)
 	}
 }

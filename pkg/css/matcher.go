@@ -493,6 +493,10 @@ func matchesPseudoClass(node *html.Node, pc string, ctx matchContext) bool {
 		// Document::SetFocusedElement. louis14 sets that bit via the JS
 		// Element.focus() binding in pkg/js/dom.go.
 		return node.IsFocused
+	case pc == "popover-open":
+		// kPseudoPopoverOpen, core/css/selector_checker.cc:3015 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad.
+		return node.IsPopoverOpen
 	case pc == "visited":
 		// :visited reflects browsing history, which a static renderer has no
 		// general model for — so an arbitrary link is treated as unvisited.
@@ -766,7 +770,7 @@ func toValidDirValue(dir string) string {
 // is O(descendants) per match.
 func elementDirectionality(node *html.Node) Direction {
 	for n := node; n != nil; n = n.ParentOrShadowHostNode() {
-		if !isHTMLElement(n) {
+		if !n.IsHTMLElement() {
 			continue
 		}
 		switch dir := readDirAttr(n).value; {
@@ -782,13 +786,6 @@ func elementDirectionality(node *html.Node) Direction {
 		// No valid dir: the parent's directionality.
 	}
 	return DirectionLTR
-}
-
-// isHTMLElement reports whether n is an element in the HTML namespace
-// (Node::IsHTMLElement, core/dom/node.h:414-416 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func isHTMLElement(n *html.Node) bool {
-	return n.Type == html.ElementNode && n.NamespaceURI() == html.XHTMLNamespaceURI
 }
 
 // hasDirectionAuto reports whether n, an HTML element whose valid dir
@@ -823,7 +820,7 @@ func autoDirectionality(root *html.Node) (Direction, bool) {
 	// its HasTagName tests are of HTML names, and it reads dir on an HTML
 	// element only.
 	includeInTraversal := func(n *html.Node) bool {
-		if !isHTMLElement(n) {
+		if !n.IsHTMLElement() {
 			return true
 		}
 		switch n.TagName {

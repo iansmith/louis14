@@ -597,7 +597,9 @@ func (e *Engine) executeFrameCallbacks(frameTime float64) {
 // carry elapsedTime in seconds and pseudoElement; a TransitionEvent has
 // propertyName and an AnimationEvent animationName
 // (core/events/transition_event.idl, core/events/animation_event.idl @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Both can be canceled
+// (core/events/transition_event.cc:42, core/events/animation_event.cc:50 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (e *Engine) dispatchAnimationFrameEvents() {
 	if e.doc == nil || e.ctx == nil {
 		return
@@ -605,7 +607,7 @@ func (e *Engine) dispatchAnimationFrameEvents() {
 	for _, event := range e.doc.TakeAnimationFrameEvents() {
 		e.needsLayoutTreeUpdate = true
 		e.runInScript(func() {
-			e.ctx.dispatchEventWithInit(event.EventTarget(), event.EventType(), true, func(obj *goja.Object) {
+			e.ctx.dispatchEventWithInit(event.EventTarget(), event.EventType(), true, true, func(obj *goja.Object) {
 				switch event := event.(type) {
 				case *html.TransitionEvent:
 					_ = obj.Set("propertyName", event.PropertyName)
