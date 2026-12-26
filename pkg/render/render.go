@@ -5,7 +5,6 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
-	"iter"
 	"math"
 	"os"
 	"slices"
@@ -6882,7 +6881,7 @@ func lineStartX(box *layout.Box) float64 {
 // "next character" to leave a gap before when this is the last/only
 // segment, which is the only shape LOU-344's target tests exercise).
 func (r *Renderer) measureSegmentVisualWidthWithTabs(segBox *layout.Box, fontID int32, layer *PaintLayer) float64 {
-	return r.measureTabAwareAdvance(segBox.Text, segBox, fontID, layer)
+	return r.measureTabAwareAdvance(segBox.Text, segBox, fontID, layer, false)
 }
 
 // measureSegmentAdvanceWithTabs is measureSegmentVisualWidthWithTabs'
@@ -6895,7 +6894,7 @@ func (r *Renderer) measureSegmentVisualWidthWithTabs(segBox *layout.Box, fontID 
 // though the SELECTED segment's own width was already tab-stop-correct
 // (CodeRabbit review, LOU-344 PR #148).
 func (r *Renderer) measureSegmentAdvanceWithTabs(text string, refBox *layout.Box, fontID int32, layer *PaintLayer) float64 {
-	return r.measureTabAwareAdvance(text, refBox, fontID, layer)
+	return r.measureTabAwareAdvance(text, refBox, fontID, layer, true)
 }
 
 // measureTabAwareAdvance is the shared implementation behind
@@ -6905,8 +6904,13 @@ func (r *Renderer) measureSegmentAdvanceWithTabs(text string, refBox *layout.Box
 // un-sliced box.Text, so refBox must be the ORIGINAL box — refBox.X is
 // where the prefix starts, i.e. the line's text-run start). Either way
 // refBox.X anchors the tab-stop phase calculation relative to the line
-// start; only Parent/X are read, never refBox.Text itself.
-func (r *Renderer) measureTabAwareAdvance(text string, refBox *layout.Box, fontID int32, layer *PaintLayer) float64 {
+// start; only Parent/X are read, never refBox.Text itself. The text between
+// the tabs advances as measureSegmentAdvanceTrailing has it, includeTrailing
+// saying whether the last character of text keeps its spacing.
+func (r *Renderer) measureTabAwareAdvance(text string, refBox *layout.Box, fontID int32, layer *PaintLayer, includeTrailing bool) float64 {
+	if !strings.Contains(text, "\t") {
+		return r.measureSegmentAdvanceTrailing(text, fontID, layer, includeTrailing)
+	}
 	tabStopPx := r.tabStopIntervalPx(layer, fontID)
 	startX := lineStartX(refBox)
 	posFromLineStart := refBox.X - startX
@@ -6914,10 +6918,7 @@ func (r *Renderer) measureTabAwareAdvance(text string, refBox *layout.Box, fontI
 	segments := strings.Split(text, "\t")
 	for i, seg := range segments {
 		if seg != "" {
-			segW := r.measureTextStr(seg, fontID, layer.featureInputs())
-			if layer.WordSpacing != 0 {
-				segW += layer.WordSpacing * float64(strings.Count(seg, " "))
-			}
+			segW := r.measureSegmentAdvanceTrailing(seg, fontID, layer, includeTrailing || i < len(segments)-1)
 			total += segW
 			posFromLineStart += segW
 		}
@@ -7147,13 +7148,9 @@ func (r *Renderer) computeSpaceSkipWidths(layer *PaintLayer) spaceSkipWidths {
 	if line == nil {
 		return widths
 	}
-	at := slices.Index(line.Children, box)
-	if at < 0 {
-		return widths
-	}
-	scope := spaceSkipScope(line, box)
-	atLineLeft := skip.SkipStart && onlySkipSpaces(slices.Backward(line.Children[:at]), scope)
-	atLineRight := skip.SkipEnd && onlySkipSpaces(slices.All(line.Children[at+1:]), scope)
+	atLineLeft, atLineRight := spaceSkipLineEnds(line, box)
+	atLineLeft = atLineLeft && skip.SkipStart
+	atLineRight = atLineRight && skip.SkipEnd
 	if !atLineLeft && !atLineRight {
 		return widths
 	}
@@ -7166,10 +7163,7 @@ func (r *Renderer) computeSpaceSkipWidths(layer *PaintLayer) spaceSkipWidths {
 	left, right := layer.decorationInlineSize(), layer.decorationInlineSize()
 	if leading < len(str) {
 		advanceTo := func(end int) float64 {
-			if strings.Contains(str[:end], "\t") {
-				return r.measureSegmentAdvanceWithTabs(str[:end], box, fontID, layer)
-			}
-			return r.measureSegmentAdvance(str[:end], fontID, layer)
+			return r.measureSegmentAdvanceWithTabs(str[:end], box, fontID, layer)
 		}
 		left, right = 0, 0
 		if leading > 0 {
@@ -7198,61 +7192,148 @@ func (r *Renderer) computeSpaceSkipWidths(layer *PaintLayer) spaceSkipWidths {
 	return widths
 }
 
+// spaceSkipLineEnds reports whether Blink's cursor, walking the inline leaves
+// from textBox to line-left and to line-right, meets none but text of skip
+// spaces alone (InlineCursor::MoveToPreviousInlineLeaf and
+// MoveToNextInlineLeaf, core/layout/inline/inline_cursor.cc:1174-1260, and
+// the walks over them, core/paint/text_fragment_painter.cc:548-590, @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An atomic inline is no text.
+// The line's items come first and then those of the ruby annotations, each an
+// item list of its own (FragmentItemsBuilder::AddLine,
+// core/layout/inline/fragment_items_builder.cc:129-180 @ same SHA). From
+// inside an inline box fragment the walk is of that box's items alone
+// (spaceSkipScope), and, as Chrome 159 does, from inside an annotation of
+// that annotation's.
+func spaceSkipLineEnds(line, textBox *layout.Box) (left, right bool) {
+	at := slices.Index(line.Children, textBox)
+	block := containingLayoutNode(textBox)
+	if at < 0 || block == nil {
+		return false, false
+	}
+	scope := spaceSkipScope(line, textBox, block)
+	// stops reports whether the walk ends at item: an inline leaf in scope
+	// that is not text of skip spaces.
+	stops := func(item *layout.Box) bool {
+		if isTextFragment(item) && strings.TrimLeftFunc(item.Text, isDecorationSkipSpace) == "" {
+			return false
+		}
+		if item.IsHiddenForPaint || item.IsEllipsis || isFirstLineBand(item, block) ||
+			isInlineBoxFragment(item) || isFloat(item) || isOutOfFlow(item) {
+			return false // no inline leaf
+		}
+		return scope == nil || isInclusiveAncestor(scope, item.Node)
+	}
+	rubyTexts := sync.OnceValue(func() map[*html.Node]bool {
+		groups := inlinePaintGroups{rubyTexts: map[*html.Node]bool{}}
+		groups.addRubyTexts(block)
+		return groups.rubyTexts
+	})
+	// rubyTextOf returns the ruby annotation box is in, or nil.
+	rubyTextOf := func(box *layout.Box) *html.Node {
+		for n := box.Node; n != nil && n != block.DOMNode; n = html.LayoutTreeBuilderTraversalParent(n) {
+			if rubyTexts()[n] {
+				return n
+			}
+		}
+		return nil
+	}
+	own := rubyTextOf(textBox)
+	// stopsBeside is stops in the item list of textBox.
+	stopsBeside := func(item *layout.Box) bool {
+		return stops(item) && rubyTextOf(item) == own
+	}
+	left = !slices.ContainsFunc(line.Children[:at], stopsBeside)
+	right = !slices.ContainsFunc(line.Children[at+1:], stopsBeside)
+	if right && scope == nil && own == nil {
+		// The annotations follow the line's own items.
+		right = !slices.ContainsFunc(line.Children, func(item *layout.Box) bool {
+			return stops(item) && rubyTextOf(item) != nil
+		})
+	}
+	return left, right
+}
+
 // spaceSkipScope returns the inline box whose items Blink's cursor walks
 // from textBox (an inline box fragment's InlineCursor::CursorForDescendants),
-// the nearest one around it, or nil when the cursor walks the whole line, as
-// it does through culled inlines. The boxes are those with a fragment on
-// line, and textBox's own element where it has padding or margin
-// (LayoutInline::ComputeInitialShouldCreateBoxFragment,
-// core/layout/layout_inline.cc:179-227 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), for which louis14 makes no
-// fragment. It does not find such an inline further out, whose style no box
-// of the line carries.
-func spaceSkipScope(line, textBox *layout.Box) *html.Node {
-	var block *html.Node
-	if line.Parent != nil {
-		block = line.Parent.Node
-	}
-	for n := textBox.Node; n != nil && n != block; n = html.LayoutTreeBuilderTraversalParent(n) {
-		if n == textBox.Node && hasMarginOrPadding(textBox.Style) {
+// the nearest one around it below block, or nil when the cursor walks the
+// whole line, as it does through culled inlines. The boxes are those with a
+// fragment on line, and those Blink makes one for where louis14 makes none
+// (hasBoxFragmentInBlink).
+func spaceSkipScope(line, textBox *layout.Box, block *layout.LayoutInputNode) *html.Node {
+	var node *layout.LayoutInputNode // of the element last looked at
+	for n := textBox.Node; n != nil && n != block.DOMNode; n = html.LayoutTreeBuilderTraversalParent(n) {
+		if slices.ContainsFunc(line.Children, func(c *layout.Box) bool { return c.Node == n && isInlineBoxFragment(c) }) {
 			return n
 		}
-		if slices.ContainsFunc(line.Children, func(c *layout.Box) bool { return c.Node == n && isInlineBoxFragment(c) }) {
+		// The layout tree is searched once, then climbed with the elements.
+		if node != nil && node.Parent() != nil && node.Parent().DOMNode == n {
+			node = node.Parent()
+		} else {
+			node = inlineBoxNode(block, n)
+		}
+		if node != nil && hasBoxFragmentInBlink(node) {
 			return n
 		}
 	}
 	return nil
 }
 
-// hasMarginOrPadding reports that a margin or padding of style is non-zero on
-// some side (ComputedStyle::MayHaveMargin and MayHavePadding).
-func hasMarginOrPadding(style *css.Style) bool {
+// hasBoxFragmentInBlink reports whether Blink gives the inline node a box
+// fragment for something louis14, with nothing of it to paint, makes none
+// for: its padding or margin
+// (LayoutInline::ComputeInitialShouldCreateBoxFragment,
+// core/layout/layout_inline.cc:179-227), a block or an atomic inline in it
+// (InlineItemsBuilder's AppendBlockInInline and AppendAtomicInline), or an
+// inline in it with a margin, a vertical-align or a font of another height,
+// as a ruby annotation has (BoxInfo::ShouldCreateBoxFragmentForChild),
+// core/layout/inline/inline_items_builder.cc:256-281 and :1285-1337, @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. Blink compares the fonts'
+// ascents and descents (GetFontHeight, :249), this their sums.
+func hasBoxFragmentInBlink(node *layout.LayoutInputNode) bool {
+	style := node.Style()
 	if style == nil {
 		return false
 	}
-	return style.GetMargin() != (css.BoxEdge{}) || style.GetPadding() != (css.BoxEdge{})
-}
-
-// onlySkipSpaces reports whether every inline leaf among items, those of
-// them inside scope if scope is not nil, is text of skip spaces alone. An
-// atomic inline is no text (InlineCursor::MoveToPreviousInlineLeaf and
-// MoveToNextInlineLeaf, core/layout/inline/inline_cursor.cc:1174-1260, and
-// the walks over them, core/paint/text_fragment_painter.cc:548-590, @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func onlySkipSpaces(items iter.Seq2[int, *layout.Box], scope *html.Node) bool {
-	for _, item := range items {
-		if item.IsHiddenForPaint || item.IsEllipsis || isInlineBoxFragment(item) ||
-			isFloat(item) || isOutOfFlow(item) {
-			continue // no inline leaf
-		}
-		if scope != nil && !isInclusiveAncestor(scope, item.Node) {
-			continue
-		}
-		if !isTextFragment(item) || strings.TrimLeftFunc(item.Text, isDecorationSkipSpace) != "" {
+	if hasMargin(style) || hasPadding(style) {
+		return true
+	}
+	return slices.ContainsFunc(node.Children(), func(child *layout.LayoutInputNode) bool {
+		childStyle := child.Style()
+		if child.IsText() || childStyle == nil || childStyle.GetDisplay() == css.DisplayNone ||
+			child.IsFloatingOrOutOfFlowPositioned() || child.TagName() == "br" || child.TagName() == "wbr" {
 			return false
 		}
-	}
-	return true
+		if !layout.IsLayoutInline(childStyle, child.DOMNode) {
+			return true // an atomic inline or a block
+		}
+		if hasMargin(childStyle) || childStyle.GetVerticalAlign() != css.VerticalAlignBaseline {
+			return true
+		}
+		view := node.DocumentElement().LayoutView()
+		return view != nil && view.PrimaryFontHeight(childStyle) != view.PrimaryFontHeight(style)
+	})
+}
+
+// hasMargin reports that a margin of style is non-zero, a percentage
+// included, or auto, on some side (ComputedStyle::MayHaveMargin, which the
+// SetMargin* setters set, core/style/computed_style.h:3344-3373 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func hasMargin(style *css.Style) bool {
+	margin := style.GetMargin()
+	// Any percentage base but zero tells a zero percentage from another.
+	return margin.AutoTop || margin.AutoRight || margin.AutoBottom || margin.AutoLeft ||
+		style.GetAllMarginsForWidth(100) != (css.BoxEdge{})
+}
+
+// hasPadding is hasMargin for padding (MayHavePadding, :3423-3453).
+func hasPadding(style *css.Style) bool {
+	return style.GetPaddingForWidth(100) != (css.BoxEdge{})
+}
+
+// isFirstLineBand reports whether box is the ::first-line background of a
+// line of block: a box of no element, which is no item in Blink.
+func isFirstLineBand(box *layout.Box, block *layout.LayoutInputNode) bool {
+	return box.Node == nil && box.Style != nil && box.Style == block.FirstLineStyle
 }
 
 // drawTextDecoration renders underline, overline, or line-through decoration
