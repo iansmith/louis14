@@ -28,8 +28,10 @@ const (
 // the caret at offset, an offset in the text of t as laid out
 // (TextOffsetRange), and the item after it on its line. fragment is nil if
 // none holds offset, next if fragment ends its line. A hyphen is generated
-// text, which never holds the caret. Mirrors ComputeInlineCaretPosition
-// (:384-420).
+// text, which never holds the caret. An item hidden by text-overflow is
+// searched too: it has its whole range and comes before the one that shows its
+// part, so the caret is where it is in the text not truncated. Mirrors
+// ComputeInlineCaretPosition (:384-420).
 func ComputeInlineCaretPosition(root *Box, t *html.Node, offset int) (fragment, next *Box) {
 	var candidate, afterCandidate, first, afterFirst *Box
 	// visit looks through the items of b, which is on line, whose last
@@ -42,7 +44,7 @@ func ComputeInlineCaretPosition(root *Box, t *html.Node, offset int) (fragment, 
 			line, leaf = b, LastLogicalLeaf(items, b.IsRTLLine(), true)
 		}
 		for i, item := range items {
-			if item.TextNode == t && !item.IsHiddenForPaint {
+			if item.TextNode == t {
 				var after *Box
 				if i+1 < len(items) {
 					after = items[i+1]
@@ -156,7 +158,7 @@ func (b *Box) IsRTLLine() bool {
 func LastTextOffset(root *Box, t *html.Node) int {
 	end := 0
 	for _, item := range root.FragmentItems() {
-		if item.TextNode == t && !item.IsHiddenForPaint && !item.IsLineBreak {
+		if item.TextNode == t && !item.IsLineBreak {
 			end = max(end, item.TextOffset.End)
 		}
 		end = max(end, LastTextOffset(item, t))

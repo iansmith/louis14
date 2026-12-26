@@ -162,8 +162,7 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	vertical := tb.IsVerticalText
 	logical := fragmentLogicalText(tb)
 	ltr := layout.DirectionFromLevel(tb.BidiLevel) == layout.DirectionLTR
-	// Truncated text is shorter than its range.
-	local := characterStart(logical, min(tb.ShownTextOffset(textOffset), len(logical)))
+	local := characterStart(logical, tb.ShownTextOffset(textOffset))
 
 	// The caret's inline position, and its block extent: the text
 	// fragment's (cursor_block_size, caret_rect.cc:172-176). caretBlockExtent

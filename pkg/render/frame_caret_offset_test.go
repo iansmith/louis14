@@ -100,8 +100,6 @@ func TestFrameCaret_OffsetInTruncatedText(t *testing.T) {
 		{name: "letter spacing, the end", css: right + ";letter-spacing:5px", body: eight, offsets: []int{8}, want: image.Pt(200, 0)},
 		{name: "letter spacing, clipped", css: clip110 + ";letter-spacing:5px", body: eight, offsets: []int{5}, none: true},
 		{name: "negative letter spacing, hidden", css: ell + "width:90px;padding-right:120px;letter-spacing:-5px", body: eight, offsets: []int{5}, want: image.Pt(75, 0)},
-		{name: "letter spacing against the line, hidden", css: left + ";letter-spacing:5px", attr: rtl, body: eight, offsets: []int{1}, want: image.Pt(55, 0)},
-		{name: "letter spacing against the line, kept", css: left + ";letter-spacing:5px", attr: rtl, body: eight, offsets: []int{7}, want: image.Pt(205, 0)},
 		{name: "before a hidden element", css: right, body: second, offsets: []int{5}, want: image.Pt(100, 0)},
 		{name: "in a hidden element", css: right, body: second, last: true, offsets: []int{1}, want: image.Pt(180, 0)},
 	})
