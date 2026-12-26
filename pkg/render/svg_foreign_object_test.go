@@ -84,6 +84,18 @@ func TestSVGForeignObject_Paint(t *testing.T) {
 		{"mask", "",
 			`<svg width=200 height=200 viewBox="0 0 100 100"><mask id=m maskUnits=userSpaceOnUse x=0 y=0 width=100 height=100><rect x=10 y=10 width=20 height=20 fill="white"/></mask><foreignObject x=10 y=10 width=50 height=50 mask="url(#m)"><div class=g style="height:50px"></div></foreignObject><foreignObject x=60 y=60 width=30 height=30 mask="url(#none)"><div class=g style="height:50px"></div></foreignObject></svg>`,
 			[]px{{23, 23, g}, {57, 57, g}, {63, 40, w}, {123, 123, g}, {177, 177, g}, {183, 150, w}}},
+		{"mask under mix-blend-mode, opacity and backdrop-filter", "",
+			`<svg width=200 height=200><mask id=m><rect width=200 height=200 fill="white"/></mask><mask id=h><rect width=200 height=200 fill="#808080"/></mask><rect width=200 height=100 fill="yellow"/>` +
+				`<foreignObject width=30 height=30 mask="url(#m)" style="mix-blend-mode:multiply"><div style="background:cyan;height:30px"></div></foreignObject>` +
+				`<foreignObject x=40 width=30 height=30 mask="url(#h)" style="mix-blend-mode:multiply"><div style="background:cyan;height:30px"></div></foreignObject>` +
+				`<foreignObject transform="translate(80)" width=30 height=30 mask="url(#m)" style="backdrop-filter:invert(1)"></foreignObject>` +
+				`<foreignObject transform="translate(120)" width=30 height=30 mask="url(#h)" style="backdrop-filter:invert(1)"></foreignObject>` +
+				`<foreignObject x=160 width=30 height=30 mask="url(#h)" style="opacity:.5"><div style="background:cyan;height:30px"></div></foreignObject></svg>`,
+			[]px{{15, 15, color.RGBA{0, 255, 0, 255}}, {55, 15, color.RGBA{127, 255, 0, 255}}, {95, 15, b}, {135, 15, color.RGBA{127, 127, 128, 255}}, {175, 15, color.RGBA{191, 255, 64, 255}}, {35, 15, y}, {15, 35, y}}},
+		{"mask in an opacity group", "",
+			`<div style="opacity:.5"><svg width=200 height=200><mask id=h><rect width=200 height=200 fill="#808080"/></mask>` +
+				`<foreignObject width=30 height=30 mask="url(#h)"><div class=b style="height:30px"></div></foreignObject></svg></div>`,
+			[]px{{15, 15, color.RGBA{191, 191, 255, 255}}, {35, 15, w}}},
 		{"mask of a hidden element with visible content", "",
 			`<svg width=200 height=200><mask id=m maskUnits=userSpaceOnUse x=0 y=0 width=100 height=100><rect width=40 height=40 fill="white"/></mask><foreignObject x=10 y=10 width=50 height=50 mask="url(#m)" visibility=hidden><div class=g style="height:50px;visibility:visible"></div></foreignObject></svg>`,
 			[]px{{12, 12, g}, {38, 38, g}, {42, 20, w}, {20, 42, w}}},
@@ -105,6 +117,17 @@ func TestSVGForeignObject_Paint(t *testing.T) {
 		{"svg in the content", "",
 			`<svg width=200 height=200><foreignObject x=20 y=20 width=100 height=100><svg width=60 height=60 style="background:blue"><rect x=10 y=10 width=20 height=20 fill="green"/><foreignObject x=30 y=30 width=20 height=20><div style="background:yellow;height:20px"></div></foreignObject></svg></foreignObject></svg>`,
 			[]px{{22, 22, b}, {32, 32, g}, {48, 48, g}, {52, 52, y}, {68, 68, y}, {72, 72, b}, {82, 50, w}, {12, 12, w}}},
+		{"gradient of an svg in the content", "",
+			`<svg width=300 height=200 viewBox="0 0 150 100"><linearGradient id=g><stop stop-color="green"/></linearGradient><mask id=m maskUnits=userSpaceOnUse x=0 y=0 width=150 height=100><rect width=150 height=100 fill="white"/></mask>` +
+				`<foreignObject x=25 y=25 width=40 height=40><svg width=20 height=20><rect width=20 height=20 fill="url(#g)"/></svg></foreignObject>` +
+				`<foreignObject x=100 y=50 width=40 height=40 mask="url(#m)"><svg width=20 height=20><rect width=20 height=20 fill="url(#g)"/></svg></foreignObject></svg>`,
+			[]px{{52, 52, g}, {88, 88, g}, {92, 70, w}, {30, 30, w}, {202, 102, g}, {238, 138, g}, {242, 120, w}, {102, 52, w}}},
+		{"gradient of an svg in a transformed box", "",
+			`<div style="transform:scale(2);transform-origin:0 0;width:60px;height:60px;padding:10px"><svg width=20 height=20><linearGradient id=g><stop stop-color="green"/></linearGradient><rect width=20 height=20 fill="url(#g)"/></svg></div>`,
+			[]px{{22, 22, g}, {58, 58, g}, {15, 15, w}, {62, 40, w}}},
+		{"gradient of an svg in an opacity group", `body{background:black}`,
+			`<div style="opacity:.2"><svg width=20 height=20><linearGradient id=g><stop stop-color="blue"/></linearGradient><rect width=20 height=20 fill="url(#g)"/></svg></div>`,
+			[]px{{10, 10, color.RGBA{0, 0, 51, 255}}, {22, 10, color.RGBA{0, 0, 0, 255}}}},
 		{"transform-origin of an svg in the content", "",
 			`<svg width=200 height=200><foreignObject x=20 y=20 width=100 height=100><svg width=60 height=30 style="background:blue;transform:rotate(90deg)"></svg></foreignObject></svg>`,
 			[]px{{37, 22, b}, {63, 63, b}, {33, 40, w}, {67, 40, w}}},
@@ -114,6 +137,48 @@ func TestSVGForeignObject_Paint(t *testing.T) {
 			for _, p := range tc.pixels {
 				wantPixel(t, img, p.x, p.y, p.want, "Chrome's color")
 			}
+		})
+	}
+}
+
+// An SVG element other than <svg> makes no box as the child of a
+// <foreignObject> (LayoutSVGForeignObject::IsChildAllowed, core/layout/svg/
+// layout_svg_foreign_object.cc:32-38) or of an element that is not an SVG one
+// (SVGElement::LayoutObjectIsNeeded, core/svg/svg_element.cc:873-880 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), nor does the content in it. The
+// HTML parser puts no such element there, a script can.
+func TestSVGForeignObject_SVGChildren(t *testing.T) {
+	const box = "display:block;width:50px;height:50px;background:red"
+	for _, tc := range []struct {
+		name, script string
+		want         color.RGBA
+	}{
+		{"svg", `mk('rect',{width:50,height:50,fill:'green'},mk('svg',{width:50,height:50},fo))`, canvasGreen},
+		{"rect", `mk('rect',{style:'` + box + `'},fo)`, canvasWhite},
+		{"svg in a g", `mk('rect',{width:50,height:50,fill:'red'},mk('svg',{width:50,height:50},mk('g',{},fo)))`, canvasWhite},
+		{"svg in a g with display:contents", `mk('rect',{width:50,height:50,fill:'red'},mk('svg',{width:50,height:50},mk('g',{style:'display:contents'},fo)))`, canvasWhite},
+		{"g in a div", `mk('g',{style:'` + box + `'},div(''))`, canvasWhite},
+		{"g in a div with display:contents", `mk('g',{style:'` + box + `'},div('contents'))`, canvasWhite},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			img, _ := renderScripted(t, `<!DOCTYPE html><style>body{margin:0}svg{display:block}</style><svg width=200 height=200><foreignObject id=fo width=200 height=100></foreignObject></svg>
+<script>
+var fo = document.getElementById("fo");
+function mk(tag, attrs, parent) {
+  var e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (var k in attrs) e.setAttribute(k, attrs[k]);
+  parent.appendChild(e);
+  return e;
+}
+function div(display) {
+  var d = document.createElement("div");
+  d.style.display = display;
+  fo.appendChild(d);
+  return d;
+}
+`+tc.script+`
+</script>`, 200, 200)
+			wantPixel(t, img, 25, 25, tc.want, "Chrome's color")
 		})
 	}
 }
