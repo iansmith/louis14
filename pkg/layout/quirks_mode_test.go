@@ -71,15 +71,6 @@ var quirksViewportFillRows = []quirksRow{
 	{`<html style="overflow:hidden"><body style="margin:0"><div id=t style="margin:25px 0"></div>`,
 		`html=0,0 800x625 body=0,25 800x575 t=0,25 800x0`,
 		`html=0,0 800x25 body=0,25 800x0 t=0,25 800x0`},
-	// The margins that moved a block as tall as its content, here a list
-	// item that holds only its marker, stay its end margin strut in both
-	// modes: they collapse with the block after it. A block size ends that.
-	{`<body style="margin:0"><ul style="margin:0"><li style="margin-top:10px"><div style="margin:20px 0"></div></li></ul><div id=t style="height:5px"></div>`,
-		`html=0,0 800x600 body=0,20 800x580 t=0,58 800x5`,
-		`html=0,0 800x63 body=0,20 800x43 t=0,58 800x5`},
-	{`<body style="margin:0"><ul style="margin:0"><li style="margin-top:10px;height:30px"><div style="margin:20px 0"></div></li></ul><div id=t style="height:5px"></div>`,
-		`html=0,0 800x600 body=0,20 800x580 t=0,50 800x5`,
-		`html=0,0 800x55 body=0,20 800x35 t=0,50 800x5`},
 	{`<body><div style="height:10px"></div><div id=t style="height:50%"></div>`,
 		`html=0,0 800x600 body=8,8 784x584 t=8,18 784x292`,
 		`html=0,0 800x26 body=8,8 784x10 t=8,18 784x0`},
@@ -107,6 +98,54 @@ var quirksViewportFillRows = []quirksRow{
 	{`<body><div style="margin:15px 0"></div><div id=t style="height:20px;margin-top:30px"></div>`,
 		`html=0,0 800x600 body=8,30 784x562 t=8,30 784x20`,
 		`html=0,0 800x58 body=8,30 784x20 t=8,30 784x20`},
+}
+
+// quirksListItemMarginRows: the margins that moved a block as tall as its
+// content stay its end margin strut, in both modes: they collapse with the
+// block after it, and a body that fills the viewport takes them off its
+// size. A block size of its own ends them, and so does a line box
+// (BlockLayoutAlgorithm::FinishLayout,
+// core/layout/block_layout_algorithm.cc:1443-1459 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1422-1438 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A list item shows both. One
+// with a block child is as tall as its content at that rule, for its marker
+// is placed after it (:1461-1471 @ feb46ee8, :1440-1450 @ a9f50e52). One
+// without holds its marker in a line box (LineBreaker::BreakLine,
+// core/layout/inline/line_breaker.cc:1153-1155 @ feb46ee8, :1138-1140 @
+// a9f50e52), so its own margin does not come again after it.
+var quirksListItemMarginRows = []quirksRow{
+	// A block child: the margins stay, unless the item has a size of its own.
+	{`<body style="margin:0"><ul style="margin:0"><li style="margin-top:10px"><div style="margin:20px 0"></div></li></ul><div id=t style="height:5px"></div>`,
+		`html=0,0 800x600 body=0,20 800x580 t=0,58 800x5`,
+		`html=0,0 800x63 body=0,20 800x43 t=0,58 800x5`},
+	{`<body style="margin:0"><ul style="margin:0;padding:0"><li style="margin-top:50px"><div></div></li></ul><div id=t style="height:5px"></div>`,
+		`html=0,0 800x600 body=0,50 800x550 t=0,118 800x5`,
+		`html=0,0 800x123 body=0,50 800x73 t=0,118 800x5`},
+	{`<body style="margin:0"><ul style="margin:0"><li style="margin-top:10px;height:30px"><div style="margin:20px 0"></div></li></ul><div id=t style="height:5px"></div>`,
+		`html=0,0 800x600 body=0,20 800x580 t=0,50 800x5`,
+		`html=0,0 800x55 body=0,20 800x35 t=0,50 800x5`},
+	{`<body style="margin:0"><ul style="margin:0;padding:0"><li style="margin-top:50px;min-height:10px"><div></div></li></ul><div id=t style="height:5px"></div>`,
+		`html=0,0 800x600 body=0,50 800x550 t=0,68 800x5`,
+		`html=0,0 800x73 body=0,50 800x23 t=0,68 800x5`},
+	// No block child: the line box of the marker ends the margins.
+	{`<body style="margin:0"><ul style="margin:0;padding:0"><li style="margin-top:50px"></li></ul><div id=t style="height:5px"></div>`,
+		`html=0,0 800x600 body=0,50 800x550 t=0,68 800x5`,
+		`html=0,0 800x73 body=0,50 800x23 t=0,68 800x5`},
+	{`<body style="margin:0"><ul style="margin:0;padding:0"><li style="margin-top:50px"><span></span></li></ul><div id=t style="height:5px"></div>`,
+		`html=0,0 800x600 body=0,50 800x550 t=0,68 800x5`,
+		`html=0,0 800x73 body=0,50 800x23 t=0,68 800x5`},
+	{`<body style="margin:0"><ul style="margin:0;padding:0"><li style="margin-top:50px"><div style="float:left;width:5px;height:5px"></div></li></ul><div id=t style="height:5px"></div>`,
+		`html=0,0 800x600 body=0,50 800x550 t=0,68 800x5`,
+		`html=0,0 800x73 body=0,50 800x23 t=0,68 800x5`},
+	{`<body style="margin:0"><ul style="margin:0;padding:0"><li style="margin-top:50px"><div style="position:absolute"></div></li></ul><div id=t style="height:5px"></div>`,
+		`html=0,0 800x600 body=0,50 800x550 t=0,68 800x5`,
+		`html=0,0 800x73 body=0,50 800x23 t=0,68 800x5`},
+	{`<body style="margin:0"><ul style="margin:0;padding:0"><li style="margin-top:50px;margin-bottom:7px"></li></ul><div id=t style="height:5px"></div>`,
+		`html=0,0 800x600 body=0,50 800x550 t=0,75 800x5`,
+		`html=0,0 800x80 body=0,50 800x30 t=0,75 800x5`},
+	{`<body style="margin:0"><ul style="margin:0;padding:0"><li style="margin-top:30px"></li><li style="margin-top:30px"></li></ul><div id=t style="height:5px"></div>`,
+		`html=0,0 800x600 body=0,30 800x570 t=0,96 800x5`,
+		`html=0,0 800x101 body=0,30 800x71 t=0,96 800x5`},
 }
 
 // quirksPercentageRows: in quirks mode a percentage block size skips the
@@ -208,6 +247,103 @@ var quirksPercentageRows = []quirksRow{
 		`html=0,0 800x136 body=8,8 784x120 t=8,8 6x6`},
 }
 
+// quirksLinePercentageRows: a block gives its lines the sizes it gives its
+// block children, an available block size and a percentage block size
+// (BlockLayoutAlgorithm::CreateConstraintSpaceForChild,
+// core/layout/block_layout_algorithm.cc:3510-3511 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :3455-3456 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and an atomic inline takes
+// both from its line (BlockNode::LayoutAtomicInline,
+// core/layout/block_node.cc:1504-1508 @ feb46ee8, :1477-1481 @ a9f50e52).
+// So a percentage block size in a line resolves as a block child's does:
+// against the viewport less the margins, border and padding of the body
+// that fills it, through the blocks of auto block size in quirks mode, and
+// against nothing under such a block in no-quirks mode.
+var quirksLinePercentageRows = []quirksRow{
+	{`<body><iframe id=t style="height:100%;border:0;vertical-align:top"></iframe>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 300x584`,
+		`html=0,0 800x166 body=8,8 784x150 t=8,8 300x150`},
+	{`<body><span id=t style="display:inline-block;height:50%;width:5px;vertical-align:top"></span>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x292`,
+		`html=0,0 800x34 body=8,8 784x18 t=8,8 5x0`},
+	{`<body style="padding:50px"><span id=t style="display:inline-block;height:100%;width:5px;vertical-align:top"></span>`,
+		`html=0,0 800x600 body=8,8 784x584 t=58,58 5x484`,
+		`html=0,0 800x134 body=8,8 784x118 t=58,58 5x0`},
+	{`<body><div style="height:200px"><span id=t style="display:inline-block;height:50%;width:5px;vertical-align:top"></span></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x100`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 5x100`},
+	{`<body><div style="height:200px"><span id=t style="display:inline-block;height:50%;width:5px;vertical-align:top"></span><div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x100`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 5x100`},
+	{`<body><div style="min-height:200px"><span id=t style="display:inline-block;height:50%;width:5px;vertical-align:top"></span></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x292`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 5x0`},
+	{`<body><div><span id=t style="display:inline-block;height:50%;width:5px;vertical-align:top"></span></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x292`,
+		`html=0,0 800x34 body=8,8 784x18 t=8,8 5x0`},
+	{`<body><div style="height:200px"><div><span id=t style="display:inline-block;height:50%;width:5px;vertical-align:top"></span></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x100`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 5x0`},
+	{`<body><div style="height:200px"><div><span><span id=t style="display:inline-block;height:50%;width:5px;vertical-align:top"></span></span></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x100`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 5x0`},
+	{`<body><div style="height:200px"><div style="float:left"><span id=t style="display:inline-block;height:50%;width:5px;vertical-align:top"></span></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x100`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 5x0`},
+	{`<body><div style="height:200px"><div><div></div><span id=t style="display:inline-block;height:50%;width:5px;vertical-align:top"></span></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x100`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 5x0`},
+	{`<body><div style="height:200px"><div><canvas id=t width=10 height=10 style="height:50%;vertical-align:top"></canvas></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 100x100`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 10x10`},
+	{`<body><div style="height:200px"><div>x<div id=t style="float:left;height:50%;width:5px"></div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x100`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 5x0`},
+	{`<body><div style="height:200px"><div><span id=t style="display:inline-block;height:50%;min-height:20px;width:5px;vertical-align:top"></span></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x100`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 5x20`},
+}
+
+// quirksGridRowRows: a grid measures an item's row contribution with the
+// item's percentage block size indefinite, and lays out again any item whose
+// layout depends on that size (PhysicalFragment::DependsOnPercentageBlockSize,
+// core/layout/physical_fragment.cc:742-775 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). In quirks mode an item of auto
+// block size passes the size on, so it depends on it as soon as a
+// descendant that it reaches does.
+var quirksGridRowRows = []quirksRow{
+	{`<body style="margin:0"><div style="display:grid;height:400px;width:100px"><div id=t><div style="height:50%"></div></div><div></div></div>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 100x200`,
+		`html=0,0 800x400 body=0,0 800x400 t=0,0 100x200`},
+	{`<body style="margin:0"><div style="display:grid;height:400px;width:100px"><div id=t><div><div style="height:50%"></div></div></div><div></div></div>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 100x200`,
+		`html=0,0 800x400 body=0,0 800x400 t=0,0 100x200`},
+	{`<body style="margin:0"><div style="display:grid;height:200px;width:100px"><div id=t><div style="min-height:50%"></div></div><div></div></div>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 100x100`,
+		`html=0,0 800x200 body=0,0 800x200 t=0,0 100x100`},
+	{`<body style="margin:0"><div style="display:grid;height:200px;width:100px"><div id=t><div style="max-height:50%;overflow:hidden"><div style="height:300px"></div></div></div><div></div></div>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 100x300`,
+		`html=0,0 800x200 body=0,0 800x200 t=0,0 100x300`},
+	{`<body style="margin:0"><div style="display:grid;height:400px;width:100px;grid-template-columns:100px"><div id=t><canvas width=10 height=10 style="height:50%;display:block"></canvas></div><div></div></div>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 100x205`,
+		`html=0,0 800x400 body=0,0 800x400 t=0,0 100x205`},
+	{`<body style="margin:0"><div style="display:grid;height:400px;width:100px"><div id=t><div style="float:left;height:50%;width:5px"></div></div><div></div></div>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 100x200`,
+		`html=0,0 800x400 body=0,0 800x400 t=0,0 100x200`},
+	{`<body style="margin:0"><div style="display:grid;height:400px;width:100px"><div id=t style="font-size:0"><span style="display:inline-block;height:50%;width:5px;vertical-align:top"></span></div><div></div></div>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 100x200`,
+		`html=0,0 800x400 body=0,0 800x400 t=0,0 100x200`},
+	{`<body style="margin:0"><div style="display:grid;height:400px;width:100px"><div id=t style="font-size:0"><span><i><span style="display:inline-block;height:50%;width:5px;vertical-align:top"></span></i></span></div><div></div></div>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 100x200`,
+		`html=0,0 800x400 body=0,0 800x400 t=0,0 100x200`},
+	{`<body style="margin:0"><div style="display:grid;height:400px;width:100px"><div id=t style="font-size:0"><i style="display:inline-block;vertical-align:top"><span style="display:inline-block;height:50%;width:5px;vertical-align:top"></span></i></div><div></div></div>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 100x200`,
+		`html=0,0 800x400 body=0,0 800x400 t=0,0 100x200`},
+	{`<body style="margin:0"><div style="display:grid;height:400px;width:100px;grid-template-columns:100px"><div id=t style="font-size:0"><canvas width=10 height=10 style="height:50%;vertical-align:top"></canvas></div><div></div></div>`,
+		`html=0,0 800x600 body=0,0 800x600 t=0,0 100x205`,
+		`html=0,0 800x400 body=0,0 800x400 t=0,0 100x205`},
+}
+
 // quirksPageRects lays src out in an 800x600 viewport and returns the border
 // boxes of <html>, <body> and #t in the form of a quirksRow.
 func quirksPageRects(t *testing.T, src string) string {
@@ -246,15 +382,27 @@ func TestQuirksModeBodyAndHTMLFillViewport(t *testing.T) {
 	testQuirksRows(t, quirksViewportFillRows)
 }
 
+func TestQuirksModeListItemEndMarginStrut(t *testing.T) {
+	testQuirksRows(t, quirksListItemMarginRows)
+}
+
 func TestQuirksModePercentageBlockSize(t *testing.T) {
 	testQuirksRows(t, quirksPercentageRows)
+}
+
+func TestQuirksModeLinePercentageBlockSize(t *testing.T) {
+	testQuirksRows(t, quirksLinePercentageRows)
+}
+
+func TestQuirksModeGridRowContribution(t *testing.T) {
+	testQuirksRows(t, quirksGridRowRows)
 }
 
 // Limited-quirks mode has only the line-height quirk: percentages and the
 // viewport fill are those of no-quirks mode (both ask Document::InQuirksMode).
 func TestLimitedQuirksModeLaysOutAsNoQuirks(t *testing.T) {
 	const doctype = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">`
-	for _, rows := range [][]quirksRow{quirksViewportFillRows, quirksPercentageRows} {
+	for _, rows := range [][]quirksRow{quirksViewportFillRows, quirksListItemMarginRows, quirksPercentageRows, quirksLinePercentageRows, quirksGridRowRows} {
 		for _, row := range rows {
 			checkQuirksPage(t, "limited-quirks", doctype, row.page, row.noQuirks)
 		}
