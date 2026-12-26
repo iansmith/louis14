@@ -43,6 +43,14 @@ func TestResolveBidiLevels_Unidirectional(t *testing.T) {
 		{"plaintext rtl paragraphs", plaintext, alefBet + "\n" + rle + "  " + alefBet + "  " + pdf, "11111111111"},
 		{"ltr embedding of Latin", ltr, "ab " + lre + "cd" + pdf + " ef", "0000000000"},
 		{"Arabic digits alone", ltr, arabicDigits, "00"},
+		// ICU counts a first-strong isolate that no character has decided
+		// as ltr only when it is still open at the text's end, not at a
+		// paragraph separator ("first-strong isolate open at the end"
+		// has the former).
+		{"first-strong isolate open at a separator", rtl, rle + "  " + alefBet + pdf + fsi + "\n" + alefBet, "1111111111"},
+		// Each character of a text of one direction has the first
+		// paragraph's level, whatever its own paragraph's.
+		{"plaintext paragraphs of two base levels", plaintext, "\u05d0\n" + lro, "111"},
 
 		// One direction is decided for the whole text, not a paragraph:
 		// another paragraph's keeps this one's trailing spaces apart.
@@ -54,6 +62,7 @@ func TestResolveBidiLevels_Unidirectional(t *testing.T) {
 		{"ltr embedding of a space", rtl, lre + " " + pdf + rle + alefBet + pdf, "2233331"},
 		{"ltr isolate of spaces", rtl, lri + "  " + pdi + "\u05d0", "12211"},
 		{"first-strong isolate of neutrals", rtl, fsi + " ! " + pdi, "12211"},
+		{"first-strong isolate open at the end", rtl, rle + "  " + alefBet + pdf + fsi, "3333311"},
 		{"Arabic digits around a space", ltr, "\u0661 \u0662", "212"},
 		// ICU sees the surrogates of a supplementary character as BN, a
 		// possible neutral next to an Arabic number.
