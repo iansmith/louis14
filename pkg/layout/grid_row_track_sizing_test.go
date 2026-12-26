@@ -302,6 +302,10 @@ func TestGridRowContributionPercentageDescendantKeptLayout(t *testing.T) {
 		{"start", "align-items:start", "section", box},
 		{"baseline", "align-items:baseline; grid-template-columns:50px 50px", "section", box},
 		{"stretched in an empty row", "align-content:start; font-size:0; line-height:0", "section", box},
+		{"inside an inline box", "align-items:start", "section", `<span><i>` + box + `</i></span>`},
+		{"inside an atomic inline", "align-items:start", "section", `<i style="display:inline-block">` + box + `</i>`},
+		{"replaced inline", "align-items:start", "section", `<canvas id=box width=10 height=10 style="height:100%"></canvas>`},
+		{"float", "align-items:start", "section", `<div id=box style="float:left; width:10px; height:100%"></div>`},
 		{"fieldset, block child", "align-items:start", "fieldset", `<div id=box style="height:100%"></div>`},
 		{"fieldset, inline child", "align-items:start", "fieldset", box},
 		{"fieldset, under a block child", "align-items:start", "fieldset", `<div>` + box + `</div>`},
@@ -320,35 +324,49 @@ func TestGridRowContributionPercentageDescendantKeptLayout(t *testing.T) {
 }
 
 // Which items are measured again: those whose first-pass layout may depend
-// on the percentage resolution block size. #item's own size counts too.
+// on the percentage resolution block size (PhysicalFragment::
+// DependsOnPercentageBlockSize, core/layout/physical_fragment.cc:742-775 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). #item's own size always counts.
+// What is inside it counts only where #item passes its percentage size on:
+// in a quirks-mode document, when its block size is auto. In no-quirks mode
+// its lines and floats are given an indefinite size, as its block children
+// are (TestGridRowContributionPercentageDescendantKeptLayout).
 func TestGridItemDependsOnPercentageBlockSize(t *testing.T) {
 	const pct = `<b style="display:inline-block; height:50%"></b>`
 	for _, tc := range []struct {
 		name, style, content string
-		want                 bool
+		want, wantQuirks     bool
 	}{
-		{"fixed heights", "", `<b style="display:inline-block; height:5px"></b><div style="height:5px"></div>`, false},
-		{"own min-height", "min-height:50%", ``, true},
-		{"under a fixed height", "height:20px", pct, false},
-		{"an inline box's own height", "", `<span style="height:50%">x</span>`, false},
-		{"a replaced inline's height", "", `<canvas style="height:50%"></canvas>`, true},
-		{"inline child", "", `<b style="display:inline-block; max-height:50%"></b>`, true},
-		{"calc", "", `<b style="display:inline-block; height:calc(50% + 1px)"></b>`, true},
-		{"inside an inline box", "", `<span><i>` + pct + `</i></span>`, true},
-		{"inside an atomic inline", "", `<i style="display:inline-block">` + pct + `</i>`, true},
-		{"float", "", `<div style="float:left; height:50%"></div>`, true},
-		{"block child", "", `<div style="height:50%"></div>`, false},
-		{"under a block child", "", `<div>` + pct + `</div>`, false},
-		{"grid items", "", `<i style="display:inline-grid"><b style="height:50%"></b></i>`, false},
-		{"out of flow", "", `<div style="position:absolute; height:50%"></div>`, false},
+		{"fixed heights", "", `<b style="display:inline-block; height:5px"></b><div style="height:5px"></div>`, false, false},
+		{"own min-height", "min-height:50%", ``, true, true},
+		{"under a fixed height", "height:20px", pct, false, false},
+		{"an inline box's own height", "", `<span style="height:50%">x</span>`, false, false},
+		{"a replaced inline's height", "", `<canvas style="height:50%"></canvas>`, false, true},
+		{"inline child", "", `<b style="display:inline-block; max-height:50%"></b>`, false, true},
+		{"calc", "", `<b style="display:inline-block; height:calc(50% + 1px)"></b>`, false, true},
+		{"inside an inline box", "", `<span><i>` + pct + `</i></span>`, false, true},
+		{"inside an atomic inline", "", `<i style="display:inline-block">` + pct + `</i>`, false, true},
+		{"float", "", `<div style="float:left; height:50%"></div>`, false, true},
+		{"block child", "", `<div style="height:50%"></div>`, false, true},
+		{"block child's min-height", "", `<div style="min-height:50%"></div>`, false, true},
+		{"under a block child", "", `<div>` + pct + `</div>`, false, true},
+		{"under two block children", "", `<div><div><div style="height:50%"></div></div></div>`, false, true},
+		{"under a block child with a height", "", `<div style="height:20px">` + pct + `</div>`, false, false},
+		{"grid items", "", `<i style="display:inline-grid"><b style="height:50%"></b></i>`, false, false},
+		{"out of flow", "", `<div style="position:absolute; height:50%"></div>`, false, false},
 	} {
-		fl := layoutFallbackHTML(t, `<!DOCTYPE html><div style="display:grid"><section id=item style="`+tc.style+`">`+tc.content+`</section></div>`, nil)
-		item := findBox(fl.root, byID("item"))
-		if item == nil || item.LayoutNode == nil {
-			t.Fatalf("%s: no #item", tc.name)
-		}
-		if got := gridItemDependsOnPercentageBlockSize(item.LayoutNode, WritingDirectionMode{}); got != tc.want {
-			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		for _, mode := range []struct {
+			name, doctype string
+			want          bool
+		}{{"no-quirks", `<!DOCTYPE html>`, tc.want}, {"quirks", ``, tc.wantQuirks}} {
+			fl := layoutFallbackHTML(t, mode.doctype+`<div style="display:grid"><section id=item style="`+tc.style+`">`+tc.content+`</section></div>`, nil)
+			item := findBox(fl.root, byID("item"))
+			if item == nil || item.LayoutNode == nil {
+				t.Fatalf("%s, %s: no #item", tc.name, mode.name)
+			}
+			if got := gridItemDependsOnPercentageBlockSize(item.LayoutNode, WritingDirectionMode{}); got != mode.want {
+				t.Errorf("%s, %s: %v, want %v", tc.name, mode.name, got, mode.want)
+			}
 		}
 	}
 }
