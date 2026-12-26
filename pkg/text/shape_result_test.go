@@ -39,8 +39,14 @@ func ligatureFont() *Font {
 
 func arabicFont(t *testing.T) *Font {
 	t.Helper()
+	return wptFont(t, "LOU1303-Arabic", "Scheherazade-Regular.woff")
+}
+
+// wptFont is the font of a file of the WPT fonts directory.
+func wptFont(t *testing.T, family, file string) *Font {
+	t.Helper()
 	fr := NewFontRegistry()
-	path := registerTestFace(t, fr, "LOU1303-Arabic", "Scheherazade-Regular.woff", func(url string) ([]byte, error) {
+	path := registerTestFace(t, fr, family, file, func(url string) ([]byte, error) {
 		return os.ReadFile("../visualtest/testdata/wpt-css3/fonts/" + url)
 	})
 	return configWithRegistry(fr).NewFontForPath(path)
