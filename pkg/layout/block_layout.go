@@ -1815,20 +1815,24 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 					// A child that is not placed leaves the position and the
 					// pending margins as they were, its clearance undone (Blink's
 					// previous_inflow_position, only updated past the break,
-					// :2740 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+					// block_layout_algorithm.cc:2740 @
+					// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 					blockCursor = cursorBeforeChild
 					switch {
 					case isBfcBlockOffsetUnresolved():
 						// The child's margins place this block, below.
 					case offsetWasUnresolved:
 						// Used up: the child's position settled this block's
-						// offset (ResolveBfcBlockOffset, :3831-3832).
+						// offset (ResolveBfcBlockOffset,
+						// block_layout_algorithm.cc:3831-3832 @
+						// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 						prevMarginStrut = MarginStrut{}
 					case bla.space.HasKnownFragmentainerBlockSize():
 						// The rest of the fragmentainer is taken up: only a
 						// block that ends before its content has a next sibling
 						// here, and no margin of the content reaches that
-						// (FinishLayout, :1422-1438).
+						// (FinishLayout, block_layout_algorithm.cc:1422-1438 @
+						// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 						prevMarginStrut = MarginStrut{}
 					default:
 						prevMarginStrut = strutBeforeChild
