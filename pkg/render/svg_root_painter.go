@@ -1,6 +1,8 @@
 package render
 
 import (
+	"image"
+
 	"louis14/pkg/geometry"
 	"louis14/pkg/layout"
 	"louis14/pkg/layout/svg"
@@ -54,32 +56,30 @@ func (r *Renderer) paintSVGRoot(layer *PaintLayer) {
 	isDocumentElement := box.LayoutNode.IsDocumentElement()
 	contentToDevice := transformToPixelSnappedBorderBox(box, isDocumentElement)
 
-	// DeviceFromUser at the root paint scope is contentToDevice ·
-	// LocalToBorderBoxTransform: maps a point in the outermost SVG's
-	// user-space coords into device (page-pixel) coords. Each
-	// scopedSVGTransformState composes its own transform on top as the
-	// paint walk descends. Paint servers use this when fill is `url(#…)`
-	// to know the device rect they need to iterate.
-	deviceFromUser := contentToDevice.Compose(root.LocalToBorderBoxTransform)
+	// Push a scope so the translation + viewBox transform pop cleanly.
+	r.dc.Push()
+	defer r.dc.Pop()
+
+	t := contentToDevice.Compose(root.LocalToBorderBoxTransform)
+	r.dc.MultiplyMatrix(t.A, t.B, t.C, t.D, t.E, t.F)
+
+	// Paint servers and masks write pixels straight to the target, which an
+	// opacity group of the draw context (PushGroup) leaves behind.
+	outerTarget := r.target
+	r.target = r.dc.Image().(*image.RGBA)
+	defer func() { r.target = outerTarget }()
 
 	pctx := &svgPaintContext{
 		dc: r.dc,
 		viewport: geometry.NewRectF(0, 0,
 			root.ContainerSize.Width, root.ContainerSize.Height),
 		CurrentTransform:  geometry.Identity(),
-		DeviceFromUser:    deviceFromUser,
+		DeviceFromUser:    geometry.AffineTransformFromTransform(drawContextTransform(r.dc)),
 		Resources:         root.Resources,
 		Renderer:          r,
 		SelectionRenderer: r,
 		rootLayer:         layer,
 	}
-
-	// Push a scope so the translation + viewBox transform pop cleanly.
-	r.dc.Push()
-	defer r.dc.Pop()
-
-	t := deviceFromUser
-	r.dc.MultiplyMatrix(t.A, t.B, t.C, t.D, t.E, t.F)
 
 	// Recurse children.
 	for _, child := range root.Children {

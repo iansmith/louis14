@@ -38,13 +38,13 @@ type svgPaintContext struct {
 	// DeviceFromUser maps a point in the current node's local
 	// user-space coordinate system to the destination image's device
 	// pixel coordinate system (in an effect buffer, the buffer's pixels:
-	// newSVGEffectSource). Equal to the composed transform stack
-	// the DrawContext has pushed:
+	// newSVGEffectSource). Equal to the matrix of the draw context, its
+	// affine part under a projective one (LOU-778):
 	//
-	//   contentToDevice · root.LocalToBorderBoxTransform ·
-	//     CurrentTransform
+	//   the <svg>'s ancestors' transforms · contentToDevice ·
+	//     root.LocalToBorderBoxTransform · CurrentTransform
 	//
-	// The first two factors are Blink's
+	// The middle two factors are Blink's
 	// SVGRootPainter::TransformToPixelSnappedBorderBox
 	// (core/paint/svg_root_painter.cc:28-67 @ Chromium
 	// 5992657f556bcd9d207a4aca187488462f027cab). louis14's

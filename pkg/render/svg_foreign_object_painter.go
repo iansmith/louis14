@@ -1,6 +1,9 @@
 package render
 
 import (
+	"image"
+	"image/draw"
+
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/html"
@@ -16,7 +19,8 @@ import (
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which paint it with
 // PaintLayerPainter::PaintLayerForReplacedNormalFlowStackingContext: the layer
 // applies the element's effects, clip-path and mask (ScopedSVGPaintState
-// leaves them to it, scoped_svg_paint_state.cc:126-131).
+// leaves them to it, scoped_svg_paint_state.cc:126-131 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
 // It paints nothing without a layer: an element whose box was not made.
 func paintSVGForeignObject(pctx *svgPaintContext, foreignObject *svg.SVGForeignObject) {
@@ -30,22 +34,70 @@ func paintSVGForeignObject(pctx *svgPaintContext, foreignObject *svg.SVGForeignO
 	// A mask that is a <mask> reference is the SVG one, in the element's user
 	// space (SVGMaskPainter::PaintSVGMaskLayer with ReferenceBoxForEffects,
 	// core/paint/svg_mask_painter.cc:119-133), over the border box
-	// (CSSMaskPainter::MaskBoundingBox, css_mask_painter.cc:44-98). One that
-	// resolves to no <mask> is no mask (HasSingleInvalidSVGMaskLayer), and any
-	// other mask is the layer's (hasSVGMask).
+	// (CSSMaskPainter::MaskBoundingBox, css_mask_painter.cc:44-98; both @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). One that resolves to no
+	// <mask> is no mask (HasSingleInvalidSVGMaskLayer), and any other mask is
+	// the layer's (hasSVGMask).
 	masker := lookupSVGElementMasker(pctx, foreignObject.Style)
 	if masker == nil {
 		paintSVGForeignObjectLayer(pctx, layer)
 		return
 	}
-	box := foreignObject.ObjectBoundingBox()
-	maskClip := rectFFromRect(geometry.ToEnclosingRect(box))
-	paintSVGContentAsGroup(pctx, masker, 1, maskClip, box, func(bufferCtx *svgPaintContext) bool {
-		clip := pushScopedSVGTransform(bufferCtx, geometry.Identity(), maskClip)
-		defer clip.Close()
-		paintSVGForeignObjectLayer(bufferCtx, layer)
-		return true
+	paintUnderSVGMask(pctx, masker, foreignObject.ObjectBoundingBox(), func() {
+		paintSVGForeignObjectLayer(pctx, layer)
 	})
+}
+
+// paintUnderSVGMask paints an SVG element under masker, over the pixels around
+// box, the element's reference box for effects. paint draws the element with
+// its other effects. It paints onto the canvas, where a mix-blend-mode or a
+// backdrop-filter finds its backdrop, and then takes back what the mask hides:
+// a pixel goes from its color before to its color after by the mask's value.
+//
+// no Blink analog: Blink's mask is an effect node in the element's effect,
+// which blends the content after it is masked (FragmentPaintPropertyTreeBuilder
+// ::UpdateEffect). Opacity, blending and backdrop-filter are linear in that
+// mask, so the result is the same.
+func paintUnderSVGMask(pctx *svgPaintContext, masker *svg.SVGResourceMasker, box geometry.RectF, paint func()) {
+	canvas := pctx.Renderer.target
+	maskClip := rectFFromRect(geometry.ToEnclosingRect(box))
+	type maskedRegion struct{ before, mask *image.RGBA }
+	var regions []maskedRegion
+	forEachSVGEffectBuffer(pctx, maskClip, func(toDevice geometry.Transform, bounds image.Rectangle) {
+		before := image.NewRGBA(bounds)
+		draw.Draw(before, bounds, canvas, bounds.Min, draw.Src)
+		mask := pctx.Renderer.rasterizeSVGElementMask(masker, box, pctx.viewport.Size,
+			bounds.Dx(), bounds.Dy(), bounds.Min.X, bounds.Min.Y, toDevice)
+		regions = append(regions, maskedRegion{before, mask})
+	})
+	if len(regions) == 0 {
+		return
+	}
+
+	clip := pushScopedSVGTransform(pctx, geometry.Identity(), maskClip)
+	paint()
+	clip.Close()
+
+	maskValue := luminanceAlpha
+	if masker.MaskType == svg.SVGMaskTypeAlpha {
+		maskValue = alphaAlpha
+	}
+	for _, region := range regions {
+		bounds := region.before.Rect
+		for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+			for x := bounds.Min.X; x < bounds.Max.X; x++ {
+				from := region.before.Pix[region.before.PixOffset(x, y):][:4]
+				to := canvas.Pix[canvas.PixOffset(x, y):][:4]
+				if [4]uint8(from) == [4]uint8(to) {
+					continue
+				}
+				t := float64(maskValue(region.mask, x-bounds.Min.X, y-bounds.Min.Y)) / 255
+				for i := range to {
+					to[i] = lerpU8(from[i], to[i], t)
+				}
+			}
+		}
+	}
 }
 
 // paintSVGForeignObjectLayer paints a <foreignObject>'s layer in pctx's

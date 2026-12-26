@@ -11,6 +11,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
+	"louis14/pkg/layout/svg"
 	"louis14/pkg/text"
 )
 
@@ -580,7 +581,7 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 
 		case html.ElementNode:
 			childStyle := b.styles[child]
-			if childStyle == nil {
+			if childStyle == nil || !isSVGChildAllowed(node, child) {
 				continue
 			}
 			if childStyle.GetDisplay() == css.DisplayNone {
@@ -807,7 +808,7 @@ func (b *LayoutTreeBuilder) expandContentsChildren(contents *html.Node, layoutPa
 			out = append(out, createTextLayoutObjectForDisplayContents(child, contentsStyle, layoutParentStyle))
 		case html.ElementNode:
 			childStyle := b.styles[child]
-			if childStyle == nil {
+			if childStyle == nil || !isSVGChildAllowed(contents, child) {
 				continue
 			}
 			if childStyle.GetDisplay() == css.DisplayNone {
@@ -833,6 +834,16 @@ func (b *LayoutTreeBuilder) expandContentsChildren(contents *html.Node, layoutPa
 	}
 
 	return out
+}
+
+// isSVGChildAllowed reports whether child, when it is an SVG element, can have
+// a layout object under its flat-tree parent. One other than <svg> needs an SVG
+// parent (SVGElement::LayoutObjectIsNeeded, core/svg/svg_element.cc:873-880 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) that takes SVG children. A child
+// that is not allowed has no layout object, and neither does its content.
+func isSVGChildAllowed(parent, child *html.Node) bool {
+	return !child.IsSVGElement() || child.TagName == "svg" ||
+		(parent.IsSVGElement() && svg.TakesSVGChildren(parent.TagName))
 }
 
 // createTextLayoutObjectForDisplayContents returns the layout node for a
