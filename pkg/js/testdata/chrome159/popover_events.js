@@ -352,4 +352,12 @@ step("sources in shadow trees", [function () {
 		c.showPopover({source: p[1]}); c.hidePopover();
 	});
 }]);
+step("assigning to the attributes", [function () {
+	a = add("manual");
+	a.onbeforetoggle = function (event) {
+		["oldState", "newState", "source"].forEach(function (name) { event[name] = "z"; });
+		log([event.oldState, event.newState, event.source === document.body].join(" "));
+	};
+	a.showPopover({source: document.body});
+}]);
 runSteps();

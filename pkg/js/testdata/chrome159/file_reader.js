@@ -28,9 +28,10 @@ empty.onload = function() {
       s.onload = function() {
         log("binary:" + s.result.length + ":" + s.result.charCodeAt(0) + "," + s.result.charCodeAt(1));
         var again = new FileReader(), n = 0;
-        again.onload = function() {
+        again.onload = function(event) {
           log("again:" + again.result);
           if (++n == 1) { again.readAsText(new Blob(["second"])); log("restart:" + again.readyState + ":" + again.result); }
+          else setTimeout(function() { log("after the event:" + (event.target === again) + ":" + event.currentTarget + ":" + event.eventPhase); });
         };
         again.readAsText(new Blob(["first"]));
       };

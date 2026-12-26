@@ -116,3 +116,54 @@ test("a passive listener removed", function (type) {
 	host[name]("load", prevent, options);
 	log(name + " reads " + read);
 });
+[["Reflect.get", Reflect.get], ["Reflect.get bound", Reflect.get.bind(null, {}, "x")], ["Math.max", Math.max]].forEach(function (f) {
+	test("the event handler " + f[0], function (type) { inner["on" + type] = f[1]; });
+});
+["preventDefault", "stopPropagation", "stopImmediatePropagation"].forEach(function (name) {
+	test(name + "() of another this", function (type) {
+		inner.addEventListener(type, function (event) {
+			[["undefined", undefined], ["{}", {}], ["an object that inherits from the event", Object.create(event)]].forEach(function (value) {
+				try {
+					event[name].call(value[1]);
+					log(" " + value[0] + " ok");
+				} catch (e) {
+					log(" " + value[0] + " " + e.name + ": " + e.message);
+				}
+			});
+		});
+		inner.addEventListener(type, function () { log(" the next listener"); });
+	});
+});
+test("preventDefault() of another event", function (type) {
+	inner.addEventListener(type, function (event) {
+		outer.addEventListener("nested", function (nested) {
+			nested.preventDefault.call(event);
+			log(" nested " + nested.defaultPrevented);
+		});
+		fire(outer, "nested", true);
+	});
+});
+test("assigning to the attributes", function (type) {
+	var names = ["type", "bubbles", "cancelable", "composed", "defaultPrevented", "eventPhase", "target", "currentTarget"], kept;
+	function values(event) {
+		return " " + names.map(function (name) {
+			return event[name] === inner ? "inner" : event[name] === outer ? "outer" : event[name];
+		}).join(" ");
+	}
+	inner.addEventListener(type, function (event) {
+		kept = event;
+		names.forEach(function (name) { event[name] = 7; });
+		log(values(event));
+		names.forEach(function (name) {
+			try {
+				(function () { "use strict"; event[name] = 7; })();
+				log(" " + name + " assigned");
+			} catch (e) {
+				log(" " + name + " " + e.name);
+			}
+		});
+	});
+	outer.addEventListener(type, function (event) { log(values(event)); });
+	fire(inner, type, true);
+	log(values(kept));
+});
