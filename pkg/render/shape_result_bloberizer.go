@@ -15,8 +15,8 @@ import (
 // stretch of a shape result, each with its position from the text's origin.
 // isHorizontal says whether the glyphs advance along x. It stands for the
 // blob's canvas rotation, which a run of pkg/text does not export: upright
-// glyphs do not, whatever the others' orientation is, since sideways text is
-// horizontal text on a canvas its caller has turned.
+// glyphs do not advance along x (kRotateCanvasUpright), and the others do,
+// sideways ones included, since the canvas of sideways text is turned.
 // It is a run of an SkTextBlob in Blink
 // (ShapeResultBloberizer::CommitPendingRun,
 // shaping/shape_result_bloberizer.cc:186-247), and one DrawGlyphs call here.
@@ -95,6 +95,11 @@ func (b *shapeResultBloberizer) blobs() []blobRun { return b.runs }
 // at. S9 moves the size to the run. A font drawn slanted
 // (text.SyntheticItalic) is drawn under the skew drawTextRuns draws it under;
 // in Blink the skew is the SkFont's.
+//
+// On the turned canvas of sideways text (concatRelativeToPhysical) a run of
+// upright glyphs, as the text-overflow string of a sideways fragment may
+// have, is drawn turned back a quarter about (x, y), as DrawTextBlobs draws a
+// kRotateCanvasUpright blob (:655-671).
 func (r *Renderer) drawShapeResult(dc textshape.DrawContext, view *text.ShapeResultView, from, to int, x, y float64, layer *PaintLayer) {
 	for _, run := range fillGlyphs(view, from, to).blobs() {
 		fontID := r.openFont(run.fontPath, layer.FontSize)
@@ -114,14 +119,16 @@ func (r *Renderer) drawShapeResult(dc textshape.DrawContext, view *text.ShapeRes
 			p.X += dx - skewX*p.Y
 			p.Y += y
 		}
+		dc.Push()
+		if !run.isHorizontal && (layer.IsSidewaysRL || layer.IsSidewaysLR) {
+			// A quarter turn counterclockwise about (x, y).
+			dc.MultiplyMatrix(0, -1, 1, 0, x-y, x+y)
+		}
 		if skewX != 0 {
-			dc.Push()
 			slantAboutBaseline(dc, skewX, y)
 		}
 		dc.DrawGlyphs(fontID, run.glyphs, run.positions)
-		if skewX != 0 {
-			dc.Pop()
-		}
+		dc.Pop()
 	}
 }
 

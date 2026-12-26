@@ -6149,7 +6149,9 @@ func (r *Renderer) uprightClusterX(str, fontPath string, fontID int32, size floa
 
 // lineRelativeBox is the text box of a vertical writing mode in the
 // line-relative space of its text: the inline size along x, the block size
-// along y, from the same corner (LineRelativeRect::CreateFromLineBox).
+// along y, from the same corner (LineRelativeRect::CreateFromLineBox,
+// core/paint/line_relative_rect.h:112-117 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func lineRelativeBox(box *layout.Box) *layout.Box {
 	rotated := *box
 	rotated.Width, rotated.Height = box.Height, box.Width

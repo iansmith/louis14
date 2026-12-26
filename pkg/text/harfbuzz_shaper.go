@@ -1,17 +1,18 @@
 package text
 
 import (
+	"math"
 	"slices"
 	"strings"
-	"sync"
 	"unicode"
 	"unicode/utf8"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 
+	"github.com/go-text/typesetting/font"
+	"github.com/go-text/typesetting/font/opentype/tables"
 	"github.com/go-text/typesetting/language"
-	"golang.org/x/text/unicode/norm"
 
 	"mazarin/textshape"
 )
@@ -803,11 +804,9 @@ func harfBuzzPositionToFloat(value int32) float64 { return float64(value) / 64 }
 // uprightVerticalGlyphShaper shapes upright text of a vertical writing mode
 // top to bottom with the style's features; a glyph advances by its font's
 // vertical advance (UprightVerticalAdvances) and is offset by its font's
-// vertical origin (GetVerticalTranslationsForGlyph). A mark keeps the place
-// HarfBuzz gave it on its base: it sets the mark's offset from the base's,
-// so the mark moves as far as the base does when the base's origin and
-// advance, which mazarin takes from its own tables, become Blink's. A mark
-// the font does not place has its own origin, as a base has. Blink adds no
+// vertical origin (GetVerticalTranslationsForGlyph). A mark the font places
+// on its base keeps that place (verticalMarks); what the font's
+// positioning adds to any other glyph is lost. Blink adds no
 // vertical feature of its own: it sets the buffer direction (RangeContext::
 // HarfBuzzDirection, platform/fonts/shaping/harfbuzz_shaper.cc:250-260;
 // hb_buffer_set_direction, :341) and hands the description's features to
@@ -834,30 +833,6 @@ func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeatu
 			return translationX, -translationY
 		}
 	}
-	// shapedAlone reports whether mark, a glyph HarfBuzz gave no advance,
-	// is where HarfBuzz puts it in a text of its character alone: the font
-	// has no place for it on its base. HarfBuzz composes and decomposes
-	// the characters it shapes, so the character may be a part of one of
-	// the cluster's.
-	shapedAlone := func(fontPath string, params textshape.ShapingParams, characters func() []rune, mark ShapeResultGlyph) bool {
-		cluster := characters()[mark.CharacterIndex:]
-		end := 1
-		for end < len(cluster) && unicode.Is(unicode.M, cluster[end]) {
-			end++
-		}
-		params.ItemOffset, params.ItemLength = 0, 0
-		for _, c := range norm.NFD.String(string(cluster[:end])) {
-			if !unicode.Is(unicode.M, c) {
-				continue
-			}
-			params.Text = string(c)
-			alone, ok := shapeItem(fontPath, fontSize, features, params)
-			if ok && len(alone) == 1 && alone[0].Glyph == mark.Glyph {
-				return alone[0].OffsetX == mark.OffsetX && alone[0].OffsetY == mark.OffsetY
-			}
-		}
-		return false
-	}
 	return glyphShaper{unopenedAdvance: func(fontPath string, _ rune) float64 {
 		return face(fontPath).VerticalData().AdvanceHeight(0)
 	}, notdefOffset: func(fontPath string) (x, y float64) {
@@ -875,33 +850,90 @@ func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeatu
 		vd := f.VerticalData()
 		offset := glyphOffset(f, vd)
 		// The glyphs in the order of the text: a mark follows its base.
-		// HarfBuzz sets the advance of a mark and of a default-ignorable
-		// character to zero after it has asked the font for it.
+		backward := isBackward(params.Direction)
 		order := slices.All(glyphs)
-		if params.Direction == textshape.BTT {
+		if backward {
 			order = slices.Backward(glyphs)
 		}
-		characters := sync.OnceValue(func() []rune { return []rune(params.Text) })
-		base, shapedBase := -1, ShapeResultGlyph{}
+		// baseCharacter is the character of the glyph the marks after it are
+		// placed on, and (moveX, moveY) what a mark on that glyph is moved by.
+		baseCharacter := -1
+		var moveX, moveY float64
+		var marks verticalMarks
 		for i, shaped := range order {
 			g := &glyphs[i]
-			switch {
-			case shaped.Advance != 0 || base < 0 || shaped.CharacterIndex != shapedBase.CharacterIndex:
-				if shaped.Advance != 0 {
-					g.Advance = vd.AdvanceHeight(Glyph(g.Glyph))
-				}
+			// HarfBuzz sets the advance of most marks and of a
+			// default-ignorable character to zero after it has asked the
+			// font for it.
+			if shaped.Advance != 0 {
+				g.Advance = vd.AdvanceHeight(Glyph(g.Glyph))
+			}
+			// A mark's offset is less the advances from its base up to it, or,
+			// backward, where it comes before its base, plus those from the
+			// glyph after its base through itself.
+			longer := g.Advance - shaped.Advance
+			if backward {
+				moveY += longer
+			}
+			sameCluster := shaped.CharacterIndex == baseCharacter
+			if sameCluster && marks.face == nil {
+				marks = newVerticalMarks(fontPath, fontSize)
+			}
+			if sameCluster && marks.placed(shaped) {
+				g.OffsetX += moveX
+				g.OffsetY += moveY
+			} else {
 				g.OffsetX, g.OffsetY = offset(Glyph(g.Glyph))
-				base, shapedBase = i, shaped
-			case shapedAlone(fontPath, params, characters, shaped):
-				g.OffsetX, g.OffsetY = offset(Glyph(g.Glyph))
-			default:
-				g.OffsetX += glyphs[base].OffsetX - shapedBase.OffsetX
-				g.OffsetY += glyphs[base].OffsetY - shapedBase.OffsetY
-				if base < i {
-					g.OffsetY += shapedBase.Advance - glyphs[base].Advance
+				if !sameCluster || !marks.isMark(shaped) {
+					baseCharacter = shaped.CharacterIndex
+					moveX, moveY = g.OffsetX-shaped.OffsetX, g.OffsetY-shaped.OffsetY
 				}
+			}
+			if !backward {
+				moveY -= longer
 			}
 		}
 		return glyphs, true
 	}}
+}
+
+// verticalMarks tells the marks among the glyphs HarfBuzz shaped top to
+// bottom, or bottom to top, and those the font places on another glyph. It
+// has no Blink analog: Blink gives HarfBuzz its own vertical metrics
+// (harfbuzz_face.cc:271-291 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and
+// mazarin's HarfBuzz takes them from its tables, so the glyphs' are changed
+// after shaping and a placed mark has to follow its base.
+type verticalMarks struct {
+	face  *font.Face // the one HarfBuzz shapes with
+	scale float64    // pixels in a font unit
+}
+
+func newVerticalMarks(fontPath string, fontSize float64) verticalMarks {
+	size := EffectiveFontSize(fontPath, fontSize)
+	face := CurrentProvider().Face(openFontAtSize(fontPath, size).FontID)
+	// The font is opened at the size to the pixel.
+	return verticalMarks{face: face, scale: math.Round(size) / float64(face.Upem())}
+}
+
+// placed reports whether the font places the glyph on another one. HarfBuzz
+// sets a placed glyph's offset from the other's, and leaves any other glyph
+// at minus its own vertical origin (positionDefault and
+// propagateAttachmentOffsets, go-text/typesetting v0.3.4 harfbuzz/
+// ot_shape.go:650-672, ot_layout_gpos.go).
+func (m verticalMarks) placed(shaped ShapeResultGlyph) bool {
+	// HarfBuzz rounds to 1/64ths of a pixel, x twice.
+	const rounding = 2.0 / 64
+	x, y := m.face.GlyphVOrigin(font.GID(shaped.Glyph))
+	return math.Abs(shaped.OffsetX+float64(x)*m.scale) > rounding ||
+		math.Abs(shaped.OffsetY-float64(y)*m.scale) > rounding
+}
+
+// isMark reports whether HarfBuzz passes over the glyph when it looks for
+// the base of a mark: by the font's glyph classes, or, in a font that has
+// none, by the advance HarfBuzz set to zero.
+func (m verticalMarks) isMark(shaped ShapeResultGlyph) bool {
+	if gdef := &m.face.GDEF; gdef.GlyphClassDef != nil {
+		return gdef.GlyphProps(tables.GlyphID(shaped.Glyph))&tables.GPMark != 0
+	}
+	return shaped.Advance == 0
 }
