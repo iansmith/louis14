@@ -1194,6 +1194,9 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				}
 			}
 
+			// For a child that is not placed because a break comes before it.
+			strutBeforeChild, offsetWasUnresolved := prevMarginStrut, isBfcBlockOffsetUnresolved()
+
 			// collapsedWithChild is the pending strut collapsed with the
 			// child's block-start margin and childStrut, the margins that
 			// collapse up through its block-start, or through all of a
@@ -1811,6 +1814,20 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 					}
 					// The appeal was set by BreakBeforeChildIfNeeded.
 					addBreakBeforeChild(child, nil, isForced)
+					// A child that is not placed leaves the pending margins
+					// as they were (Blink's previous_inflow_position, only
+					// updated past the break, :2740 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+					// but where its position settled this block's offset
+					// they are used up (ResolveBfcBlockOffset, :3831-3832).
+					// While that offset is still open the child's margins
+					// place this block, below.
+					switch {
+					case isBfcBlockOffsetUnresolved():
+					case offsetWasUnresolved:
+						prevMarginStrut = MarginStrut{}
+					default:
+						prevMarginStrut = strutBeforeChild
+					}
 					break
 				}
 			}
@@ -2053,8 +2070,10 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// A fragment interrupted by a spanner keeps its trailing margins and
 	// float clearance, as any finished fragment does (Blink's FinishLayout
 	// adds the end margin strut whether or not the box breaks,
-	// block_layout_algorithm.cc:1298-1349 @ a9f50e522efa).
-	breaksBeforeEnd := bla.containerBuilder.HasInflowChildBreakInside() && !bla.containerBuilder.FoundColumnSpanner()
+	// block_layout_algorithm.cc:1298-1349 @ a9f50e522efa). So does any fragment
+	// in the first balancing pass, where the margin counts toward the column
+	// block-size to be found.
+	breaksBeforeEnd := bla.space.HasKnownFragmentainerBlockSize() && bla.containerBuilder.HasInflowChildBreakInside() && !bla.containerBuilder.FoundColumnSpanner()
 	// While this block's offset is unresolved the strut may still move the
 	// block: whether it does depends on the block-size, below.
 	if !breaksBeforeEnd && !isBfcBlockOffsetUnresolved() {

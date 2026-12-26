@@ -488,15 +488,21 @@ func (b *BoxFragmentBuilder) InitialFragmentGeometry() *FragmentGeometry {
 }
 
 // BorderScrollbarPadding is the border + scrollbar + padding this fragment
-// carries: a block edge it does not carry has been cleared. Zero when no
-// geometry was set. Mirrors Blink's BoxFragmentBuilder::
-// BorderScrollbarPadding (box_fragment_builder.h:298-301 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// carries: a block edge it does not carry has been cleared. The padding of a
+// fieldset container takes up no layout space, its anonymous content box
+// applies it, so it is left out here; the box's sizes resolve against
+// InitialFragmentGeometry, which has it. Zero when no geometry was set. Mirrors
+// Blink's BoxFragmentBuilder::BorderScrollbarPadding (box_fragment_builder.h:
+// 298-301, set at :80-90 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (b *BoxFragmentBuilder) BorderScrollbarPadding() LogicalEdges {
 	if b.initialFragmentGeometry == nil {
 		return LogicalEdges{}
 	}
-	return b.initialFragmentGeometry.BorderBoxPadding()
+	geom := *b.initialFragmentGeometry
+	if b.layoutNode.IsFieldsetContainer() {
+		geom.Padding = LogicalEdges{}
+	}
+	return geom.BorderBoxPadding()
 }
 
 // ClearBorderScrollbarPaddingBlockStart drops the block-start edge, for a

@@ -78,8 +78,8 @@ type FieldsetLayoutAlgorithm struct {
 
 	containerBuilder *BoxFragmentBuilder
 
-	// geom is the fieldset's full fragment geometry (padding included);
-	// the builder's geometry has padding and scrollbars removed.
+	// geom is the fieldset's full fragment geometry; the builder's has no
+	// scrollbars and only the block edges this fragment carries.
 	geom FragmentGeometry
 	// borders are the borders this fragment carries (block-start cleared on
 	// a continuation), Blink's Borders().
@@ -138,11 +138,8 @@ func (fla *FieldsetLayoutAlgorithm) Layout() *LayoutResult {
 	fla.geom = CalculateInitialFragmentGeometry(fla.ctx, fla.node, fla.style, wdm, fla.space)
 	// The fieldset container is never a scroll container (it does not
 	// respect CSS overflow), so it has no scrollbars
-	// (fieldset_layout_algorithm.cc:67 DCHECKs this), and its padding takes
-	// up no layout space: the anonymous content box applies it
-	// (box_fragment_builder.h:85-89 @ a9f50e522efa).
+	// (fieldset_layout_algorithm.cc:67 @ a9f50e522efa DCHECKs this).
 	builderGeom := fla.geom
-	builderGeom.Padding = LogicalEdges{}
 	builderGeom.Scrollbar = LogicalEdges{}
 
 	fla.containerBuilder = NewBoxFragmentBuilder(wdm)
@@ -193,8 +190,15 @@ func (fla *FieldsetLayoutAlgorithm) Layout() *LayoutResult {
 		total = fla.geom.BorderBoxSize.BlockSize
 	} else {
 		total = fla.intrinsicBlockSize + fla.consumedBlockSize
-		if maxBlock, ok := ResolveMaxBlockSizeWithIntrinsic(fla.style, wdm, fla.space, fla.geom, contentBlock); ok {
-			total = min(total, maxBlock+borderPaddingBlock)
+		// Cloned edges repeat in every fragment, and max-block-size leaves
+		// room for them all. Blink counts them for min-block-size and an
+		// explicit block-size too, which is not done here yet.
+		fragmentsBorderPadding := borderPaddingBlock
+		if cloneBoxStartDecorations {
+			fragmentsBorderPadding += clonedEdgesOfPreviousFragments(fla.space.BreakToken, borderPaddingBlock)
+		}
+		if maxBlock, ok := fla.maxBorderBoxBlockSize(total, fragmentsBorderPadding); ok {
+			total = min(total, maxBlock)
 		}
 		total = max(total, ResolveMinBlockSizeWithIntrinsic(fla.style, wdm, fla.space, fla.geom, contentBlock)+borderPaddingBlock)
 	}
@@ -234,11 +238,12 @@ func (fla *FieldsetLayoutAlgorithm) Layout() *LayoutResult {
 
 	// HandleOofsAndSpecialDescendants (fieldset_layout_algorithm.cc:147):
 	// the fieldset is the containing block of a legend's out-of-flow
-	// descendants (the content box contains the content's own).
-	propagatedOOF := resolveOutOfFlowCandidates(fla.ctx, fla.containerBuilder, fla.space, builderGeom,
+	// descendants (the content box contains the content's own). The
+	// fragment carries no padding, so its padding box is its content box.
+	propagatedOOF := resolveOutOfFlowCandidates(fla.ctx, fla.containerBuilder, fla.space, FragmentGeometry{Border: builderGeom.Border},
 		LogicalSize{
-			InlineSize: max(0, fla.geom.BorderBoxSize.InlineSize-builderGeom.InlineBorderPadding()),
-			BlockSize:  max(0, fragmentBlockSize-builderGeom.BlockBorderPadding()),
+			InlineSize: max(0, fla.geom.BorderBoxSize.InlineSize-builderGeom.Border.InlineSum()),
+			BlockSize:  max(0, fragmentBlockSize-builderGeom.Border.BlockSum()),
 		}, previousConsumedContentBlockSize(fla.space, fla.geom.Border.BlockStart))
 
 	result := fla.containerBuilder.Build()
@@ -272,6 +277,20 @@ func (fla *FieldsetLayoutAlgorithm) Layout() *LayoutResult {
 		result.EarlyBreak = fla.containerBuilder.GetEarlyBreak()
 	}
 	return result
+}
+
+// maxBorderBoxBlockSize resolves max-block-size to a limit on the border-box
+// block-size of the fragments so far, whose content and edges take up
+// intrinsicBlockSize. fragmentsBorderPadding is the block border and padding of
+// all of them, Blink's BorderPadding() after
+// UpdateBorderPaddingForClonedBoxDecorations (box_fragment_builder.cc:88-99,
+// resolved in ComputeBlockSizeForFragment @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The resolver takes the edges as a
+// geometry, of which it reads the sum.
+func (fla *FieldsetLayoutAlgorithm) maxBorderBoxBlockSize(intrinsicBlockSize, fragmentsBorderPadding float64) (float64, bool) {
+	edges := FragmentGeometry{Border: LogicalEdges{BlockStart: fragmentsBorderPadding}}
+	maxBlock, ok := ResolveMaxBlockSizeWithIntrinsic(fla.style, fla.space.WritingDirection, fla.space, edges, intrinsicBlockSize-fragmentsBorderPadding)
+	return maxBlock + fragmentsBorderPadding, ok
 }
 
 // finishFragmentation sizes this fragment of the fieldset. Mirrors the
