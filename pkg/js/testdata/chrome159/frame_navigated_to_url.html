@@ -1,0 +1,24 @@
+<!DOCTYPE html><html class="reftest-wait"><div id="log"></div>
+<iframe id="frame" name="named" src="frame_navigated_to_url/first.html"></iframe>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+function title(doc) { return doc.querySelector("title").textContent; }
+var frame = document.getElementById("frame");
+frame.offsetWidth;
+var w = frame.contentWindow;
+function state(when) {
+	log(when + ": title " + title(w.document) + ", contentWindow " + (frame.contentWindow === w) + ", window[0] " + (window[0] === w) +
+		", closed " + w.closed + ", parent " + (w.parent === window) + ", top " + (w.top === window) + ", length " + w.length);
+}
+onload = function () {
+	state("load");
+	frame.src = "frame_navigated_to_url/second.html";
+	state("src set");
+	(function whenLoaded() {
+		frame.offsetWidth;
+		if (title(frame.contentDocument) !== "second" || frame.contentDocument.readyState === "loading") return setTimeout(whenLoaded, 10);
+		state("second");
+		document.documentElement.classList.remove("reftest-wait");
+	})();
+};
+</script>

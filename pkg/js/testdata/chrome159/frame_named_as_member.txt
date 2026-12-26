@@ -1,0 +1,1 @@
+frameElement outer, own true;parent true, closed false, document true, origin string;box true;outer: frameElement outer, parent true, closed false, origin string;frameElement deleted: true;

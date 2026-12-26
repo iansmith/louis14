@@ -244,6 +244,52 @@ func TestFrameSeeksAnimation(t *testing.T) {
 	}
 }
 
+// A window is its frame's, not its document's: the reference script holds
+// stays the frame's contentWindow when the frame is pointed at another
+// source, shows the old document until the new one is there and the new one
+// from then on, and closes with the frame. What script put on it goes with the
+// old document, and the windows of the frames in that one close ("The outer
+// global proxy is reused across navigations", bindings/core/v8/
+// window_proxy.h:75 @ feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFrameNavigated(t *testing.T) {
+	if err := runChrome159Page(t, "frame_navigated"); err != nil {
+		t.Error(err)
+	}
+}
+
+// It goes along with every navigation, also when script reads nothing of the
+// window between one and the next.
+func TestFrameNavigatedUnread(t *testing.T) {
+	if err := runChrome159Page(t, "frame_navigated_unread"); err != nil {
+		t.Error(err)
+	}
+}
+
+// The window a script got before it pointed the frame elsewhere sends to and
+// hears from the scripts of the document that then loads.
+func TestFrameNavigatedWhileLoading(t *testing.T) {
+	if err := runChrome159Page(t, "frame_navigated_while_loading"); err != nil {
+		t.Error(err)
+	}
+}
+
+// The same for a frame pointed at another URL.
+func TestFrameNavigatedToURL(t *testing.T) {
+	if err := runChrome159Page(t, "frame_navigated_to_url"); err != nil {
+		t.Error(err)
+	}
+}
+
+// A frame whose name is a member of the window does not take the place of
+// the member, on the global object as on another window: frameElement stays
+// the frame's owner.
+func TestFrameNamedAsMember(t *testing.T) {
+	if err := runChrome159Page(t, "frame_named_as_member"); err != nil {
+		t.Error(err)
+	}
+}
+
 // The end of a frame's script context leaves the interrupt of a task that
 // was given up in place: the frame's script that removed the frame is still
 // running then.

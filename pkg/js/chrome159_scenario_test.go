@@ -37,9 +37,12 @@ const (
 )
 
 // scenarioDocumentURL is the URL of the document a Chrome 159 scenario runs
-// in: Chrome wrote the logs for a page loaded from a file: URL, whose origin
-// serializes as "file://".
-const scenarioDocumentURL = "file:///scenario/page.html"
+// in, and scenarioBaseURL that of its directory: Chrome wrote the logs for a
+// page loaded from a file: URL, whose origin serializes as "file://".
+const (
+	scenarioBaseURL     = "file:///scenario/"
+	scenarioDocumentURL = scenarioBaseURL + "page.html"
+)
 
 // setTestLayout has engine lay doc out in an 800x600 viewport, and returns
 // the function that does.
@@ -86,13 +89,23 @@ func compareWithChrome159(t *testing.T, engine *Engine, doc *html.Document, name
 }
 
 // runChrome159Page runs testdata/chrome159/<name>.html, a page whose scripts
-// and srcdoc frames log into its #log, with layout, compares that log with
-// Chrome 159's (compareLogs) and returns Execute's error.
+// and frames log into its #log, with layout, compares that log with Chrome
+// 159's (compareLogs) and returns Execute's error. The documents its frames
+// load by URL are the files of testdata/chrome159/<name>/.
 func runChrome159Page(t *testing.T, name string) error {
 	t.Helper()
 	doc := parseHTMLAt(t, scenarioDocumentURL, readChrome159File(t, name+".html"))
-	first, newEngine := firstLayout(doc, nil)
-	_, err := New().ExecuteWithLayout(doc, first, newEngine)
+	files, err := filepath.Glob(filepath.Join("testdata", "chrome159", name, "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames := make(map[string]string)
+	for _, file := range files {
+		path := name + "/" + filepath.Base(file)
+		frames[scenarioBaseURL+path] = readChrome159File(t, path)
+	}
+	first, newEngine := firstLayout(doc, frames)
+	_, err = New().ExecuteWithLayout(doc, first, newEngine)
 	compareLogs(t, getTextContent(doc.Root.ElementByID("log")), name)
 	return err
 }

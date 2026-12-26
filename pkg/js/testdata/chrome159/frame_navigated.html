@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe id="frame" name="named" srcdoc='<!DOCTYPE html><title>first</title><iframe name="inner" srcdoc="<p>inner"></iframe><script>
+addEventListener("message", e => { top.document.getElementById("log").textContent += "NO, first got " + e.data + ";"; });
+</script>'></iframe>
+<iframe id="sibling" srcdoc='<!DOCTYPE html><script>
+var kept = parent[0], title = doc => doc.querySelector("title").textContent;
+addEventListener("message", () => {
+  top.document.getElementById("log").textContent += "sibling: parent[0] " + (parent[0] === kept) + ", parent.named " + (parent.named === kept) +
+    ", title " + title(kept.document) + ", closed " + kept.closed + ", parent " + (kept.parent === parent) + ", length " + kept.length + ";";
+});
+</script>'></iframe>
+<script>
+// A window reference outlives the document in its frame: the window is the
+// frame's, and shows the document navigated to.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+function title(doc) { return doc.querySelector("title").textContent; }
+var frame = document.getElementById("frame"), sibling = document.getElementById("sibling").contentWindow;
+var w, d, inner;
+function state(when) {
+  log(when + ": contentWindow " + (frame.contentWindow === w) + ", window[0] " + (window[0] === w) + ", named " + (window.named === w));
+  shown(when);
+}
+function shown(when) {
+  log(when + ": title " + title(w.document) + ", same document " + (w.document === d));
+  log(when + ": closed " + w.closed + ", parent " + (w.parent === window ? "page" : w.parent) + ", top " + (w.top === window ? "page" : w.top) +
+    ", self " + (w.self === w && w.window === w && w.frames === w) + ", frameElement " + (w.frameElement === frame) + ", origin " + (w.origin === origin));
+  log(when + ": length " + w.length + ", w[0] " + (w[0] === inner) + ", w.inner " + (w.inner === inner) + ", expando " + w.expando);
+  log(when + ": inner closed " + inner.closed + ", parent " + (inner.parent === w ? "w" : inner.parent) + ", top " + (inner.top === window ? "page" : inner.top));
+}
+// Calls then once the document of that title is in the frame.
+function whenLoaded(name, then) {
+  frame.offsetWidth;
+  if (title(frame.contentDocument) === name && frame.contentDocument.readyState !== "loading") then();
+  else setTimeout(() => whenLoaded(name, then), 10);
+}
+setTimeout(function () {
+  w = frame.contentWindow; d = w.document; inner = w[0];
+  w.expando = 1;
+  state("before");
+  frame.setAttribute("srcdoc", '<!DOCTYPE html><title>second</title><iframe srcdoc="<p>a"></iframe><iframe name="inner" srcdoc="<p>b"></iframe>');
+  state("srcdoc set");
+  w.postMessage("a message for no document", "*");
+  whenLoaded("second", function () {
+    state("second");
+    log("second: contentDocument " + (frame.contentDocument === w.document));
+    sibling.postMessage("", "*");
+    setTimeout(function () {
+      w.length = 5;
+      w.parent = 6;
+      log("second: replaced length " + w.length + ", parent " + w.parent);
+      d = w.document;
+      inner = w[0];
+      frame.setAttribute("srcdoc", "<!DOCTYPE html><title>third</title>");
+      whenLoaded("third", function () {
+        state("third");
+        sibling.postMessage("", "*");
+        setTimeout(function () {
+          frame.remove();
+          shown("removed");
+          document.documentElement.classList.remove("reftest-wait");
+        }, 20);
+      });
+    }, 20);
+  });
+}, 50);
+</script>

@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe id="frame" srcdoc="<!DOCTYPE html><title>first</title>"></iframe>
+<script>
+// A window reference goes along with every navigation, also when script reads
+// nothing of the window between one and the next.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+function title(doc) { return doc.querySelector("title").textContent; }
+var frame = document.getElementById("frame"), w;
+// Points the frame at a document of each title in turn, then calls then.
+function navigate(titles, then) {
+  if (titles.length === 0) return then();
+  frame.setAttribute("srcdoc", "<!DOCTYPE html><title>" + titles[0] + "</title>");
+  (function wait() {
+    frame.offsetWidth;
+    if (title(frame.contentDocument) === titles[0] && frame.contentDocument.readyState !== "loading") navigate(titles.slice(1), then);
+    else setTimeout(wait, 10);
+  })();
+}
+setTimeout(function () {
+  w = frame.contentWindow;
+  navigate(["second", "third", "fourth"], function () {
+    log("contentWindow " + (frame.contentWindow === w) + ", window[0] " + (window[0] === w) + ", title " + title(w.document) +
+      ", closed " + w.closed + ", parent " + (w.parent === window) + ", frameElement " + (w.frameElement === frame));
+    document.documentElement.classList.remove("reftest-wait");
+  });
+}, 50);
+</script>

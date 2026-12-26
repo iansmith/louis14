@@ -16,6 +16,11 @@ func TestPostMessageErrors(t *testing.T) {
 // The clone each kind of value arrives as.
 func TestPostMessageClone(t *testing.T) { runChrome159Scenario(t, "post_message_clone") }
 
+// What an object is made of, not the prototype or class string script gave
+// it, decides whether it is cloned; and a property gone by its turn is left
+// out of the clone. louis14 has no WeakRef.
+func TestPostMessageCloneBrands(t *testing.T) { runChrome159Scenario(t, "post_message_clone_brands") }
+
 // The array buffers a message takes along, and those it cannot.
 func TestPostMessageTransfer(t *testing.T) { runChrome159Scenario(t, "post_message_transfer") }
 

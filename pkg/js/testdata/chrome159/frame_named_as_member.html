@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<div id="log"></div>
+<iframe name="outer" srcdoc='<!DOCTYPE html><body>
+<iframe id="e0" name="frameElement" srcdoc="<p>0"></iframe><iframe id="e1" name="parent" srcdoc="<p>1"></iframe>
+<iframe id="e2" name="top" srcdoc="<p>2"></iframe><iframe id="e3" name="closed" srcdoc="<p>3"></iframe>
+<iframe id="e4" name="document" srcdoc="<p>4"></iframe><iframe id="e5" name="origin" srcdoc="<p>5"></iframe>
+<iframe id="e6" name="box" srcdoc="<p>6"></iframe><p id="box"></p>
+<script>
+// A member of the window hides a frame of its name, and a frame an element
+// whose id is its name.
+var page = top;
+function log(s) { page.document.getElementById("log").textContent += s + ";"; }
+onload = function () {
+  log("frameElement " + (frameElement && frameElement.getAttribute("name")) + ", own " + Object.hasOwn(window, "frameElement"));
+  log("parent " + (parent === page) + ", closed " + closed + ", document " + (document.getElementById("e0") !== null) + ", origin " + (typeof origin));
+  log("box " + (window.box === window[6]));
+};
+onmessage = function () {
+  delete window.frameElement;
+  log("frameElement deleted: " + (window.frameElement === window[0]));
+};
+</script>'></iframe>
+<script>
+onload = function () {
+  document.getElementById("log").textContent += "outer: frameElement " + outer.frameElement.getAttribute("name") + ", parent " + (outer.parent === window) + ", closed " + outer.closed + ", origin " + (typeof outer.origin) + ";";
+  outer.postMessage("", "*");
+};
+</script>

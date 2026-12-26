@@ -404,6 +404,33 @@ func TestIframeContentWindow(t *testing.T) {
 	}
 }
 
+// A document registered in a runtime with no Engine throws the named errors
+// of the DOM and gives a frame's window, with its document.
+func TestDocumentWithoutEngine(t *testing.T) {
+	doc := parseHTML(t, `<html><body><iframe id="frame"></iframe></body></html>`)
+	doc.Root.ElementByID("frame").NestedDocument = parseHTML(t, `<p>nested</p>`)
+	vm := goja.New()
+	registerDocument(vm, doc)
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("the script panicked: %v", r)
+		}
+	}()
+	got, err := vm.RunString(`
+		var Intrinsic = Error, thrown;
+		Error = function () { throw "the script's own Error"; };
+		try { document.body.replaceChild(document.createElement("p"), document.createElement("a")); } catch (e) { thrown = e; }
+		var frame = document.getElementById("frame"), w = frame.contentWindow;
+		[thrown instanceof Intrinsic, String(thrown), w.document === frame.contentDocument, w === frame.contentWindow, w.self === w].join()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "true,NotFoundError: The node to be replaced is not a child of this node.,true,true,true"
+	if got.String() != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
 // TestIframeContentWindowStableAcrossLayout pins that contentWindow /
 // contentDocument identity survives a forced layout: the owner keeps one
 // content frame, which later layouts re-use rather than reload
