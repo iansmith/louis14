@@ -94,9 +94,6 @@ type FieldsetLayoutAlgorithm struct {
 
 	earlyBreak             *EarlyBreak
 	relayoutSpaceShortage  float64
-	contentBreakToken      *BlockBreakToken
-	contentBrokeBefore     bool
-	hasSeenAllChildren     bool
 	fragmentainerOffsetFor float64
 }
 
@@ -208,9 +205,8 @@ func (fla *FieldsetLayoutAlgorithm) Layout() *LayoutResult {
 
 	fragmentBlockSize := total
 	var finish FinishFragmentationResult
-	shouldBreakInside := fla.contentBreakToken != nil || fla.contentBrokeBefore
 	if InvolvedInBlockFragmentation(fla.space) {
-		finish = fla.finishFragmentation(total, shouldBreakInside)
+		finish = fla.finishFragmentation(total)
 		if finish.NeedsEarlierBreak && fla.earlyBreak == nil {
 			fla.containerBuilder.PropagateSpaceShortage(finish.SpaceShortage)
 			return fla.relayoutAndBreakEarlier(fla.containerBuilder.GetEarlyBreak())
@@ -251,11 +247,7 @@ func (fla *FieldsetLayoutAlgorithm) Layout() *LayoutResult {
 		result.PropagatedOOFCandidates = propagatedOOF
 	}
 
-	if InvolvedInBlockFragmentation(fla.space) && (shouldBreakInside || finish.DidBreakSelf || finish.MonolithicOverflow > 0) {
-		var childTokens []BreakToken
-		if fla.contentBreakToken != nil {
-			childTokens = []BreakToken{fla.contentBreakToken}
-		}
+	if InvolvedInBlockFragmentation(fla.space) && (fla.containerBuilder.ShouldBreakInside() || finish.DidBreakSelf || finish.MonolithicOverflow > 0) {
 		consumed := finish.ConsumedBlockSize
 		if !fla.space.HasBlockFragmentation {
 			consumed = fla.consumedBlockSize + fragmentBlockSize
@@ -264,8 +256,8 @@ func (fla *FieldsetLayoutAlgorithm) Layout() *LayoutResult {
 			Node:               fla.node,
 			ConsumedBlockSize:  layoutunit.FromFloat64Round(consumed),
 			SequenceNumber:     sequenceNumberAfter(fla.space.BreakToken),
-			ChildBreakTokens:   childTokens,
-			HasSeenAllChildren: fla.hasSeenAllChildren,
+			ChildBreakTokens:   fla.containerBuilder.ChildBreakTokens(),
+			HasSeenAllChildren: fla.containerBuilder.HasSeenAllChildren(),
 			IsAtBlockEnd:       finish.IsAtBlockEnd,
 			MonolithicOverflow: finish.MonolithicOverflow,
 			FieldsetData:       &FieldsetBreakTokenData{LegendBlockSizeContribution: fla.legendBlockSizeContribution},
@@ -285,7 +277,7 @@ func (fla *FieldsetLayoutAlgorithm) Layout() *LayoutResult {
 // finishFragmentation sizes this fragment of the fieldset. Mirrors the
 // FinishFragmentation call of fieldset_layout_algorithm.cc:128-145 @
 // a9f50e522efa, with the inputs BlockLayoutAlgorithm passes.
-func (fla *FieldsetLayoutAlgorithm) finishFragmentation(fragmentsTotal float64, shouldBreakInside bool) FinishFragmentationResult {
+func (fla *FieldsetLayoutAlgorithm) finishFragmentation(fragmentsTotal float64) FinishFragmentationResult {
 	spaceLeft := Indefinite
 	if !fla.space.IsInitialColumnBalancingPass {
 		spaceLeft = FragmentainerSpaceLeft(fla.containerBuilder, false)
@@ -301,8 +293,8 @@ func (fla *FieldsetLayoutAlgorithm) finishFragmentation(fragmentsTotal float64, 
 		IntrinsicBlockSize:                    fla.intrinsicBlockSize,
 		TrailingBorderPadding:                 fla.borders.BlockEnd,
 		BlockStartBorderPadding:               fla.geom.Border.BlockStart,
-		ShouldBreakInside:                     shouldBreakInside,
-		HasInflowChildBreakInside:             fla.contentBreakToken.IsBreakInside(),
+		ShouldBreakInside:                     fla.containerBuilder.ShouldBreakInside(),
+		HasInflowChildBreakInside:             fla.containerBuilder.HasInflowChildBreakInside(),
 		HasEarlyBreak:                         fla.containerBuilder.HasEarlyBreak(),
 		PreventBreakBeforeBlockEndDecorations: fla.containerBuilder.ShouldCloneBoxEndDecorations(),
 		IsKnownToFitInFragmentainer:           fla.containerBuilder.IsKnownToFitInFragmentainer(),
@@ -320,7 +312,9 @@ func (fla *FieldsetLayoutAlgorithm) finishFragmentation(fragmentsTotal float64, 
 func (fla *FieldsetLayoutAlgorithm) layoutChildren() BreakStatus {
 	incoming := fla.space.BreakToken
 	contentBreakToken := incoming.InputBreakToken()
-	fla.hasSeenAllChildren = incoming != nil && incoming.HasSeenAllChildren
+	if incoming != nil && incoming.HasSeenAllChildren {
+		fla.containerBuilder.SetHasSeenAllChildren()
+	}
 
 	adjustedPaddingBoxSize := LogicalSize{
 		InlineSize: max(0, fla.geom.BorderBoxSize.InlineSize-fla.borders.InlineSum()),
@@ -359,7 +353,7 @@ func (fla *FieldsetLayoutAlgorithm) layoutChildren() BreakStatus {
 
 	// Proceed with normal fieldset children (excluding the rendered
 	// legend). They all live inside the anonymous content box.
-	if contentBreakToken != nil || !fla.hasSeenAllChildren {
+	if contentBreakToken != nil || !fla.containerBuilder.HasSeenAllChildren() {
 		if content := fla.node.GetFieldsetContent(); content != nil {
 			return fla.layoutFieldsetContent(content, contentBreakToken, adjustedPaddingBoxSize)
 		}
@@ -408,11 +402,12 @@ func (fla *FieldsetLayoutAlgorithm) layoutLegend(legend *LayoutInputNode) {
 }
 
 // addChildResult adds a child layout result at a Blink border-box-relative
-// offset, adopting its out-of-flow candidates (Blink AddResult).
+// offset, adopting its break info (BoxFragmentBuilder.AddResult) and its
+// out-of-flow candidates.
 func (fla *FieldsetLayoutAlgorithm) addChildResult(child *LayoutInputNode, result *LayoutResult, inline, block float64) {
 	offset := fla.toContentOffset(inline, block)
 	relativeOffset := fla.containerBuilder.relativeOffsetFor(result.Fragment)
-	fla.containerBuilder.AddChildWithRelativeOffset(result.Fragment, offset, relativeOffset)
+	fla.containerBuilder.AddResult(child, result, offset, relativeOffset)
 	fla.containerBuilder.PropagateOOFPositionedInfo(result, child.Style(), offset, relativeOffset)
 }
 
@@ -424,9 +419,8 @@ func (fla *FieldsetLayoutAlgorithm) layoutFieldsetContent(content *LayoutInputNo
 	var earlyBreakInChild *EarlyBreak
 	if fla.earlyBreak != nil {
 		if IsEarlyBreakTarget(fla.earlyBreak, fla.containerBuilder, content) {
-			fla.contentBrokeBefore = true
-			fla.contentBreakToken = CreateBreakBefore(content, false)
-			fla.containerBuilder.SetBreakAppeal(BreakAppealPerfect)
+			appeal := BreakAppealPerfect
+			fla.containerBuilder.AddBreakBeforeChild(content, &appeal, false)
 			fla.consumeRemainingFragmentainerSpace()
 			return BreakStatusContinue
 		}
@@ -470,9 +464,19 @@ func (fla *FieldsetLayoutAlgorithm) layoutFieldsetContent(content *LayoutInputNo
 
 	status := BreakStatusContinue
 	if fla.space.HasBlockFragmentation && fla.earlyBreak == nil {
+		fragmentainerBlockOffset := fla.fragmentainerOffsetFor + fla.intrinsicBlockSize
+		fragmentainerBlockSize := FragmentainerCapacity(fla.containerBuilder, true)
 		status, _ = BreakBeforeChildIfNeeded(fla.space, content, result,
-			fla.fragmentainerOffsetFor+fla.intrinsicBlockSize,
-			FragmentainerCapacity(fla.containerBuilder, true), false, fla.containerBuilder)
+			fragmentainerBlockOffset, fragmentainerBlockSize, false, fla.containerBuilder)
+		if status != BreakStatusContinue && fla.space.HasKnownFragmentainerBlockSize() {
+			// Breaking before the content, or before something earlier,
+			// reports how much space the content lacked, so that column
+			// balancing can stretch (AttemptSoftBreak, fragmentation_utils.cc:
+			// 1334-1340, and BreakBeforeChild, :961-966 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The break is never
+			// forced: there is no container separation before the content.
+			PropagateSpaceShortage(fla.space, result, fragmentainerBlockOffset, fragmentainerBlockSize, fla.containerBuilder)
+		}
 	}
 
 	switch status {
@@ -488,18 +492,11 @@ func (fla *FieldsetLayoutAlgorithm) layoutFieldsetContent(content *LayoutInputNo
 		if result.UseLastBaselineForInlineBaseline {
 			fla.containerBuilder.SetUseLastBaselineForInlineBaseline()
 		}
-		if fla.space.ShouldPropagateChildBreakValues() {
-			fla.containerBuilder.PropagateChildBreakValues(result)
-		}
 		fla.intrinsicBlockSize += NewLogicalFragment(wdm, result.Fragment).BlockSize()
-		fla.contentBreakToken = result.BreakToken
-		if result.BreakToken != nil {
-			fla.containerBuilder.PropagateSpaceShortage(result.MinSpaceShortage)
-		}
-		fla.hasSeenAllChildren = true
+		fla.containerBuilder.SetHasSeenAllChildren()
 	case BreakStatusBrokeBefore:
-		fla.contentBrokeBefore = true
-		fla.contentBreakToken = CreateBreakBefore(content, false)
+		// The appeal was set by BreakBeforeChildIfNeeded.
+		fla.containerBuilder.AddBreakBeforeChild(content, nil, false)
 		fla.consumeRemainingFragmentainerSpace()
 	}
 	return status
