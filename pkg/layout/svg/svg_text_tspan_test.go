@@ -62,7 +62,11 @@ func fakeTextElement(attrs map[string]string, nodes ...SVGChildNode) *fakeAdapte
 }
 
 func fakeTSpan(attrs map[string]string, nodes ...SVGChildNode) SVGChildNode {
-	return fakeElement(&fakeAdapter{tag: "tspan", attrs: attrs, nodes: nodes})
+	return fakeInline("tspan", attrs, nodes...)
+}
+
+func fakeInline(tag string, attrs map[string]string, nodes ...SVGChildNode) SVGChildNode {
+	return fakeElement(&fakeAdapter{tag: tag, attrs: attrs, nodes: nodes})
 }
 
 // The case of css-display/display-contents-svg-elements: a display:contents
@@ -222,8 +226,7 @@ func TestSVGText_KeepsClustersWhole(t *testing.T) {
 // svg/svg_tspan_element.cc:38-46).
 func TestSVGText_DisplayContentsGroup(t *testing.T) {
 	group := func(style string) SVGChildNode {
-		return fakeElement(&fakeAdapter{tag: "g", attrs: map[string]string{"style": style},
-			nodes: []SVGChildNode{fakeText("b"), fakeTSpan(nil, fakeText("c"))}})
+		return fakeInline("g", map[string]string{"style": style}, fakeText("b"), fakeTSpan(nil, fakeText("c")))
 	}
 	layoutFakeText(t, fakeTextElement(nil, fakeText("a"), group("display:contents"), fakeText("d")),
 		wantFragment{"a", 0, 0}, wantFragment{"b", 10, 0}, wantFragment{"d", 20, 0})
@@ -236,7 +239,7 @@ func TestSVGText_DisplayContentsGroup(t *testing.T) {
 // (LayoutSVGInline::IsChildAllowed, layout/svg/layout_svg_inline.cc:37-60).
 func TestSVGText_NestedAnchors(t *testing.T) {
 	anchor := func(nodes ...SVGChildNode) SVGChildNode {
-		return fakeElement(&fakeAdapter{tag: "a", nodes: nodes})
+		return fakeInline("a", nil, nodes...)
 	}
 	contents := map[string]string{"style": "display:contents"}
 	layoutFakeText(t, fakeTextElement(nil, anchor(fakeText("x"), fakeTSpan(contents, anchor(fakeText("y"))))),
@@ -248,9 +251,9 @@ func TestSVGText_NestedAnchors(t *testing.T) {
 // no Blink analog: <textPath> is not ported, and a <text> that lays one out
 // keeps the container with nothing to paint that it was before <tspan> was.
 func TestBuildSVGTree_TextWithTextPathStaysAContainer(t *testing.T) {
-	textPath := fakeElement(&fakeAdapter{tag: "textpath", nodes: []SVGChildNode{fakeText("on a path")}})
+	textPath := fakeInline("textpath", nil, fakeText("on a path"))
 	lengthCtx := NewSVGLengthContext(geometry.SizeF{Width: 100, Height: 60})
-	inAnchor := fakeElement(&fakeAdapter{tag: "a", nodes: []SVGChildNode{textPath}})
+	inAnchor := fakeInline("a", nil, textPath)
 	for name, child := range map[string]SVGChildNode{"child": textPath, "in an <a>": inAnchor} {
 		text := fakeTextElement(nil, fakeText("a"), child)
 		container, ok := BuildSVGTree(text, lengthCtx, nil).(*SVGContainer)
@@ -268,10 +271,30 @@ func TestBuildSVGTree_TextWithTextPathStaysAContainer(t *testing.T) {
 // svg/svg_text_path_element.cc:118-124).
 func TestSVGText_SkipsTextPathWithoutLayoutObject(t *testing.T) {
 	textPath := func(attrs map[string]string) SVGChildNode {
-		return fakeElement(&fakeAdapter{tag: "textpath", attrs: attrs, nodes: []SVGChildNode{fakeText("y")}})
+		return fakeInline("textpath", attrs, fakeText("y"))
 	}
 	layoutFakeText(t, fakeTextElement(nil, fakeText("a"), textPath(map[string]string{"style": "display:none"})),
 		wantFragment{"a", 0, 0})
 	layoutFakeText(t, fakeTextElement(nil, fakeText("a"), fakeTSpan(nil, fakeText("b"), textPath(nil))),
 		wantFragment{"a", 0, 0}, wantFragment{"b", 10, 0})
+}
+
+// An inline of a <text> that fails its conditional processing attributes has no
+// layout object (SVGElement::LayoutObjectIsNeeded, svg/svg_element.cc:873-875),
+// so neither has its text, and it takes no position of the <text>'s lists. A
+// display:contents one has none anyway, and its text stays.
+func TestSVGText_ConditionalProcessing(t *testing.T) {
+	inline := func(tag, style string) SVGChildNode {
+		return fakeInline(tag, map[string]string{"requiredextensions": "x", "style": style}, fakeText("B"))
+	}
+	for _, tag := range []string{"tspan", "a", "textpath"} {
+		t.Run(tag, func(t *testing.T) {
+			layoutFakeText(t, fakeTextElement(map[string]string{"x": "0 50", "y": "20"}, fakeText("A"), inline(tag, ""), fakeText("C")),
+				wantFragment{"A", 0, 20}, wantFragment{"C", 50, 20})
+		})
+	}
+	t.Run("display:contents", func(t *testing.T) {
+		layoutFakeText(t, fakeTextElement(map[string]string{"x": "0 50", "y": "20"}, fakeText("A"), inline("tspan", "display:contents")),
+			wantFragment{"A", 0, 20}, wantFragment{"B", 50, 20})
+	})
 }
