@@ -152,7 +152,8 @@ func (r *InlineItemResult) advance() float64 {
 }
 
 // usedFonts are the fonts the text of r is set in, which its line metrics and
-// em height are taken from (ShapeResultView::UsedFonts); tabs and line breaks
+// em height are taken from (ShapeResultView::UsedFonts, platform/fonts/shaping/
+// shape_result_view.cc:383 @ a9f50e52, :397 @ feb46ee8); tabs and line breaks
 // have none.
 func (r *InlineItemResult) usedFonts() []string {
 	if r.shapeResult == nil {

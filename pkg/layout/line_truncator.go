@@ -312,13 +312,17 @@ func (t *LineTruncator) PlaceEllipsisNextTo(lineBox *LogicalLineItems, ellipsize
 }
 
 // unspacedStyle returns style without letter-spacing and word-spacing, the
-// style of the ellipsis boxes: SetupEllipsis shapes the ellipsis with no
-// ShapeResultSpacing, and paint spaces a box's text as its style says.
+// style of the ellipsis and hyphen boxes: Blink shapes both with no
+// ShapeResultSpacing, and paint spaces a box's text as its style says. They
+// still have no ligatures in letter-spaced text (text.GetFontFeatures).
 func unspacedStyle(style *css.Style) *css.Style {
 	if style.GetLetterSpacing() == 0 && style.GetWordSpacing() == 0 {
 		return style
 	}
 	unspaced := style.Clone()
+	if style.GetLetterSpacing() != 0 {
+		unspaced.Set("font-variant-ligatures", "none")
+	}
 	unspaced.Set("letter-spacing", "normal")
 	unspaced.Set("word-spacing", "normal")
 	return unspaced
@@ -470,8 +474,9 @@ func (t *LineTruncator) keptInlineSize(child *LogicalLineItem, clusters []int, n
 
 // OffsetToFit returns how many clusters of child, counted from the line's start
 // edge, fit in width. Stands in for ShapeResult::OffsetToFit
-// (platform/fonts/shaping/shape_result.cc:683-693), which reads the positions of
-// the shape result with the spacing in them.
+// (platform/fonts/shaping/shape_result.cc:683-693 @ a9f50e52, :802-812 @
+// feb46ee8), which reads the positions of the shape result with the spacing in
+// them.
 func (t *LineTruncator) OffsetToFit(child *LogicalLineItem, clusters []int, width float64) int {
 	// The kept width grows with the cluster count: binary-search it.
 	return sort.Search(len(clusters), func(n int) bool {

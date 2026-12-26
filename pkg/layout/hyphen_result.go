@@ -17,9 +17,9 @@ type hyphenResult struct {
 	text       string
 	inlineSize float64
 	// textSpacing is the letter-spacing between the result's text and the
-	// hyphen, which textSpacing leaves out of a text's size and Blink
-	// does not (letterSpacingBeforeControl). The text's part of the result
-	// has it, not the hyphen's.
+	// hyphen where the text's size does not have it: 0 after a soft hyphen
+	// (lastLetterSpacing). The text's part of the result has it, not
+	// the hyphen's.
 	textSpacing float64
 }
 
@@ -50,8 +50,8 @@ func (lb *LineBreaker) shapeHyphen(item *InlineItem, start, end int) hyphenResul
 	font := lb.itemsData.shaper.fontOf(style)
 	s := hyphenString(style, font.font)
 	h := hyphenResult{added: true, text: s, inlineSize: font.shape(s, item.BidiLevel).SnappedWidth().Float64()}
-	if lb.letterSpacingBeforeControl(item, start, end) == 0 {
-		h.textSpacing = leftOutLetterSpacing(style, lb.itemsData.TextContent[start:end])
+	if content := lb.itemsData.TextContent; !hasLastLetterSpacing(content, item, end) {
+		h.textSpacing = leftOutLetterSpacing(style, content[start:end])
 	}
 	return h
 }
@@ -73,11 +73,11 @@ func (r *InlineItemResult) textSpan() (offset, size float64) {
 }
 
 // leftOutSpacing returns the letter-spacing after the text of r, a text item
-// result, that r.InlineSize does not have: none before a hyphen, a tab or a
-// break opportunity, where the line breaker added it, and none of a tab,
-// whose size is that of its tab stop.
+// result, that r.InlineSize does not have: none before a hyphen, soft or not, a
+// tab or a break opportunity, where the line breaker added it, and none of a
+// tab, whose size is that of its tab stop.
 func (r *InlineItemResult) leftOutSpacing(textContent string) float64 {
-	if r.justified || r.hyphen.added || r.Item.isTab() || endsBeforeControl(textContent, r.Item, r.TextEnd) {
+	if r.justified || r.hyphen.added || r.Item.isTab() || hasLastLetterSpacing(textContent, r.Item, r.TextEnd) {
 		return 0
 	}
 	return leftOutLetterSpacing(r.EffectiveStyle(), textContent[r.TextStart:r.TextEnd])

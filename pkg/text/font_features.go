@@ -50,10 +50,10 @@ func FeatureSettings(s *css.Style) []textshape.FontFeature {
 // inserts them before this list per face (render.Renderer.shapeFeatures).
 //
 // Not ported: the ligature features FromFontDescription turns off under
-// letter-spacing and text-rendering: optimizeSpeed (:53-87), the
-// font-width-variant features (:89-106) and chws/vchw for text-spacing-trim
-// (:198-226); and font-variant-position is the features only, without the
-// synthesized glyphs of a font that lacks them.
+// text-rendering: optimizeSpeed (:53-87), the font-width-variant features
+// (:89-106) and chws/vchw for text-spacing-trim (:198-226); and
+// font-variant-position is the features only, without the synthesized glyphs of
+// a font that lacks them.
 //
 // Returns nil when every input is at its initial value (HarfBuzz defaults).
 func GetFontFeatures(s *css.Style) []textshape.FontFeature {
@@ -113,7 +113,13 @@ func GetFontFeatures(s *css.Style) []textshape.FontFeature {
 		)
 	}
 
-	features = appendFontVariantLigatureFeatures(features, s.GetFontVariantLigatures())
+	ligatures := s.GetFontVariantLigatures()
+	if s.GetLetterSpacing() != 0 {
+		// Letter-spaced text has no ligatures, whatever the property asks for
+		// (font_features.cc:52-87 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		ligatures = "none"
+	}
+	features = appendFontVariantLigatureFeatures(features, ligatures)
 	features = appendKeywordFeatures(features, s.GetFontVariantEastAsian(), fontVariantEastAsianFeatures)
 	features = appendKeywordFeatures(features, s.GetFontVariantNumeric(), fontVariantNumericFeatures)
 	features = append(features, FeatureSettings(s)...)

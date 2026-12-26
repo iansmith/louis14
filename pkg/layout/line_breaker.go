@@ -3356,7 +3356,8 @@ func (lb *LineBreaker) truncateLineEnd(r *InlineItemResult, end int) shapedText 
 // textOf is the text of item, no tab, from offset start to end, whose shape
 // result is result. Its size is the snapped width (LineBreaker::BreakText,
 // core/layout/inline/line_breaker.cc:1703 @ a9f50e52, :1744 @ feb46ee8) and the
-// spacing, which Blink has in the result (ShapeResult::ApplySpacing).
+// spacing, which Blink has in the result (ShapeResult::ApplySpacing,
+// platform/fonts/shaping/shape_result.cc:1047 @ a9f50e52, :1171 @ feb46ee8).
 func (lb *LineBreaker) textOf(item *InlineItem, start, end int, result *text.ShapeResultView) shapedText {
 	return shapedText{result, result.SnappedWidth().Float64() + lb.spacingOf(item, start, end)}
 }
@@ -3370,7 +3371,8 @@ func (lb *LineBreaker) shapedTextOf(item *InlineItem, start, end int) shapedText
 
 // cachedTextSize is the size of the text of item, no tab, from offset start to
 // end, by the positions of the characters in the item's shape result
-// (ShapeResult::CachedWidth).
+// (ShapeResult::CachedWidth, platform/fonts/shaping/shape_result.cc:2364 @
+// a9f50e52, :2649 @ feb46ee8).
 func (lb *LineBreaker) cachedTextSize(item *InlineItem, start, end int) float64 {
 	return lb.positionedResultOf(item).CachedWidth(start, end).Float64() + lb.spacingOf(item, start, end)
 }
@@ -3386,7 +3388,7 @@ func (lb *LineBreaker) positionedResultOf(item *InlineItem) *text.ShapeResult {
 // spacingOf is the spacing the line gives the text of item from offset start
 // to end.
 func (lb *LineBreaker) spacingOf(item *InlineItem, start, end int) float64 {
-	return textSpacing(lb.styleOf(item), lb.itemsData.TextContent[start:end]) + lb.letterSpacingBeforeControl(item, start, end)
+	return textSpacing(lb.styleOf(item), lb.itemsData.TextContent[start:end]) + lb.lastLetterSpacing(item, start, end)
 }
 
 // textSpacing is the letter-spacing and word-spacing of content, a text in
@@ -3478,30 +3480,32 @@ func (lb *LineBreaker) tabsSize(item *InlineItem, position float64, start, end i
 	return stops.tabsWidth(position, end-start)
 }
 
-// letterSpacingBeforeControl returns the letter-spacing that textSpacing
-// leaves out of the text of item from offset start to end where a tab or a break
-// opportunity follows it, and 0 elsewhere. Blink spaces every cluster, whatever
-// follows it, but no zero-width character and no letter of a cursive script
-// (ShapeResult::ApplySpacingOrExpansion, platform/fonts/shaping/
-// shape_result.cc:992-1045 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
-// :1116-1169 @ feb46ee808abee961e9321277b70b55697d3f8ad; ShapeResultSpacing::
+// lastLetterSpacing returns the letter-spacing that textSpacing
+// leaves out of the text of item from offset start to end where a tab, a break
+// opportunity or a soft hyphen follows its last letter, and 0 elsewhere. Blink
+// spaces every cluster, whatever follows it, but no zero-width character and no
+// letter of a cursive script (ShapeResult::ApplySpacingOrExpansion,
+// platform/fonts/shaping/shape_result.cc:992-1045 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1116-1169 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; ShapeResultSpacing::
 // ComputeSpacing, shape_result_spacing.cc:103-139, :104-140 @ same SHAs).
 // textSpacing spaces every character but the last, so nothing is left
 // out of a text with a character that gets no spacing. It still leaves the last
 // one's out where an element ends the item.
-func (lb *LineBreaker) letterSpacingBeforeControl(item *InlineItem, start, end int) float64 {
+func (lb *LineBreaker) lastLetterSpacing(item *InlineItem, start, end int) float64 {
 	content := lb.itemsData.TextContent
-	if !endsBeforeControl(content, item, end) {
+	if !hasLastLetterSpacing(content, item, end) {
 		return 0
 	}
 	return leftOutLetterSpacing(lb.styleOf(item), content[start:end])
 }
 
-// endsBeforeControl reports whether a text of item that ends at end has a tab
-// or a break opportunity after it, at the item's end.
-func endsBeforeControl(textContent string, item *InlineItem, end int) bool {
+// hasLastLetterSpacing reports whether the size of a text of item that ends at end
+// has the letter-spacing after its last letter: whether the text ends in a soft
+// hyphen, or at the item's end with a tab or a break opportunity after it.
+func hasLastLetterSpacing(textContent string, item *InlineItem, end int) bool {
 	next, _ := utf8.DecodeRuneInString(textContent[end:])
-	return end == item.EndOffset && (next == '\t' || next == zeroWidthSpace)
+	return endsInSoftHyphen(textContent[:end]) || end == item.EndOffset && (next == '\t' || next == zeroWidthSpace)
 }
 
 // leftOutLetterSpacing returns the letter-spacing after the last character of

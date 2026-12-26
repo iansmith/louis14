@@ -818,7 +818,8 @@ func (item *InlineItem) fragmentItemType() InlineItemType {
 
 // isOpaqueToCollapsing reports whether whitespace collapses across item as if it
 // were not there: it has no text content, or is a break opportunity
-// (InlineItem::kOpaqueToCollapsing).
+// (InlineItem::kOpaqueToCollapsing, core/layout/inline/inline_item.h:58 @
+// a9f50e52).
 func (item *InlineItem) isOpaqueToCollapsing() bool {
 	return item.StartOffset == item.EndOffset || item.isBreakOpportunity()
 }
