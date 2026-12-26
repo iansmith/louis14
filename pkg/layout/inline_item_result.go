@@ -204,10 +204,13 @@ func shapeResultPart(result *text.ShapeResult, content string, start int, style 
 // in pkg/render). The characters of a glyph that belongs to the text before
 // content, as the last ones of a ligature over a tag, have no run; they join
 // the one beside them, or have one without glyphs if content has no others.
-// No Blink analog: its fragment painter draws the glyphs of any result. PR 4
-// of S3 (LOU-1292), where paint draws every fragment from its result, removes
-// it: until then the string path takes the fonts of a text from the runs
-// (fontRuns in pkg/render), which must hold all of it.
+// No Blink analog: a fragment is painted from its result, which "may not
+// contain all characters of the text" (TextFragmentPaintInfo::shape_result,
+// platform/fonts/text_fragment_paint_info.h:32-34 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). PR 4 of S3 (LOU-1292), where
+// paint draws every fragment from its result, removes it: until then the
+// string path takes the fonts of a text from the runs (fontRuns in
+// pkg/render), which must hold all of it.
 func coverText(result *text.ShapeResult, content string, style *css.Style, fonts text.FontConfig) *text.ShapeResult {
 	if content == "" {
 		return result
