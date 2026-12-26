@@ -533,6 +533,46 @@ var quirksEmptyTableRows = []quirksRow{
 		`html=0,0 800x50 body=0,0 800x50 t=0,0 5x50`},
 }
 
+// quirksCaptionRows: a table caption's percentage resolution block size is
+// indefinite, like its available block size
+// (CreateCaptionConstraintSpace, core/layout/table/table_layout_algorithm.cc:103
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, :72 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, with the available size of :169
+// and :1273-1274 @ feb46ee8, :139 and :1230-1231 @ a9f50e52). In quirks mode
+// a caption of auto block size passes that on, so a percentage block size
+// inside it computes to auto, as it does in no-quirks mode. The caption's own
+// percentage block size and maximum block size compute to auto and none in
+// both modes. #a is the caption.
+var quirksCaptionRows = []quirksRow{
+	{`<body><table style="width:100px"><caption id=a style="text-align:left"><div id=t style="height:50%;width:5px">x</div></caption><tr><td>y</td></tr></table>`,
+		`html=0,0 800x600 body=8,8 784x584 a=8,8 100x18 t=8,8 5x18`,
+		`html=0,0 800x58 body=8,8 784x42 a=8,8 100x18 t=8,8 5x18`},
+	{`<body><table style="width:100px"><caption id=a style="text-align:left"><div><div id=t style="height:50%;width:5px">x</div></div></caption><tr><td>y</td></tr></table>`,
+		`html=0,0 800x600 body=8,8 784x584 a=8,8 100x18 t=8,8 5x18`,
+		`html=0,0 800x58 body=8,8 784x42 a=8,8 100x18 t=8,8 5x18`},
+	{`<body><table style="width:100px"><caption id=a><span id=t style="display:inline-block;height:50%;width:5px;vertical-align:top">x</span><div></div></caption><tr><td>y</td></tr></table>`,
+		`html=0,0 800x600 body=8,8 784x584 a=8,8 100x18 t=55.5,8 5x18`,
+		`html=0,0 800x58 body=8,8 784x42 a=8,8 100x18 t=55.5,8 5x18`},
+	{`<body><table style="width:100px;height:200px"><caption id=a style="text-align:left"><div id=t style="height:50%;width:5px">x</div></caption><tr><td>y</td></tr></table>`,
+		`html=0,0 800x600 body=8,8 784x584 a=8,8 100x18 t=8,8 5x18`,
+		`html=0,0 800x234 body=8,8 784x218 a=8,8 100x18 t=8,8 5x18`},
+	{`<body><table style="width:100px"><caption id=a style="text-align:left;height:40px"><div id=t style="height:50%;width:5px">x</div></caption><tr><td>y</td></tr></table>`,
+		`html=0,0 800x600 body=8,8 784x584 a=8,8 100x40 t=8,8 5x20`,
+		`html=0,0 800x80 body=8,8 784x64 a=8,8 100x40 t=8,8 5x20`},
+	{`<body><table style="width:100px"><caption id=a style="text-align:left"><canvas id=t width=10 height=10 style="height:50%;display:block"></canvas></caption><tr><td>y</td></tr></table>`,
+		`html=0,0 800x600 body=8,8 784x584 a=8,8 100x10 t=8,8 10x10`,
+		`html=0,0 800x50 body=8,8 784x34 a=8,8 100x10 t=8,8 10x10`},
+	{`<body><div style="height:200px"><table style="width:100px"><caption id=a style="text-align:left;caption-side:bottom"><div id=t style="height:50%;width:5px">x</div></caption><tr><td>y</td></tr></table></div>`,
+		`html=0,0 800x600 body=8,8 784x584 a=8,32 100x18 t=8,32 5x18`,
+		`html=0,0 800x216 body=8,8 784x200 a=8,32 100x18 t=8,32 5x18`},
+	{`<body><table style="width:100px"><caption id=a style="text-align:left;max-height:50%"><div id=t style="height:10px;width:5px">x</div></caption><tr><td>y</td></tr></table>`,
+		`html=0,0 800x600 body=8,8 784x584 a=8,8 100x10 t=8,8 5x10`,
+		`html=0,0 800x50 body=8,8 784x34 a=8,8 100x10 t=8,8 5x10`},
+	{`<body><table style="width:100px"><caption id=a style="text-align:left;height:50%"><div id=t style="height:10px;width:5px">x</div></caption><tr><td>y</td></tr></table>`,
+		`html=0,0 800x600 body=8,8 784x584 a=8,8 100x10 t=8,8 5x10`,
+		`html=0,0 800x50 body=8,8 784x34 a=8,8 100x10 t=8,8 5x10`},
+}
+
 // quirksPageRects lays src out in an 800x600 viewport and returns the border
 // boxes of <html>, <body>, #a (where a page has one) and #t in the form of a
 // quirksRow.
@@ -592,11 +632,15 @@ func TestQuirksModeEmptyTableBlockSize(t *testing.T) {
 	testQuirksRows(t, quirksEmptyTableRows)
 }
 
+func TestQuirksModeCaptionPercentageBlockSize(t *testing.T) {
+	testQuirksRows(t, quirksCaptionRows)
+}
+
 // Limited-quirks mode has only the line-height quirk: percentages and the
 // viewport fill are those of no-quirks mode (both ask Document::InQuirksMode).
 func TestLimitedQuirksModeLaysOutAsNoQuirks(t *testing.T) {
 	const doctype = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">`
-	for _, rows := range [][]quirksRow{quirksViewportFillRows, quirksListItemMarginRows, quirksPercentageRows, quirksLinePercentageRows, quirksGridRowRows, quirksEmptyTableRows} {
+	for _, rows := range [][]quirksRow{quirksViewportFillRows, quirksListItemMarginRows, quirksPercentageRows, quirksLinePercentageRows, quirksGridRowRows, quirksEmptyTableRows, quirksCaptionRows} {
 		for _, row := range rows {
 			checkQuirksPage(t, "limited-quirks", doctype, row.page, row.noQuirks)
 		}
