@@ -98,6 +98,22 @@ var quirksViewportFillRows = []quirksRow{
 	{`<body><div style="margin:15px 0"></div><div id=t style="height:20px;margin-top:30px"></div>`,
 		`html=0,0 800x600 body=8,30 784x562 t=8,30 784x20`,
 		`html=0,0 800x58 body=8,30 784x20 t=8,30 784x20`},
+	// In a vertical writing mode the block size is the width: the quirk
+	// fills the viewport's width, where the body is otherwise as wide as its
+	// content, here nothing. The height is the inline size, filled in both
+	// modes.
+	{`<html style="writing-mode:vertical-rl"><body><div id=t style="width:50%;height:5px"></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=400,8 392x5`,
+		`html=792,0 8x600 body=792,8 0x584 t=792,8 0x5`},
+	{`<html style="writing-mode:vertical-lr"><body><div id=t style="width:100%;height:5px"></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 784x5`,
+		`html=0,0 8x600 body=8,8 0x584 t=8,8 0x5`},
+	{`<body style="writing-mode:vertical-rl"><div id=t style="width:50%;height:5px"></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=400,8 392x5`,
+		`html=792,0 8x600 body=792,8 0x584 t=792,8 0x5`},
+	{`<html style="writing-mode:vertical-rl"><body style="margin:10px 20px 30px 40px"><div id=t style="width:50%;height:5px"></div>`,
+		`html=0,0 800x600 body=40,10 740x560 t=410,10 370x5`,
+		`html=760,0 40x600 body=780,10 0x560 t=780,10 0x5`},
 }
 
 // quirksListItemMarginRows: the margins that moved a block as tall as its
@@ -157,6 +173,15 @@ var quirksListItemMarginRows = []quirksRow{
 	{`<body style="margin:0"><ul style="margin:0;padding:0"><li id=a style="margin-top:50px;contain:size"><div></div></li></ul><div id=t style="height:5px"></div>`,
 		`html=0,0 800x600 body=0,50 800x550 a=0,50 800x18 t=0,118 800x5`,
 		`html=0,0 800x123 body=0,50 800x73 a=0,50 800x18 t=0,118 800x5`},
+	// The same holds in a column (block fragmentation), where the item has
+	// no block size before it is laid out: one with a block child keeps its
+	// end margin strut, and a size-contained empty one has no marker line.
+	{`<body><div style="columns:2;column-gap:0;column-fill:auto;height:300px"><ul style="margin:50px 0;padding:0"><li id=a><div></div></li></ul><div id=t style="height:10px"></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 a=8,58 392x18 t=8,126 392x10`,
+		`html=0,0 800x316 body=8,8 784x300 a=8,58 392x18 t=8,126 392x10`},
+	{`<body><div style="columns:2;column-gap:0;column-fill:auto;height:300px"><ul style="margin:50px 0;padding:0"><li id=a style="contain:size"></li></ul><div id=t style="height:10px"></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 a=8,58 392x0 t=8,108 392x10`,
+		`html=0,0 800x316 body=8,8 784x300 a=8,58 392x0 t=8,108 392x10`},
 }
 
 // quirksPercentageRows: in quirks mode a percentage block size skips the
@@ -256,6 +281,32 @@ var quirksPercentageRows = []quirksRow{
 	{`<body><div style="height:120px;position:relative"><div><canvas id=t width=10 height=10 style="position:absolute;max-height:5%"></canvas></div></div>`,
 		`html=0,0 800x600 body=8,8 784x584 t=8,8 6x6`,
 		`html=0,0 800x136 body=8,8 784x120 t=8,8 6x6`},
+	// A float takes the percentage size as an in-flow child does
+	// (BlockLayoutAlgorithm::HandleFloat,
+	// core/layout/block_layout_algorithm.cc:1779-1783 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad, :1761-1765 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	{`<body><div><div id=t style="float:left;height:50%;width:5px"></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x292`,
+		`html=0,0 800x8 body=8,8 784x0 t=8,8 5x0`},
+	{`<body><div style="height:200px"><div><div id=t style="float:left;height:50%;width:5px"></div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x100`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 5x0`},
+	{`<body><div style="height:200px"><div id=t style="float:left;height:50%;width:5px"></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x100`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 5x100`},
+	{`<body><div style="height:200px"><div><canvas id=t width=10 height=10 style="float:left;height:50%"></canvas></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 100x100`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 10x10`},
+	{`<body><div style="height:200px"><div><canvas id=t width=10 height=10 style="float:left;min-height:50%"></canvas></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 10x10`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 10x10`},
+	{`<body><div style="height:200px"><div><canvas id=t width=400 height=400 style="float:left;max-height:50%"></canvas></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 400x400`,
+		`html=0,0 800x408 body=8,8 784x200 t=8,8 400x400`},
+	{`<body><table cellspacing=0 cellpadding=0><tr><td style="height:100px;vertical-align:top"><canvas id=t width=10 height=10 style="float:left;height:50%"></canvas></table>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 50x50`,
+		`html=0,0 800x116 body=8,8 784x100 t=8,8 50x50`},
 }
 
 // quirksLinePercentageRows: a block gives its lines the sizes it gives its
@@ -313,6 +364,41 @@ var quirksLinePercentageRows = []quirksRow{
 	{`<body><div style="height:200px"><div><span id=t style="display:inline-block;height:50%;min-height:20px;width:5px;vertical-align:top"></span></div></div>`,
 		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x100`,
 		`html=0,0 800x216 body=8,8 784x200 t=8,8 5x20`},
+	// A replaced atomic inline's min and max block size resolve against the
+	// line's available block size, not its percentage size (see above):
+	// under a block of auto block size there is none, in either mode.
+	{`<body><div><canvas id=t width=10 height=10 style="min-height:50%;vertical-align:top"></canvas></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 10x10`,
+		`html=0,0 800x34 body=8,8 784x18 t=8,8 10x10`},
+	{`<body><div style="height:200px"><div><canvas id=t width=400 height=400 style="max-height:50%;vertical-align:top"></canvas></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 400x400`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 400x400`},
+	{`<body><div style="height:200px"><div><canvas id=t width=10 height=10 style="min-height:50%;vertical-align:top"></canvas></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 10x10`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 10x10`},
+	// An orthogonal atomic inline takes the available block size as its
+	// available inline size: the block's own when it has one, else the
+	// viewport's (the orthogonal fallback), in either mode. The percentage
+	// block size that quirks mode passes through blocks of auto block size
+	// plays no part.
+	{`<body><div style="height:200px"><div><span id=t style="display:inline-block;writing-mode:vertical-rl;vertical-align:top;font-size:0"><span style="display:inline-block;width:20px;height:150px"></span><span style="display:inline-block;width:20px;height:150px"></span></span></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 20x300`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 20x300`},
+	{`<body><div style="height:200px"><span id=t style="display:inline-block;writing-mode:vertical-rl;vertical-align:top;font-size:0"><span style="display:inline-block;width:20px;height:150px"></span><span style="display:inline-block;width:20px;height:150px"></span></span></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 40x200`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 40x200`},
+	{`<body><div style="height:200px"><div><span id=t style="display:inline-block;writing-mode:vertical-rl;vertical-align:top;font:20px/1 monospace">xxxxxxxx xxxxxxxx</span></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 20x204`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 20x204`},
+	{`<body><div style="height:200px"><div style="height:50%"><div><span id=t style="display:inline-block;writing-mode:vertical-rl;vertical-align:top;font-size:0"><span style="display:inline-block;width:20px;height:150px"></span><span style="display:inline-block;width:20px;height:150px"></span></span></div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 20x300`,
+		`html=0,0 800x216 body=8,8 784x200 t=8,8 20x300`},
+	// A float in a line resolves as one among block children does: through
+	// the block of auto block size to the body that fills the viewport in
+	// quirks mode, against nothing in no-quirks mode.
+	{`<body><div>x<span id=t style="float:left;height:50%;width:5px"></span></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x292`,
+		`html=0,0 800x34 body=8,8 784x18 t=8,8 5x0`},
 }
 
 // quirksGridRowRows: a grid measures an item's row contribution with the
