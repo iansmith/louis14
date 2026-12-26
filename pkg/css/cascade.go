@@ -4735,14 +4735,13 @@ func applySVGPresentationalAttributes(node *html.Node, style *Style) {
 		"color",
 		// CSS Inherited-property attributes carried as SVG presentation
 		// attributes per SVG 1.1 §6.4 / SVG 2 §11.7. `visibility` on a
-		// shape/container/text (and `display`) controls whether the
-		// element renders; the cascade must surface it so the paint walk
-		// sees the right computed value. Without `visibility`, an SVG
+		// shape/container/text controls whether the element renders; the
+		// cascade must surface it so the paint walk sees the right
+		// computed value. Without `visibility`, an SVG
 		// `<text visibility="hidden">` keeps its default `visible` style
 		// and the HTML text fragment still paints over the filter result
 		// (svg-visibility-hidden-element-with-filter-003).
 		"visibility",
-		"display",
 		"clip-rule",
 		"clip-path",
 		"shape-rendering",
@@ -4800,11 +4799,11 @@ func applySVGPresentationalAttributes(node *html.Node, style *Style) {
 	}
 
 	// The font presentation attributes of an SVG element, text-anchor,
-	// direction, unicode-bidi and writing-mode
+	// direction, unicode-bidi, writing-mode and display
 	// (CssPropertyIdForSVGAttributeName, core/svg/svg_element.cc:318-393 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink reads every
 	// presentation attribute on an SVG element only; the list above does
-	// not yet. These properties are inherited, so an HTML ancestor's
+	// not yet. Most of these properties are inherited, so an HTML ancestor's
 	// attribute would reach the SVG text below it. They are parsed in SVG
 	// attribute mode, where a bare number is a length in user units
 	// (AddPropertyToPresentationAttributeStyle's kSVGAttributeMode), so a
@@ -4831,6 +4830,11 @@ func applySVGPresentationalAttributes(node *html.Node, style *Style) {
 			if _, exists := style.Get(attr); !exists {
 				style.Set(attr, val)
 			}
+		}
+		// display is one too, but the user agent's value or the initial one is
+		// set already, and the attribute comes before both.
+		if val, ok := node.GetAttribute("display"); ok && IsValidDisplayValue(val) {
+			style.Set("display", val)
 		}
 	}
 

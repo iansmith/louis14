@@ -317,13 +317,15 @@ func (w *treeScopeWalker) walk(n *html.Node, parent treeScopeState, allowed bool
 func newSVGChildFilter(parent *html.Node, resolve svg.StyleResolver) svg.ChildFilter {
 	filter := svg.ChildFilter{StyleResolver: resolve}
 	for p := parent; p != nil && p.IsSVGElement(); p = html.FlatTreeTraversalParent(p) {
-		if p.TagName == "switch" {
-			filter.InSwitch = true
+		if svg.DisplayContents(svgElementAdapter{node: p}, resolve) {
+			continue
+		}
+		if p.TagName != "a" {
+			filter.InSwitch = p.TagName == "switch"
 			break
 		}
-		if p.TagName != "a" && !svg.DisplayContents(svgElementAdapter{node: p}, resolve) {
-			break
-		}
+		// An <a> in it is in no layout object, so p is the layout parent.
+		filter.InAnchor = true
 	}
 	return filter
 }

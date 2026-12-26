@@ -289,6 +289,14 @@ var svgLayoutObjectTags = map[string]bool{
 	"radialgradient": true, "stop": true, "filter": true,
 }
 
+// svgTransformableContainerTags are the elements that paint their children and
+// no more, with a transform (LayoutSVGTransformableContainer). An element that
+// is not here and has no kind of node of its own builds nothing, and neither
+// does its content: it has no layout object (<metadata>, an unknown element, a
+// filter primitive outside a <filter>), or none that its parent takes (<stop>;
+// a <tspan> or <textPath> that no <text> collected).
+var svgTransformableContainerTags = map[string]bool{"g": true, "a": true, "switch": true, "use": true}
+
 // svgLeafTag reports whether tag's layout object takes no SVG children: a
 // shape, <image> or <stop> has no child list (LayoutObject::CanHaveChildren,
 // core/layout/layout_object.h:531-534 @
@@ -351,62 +359,70 @@ func DisplayContents(elt ElementAdapter, styleResolver StyleResolver) bool {
 // LayoutSVGHiddenContainer, used for <defs> (SVGDefsElement::
 // CreateLayoutObject, core/svg/svg_defs_element.cc:31-33) and for a
 // display:none <g> (core/svg/svg_g_element.cc:38-39 @
-// d4ecdfed88f962439247c2ad36b8fe47805b1520).
+// d4ecdfed88f962439247c2ad36b8fe47805b1520). With nil resources there is
+// nothing to register.
 func buildSVGHiddenContainer(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver StyleResolver, resources *SVGResourceRegistry) {
+	if resources == nil {
+		return
+	}
 	children, _ := layoutChildren(elt, false, styleResolver)
 	for _, child := range children {
 		_ = buildSVGTreeWithResources(child, false, lengthCtx, styleResolver, resources)
 	}
 }
 
-// buildSVGTreeWithResources is the resource-aware variant of
-// BuildSVGTree. It registers gradient/pattern resource elements into
-// the supplied registry and returns nil for them (so they don't end up
-// in the paint tree). Other elements recurse as in BuildSVGTree but
-// always go through this entry point so resource elements buried deep
-// inside `<g>`/`<defs>`/nested-`<svg>` are still discovered. A
-// display:none element produces no paint node (layoutObjectIsNeeded).
-// inSwitch reports whether elt is in a <switch> (ChildFilter.InSwitch).
-func buildSVGTreeWithResources(elt ElementAdapter, inSwitch bool, lengthCtx SVGLengthContext, styleResolver StyleResolver, resources *SVGResourceRegistry) SVGNode {
-	if elt == nil {
-		return nil
-	}
-	tag := elt.TagName()
-	switch tag {
+// registerSVGResource registers elt in resources if it is a resource element,
+// and what is in it if it is a hidden container whatever its display. It
+// reports whether elt is one of these, which have no node.
+func registerSVGResource(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver StyleResolver, resources *SVGResourceRegistry) bool {
+	switch elt.TagName() {
 	case "lineargradient":
 		// HTML tokenizer lowercases SVG element names — `<linearGradient>`
 		// arrives here as "lineargradient". Same for radialgradient.
 		g := NewSVGLinearGradient(elt, styleResolver)
 		resources.RegisterBuiltFrom(g, elt)
-		return nil
 	case "radialgradient":
 		g := NewSVGRadialGradient(elt, styleResolver)
 		resources.RegisterBuiltFrom(g, elt)
-		return nil
 	case "pattern":
 		p := NewSVGPattern(elt, lengthCtx, styleResolver)
 		resources.RegisterBuiltFrom(p, elt)
-		return nil
 	case "clippath":
 		// HTML tokenizer lowercases SVG element names —
 		// `<clipPath>` arrives here as "clippath".
 		c := NewSVGResourceClipper(elt, lengthCtx, styleResolver)
 		resources.RegisterBuiltFrom(c, elt)
-		return nil
 	case "mask":
 		m := NewSVGResourceMasker(elt, lengthCtx, styleResolver)
 		resources.RegisterBuiltFrom(m, elt)
-		return nil
 	case "filter":
 		// A <filter> is a document resource built from the DOM, laid out
 		// or not (layout's treeScopeSVGResources); it paints nothing here.
-		return nil
-	case "defs":
+	case "defs", "marker":
 		// `<defs>` is a non-rendering grouping element (SVG 2 §5.5);
 		// its purpose is to declare resource elements. Recurse to
 		// register any paint servers inside, but do not produce a
-		// visible node.
+		// visible node. A <marker>, which louis14 does not paint yet, is
+		// a hidden container too (LayoutSVGResourceMarker).
 		buildSVGHiddenContainer(elt, lengthCtx, styleResolver, resources)
+	default:
+		return false
+	}
+	return true
+}
+
+// buildSVGTreeWithResources builds the node of elt and of its content, and
+// registers the resource elements among them, buried however deep, in resources;
+// they get no node. With nil resources it is BuildSVGTree: elt is content of a
+// <clipPath>, <mask> or <pattern>, where nothing is registered. A display:none
+// element produces no node (layoutObjectIsNeeded). inSwitch reports whether elt
+// is in a <switch> (ChildFilter.InSwitch).
+func buildSVGTreeWithResources(elt ElementAdapter, inSwitch bool, lengthCtx SVGLengthContext, styleResolver StyleResolver, resources *SVGResourceRegistry) SVGNode {
+	if elt == nil {
+		return nil
+	}
+	tag := elt.TagName()
+	if resources != nil && registerSVGResource(elt, lengthCtx, styleResolver, resources) {
 		return nil
 	}
 	// The resource elements and <defs> above register whatever their
@@ -422,10 +438,15 @@ func buildSVGTreeWithResources(elt ElementAdapter, inSwitch bool, lengthCtx SVGL
 		}
 		return nil
 	}
-	// Delegate the rest to the original dispatch. For container kinds
-	// we recurse with the resource-aware variant so a paint server
-	// declared inside a `<g>` is still registered. Leaves (newSVGLeaf)
-	// don't recurse (they have no SVG-element children).
+	if resources == nil && tag == "foreignobject" {
+		// A <foreignObject> creates no layout object in a hidden container
+		// (SVGForeignObjectElement::CreateLayoutObject, core/svg/
+		// svg_foreign_object_element.cc:86-107 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		return nil
+	}
+	// Leaves do not have SVG-element children (text content inside a <rect> is
+	// ignored per SVG 1.1 §5.6).
 	if leaf, ok := newSVGLeaf(elt, lengthCtx, styleResolver); ok {
 		return leaf
 	}
@@ -439,14 +460,11 @@ func buildSVGTreeWithResources(elt ElementAdapter, inSwitch bool, lengthCtx SVGL
 	}
 	switch tag {
 	case "text":
-		if svgText := tryBuildSVGText(elt, lengthCtx, styleResolver); svgText != nil {
-			return svgText
-		}
-		// A nil return falls through to the generic SVGContainer path
-		// below; see tryBuildSVGText.
-	case "tspan":
-		return nil // not in a text content element; see BuildSVGTree
+		return buildSVGText(elt, lengthCtx, styleResolver)
 	case "svg", "symbol":
+		// Nested <svg>: establishes a new viewport + viewBox + length
+		// context for its descendants. Mirrors Blink's
+		// LayoutSVGViewportContainer.
 		vc := NewSVGViewportContainer(elt, lengthCtx)
 		if vc == nil {
 			return nil
@@ -463,6 +481,9 @@ func buildSVGTreeWithResources(elt ElementAdapter, inSwitch bool, lengthCtx SVGL
 		}
 		return vc
 	}
+	if !svgTransformableContainerTags[tag] {
+		return nil
+	}
 	container := newSVGElementContainer(elt, lengthCtx, styleResolver)
 	children, inSwitch := layoutChildren(elt, inSwitch, styleResolver)
 	for _, child := range children {
@@ -473,17 +494,18 @@ func buildSVGTreeWithResources(elt ElementAdapter, inSwitch bool, lengthCtx SVGL
 	return container
 }
 
-// tryBuildSVGText constructs the SVGText of a `<text>` element, or returns
-// nil when the `<text>` is out of SVGText's scope: it has a `<textPath>` in
-// it (NewSVGText), or its style carries a filter SVGText's painter can't
-// apply (svgTextHasUnsupportedFilter). The caller then falls through to the
-// generic SVGContainer path, so the element keeps the rendering it had.
-// Shared by BuildSVGTree and buildSVGTreeWithResources so the two
-// `case "text":` dispatch arms stay in lockstep.
-func tryBuildSVGText(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver StyleResolver) *SVGText {
+// buildSVGText constructs the SVGText of a `<text>` element, which collects
+// its own inline children and text nodes, or an empty container when the
+// `<text>` is out of SVGText's scope: it has a `<textPath>` in it (NewSVGText),
+// or its style carries a filter SVGText's painter can't apply
+// (svgTextHasUnsupportedFilter). The container takes no children, since a
+// <text> takes only text and inlines (LayoutSVGText::IsChildAllowed,
+// core/layout/svg/layout_svg_text.cc:96-101 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func buildSVGText(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver StyleResolver) SVGNode {
 	svgText := NewSVGText(elt, lengthCtx, styleResolver)
 	if svgText == nil || svgTextHasUnsupportedFilter(svgText.Style) {
-		return nil
+		return newSVGElementContainer(elt, lengthCtx, styleResolver)
 	}
 	return svgText
 }
@@ -493,8 +515,8 @@ func tryBuildSVGText(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolv
 // apply — this ticket's scope adds fill/stroke/text-shadow painting
 // for `<text>` only; SVG filter dispatch on text (the filter-effect
 // graph, offscreen rasterization, `<feFlood>` etc.) is not implemented
-// there. `<text>` falling back to the generic SVGContainer path
-// instead of becoming an SVGText preserves the pre-existing (and
+// there. `<text>` becoming an empty SVGContainer (buildSVGText)
+// instead of an SVGText preserves the pre-existing (and
 // still-correct) container-level filter dispatch
 // (trySVGFilterDispatch in pkg/render/svg_filter_container_painter.go),
 // which runs even for an empty/childless container — exactly what a
@@ -514,95 +536,12 @@ func svgTextHasUnsupportedFilter(style *css.Style) bool {
 	return style != nil && len(style.GetFilter()) > 0
 }
 
-// BuildSVGTree dispatches an ElementAdapter to the right SVGNode
-// constructor based on its tag name. Phase 2 recognizes the seven
-// shape tags (<rect>, <circle>, <ellipse>, <line>, <polyline>,
-// <polygon>, <path>) and routes them to SVGShape. LOU-345 adds
-// <text>, routed to SVGText; LOU-797 routes <image> to SVGImage. All other tags fall through to
-// SVGContainer, the recursive structural shell from Phase 1 — Phase 3
-// promotes <g> to SVGTransformableContainer and nested <svg> to
-// SVGViewportContainer; Phase 6 routes
-// <mask>/<clipPath>/<filter>/<linearGradient>/<radialGradient>/<pattern>
-// to resource containers.
+// BuildSVGTree builds the SVGNode of elt, by its tag name: a shape, an <image>,
+// a <text> and an <svg> or <symbol> have a node of their own, the
+// svgTransformableContainerTags an SVGContainer, and any other element none.
 //
-// Mirrors the dispatch in Blink's LayoutTreeBuilder for SVG element
-// kinds (core/layout/svg/svg_resources.cc and the per-element
-// CreateLayoutObject impl on SVGGeometryElement subclasses). A
-// display:none element produces no node (layoutObjectIsNeeded).
+// Mirrors the CreateLayoutObject of Blink's SVG elements. A display:none
+// element produces no node (layoutObjectIsNeeded).
 func BuildSVGTree(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver StyleResolver) SVGNode {
-	return buildSVGTree(elt, false, lengthCtx, styleResolver)
-}
-
-// buildSVGTree is BuildSVGTree for an element that may be in a <switch>
-// (ChildFilter.InSwitch).
-func buildSVGTree(elt ElementAdapter, inSwitch bool, lengthCtx SVGLengthContext, styleResolver StyleResolver) SVGNode {
-	if elt == nil || !layoutObjectIsNeeded(elt, styleResolver) {
-		return nil
-	}
-	tag := elt.TagName()
-	if tag == "foreignobject" {
-		// The content of a <clipPath>, <mask> or <pattern> is what this walk
-		// builds, and a <foreignObject> creates no layout object in a hidden
-		// container (SVGForeignObjectElement::CreateLayoutObject, core/svg/
-		// svg_foreign_object_element.cc:86-107 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		return nil
-	}
-	if leaf, ok := newSVGLeaf(elt, lengthCtx, styleResolver); ok {
-		// Leaves do not have SVG-element children (text content inside a
-		// <rect> is ignored per SVG 1.1 §5.6). Skip the recursive child
-		// walk.
-		return leaf
-	}
-	if tag == "symbol" && !elt.IsAtShadowBoundary() {
-		return nil // hidden, as in buildSVGTreeWithResources
-	}
-	switch tag {
-	case "text":
-		// A `<text>` collects its own inline children and text nodes
-		// (NewSVGText), so it skips the element child walk like the
-		// leaves above. A nil return falls through to the generic
-		// SVGContainer path below; see tryBuildSVGText.
-		if svgText := tryBuildSVGText(elt, lengthCtx, styleResolver); svgText != nil {
-			return svgText
-		}
-	case "tspan":
-		// A <tspan> has a layout object only when its parent is an <a>, a
-		// <text>, a <textPath> or a <tspan> (SVGTSpanElement::
-		// LayoutObjectIsNeeded, core/svg/svg_tspan_element.cc:38-46 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). NewSVGText collects
-		// the inlines of a <text>, so a <tspan> this walk reaches has
-		// another parent, or is in a <text> that fell back to a container,
-		// where none of its text painted before either.
-		return nil
-	case "svg", "symbol":
-		// Nested <svg>: establishes a new viewport + viewBox + length
-		// context for its descendants. Mirrors Blink's
-		// LayoutSVGViewportContainer.
-		vc := NewSVGViewportContainer(elt, lengthCtx)
-		if vc == nil {
-			return nil
-		}
-		if styleResolver != nil {
-			vc.Style = styleResolver(elt)
-		}
-		childCtx := vc.ChildLengthContext()
-		children, _ := layoutChildren(elt, false, styleResolver)
-		for _, child := range children {
-			if c := BuildSVGTree(child, childCtx, styleResolver); c != nil {
-				vc.AppendChild(c)
-			}
-		}
-		return vc
-	}
-	// Default: a plain SVG container (covers <g> and <use>, and falls back
-	// to the structural shell for any tag we don't yet recognize).
-	container := newSVGElementContainer(elt, lengthCtx, styleResolver)
-	children, inSwitch := layoutChildren(elt, inSwitch, styleResolver)
-	for _, child := range children {
-		if c := buildSVGTree(child, inSwitch, lengthCtx, styleResolver); c != nil {
-			container.AppendChild(c)
-		}
-	}
-	return container
+	return buildSVGTreeWithResources(elt, false, lengthCtx, styleResolver, nil)
 }

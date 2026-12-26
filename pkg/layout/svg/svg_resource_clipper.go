@@ -216,7 +216,7 @@ func NewSVGResourceClipper(elt ElementAdapter, parentCtx SVGLengthContext, style
 	// resource variant) is the right call since clipPath content is
 	// rendering geometry, not new resource declarations.
 	for _, child := range elt.SVGChildren() {
-		if child.TagName() == "use" && !isDirectReference(child) {
+		if child.TagName() == "use" && !isDirectReference(child, styleResolver) {
 			continue
 		}
 		if node := BuildSVGTree(child, parentCtx, styleResolver); node != nil {
@@ -227,17 +227,18 @@ func NewSVGResourceClipper(elt ElementAdapter, parentCtx SVGLengthContext, style
 }
 
 // isDirectReference reports whether use, a <use> in a <clipPath>, references
-// a shape or text itself: any other <use> does not clip. Mirrors
-// SVGUseElement::VisibleTargetGraphicsElementForClipping with
-// IsDirectReference (core/svg/svg_use_element.cc:524-529, 544-560 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func isDirectReference(use ElementAdapter) bool {
+// a shape or text itself, and one that is laid out: any other <use> does not
+// clip. Mirrors SVGUseElement::VisibleTargetGraphicsElementForClipping with
+// IsDirectReference (core/svg/svg_use_element.cc:524-529, 544-560), and
+// DetermineClipStrategy (core/layout/svg/layout_svg_resource_clipper.cc:54-57
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isDirectReference(use ElementAdapter, styleResolver StyleResolver) bool {
 	instance := use.SVGChildren()
 	if len(instance) != 1 {
 		return false
 	}
 	tag := instance[0].TagName()
-	return tag == "text" || (svgShapeTags[tag] && tag != "line")
+	return (tag == "text" || svgShapeTags[tag] && tag != "line") && layoutObjectIsNeeded(instance[0], styleResolver)
 }
 
 // clonePath returns a deep copy of `src` so callers can hand it to

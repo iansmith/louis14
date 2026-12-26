@@ -100,13 +100,16 @@ func isAcceptedLanguage(langTag string) bool {
 // ChildFilter decides which SVG children of one element may have a layout
 // object: those that pass their conditional processing attributes
 // (SVGElement::LayoutObjectIsNeeded, core/svg/svg_element.cc:873-875), and
-// of these only the first in a <switch> (LayoutSVGTransformableContainer::
-// IsChildAllowed, core/layout/svg/layout_svg_transformable_container.cc:39-75
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// of these only the first in a <switch> and no <a> in an <a>
+// (LayoutSVGTransformableContainer::IsChildAllowed, core/layout/svg/
+// layout_svg_transformable_container.cc:39-75 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type ChildFilter struct {
 	// InSwitch reports whether the layout object the children go in is that of
 	// a <switch>, or of an <a> in one, which allows what its parent allows.
 	InSwitch bool
+	// InAnchor reports whether that layout object is that of an <a>.
+	InAnchor bool
 	// StyleResolver tells which children are display:contents.
 	StyleResolver StyleResolver
 
@@ -118,10 +121,10 @@ type ChildFilter struct {
 // valid one takes the place in the <switch> all the same
 // (HasValidPredecessor). A display:contents child always passes: it has no
 // layout object, and its children get a filter of their own, with the same
-// InSwitch.
+// InSwitch and InAnchor.
 func (f *ChildFilter) Allows(child ElementAdapter) bool {
 	valid := isValid(child)
-	allowed := valid && !(f.InSwitch && f.hasValidPredecessor)
+	allowed := valid && !(f.InSwitch && f.hasValidPredecessor) && !(f.InAnchor && child.TagName() == "a")
 	f.hasValidPredecessor = f.hasValidPredecessor || valid
 	return allowed || DisplayContents(child, f.StyleResolver)
 }
@@ -130,22 +133,27 @@ func (f *ChildFilter) Allows(child ElementAdapter) bool {
 // far as conditional processing decides, with the children of a
 // display:contents child in its place, and whether they are in a <switch>
 // (ChildFilter.InSwitch); inSwitch is the same of elt, and matters for an <a>
-// and a display:contents element only.
+// only.
 func layoutChildren(elt ElementAdapter, inSwitch bool, styleResolver StyleResolver) ([]ElementAdapter, bool) {
-	inSwitch = elt.TagName() == "switch" || inSwitch && (elt.TagName() == "a" || DisplayContents(elt, styleResolver))
-	filter := ChildFilter{InSwitch: inSwitch, StyleResolver: styleResolver}
-	all := elt.SVGChildren()
-	children := make([]ElementAdapter, 0, len(all))
+	tag := elt.TagName()
+	filter := ChildFilter{InSwitch: tag == "switch" || inSwitch && tag == "a", InAnchor: tag == "a", StyleResolver: styleResolver}
+	return filter.appendChildren(nil, elt), filter.InSwitch
+}
+
+// appendChildren appends to children the SVG children of elt that a fresh copy
+// of f allows, those of a display:contents child in its place.
+func (f ChildFilter) appendChildren(children []ElementAdapter, elt ElementAdapter) []ElementAdapter {
+	filter, all := f, elt.SVGChildren()
+	children = slices.Grow(children, len(all))
 	for _, child := range all {
 		if !filter.Allows(child) {
 			continue
 		}
-		if DisplayContents(child, styleResolver) {
-			hoisted, _ := layoutChildren(child, inSwitch, styleResolver)
-			children = append(children, hoisted...)
-			continue
+		if DisplayContents(child, f.StyleResolver) {
+			children = f.appendChildren(children, child)
+		} else {
+			children = append(children, child)
 		}
-		children = append(children, child)
 	}
-	return children, inSwitch
+	return children
 }
