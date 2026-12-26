@@ -742,18 +742,21 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	minSpace := lineSpace(0)
 	minLB := NewLineBreaker(itemsData, ctx, minSpace, fonts, LineBreakerMinContent)
 	minLB.orthogonalSizes = orthogonal
+	// Every line is measured in the ::first-line style: one LineBreaker
+	// measures them all, and Blink's keeps the items_data_ it is made with
+	// (PrepareNextLine, inline/line_breaker.cc:810-836 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :813-840 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	minLB.useFirstLineStyle = node.FirstLineStyle != nil
 	var minContent float64
 	var line LineInfo
 	// The max-content of each block-in-inline, measured with its min.
 	blockInInlineMax := map[*InlineItem]float64{}
-	// The first line has the ::first-line style when it is measured too
-	// (inline/line_breaker.cc:481-485 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
-	// :487-491 @ feb46ee808abee961e9321277b70b55697d3f8ad).
-	minLB.appliedTextIndent, minLB.useFirstLineStyle = indent, node.FirstLineStyle != nil
+	minLB.appliedTextIndent = indent
 	minLB.availableWidth -= indent
 	for minLB.NextLine(&line) {
 		lineIndent := minLB.appliedTextIndent
-		minLB.appliedTextIndent, minLB.useFirstLineStyle = 0, false
+		minLB.appliedTextIndent = 0
 		minLB.availableWidth += lineIndent
 		if line.IsBlockInInline {
 			// A block-in-inline line contributes the block's own
@@ -779,12 +782,13 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	maxSpace := lineSpace(1e9)
 	maxLB := NewLineBreaker(itemsData, ctx, maxSpace, fonts, LineBreakerMaxContent)
 	maxLB.orthogonalSizes = orthogonal
+	maxLB.useFirstLineStyle = minLB.useFirstLineStyle
 	var maxContent float64
 	cbDirection := node.Style().GetDirection()
-	maxLB.appliedTextIndent, maxLB.useFirstLineStyle = indent, node.FirstLineStyle != nil
+	maxLB.appliedTextIndent = indent
 	for maxLB.NextLine(&line) {
 		lineIndent := maxLB.appliedTextIndent
-		maxLB.appliedTextIndent, maxLB.useFirstLineStyle = 0, false
+		maxLB.appliedTextIndent = 0
 		if line.IsBlockInInline {
 			maxContent = math.Max(maxContent, blockInInlineMax[line.Results[0].Item]+lineIndent)
 			continue

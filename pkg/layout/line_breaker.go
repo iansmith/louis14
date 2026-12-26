@@ -118,10 +118,11 @@ type LineBreaker struct {
 	// known is what the breaker knows about the results on the line.
 	known knownResults
 
-	// useFirstLineStyle is set for the first formatted line of a block with a
-	// ::first-line style: the line is broken from the items' firstLineItem
-	// (use_first_line_style_ and items_data_, core/layout/inline/
-	// line_breaker.cc:481-485 @ a9f50e52, :487-491 @ feb46ee8).
+	// useFirstLineStyle: the line is broken from the items' firstLineItem (the
+	// choice of items_data_, core/layout/inline/line_breaker.cc:481-485 @
+	// a9f50e52, :487-491 @ feb46ee8). In a block with a ::first-line style,
+	// layout sets it for the first formatted line, and measureInlineMinMax for
+	// every line.
 	useFirstLineStyle bool
 
 	// atomicLayouts holds the layouts of the atomic inlines, which a line
