@@ -76,6 +76,11 @@ func TestResolveBidiLevels_Unidirectional(t *testing.T) {
 		{"space before an isolate never closed", ltr, "\u05d0 " + rli + "\u05d0 \u05d0", "100111"},
 		{"space before an isolate never closed, rtl", rtl, "a " + lri + "\u05d0", "2113"},
 		{"isolate never closed after a stray PDI", ltr, lre + "\u05d0" + pdi + rli + "a", "33224"},
+		// P2: a PDI that matches no isolate does not end a paragraph's search
+		// for its first strong character, but an FSI's ends at its own PDI.
+		{"plaintext stray PDI before Hebrew", plaintext, pdi + "\u05d0", "11"},
+		{"plaintext stray PDI inside an override", plaintext, rlo + " " + pdi + rlo + "\u05d0", "11111"},
+		{"plaintext first-strong isolate before Hebrew", plaintext, fsi + " " + pdi + "\u05d0", "1211"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
