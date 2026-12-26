@@ -35,7 +35,8 @@ type topLayerPendingRemoval struct {
 const PseudoIDBackdrop = "backdrop"
 
 // IsInTopLayer reports whether n is in the top layer of its document
-// (Element::IsInTopLayer).
+// (Element::IsInTopLayer, core/dom/element.h:1698 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (n *Node) IsInTopLayer() bool { return n.topLayerDocument != nil }
 
 // TopLayerElements returns the top layer, its topmost element last

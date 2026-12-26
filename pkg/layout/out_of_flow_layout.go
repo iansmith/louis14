@@ -243,9 +243,7 @@ func (p *OutOfFlowLayoutPart) layoutTopLayer() {
 	view.isLayoutView = true
 	view.gridAreaContainingBlock = nil
 	relative := ComputeRelativeOffset(root.Style(), p.containingBlockWDM, p.containingBlockSize)
-	if !root.IsFixedContainer() {
-		view.fixedShift = relative
-	}
+	view.fixedShift = relative
 	inView := p.positionedRootOffsetInView().Add(relative)
 	view.cbOriginInBuilder.InlineOffset -= inView.InlineOffset
 	view.cbOriginInBuilder.BlockOffset -= inView.BlockOffset

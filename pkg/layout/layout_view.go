@@ -68,6 +68,10 @@ type LayoutView struct {
 	// scrollBox is the view's box, which carries its scroll offset and
 	// range (updateScrollBox; NodeBoxes keys it by the Document node).
 	scrollBox *Box
+	// rootShift is what moves the document element's box, but not the boxes
+	// the view contains, which hang off it: its relative offset less the
+	// scrolled content offset (updateScrollBox, shiftViewFixedBoxes).
+	rootShift PhysicalOffset
 	// fonts is the font configuration the document was laid out with.
 	fonts text.FontConfig
 	// viewportDefiningElement is the document's ViewportDefiningElement,
@@ -247,7 +251,9 @@ func (v *LayoutView) updateScrollBox(document *html.Node, requested html.ScrollO
 	v.scrollBox = &Box{Node: document, Width: v.size.Width, Height: v.size.Height}
 	area := newLayoutViewScrollableArea(v.OverflowClipRect(), v.ComputeScrollbars(IncludeScrollbarGutter),
 		layoutViewScrollableOverflow(v, root, rootOffset, rootRelative, rootWDM))
-	return area.applyTo(v.scrollBox, requested)
+	dx, dy = area.applyTo(v.scrollBox, requested)
+	v.rootShift = PhysicalOffset{X: rootRelative.X - dx, Y: rootRelative.Y - dy}
+	return dx, dy
 }
 
 // ScrollBox returns the box that carries the view's scroll offset and

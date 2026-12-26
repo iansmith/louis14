@@ -91,6 +91,9 @@ func (b *LayoutTreeBuilder) BuildLayoutTree(root *html.Node) *LayoutInputNode {
 	b.topLayer = make(map[*html.Node]*LayoutInputNode)
 	tree := b.buildNode(root)
 	tree.topLayerChildren = b.topLayerInOrder(root)
+	for _, child := range tree.topLayerChildren {
+		child.topLayerDocumentElement = tree
+	}
 	for _, subtree := range append([]*LayoutInputNode{tree}, tree.topLayerChildren...) {
 		b.normalizeTableSubtrees(subtree)
 		b.normalizeRubySubtrees(subtree)
@@ -314,7 +317,9 @@ func isThemedFormControl(node *html.Node, style *css.Style) bool {
 }
 
 // canHaveChildren reports whether a layout object with parentStyle can have any
-// child (LayoutObject::CanHaveChildren): a table column cannot.
+// child (LayoutObject::CanHaveChildren, core/layout/layout_object.h:531, and
+// LayoutTableColumn's, core/layout/table/layout_table_column.h:106 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a table column cannot.
 func canHaveChildren(parentStyle *css.Style) bool {
 	return parentStyle == nil || parentStyle.GetDisplay() != css.DisplayTableColumn
 }
@@ -457,10 +462,7 @@ func assignDOMIndices(root *LayoutInputNode) {
 	walk = func(n *LayoutInputNode) {
 		n.DOMIndex = index
 		index++
-		for _, child := range n.children {
-			walk(child)
-		}
-		for _, child := range n.topLayerChildren {
+		for child := range n.childrenAndTopLayer() {
 			walk(child)
 		}
 	}
@@ -1388,7 +1390,8 @@ func (b *LayoutTreeBuilder) appendElementWithSiblingPseudoElements(nodes []*Layo
 	inTopLayer := childStyle.IsRenderedInTopLayer()
 	if inTopLayer {
 		// csswg-drafts#6939 (LayoutTreeBuilderForElement::CreateLayoutObject,
-		// :115-119).
+		// core/dom/layout_tree_builder.cc:112-119 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		if !canHaveChildren(layoutParentStyle) {
 			return nodes
 		}

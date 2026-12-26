@@ -210,7 +210,9 @@ func adjustStyleForTopLayer(element *html.Node, style *Style) {
 	}
 }
 
-// overlayNone and overlayAuto are the values of `overlay` (EOverlay).
+// overlayNone and overlayAuto are the values of `overlay` (EOverlay, generated
+// from core/css/css_properties.json5:6555-6563 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 const (
 	overlayNone = "none"
 	overlayAuto = "auto"

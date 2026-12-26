@@ -1986,14 +1986,11 @@ func ApplyStylesAndTransitionsToDocument(doc *html.Document, viewportWidth, view
 func applyStylesToDocument(doc *html.Document, viewportWidth, viewportHeight float64, fs FontSelector, runsTransitions bool) map[*html.Node]*Style {
 	resolver := newDocumentStyleResolver(doc, viewportWidth, viewportHeight, fs, runsTransitions)
 	resolver.applyStylesToNode(doc.Root, nil)
-	if runsTransitions {
-		// PostStyleUpdateScope::Apply (core/css/post_style_update_scope.cc:55 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A pass without
-		// transitions does not know the overlay that one holds.
-		doc.RemoveFinishedTopLayerElements(func(element *html.Node) bool {
-			return resolver.styles[element].OverlayCSSValue() == overlayAuto
-		})
-	}
+	// PostStyleUpdateScope::Apply (core/css/post_style_update_scope.cc:55 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	doc.RemoveFinishedTopLayerElements(func(element *html.Node) bool {
+		return resolver.styles[element].OverlayCSSValue() == overlayAuto
+	})
 	return resolver.styles
 }
 

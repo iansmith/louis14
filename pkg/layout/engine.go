@@ -167,9 +167,7 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 	// the scroll state for the scroll bindings (NodeBoxes).
 	scrollDX, scrollDY := ctx.LayoutView.updateScrollBox(doc.Root, doc.Root.ScrollOffset, result.Fragment, rootOffset, rootRelative, rootWDM)
 	rootBox := fragmentToBox(result.Fragment, nil, rootPlacement.X-scrollDX, rootPlacement.Y-scrollDY)
-	// The fixed-position boxes the view contains take back the scroll and
-	// the root's relative offset.
-	shiftViewFixedBoxes(rootBox, scrollDX-rootRelative.X, scrollDY-rootRelative.Y)
+	shiftViewFixedBoxes(rootBox)
 
 	// Phase 8: Apply sticky offsets. The boxes are where the scroll offsets
 	// put them; sticky elements that are above their top/left inset threshold
@@ -764,11 +762,10 @@ func fragmentToBox(frag *PhysicalFragment, parent *Box, absX, absY float64) *Box
 		childAbsX := contentX + childLink.Offset.LeftF64()
 		childAbsY := contentY + childLink.Offset.TopF64()
 		childBox := fragmentToBox(childLink.Fragment, box, childAbsX, childAbsY)
-		if view := childBox.FrameView(); view != nil {
+		if childBox.FrameView() != nil {
 			// The root of a frame's document: layoutNestedDocument placed
-			// it scrolled, with the boxes its view contains.
-			dx, dy := ScrolledContentOffset(view.ScrollOffset)
-			shiftViewFixedBoxes(childBox, dx, dy)
+			// it moved and scrolled, with the boxes its view contains.
+			shiftViewFixedBoxes(childBox)
 		}
 		box.Children = append(box.Children, childBox)
 	}
@@ -888,19 +885,19 @@ func (b *Box) FrameView() *Box {
 	return nil
 }
 
-// shiftViewFixedBoxes moves the fixed-position boxes the view contains by
-// (dx, dy), rootBox being the document element's box: such a box is the
-// view's child, not the root's, so it is not in the view's scrolling
-// contents (louis14 hangs it off the root fragment, so the shift the root
-// got is taken back). A root that contains fixed-position boxes keeps its
-// own.
-func shiftViewFixedBoxes(rootBox *Box, dx, dy float64) {
-	if (dx == 0 && dy == 0) || rootBox.LayoutNode.IsFixedContainer() {
+// shiftViewFixedBoxes takes back from the fixed-position boxes the view contains
+// the shift (LayoutView.rootShift) they got with rootBox, the document element's
+// box. A root that contains fixed-position boxes keeps its own, though not those
+// of the top layer. A document element without a layout object has no view.
+func shiftViewFixedBoxes(rootBox *Box) {
+	root := rootBox.LayoutNode
+	view := root.LayoutView()
+	if view == nil || view.rootShift == (PhysicalOffset{}) {
 		return
 	}
 	for _, child := range rootBox.Children {
-		if child.Position == css.PositionFixed {
-			shiftBox(child, dx, dy)
+		if child.Position == css.PositionFixed && (!root.IsFixedContainer() || root.HoldsForLayoutView(child.LayoutNode)) {
+			shiftBox(child, -view.rootShift.X, -view.rootShift.Y)
 		}
 	}
 }

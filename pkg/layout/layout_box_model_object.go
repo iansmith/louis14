@@ -26,12 +26,15 @@ func (n *LayoutInputNode) IsDocumentElement() bool {
 }
 
 // DocumentElement returns the layout object of n's document element (the
-// root of n's layout tree): GetDocument().documentElement()->
-// GetLayoutObject().
+// root of n's layout tree, or the one a box of the top layer is linked to):
+// GetDocument().documentElement()->GetLayoutObject().
 func (n *LayoutInputNode) DocumentElement() *LayoutInputNode {
-	root := n
-	for root != nil && root.parent != nil {
-		root = root.parent
+	if n == nil {
+		return nil
+	}
+	root := n.layoutRoot()
+	if root.topLayerDocumentElement != nil {
+		return root.topLayerDocumentElement
 	}
 	if !root.IsDocumentElement() {
 		return nil
@@ -85,12 +88,13 @@ func (n *LayoutInputNode) ViewportDefiningElement() *LayoutInputNode {
 	return body
 }
 
-// layoutObjectFor returns the node in n's subtree whose DOM node is dom.
+// layoutObjectFor returns the node in n's subtree, or for a document element
+// in its top layer, whose DOM node is dom.
 func (n *LayoutInputNode) layoutObjectFor(dom *html.Node) *LayoutInputNode {
 	if n.DOMNode == dom {
 		return n
 	}
-	for _, c := range n.children {
+	for c := range n.childrenAndTopLayer() {
 		if found := c.layoutObjectFor(dom); found != nil {
 			return found
 		}
