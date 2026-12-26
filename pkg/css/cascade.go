@@ -1151,6 +1151,8 @@ type styleResolver struct {
 	runsTransitions bool
 	// baseDir is the document's (Style.BaseDir).
 	baseDir string
+	// colorSchemes is the document's (Style.documentColorSchemes).
+	colorSchemes documentColorSchemes
 	// styles is the styles resolved so far, complete with the values of the
 	// animations and transitions: Node::GetComputedStyle during a style
 	// recalc. nil for a probe.
@@ -1887,6 +1889,7 @@ func newDocumentStyleResolver(doc *html.Document, viewportWidth, viewportHeight 
 		timeline:        doc.Timeline(),
 		runsTransitions: runsTransitions,
 		baseDir:         doc.BaseDir,
+		colorSchemes:    colorSchemesOfDocument(doc),
 		styles:          make(map[*html.Node]*Style),
 
 		afterChangeStyles: make(map[*html.Node]map[*html.Node]*Style),
@@ -2043,7 +2046,7 @@ func ParseDocumentStylesheets(doc *html.Document) []*Stylesheet {
 // 109-121, core/frame/local_frame_view.cc:962-976). Every caller passes
 // that one size, so a sheet is active for all of them or for none.
 func ActiveDocumentStylesheets(doc *html.Document, viewportWidth, viewportHeight float64) []*Stylesheet {
-	return parsedStylesheets(DocumentStyleSheetContents(doc), NewMediaQueryEvaluator(NewMediaValues(viewportWidth, viewportHeight)))
+	return parsedStylesheets(DocumentStyleSheetContents(doc), NewMediaQueryEvaluator(newDocumentMediaValues(doc, viewportWidth, viewportHeight)))
 }
 
 // parsedStylesheets is the parse of each of sheets that parses, and that
@@ -2676,6 +2679,7 @@ func seedHighlightInheritance(finalStyle, highlightParent *Style, parentStyles [
 		return
 	}
 	parent := parentStyles[0]
+	finalStyle.documentColorSchemes = parent.documentColorSchemes
 	for _, prop := range []string{"font-size", "font-family", "font-weight", "font-style", "font-stretch", "-webkit-locale", "color-scheme"} {
 		if val, ok := parent.Get(prop); ok {
 			finalStyle.Set(prop, val)
@@ -3169,6 +3173,16 @@ func resolveNestedLightDark(value string, dark bool) string {
 
 // resolveInheritValues resolves any "inherit" keyword values by copying from the parent's computed style.
 func resolveInheritValues(node *html.Node, style *Style, styles map[*html.Node]*Style) {
+	parent := styles[styleParent(node)]
+
+	// The colour scheme decides light-dark(), so what an element that does not
+	// declare it inherits comes first, as Blink applies the property before
+	// the colours (its priority, core/css/css_properties.json5:3146-3148 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if value, ok := style.Get("color-scheme"); parent != nil && (!ok || isInheritKeyword(value)) {
+		inheritProperty(style, parent, "color-scheme")
+	}
+
 	// First pass: resolve the "color" property's inherit and currentColor keywords
 	// so that light-dark(currentColor, ...) in other properties can reference it.
 	// Process "color" first due to map iteration randomness.
@@ -3180,7 +3194,7 @@ func resolveInheritValues(node *html.Node, style *Style, styles map[*html.Node]*
 	// color-scheme. Light-dark values become concrete before inheritance, and
 	// currentColor operands resolve to the element's own (now-computed) color. It
 	// also resolves a currentcolor inside a colour function in "color".
-	resolveLightDarkValues(style, styles[styleParent(node)])
+	resolveLightDarkValues(style, parent)
 
 	// Third pass: resolve inherit keyword in all other properties.
 	resolveInheritKeywords(node, style, styles)
@@ -3511,13 +3525,15 @@ func applyTextAlignValue(style, parent *Style, isRoot bool) {
 }
 
 // ApplyInheritedFrom copies inheritable CSS properties from a parent style to
-// a child style when the child hasn't explicitly set them. This is used during
+// a child style when the child hasn't explicitly set them, and the parent's
+// document's colour schemes. This is used during
 // intrinsic sizing when css.ComputeStyle is called standalone (without the full
 // document style tree) and inherited properties like font-family are missing.
 func ApplyInheritedFrom(child, parent *Style) {
 	if child == nil || parent == nil {
 		return
 	}
+	child.documentColorSchemes = parent.documentColorSchemes
 	for prop := range inheritableProperties {
 		if _, hasOwn := child.Get(prop); !hasOwn {
 			inheritProperty(child, parent, prop)
@@ -4074,6 +4090,7 @@ func (r *styleResolver) finishStyle(declarations *collectedDeclarations, styles 
 	style.resolver = r
 	style.scopeFrame = declarations.collector.frame
 	style.BaseDir = r.baseDir
+	style.documentColorSchemes = r.colorSchemes
 	resolveInheritValues(node, style, styles)
 	ApplyInheritedProperties(node, style, styles)
 	resolveComputedTimeDeclarations(node, style, styles)
@@ -4188,6 +4205,7 @@ func (r *styleResolver) syntheticRootStyle(rootElementStyle *Style) *Style {
 	style.ViewportWidth = r.viewport.unitsWidth
 	style.ViewportHeight = r.viewport.unitsHeight
 	style.BaseDir = r.baseDir
+	style.documentColorSchemes = r.colorSchemes
 	// rem resolves against :root's computed font-size below doc.Root,
 	// and rex / rch / ric / rcap against its font.
 	style.remFontSize = rootElementStyle.remFontSize

@@ -502,6 +502,13 @@ type Document struct {
 	fallbackBaseURL string
 	baseElementURL  *string
 
+	// PrefersDarkColorScheme is whether the document's page prefers the dark
+	// colour scheme, as the page of an SVG image does that a dark element
+	// uses (Settings::GetPreferredColorScheme, which SVGImage::
+	// SetPreferredColorScheme sets, core/svg/graphics/svg_image.cc:306-311 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	PrefersDarkColorScheme bool
+
 	// Source is what a frame owner loaded this nested document from; zero
 	// for a top-level document.
 	Source FrameSource

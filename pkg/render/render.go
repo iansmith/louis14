@@ -1214,45 +1214,17 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 		// feb46ee808abee961e9321277b70b55697d3f8ad; :387, :498 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		fetcher := images.FetcherWithCrossOrigin(r.layerImageFetcher(layer), html.CrossOriginAttributeAnonymous)
-		loadedImg, err := images.LoadImageWithFetcher(src, fetcher)
-		if err != nil {
-			// An SVG image the raster decoder does not read is drawn as an
-			// SVG document, at its concrete object size.
-			if svgImage := images.LoadSVGImageWithFetcher(src, fetcher); svgImage != nil {
-				size := layout.ConcreteObjectSizeF(naturalSizingInfoForSVG(svgImage.Sizing), geometry.SizeF{Width: box.Width, Height: box.Height})
-				maskImg, _ = r.svgImageForContainer(svgImage, size, bw, bh).(*image.RGBA)
-			}
+		if svgImage := images.LoadSVGImageWithFetcher(src, fetcher); svgImage != nil {
+			// An SVG image is drawn as an SVG document, at its concrete
+			// object size.
+			size := layout.ConcreteObjectSizeF(naturalSizingInfoForSVG(svgImage.Sizing), geometry.SizeF{Width: box.Width, Height: box.Height})
+			maskImg, _ = r.svgImageForContainer(svgImage, size, bw, bh, box.Style.ResolveColorSchemeForEmbedding()).(*image.RGBA)
+		} else if loadedImg, err := images.LoadImageWithFetcher(src, fetcher); err == nil {
+			// Stretch the mask image to the element's bounds.
+			b := loadedImg.Bounds()
+			maskImg, _ = scaleImageNearest(loadedImg, b.Dx(), b.Dy(), bw, bh).(*image.RGBA)
 		}
-		switch {
-		case maskImg != nil:
-		case err == nil:
-			// Scale/stretch mask image to element bounds (default mask-size: auto → cover).
-			maskImg = image.NewRGBA(image.Rect(0, 0, bw, bh))
-			imgBounds := loadedImg.Bounds()
-			imgW := imgBounds.Dx()
-			imgH := imgBounds.Dy()
-			if imgW > 0 && imgH > 0 {
-				for py := 0; py < bh; py++ {
-					srcY := py * imgH / bh
-					if srcY >= imgH {
-						srcY = imgH - 1
-					}
-					for px := 0; px < bw; px++ {
-						srcX := px * imgW / bw
-						if srcX >= imgW {
-							srcX = imgW - 1
-						}
-						r, g, b, a := loadedImg.At(imgBounds.Min.X+srcX, imgBounds.Min.Y+srcY).RGBA()
-						maskImg.SetRGBA(px, py, color.RGBA{
-							R: uint8(r >> 8),
-							G: uint8(g >> 8),
-							B: uint8(b >> 8),
-							A: uint8(a >> 8),
-						})
-					}
-				}
-			}
-		case images.ImageLoadIsAttempted(src, fetcher):
+		if maskImg == nil && images.ImageLoadIsAttempted(src, fetcher) {
 			// A failed image paints nothing (`image->CanRender()`,
 			// core/paint/box_painter_base.cc:675, :1350 @
 			// feb46ee808abee961e9321277b70b55697d3f8ad, :681, :1366 @
@@ -3821,7 +3793,7 @@ func (r *Renderer) paintFillLayerImage(ctx *BoxBackgroundPaintContext, paintRect
 	case img.svg != nil:
 		info = naturalSizingInfoForSVG(img.svg.Sizing)
 		tileImage = func(w, h int) image.Image {
-			if tile := r.svgImageForContainer(img.svg, geometry.SizeF{Width: float64(w), Height: float64(h)}, w, h); tile != nil {
+			if tile := r.svgImageForContainer(img.svg, geometry.SizeF{Width: float64(w), Height: float64(h)}, w, h, imageStyle.ResolveColorSchemeForEmbedding()); tile != nil {
 				return tile
 			}
 			return image.Transparent
@@ -3975,7 +3947,7 @@ func (r *Renderer) drawImage(layer *PaintLayer) {
 		if dest.Empty() {
 			return
 		}
-		img := r.svgImageForContainer(svg, geometry.SizeF{Width: paintRect.Size.Width.Float64(), Height: paintRect.Size.Height.Float64()}, dest.Dx(), dest.Dy())
+		img := r.svgImageForContainer(svg, geometry.SizeF{Width: paintRect.Size.Width.Float64(), Height: paintRect.Size.Height.Float64()}, dest.Dx(), dest.Dy(), layer.Box.Style.ResolveColorSchemeForEmbedding())
 		if img == nil {
 			return
 		}
