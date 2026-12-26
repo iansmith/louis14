@@ -103,8 +103,11 @@ func TestFieldsetUAStyle(t *testing.T) {
 // too: forced breaks, how bad the best break is, and how much space was lacking,
 // which is what balanced columns stretch by (AddResult, box_fragment_builder.cc:
 // 180-233, and AttemptSoftBreak, fragmentation_utils.cc:1334-1340, same commit).
+//
+// A content-box max-block-size limits the content; the padding, and the cloned
+// edges of all fragments, come on top of it (UpdateBorderPaddingForClonedBox-
+// Decorations, box_fragment_builder.cc:88-99, same commit).
 func TestFieldsetFragmentation(t *testing.T) {
-	const next = `<div id="n" style="inline-size:4px;block-size:5px"></div>`
 	for _, tc := range []struct {
 		name                        string
 		balance                     bool // balanced columns, as tall as needed; 30px ones otherwise
@@ -114,7 +117,7 @@ func TestFieldsetFragmentation(t *testing.T) {
 		{name: "the content overflows the fixed block-size",
 			style: `block-size:10px`,
 			inner: `<div id="a" style="inline-size:4px;block-size:40px"></div>`,
-			after: next,
+			after: nextBlock,
 			horizontal: map[string][]fragRect{
 				"s": {{0, 0, 40, 10}, {40, 0, 40, 0}},
 				"a": {{2, 2, 4, 28}, {42, 0, 4, 12}},
@@ -138,7 +141,7 @@ func TestFieldsetFragmentation(t *testing.T) {
 		{name: "no break before the cloned block-end border",
 			style: `block-size:32px;border-block-end-width:5px;box-decoration-break:clone`,
 			inner: `<div id="a" style="inline-size:4px;block-size:4px"></div>`,
-			after: next,
+			after: nextBlock,
 			horizontal: map[string][]fragRect{
 				"s": {{0, 0, 40, 30}, {40, 0, 40, 2}},
 				"a": {{2, 2, 4, 4}},
@@ -151,7 +154,7 @@ func TestFieldsetFragmentation(t *testing.T) {
 			before: `<div id="p" style="inline-size:4px;block-size:4px"></div>`,
 			style:  `border-block-start-width:5px;border-block-end-width:5px`,
 			inner:  `<div id="a" style="inline-size:4px;block-size:20px"></div>`,
-			after:  next,
+			after:  nextBlock,
 			horizontal: map[string][]fragRect{
 				"s": {{40, 0, 40, 30}},
 				"a": {{42, 5, 4, 20}},
@@ -164,7 +167,7 @@ func TestFieldsetFragmentation(t *testing.T) {
 			before: `<div id="p" style="inline-size:4px;block-size:4px"></div>`,
 			style:  `border-block-start-width:5px;border-block-end-width:5px`,
 			inner:  `<div id="a" style="inline-size:4px;block-size:4px;margin-block-end:20px"></div>`,
-			after:  next,
+			after:  nextBlock,
 			horizontal: map[string][]fragRect{
 				"s": {{40, 0, 40, 29}, {80, 0, 40, 5}},
 				"a": {{42, 5, 4, 4}},
@@ -178,7 +181,7 @@ func TestFieldsetFragmentation(t *testing.T) {
 			style:  `break-inside:avoid`,
 			inner: `<div id="a" style="inline-size:4px;block-size:4px"></div>` +
 				`<div id="b" style="inline-size:4px;block-size:4px;break-before:column"></div>`,
-			after: next,
+			after: nextBlock,
 			horizontal: map[string][]fragRect{
 				"s": {{0, 4, 40, 26}, {40, 0, 40, 6}},
 				"a": {{2, 6, 4, 4}},
@@ -193,7 +196,7 @@ func TestFieldsetFragmentation(t *testing.T) {
 			before: `<div id="p" style="inline-size:4px;block-size:4px"></div>`,
 			inner: `<legend id="l" style="padding:0;inline-size:4px;block-size:4px;break-before:column"></legend>` +
 				`<div id="a" style="inline-size:4px;block-size:10px"></div>`,
-			after: next,
+			after: nextBlock,
 			horizontal: map[string][]fragRect{
 				"s": {{40, 0, 40, 16}},
 				"l": {{42, 0, 4, 4}},
@@ -209,7 +212,7 @@ func TestFieldsetFragmentation(t *testing.T) {
 			inner: `<legend id="l" style="padding:0;inline-size:10px"><div id="x" style="inline-size:4px;block-size:4px"></div>` +
 				`<div id="y" style="inline-size:4px;block-size:4px;break-before:column"></div></legend>` +
 				`<div id="a" style="inline-size:4px;block-size:10px"></div>`,
-			after: next,
+			after: nextBlock,
 			horizontal: map[string][]fragRect{
 				"s": {{0, 4, 40, 20}},
 				"l": {{2, 4, 10, 8}},
@@ -229,7 +232,7 @@ func TestFieldsetFragmentation(t *testing.T) {
 			before:  `<div id="p" style="inline-size:4px;block-size:13px"></div>`,
 			style:   `box-decoration-break:clone`,
 			inner:   `<div id="a" style="inline-size:4px;block-size:24px;margin-block:2px"></div>`,
-			after:   next,
+			after:   nextBlock,
 			horizontal: map[string][]fragRect{
 				"s": {{0, 13, 40, 9.328125}, {40, 0, 40, 22.328125}, {80, 0, 40, 8.34375}},
 				"a": {{2, 17, 4, 3.328125}, {42, 2, 4, 18.328125}, {82, 2, 4, 2.34375}},
@@ -243,7 +246,7 @@ func TestFieldsetFragmentation(t *testing.T) {
 			before:  `<div id="p" style="inline-size:4px;block-size:4px"></div>`,
 			inner: `<legend id="l" style="padding:0;inline-size:10px;block-size:40px"></legend>` +
 				`<div id="a" style="inline-size:4px;block-size:10px"></div>`,
-			after: next,
+			after: nextBlock,
 			horizontal: map[string][]fragRect{
 				"s": {{40, 0, 40, 40.34375}, {80, 0, 40, 11.65625}},
 				"l": {{42, 0, 10, 40}},
@@ -259,7 +262,7 @@ func TestFieldsetFragmentation(t *testing.T) {
 			before:  `<div id="p" style="inline-size:4px;block-size:4px"></div>`,
 			inner: `<div id="a" style="inline-size:4px;block-size:10px"></div>` +
 				`<div id="b" style="inline-size:4px;block-size:20px;break-before:avoid;break-inside:avoid"></div>`,
-			after: next,
+			after: nextBlock,
 			horizontal: map[string][]fragRect{
 				"s": {{40, 0, 40, 32}, {80, 0, 40, 22}},
 				"a": {{42, 2, 4, 10}},
@@ -270,6 +273,30 @@ func TestFieldsetFragmentation(t *testing.T) {
 				"a": {{288, 42, 10, 4}},
 				"b": {{280, 82, 20, 4}},
 				"n": {{273, 80, 5, 4}}}},
+		{name: "padding comes on top of a content-box max-block-size",
+			style: `border:0;padding-block:10px;box-sizing:content-box;max-block-size:50px`,
+			inner: `<div id="a" style="inline-size:4px;block-size:45px"></div>`,
+			after: nextBlock,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 0, 40, 30}, {40, 0, 40, 25}, {80, 0, 40, 10}},
+				"a": {{0, 10, 4, 20}, {40, 0, 4, 25}},
+				"n": {{80, 10, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{0, 0, 30, 40}, {5, 40, 25, 40}, {20, 80, 10, 40}},
+				"a": {{0, 0, 20, 4}, {5, 40, 25, 4}},
+				"n": {{15, 80, 5, 4}}}},
+		{name: "every fragment's cloned edges come on top of a content-box max-block-size",
+			style: `border-width:5px;box-sizing:content-box;box-decoration-break:clone;max-block-size:40px`,
+			inner: `<div id="a" style="inline-size:4px;block-size:60px"></div>`,
+			after: nextBlock,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 0, 40, 30}, {40, 0, 40, 30}, {80, 0, 40, 0}},
+				"a": {{5, 5, 4, 20}, {45, 5, 4, 25}, {85, 0, 4, 15}},
+				"n": {{80, 0, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{0, 0, 30, 40}, {0, 40, 30, 40}, {30, 80, 0, 40}},
+				"a": {{5, 5, 20, 4}, {0, 45, 25, 4}, {15, 85, 15, 4}},
+				"n": {{25, 80, 5, 4}}}},
 	} {
 		src := tc.before + `<fieldset id="s" style="margin:0;padding:0;border:2px solid;box-sizing:border-box;` +
 			tc.style + `">` + tc.inner + `</fieldset>` + tc.after

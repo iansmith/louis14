@@ -337,7 +337,6 @@ func TestFragmentationMargins(t *testing.T) {
 // AdjustedMarginAfterFinalChildFragment (block_layout_algorithm.cc:1328-1346,
 // fragmentation_utils.h:594-601 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestEndMarginAtTheFragmentainerEnd(t *testing.T) {
-	const next = `<div id="n" style="inline-size:4px;block-size:5px"></div>`
 	child := func(style string) string {
 		return `<div id="k" style="inline-size:4px;` + style + `"></div>`
 	}
@@ -422,7 +421,98 @@ func TestEndMarginAtTheFragmentainerEnd(t *testing.T) {
 				"mc": {{0, 0, 40, 39}, {40, 0, 40, 2}}, "x": {{2, 2, 36, 17}}, "n": {{40, 2, 4, 5}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			expectFragmentsFrom(t, inLogicalColumns(tc.writingMode, tc.src+next), tc.want, "Chrome 159")
+			expectFragmentsFrom(t, inLogicalColumns(tc.writingMode, tc.src+nextBlock), tc.want, "Chrome 159")
+		})
+	}
+}
+
+// nextBlock follows the box under test: its place shows where the box ends.
+const nextBlock = `<div id="n" style="inline-size:4px;block-size:5px"></div>`
+
+// TestMarginsAtABreakBeforeAChild pins, against Chrome 159, which margins count
+// where a box breaks before a child: the end margin of the last child placed,
+// not the start margin of the child that moves on. In balanced columns this
+// decides how tall the columns get: in endMargin the 2px border, the first child
+// and its margin are 41px, more than the 40px child after the break. Only while
+// the box itself has no place yet does the moving child's margin count: it places the
+// box. Blink: FinishLayout takes the margin strut of previous_inflow_position,
+// which a child that is not placed leaves alone (block_layout_algorithm.cc:1212,
+// :1322-1348, :2501 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestMarginsAtABreakBeforeAChild(t *testing.T) {
+	const bordered = `border:2px solid;box-sizing:border-box`
+	const endMargin = `<div id="a" style="inline-size:4px;block-size:30px;margin-block-end:9px"></div>` +
+		`<div id="b" style="inline-size:4px;block-size:40px;break-before:column"></div>` +
+		`<div id="c" style="inline-size:4px;block-size:10px"></div>`
+	const startMargin = `<div id="a" style="inline-size:4px;block-size:17px"></div>` +
+		`<div id="b" style="inline-size:4px;block-size:28px;margin-block-start:10px;break-before:column"></div>`
+	for _, tc := range []struct {
+		name                   string
+		columns                func(writingMode, inner string) string
+		tag, style, inner      string
+		horizontal, verticalRL map[string][]fragRect
+	}{
+		{name: "end margin before a forced break, balanced",
+			columns: inBalancedLogicalColumns,
+			tag:     "div", style: bordered, inner: endMargin,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 0, 40, 41}, {40, 0, 40, 41}, {80, 0, 40, 11}},
+				"a": {{2, 2, 4, 30}},
+				"b": {{42, 0, 4, 40}},
+				"c": {{42, 40, 4, 1}, {82, 0, 4, 9}},
+				"n": {{80, 11, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{259, 0, 41, 40}, {259, 40, 41, 40}, {289, 80, 11, 40}},
+				"a": {{268, 2, 30, 4}},
+				"b": {{260, 42, 40, 4}},
+				"c": {{259, 42, 1, 4}, {291, 82, 9, 4}},
+				"n": {{284, 80, 5, 4}}}},
+		{name: "end margin before a forced break in a fieldset, balanced",
+			columns: inBalancedLogicalColumns,
+			tag:     "fieldset", style: bordered, inner: endMargin,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 0, 40, 43}, {40, 0, 40, 43}, {80, 0, 40, 9}},
+				"a": {{2, 2, 4, 30}},
+				"b": {{42, 0, 4, 40}},
+				"c": {{42, 40, 4, 3}, {82, 0, 4, 7}},
+				"n": {{80, 9, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{257, 0, 43, 40}, {257, 40, 43, 40}, {291, 80, 9, 40}},
+				"a": {{268, 2, 30, 4}},
+				"b": {{260, 42, 40, 4}},
+				"c": {{257, 42, 3, 4}, {293, 82, 7, 4}},
+				"n": {{286, 80, 5, 4}}}},
+		{name: "start margin after a forced break, balanced",
+			columns: inBalancedLogicalColumns,
+			tag:     "div", style: bordered, inner: startMargin,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 0, 40, 22.5}, {40, 0, 40, 22.5}, {80, 0, 40, 17.5}},
+				"a": {{2, 2, 4, 17}},
+				"b": {{42, 10, 4, 12.5}, {82, 0, 4, 15.5}},
+				"n": {{80, 17.5, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{277.5, 0, 22.5, 40}, {277.5, 40, 22.5, 40}, {282.5, 80, 17.5, 40}},
+				"a": {{281, 2, 17, 4}},
+				"b": {{277.5, 42, 12.5, 4}, {284.5, 82, 15.5, 4}},
+				"n": {{277.5, 80, 5, 4}}}},
+		{name: "start margin that places the box",
+			columns: inLogicalColumns,
+			tag:     "div", style: `border-block-end:5px solid`,
+			inner: `<div id="b" style="inline-size:4px;block-size:28px;margin-block-start:5px;contain:size;overflow:scroll"></div>`,
+			horizontal: map[string][]fragRect{
+				"s": {{0, 5, 40, 25}, {40, 0, 40, 28}, {80, 0, 40, 5}},
+				"b": {{40, 0, 4, 28}},
+				"n": {{80, 5, 4, 5}}},
+			verticalRL: map[string][]fragRect{
+				"s": {{0, 0, 25, 40}, {2, 40, 28, 40}, {25, 80, 5, 40}},
+				"b": {{2, 40, 28, 4}},
+				"n": {{20, 80, 5, 4}}}},
+	} {
+		src := `<` + tc.tag + ` id="s" style="margin:0;padding:0;` + tc.style + `">` + tc.inner + `</` + tc.tag + `>` + nextBlock
+		t.Run(tc.name+"/horizontal-tb", func(t *testing.T) {
+			expectFragmentsFrom(t, tc.columns("horizontal-tb", src), tc.horizontal, "Chrome 159")
+		})
+		t.Run(tc.name+"/vertical-rl", func(t *testing.T) {
+			expectFragmentsFrom(t, tc.columns("vertical-rl", src), tc.verticalRL, "Chrome 159")
 		})
 	}
 }
