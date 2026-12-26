@@ -40,6 +40,12 @@ log(err(function() { return ctx.createPattern(canvas, "repeat"); }));
 log(err(function() { return ctx.createPattern(new Image(), "repeat"); }));
 log(err(function() { return ctx.createPattern(new Image(), "bogus"); }));
 log(err(function() { return ctx.createPattern(document.createElement("img"), "no-repeat"); }));
+// A <video> with no frame is a source with nothing to draw; an <audio> and an
+// SVG <video> are not sources.
+log(err(function() { return ctx.createPattern(document.createElement("video"), "repeat"); }));
+log(err(function() { return ctx.createPattern(document.createElement("video"), "bogus"); }));
+log(err(function() { return ctx.createPattern(document.createElement("audio"), "repeat"); }));
+log(err(function() { return ctx.createPattern(document.createElementNS("http://www.w3.org/2000/svg", "video"), "repeat"); }));
 
 // fillStyle returns the pattern it was given.
 ctx.fillStyle = pattern;

@@ -147,3 +147,27 @@ log(JSON.stringify(new DOMMatrix(six)));
 log(JSON.stringify(new DOMMatrixReadOnly(sixteen)));
 log(JSON.stringify(new DOMMatrix([NaN, 0, 0, 1, 0, 0]).toJSON()));
 log(Object.keys(new DOMMatrix().toJSON()).join(","));
+
+// A trailing undefined argument is not passed, another one is a string.
+[[undefined, 5], [undefined, undefined], [undefined, null], ["scale(2)", 5], [six, 5]].forEach(function(args, i) {
+  entry("arguments" + i, function() { return new DOMMatrix(args[0], args[1]); });
+  entry("arguments-readonly" + i, function() { return new DOMMatrixReadOnly(args[0], args[1]); });
+});
+
+// An array is the sequence of its elements, whatever its @@iterator is.
+function withIterator(iterator) { var array = six.slice(); array[Symbol.iterator] = iterator; return array; }
+function* reversed() { yield* six.slice().reverse(); }
+[null, undefined, reversed].forEach(function(iterator, i) {
+  entry("array-iterator" + i, function() { return new DOMMatrix(withIterator(iterator)); });
+  log(attempt(function() { return new Blob(withIterator(iterator)).size; }));
+});
+entry("object-iterator", function() { return new DOMMatrix({[Symbol.iterator]: reversed}); });
+entry("array-hole", function() { return new DOMMatrix([1, 2, , 4, 5, 6]); });
+entry("array-getter", function() { return new DOMMatrix(Object.defineProperty([1, 2, 3, 4, 5], 5, {get: function() { return 9; }})); });
+entry("array-shrinks", function() { var array = [{valueOf: function() { array.length = 3; return 1; }}, 2, 3, 4, 5, 6]; return new DOMMatrix(array); });
+
+// The order of the members. transformPoint needs DOMPoint, which louis14 does
+// not have.
+[DOMMatrixReadOnly.prototype, DOMMatrix.prototype, DOMMatrixReadOnly, DOMMatrix].forEach(function(object) {
+  log(Object.keys(object).filter(function(name) { return name !== "transformPoint"; }).join(","));
+});
