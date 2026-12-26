@@ -1,0 +1,261 @@
+package layout
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"louis14/pkg/html"
+)
+
+// quirksRow is a page without its doctype and the border boxes of its
+// <html>, its <body> and the element with id t, as Chrome 159 lays it out in
+// an 800x600 viewport: in quirks mode as written, and in no-quirks mode after
+// "<!DOCTYPE html>". A rect reads x,y widthxheight. Chrome was measured with
+// no scrollbar gutter, so the pages taller than the viewport hide the
+// viewport's overflow.
+type quirksRow struct{ page, quirks, noQuirks string }
+
+// quirksViewportFillRows: in quirks mode <html> and <body> are at least as
+// tall as the viewport less their margins, unless they float, are
+// out-of-flow or inline-level (BlockNode::IsQuirkyAndFillsViewport,
+// core/layout/block_node.h:160 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :164 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). That size is definite
+// from the start, so their children's percentages resolve against it
+// (CalculateDefaultBlockSize, core/layout/length_utils.cc:1662 @ feb46ee8,
+// :1658 @ a9f50e52), and the content can only make it larger
+// (ClampIntrinsicBlockSize, :1875 @ feb46ee8, :1869 @ a9f50e52). The margins
+// a body takes off are those that collapse through it
+// (BlockLayoutAlgorithm::CalculateQuirkyBodyMarginBlockSum,
+// core/layout/block_layout_algorithm.cc:3918 @ feb46ee8, :3850 @ a9f50e52).
+var quirksViewportFillRows = []quirksRow{
+	{`<body>`,
+		`html=0,0 800x600 body=8,8 784x584`,
+		`html=0,0 800x8 body=8,8 784x0`},
+	{`<html style="overflow:hidden"><body><div id=t style="height:2000px"></div>`,
+		`html=0,0 800x2016 body=8,8 784x2000 t=8,8 784x2000`,
+		`html=0,0 800x2016 body=8,8 784x2000 t=8,8 784x2000`},
+	{`<body><div id=t style="height:20px;margin-top:30px;margin-bottom:40px"></div>`,
+		`html=0,0 800x600 body=8,30 784x530 t=8,30 784x20`,
+		`html=0,0 800x90 body=8,30 784x20 t=8,30 784x20`},
+	{`<html style="margin:10px;padding:5px;border:2px solid"><body><div id=t style="height:50%"></div>`,
+		`html=10,10 780x580 body=25,25 750x550 t=25,25 750x275`,
+		`html=10,10 780x22 body=25,25 750x0 t=25,25 750x0`},
+	{`<body style="height:100px"><div id=t style="height:50%"></div>`,
+		`html=0,0 800x600 body=8,8 784x100 t=8,8 784x50`,
+		`html=0,0 800x116 body=8,8 784x100 t=8,8 784x50`},
+	{`<body style="max-height:200px"><div id=t style="height:50%"></div>`,
+		`html=0,0 800x600 body=8,8 784x200 t=8,8 784x100`,
+		`html=0,0 800x8 body=8,8 784x0 t=8,8 784x0`},
+	{`<html style="overflow:hidden"><body style="min-height:900px"><div id=t style="height:50%"></div>`,
+		`html=0,0 800x916 body=8,8 784x900 t=8,8 784x450`,
+		`html=0,0 800x916 body=8,8 784x900 t=8,8 784x0`},
+	{`<body style="float:left"><div id=t style="height:50%;width:5px"></div>`,
+		`html=0,0 800x600 body=8,8 5x300 t=8,8 5x300`,
+		`html=0,0 800x16 body=8,8 5x0 t=8,8 5x0`},
+	{`<body style="position:absolute"><div id=t style="height:50%;width:5px"></div>`,
+		`html=0,0 800x600 body=8,8 5x0 t=8,8 5x0`,
+		`html=0,0 800x0 body=8,8 5x0 t=8,8 5x0`},
+	{`<html style="line-height:0"><body style="display:inline-block;vertical-align:top"><div id=t style="height:50%;width:5px"></div>`,
+		`html=0,0 800x600 body=8,8 5x300 t=8,8 5x300`,
+		`html=0,0 800x16 body=8,8 5x0 t=8,8 5x0`},
+	{`<body style="display:flow-root"><div id=t style="height:20px;margin-top:30px;margin-bottom:40px"></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,38 784x20`,
+		`html=0,0 800x106 body=8,8 784x90 t=8,38 784x20`},
+	{`<html style="height:50%"><body><div id=t style="height:50%"></div>`,
+		`html=0,0 800x300 body=8,8 784x284 t=8,8 784x142`,
+		`html=0,0 800x300 body=8,8 784x0 t=8,8 784x0`},
+	{`<body style="border:3px solid;padding:7px"><div id=t style="height:50%"></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=18,18 764x282`,
+		`html=0,0 800x36 body=8,8 784x20 t=18,18 764x0`},
+	{`<body style="margin:0"><div id=t style="margin:25px 0"></div>`,
+		`html=0,0 800x625 body=0,25 800x575 t=0,25 800x0`,
+		`html=0,0 800x25 body=0,25 800x0 t=0,25 800x0`},
+	{`<body><div style="height:10px"></div><div id=t style="height:50%"></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,18 784x292`,
+		`html=0,0 800x26 body=8,8 784x10 t=8,18 784x0`},
+	{`<html style="overflow:hidden"><body><div style="float:left;height:700px;width:5px"></div><div id=t style="height:50%"></div>`,
+		`html=0,0 800x708 body=8,8 784x584 t=8,8 784x292`,
+		`html=0,0 800x708 body=8,8 784x0 t=8,8 784x0`},
+	{`<body><div><div><div id=t style="height:50%"></div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 784x292`,
+		`html=0,0 800x8 body=8,8 784x0 t=8,8 784x0`},
+	{`<body style="margin:20px 0 50px"><div id=t style="height:20px;margin-top:30px;margin-bottom:40px"></div>`,
+		`html=0,0 800x600 body=0,30 800x520 t=0,30 800x20`,
+		`html=0,0 800x100 body=0,30 800x20 t=0,30 800x20`},
+	{`<body style="margin:20px 0 50px"><div id=t style="height:20px;margin-top:-30px;margin-bottom:-40px"></div>`,
+		`html=0,0 800x600 body=0,-10 800x600 t=0,-10 800x20`,
+		`html=0,0 800x20 body=0,-10 800x20 t=0,-10 800x20`},
+	{`<body style="margin:20px 0 50px;padding-top:1px"><div id=t style="height:20px;margin-top:30px;margin-bottom:40px"></div>`,
+		`html=0,0 800x600 body=0,20 800x530 t=0,51 800x20`,
+		`html=0,0 800x121 body=0,20 800x51 t=0,51 800x20`},
+	{`<body style="margin:20px 0 50px;padding-bottom:1px"><div id=t style="height:20px;margin-top:30px;margin-bottom:40px"></div>`,
+		`html=0,0 800x600 body=0,30 800x520 t=0,30 800x20`,
+		`html=0,0 800x141 body=0,30 800x61 t=0,30 800x20`},
+	{`<body><div id=t style="height:20px;margin-bottom:40px"></div><div style="margin:15px 0"></div>`,
+		`html=0,0 800x600 body=8,8 784x552 t=8,8 784x20`,
+		`html=0,0 800x68 body=8,8 784x20 t=8,8 784x20`},
+	{`<body><div style="margin:15px 0"></div><div id=t style="height:20px;margin-top:30px"></div>`,
+		`html=0,0 800x600 body=8,30 784x562 t=8,30 784x20`,
+		`html=0,0 800x58 body=8,30 784x20 t=8,30 784x20`},
+}
+
+// quirksPercentageRows: in quirks mode a percentage block size skips the
+// in-flow blocks of auto block size around it and resolves against the first
+// ancestor that has a block size (AdjustChildPercentageSize,
+// core/layout/length_utils.cc:1800 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1794 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// BlockNode::UseParentPercentageResolutionBlockSizeForChildren,
+// core/layout/block_node.cc:1280 @ feb46ee8, :1253 @ a9f50e52). Flex and
+// grid containers, table cells and out-of-flow boxes stop it. A replaced
+// element's min and max block size resolve against the available size
+// instead (ComputeReplacedSizeInternal, core/layout/length_utils.cc:1057 @
+// feb46ee8, :1055 @ a9f50e52).
+var quirksPercentageRows = []quirksRow{
+	{`<body><div style="height:120px"><div><div id=t style="height:50%"></div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 784x60`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 784x0`},
+	{`<body><div style="height:120px"><div style="display:flex"><div id=t style="height:50%;width:5px"></div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x0`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 5x0`},
+	{`<body><div style="height:120px"><div style="display:grid"><div id=t style="height:50%;width:5px"></div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x0`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 5x0`},
+	{`<body><div style="height:120px"><div style="display:inline-block;vertical-align:top"><div id=t style="height:50%;width:5px"></div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x60`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 5x0`},
+	{`<body><div style="height:120px"><div style="float:left"><div id=t style="height:50%;width:5px"></div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x60`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 5x0`},
+	{`<body><div style="height:120px"><div style="overflow:hidden"><div id=t style="height:50%;width:5px"></div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x60`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 5x0`},
+	{`<body><div style="height:120px"><div style="display:list-item"><div id=t style="height:50%"></div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 784x60`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 784x0`},
+	{`<body><div style="height:120px;position:relative"><div style="position:absolute"><div id=t style="height:50%;width:5px"></div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x0`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 5x0`},
+	{`<body><div style="height:120px;position:relative"><div><div id=t style="position:absolute;height:50%;width:5px"></div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x60`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 5x60`},
+	{`<body><div style="height:120px"><table cellspacing=0 cellpadding=0><tr><td><div id=t style="height:50%;width:5px"></div></table></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x0`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 5x0`},
+	{`<body><div style="height:120px"><table cellspacing=0 cellpadding=0><tr><td><div><div id=t style="height:50%;width:5px"></div></div></table></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x0`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 5x0`},
+	{`<body><div style="height:120px"><fieldset style="margin:0;padding:0;border:0"><div id=t style="height:50%"></div></fieldset></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 784x60`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 784x0`},
+	{`<body><div style="height:120px"><div style="min-height:10px"><div id=t style="height:50%"></div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 784x60`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 784x0`},
+	{`<body><div style="height:120px"><div><div style="height:30px"><div><div id=t style="height:50%"></div></div></div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 784x15`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 784x0`},
+	{`<body><div style="height:120px"><div><div id=t style="min-height:50%;width:5px"></div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x60`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 5x0`},
+	{`<body><div style="height:120px"><div><div id=t style="max-height:50%;height:100px;width:5px"></div></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x60`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 5x100`},
+	{`<body><div style="height:120px"><div><canvas id=t width=10 height=10 style="display:block;height:50%"></canvas></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 60x60`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 10x10`},
+	{`<body><div style="height:120px"><div><canvas id=t width=10 height=10 style="display:block;max-height:5%"></canvas></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 10x10`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 10x10`},
+	{`<body><div style="height:120px"><div><canvas id=t width=10 height=10 style="display:block;min-height:50%"></canvas></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 10x10`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 10x10`},
+	{`<body><div style="height:120px"><canvas id=t width=10 height=10 style="display:block;max-height:5%"></canvas></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 6x6`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 6x6`},
+	{`<body><canvas id=t width=10 height=10 style="display:block;min-height:50%"></canvas>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 292x292`,
+		`html=0,0 800x26 body=8,8 784x10 t=8,8 10x10`},
+	{`<body><canvas id=t width=10 height=10 style="display:block;height:50%"></canvas>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 292x292`,
+		`html=0,0 800x26 body=8,8 784x10 t=8,8 10x10`},
+	{`<body><div style="height:120px;position:relative"><div><canvas id=t width=10 height=10 style="position:absolute;max-height:5%"></canvas></div></div>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 6x6`,
+		`html=0,0 800x136 body=8,8 784x120 t=8,8 6x6`},
+}
+
+// quirksPageRects lays src out in an 800x600 viewport and returns the border
+// boxes of <html>, <body> and #t in the form of a quirksRow.
+func quirksPageRects(t *testing.T, src string) string {
+	t.Helper()
+	root := layoutRootTestHTML(t, src)
+	var out []string
+	for _, e := range []struct {
+		name string
+		pred func(*html.Node) bool
+	}{{"html", byTag("html")}, {"body", byTag("body")}, {"t", byID("t")}} {
+		if b := findBox(root, e.pred); b != nil {
+			out = append(out, fmt.Sprintf("%s=%g,%g %gx%g", e.name, b.X, b.Y, b.Width, b.Height))
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// checkQuirksPage lays out doctype+page, which puts the document in mode,
+// and compares its rects with want.
+func checkQuirksPage(t *testing.T, mode, doctype, page, want string) {
+	t.Helper()
+	if got := quirksPageRects(t, doctype+page); got != want {
+		t.Errorf("%s mode: %s\n got %s\nwant %s", mode, page, got, want)
+	}
+}
+
+func testQuirksRows(t *testing.T, rows []quirksRow) {
+	t.Helper()
+	for _, row := range rows {
+		checkQuirksPage(t, "quirks", "", row.page, row.quirks)
+		checkQuirksPage(t, "no-quirks", "<!DOCTYPE html>", row.page, row.noQuirks)
+	}
+}
+
+func TestQuirksModeBodyAndHTMLFillViewport(t *testing.T) {
+	testQuirksRows(t, quirksViewportFillRows)
+}
+
+func TestQuirksModePercentageBlockSize(t *testing.T) {
+	testQuirksRows(t, quirksPercentageRows)
+}
+
+// Limited-quirks mode has only the line-height quirk: percentages and the
+// viewport fill are those of no-quirks mode (both ask Document::InQuirksMode).
+func TestLimitedQuirksModeLaysOutAsNoQuirks(t *testing.T) {
+	const doctype = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">`
+	for _, rows := range [][]quirksRow{quirksViewportFillRows, quirksPercentageRows} {
+		for _, row := range rows {
+			checkQuirksPage(t, "limited-quirks", doctype, row.page, row.noQuirks)
+		}
+	}
+}
+
+// An <iframe srcdoc> document is in no-quirks mode whatever its doctype, and
+// whatever the mode of the document that holds it: Blink locks its mode
+// (HTMLDocument::HTMLDocument, core/html/html_document.cc:71-74 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Chrome 159: the outer document
+// is BackCompat, the inner one CSS1Compat.
+func TestQuirksModeIsNotThatOfASrcdocDocument(t *testing.T) {
+	doc, err := html.Parse(`<iframe id=i srcdoc="<p>x"></iframe>`)
+	if err != nil {
+		t.Fatalf("html.Parse: %v", err)
+	}
+	NewLayoutEngine(800, 600).Layout(doc)
+	if !doc.InQuirksMode() {
+		t.Errorf("outer document: %v, want quirks", doc.GetCompatibilityMode())
+	}
+	inner := CurrentContentDocument(doc.Root.ElementByID("i"), doc.BaseDir)
+	if inner == nil {
+		t.Fatal("the iframe has no content document")
+	}
+	if !inner.IsSrcdocDocument() || !inner.InNoQuirksMode() {
+		t.Errorf("srcdoc document: srcdoc %v, %v, want no quirks", inner.IsSrcdocDocument(), inner.GetCompatibilityMode())
+	}
+}
