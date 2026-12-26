@@ -22,7 +22,8 @@ import (
 // feb46ee808abee961e9321277b70b55697d3f8ad and, after a slash, of
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b. Offsets are bytes.
 
-// zeroWidthNonJoiner is uchar::kZeroWidthNonJoiner.
+// zeroWidthNonJoiner is uchar::kZeroWidthNonJoiner, which
+// InlineNode::ShapeText looks for (:1644/:1656).
 const zeroWidthNonJoiner = "\u200C"
 
 // ensureItemsShaped segments and shapes the text of data, the items of bla's
@@ -93,8 +94,9 @@ func (data *InlineItemsData) hasNonORC16BitCharacters() bool {
 }
 
 // isBidiEnabled reports whether any of the text is not left to right at the
-// lowest level (InlineNodeData::is_bidi_enabled_, which Blink sets from the
-// text and the styles before it resolves the levels).
+// lowest level (InlineNodeData::is_bidi_enabled_, inline_node_data.h:76 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, which Blink sets from the text and
+// the styles before it resolves the levels).
 func (data *InlineItemsData) isBidiEnabled() bool {
 	for _, item := range data.Items {
 		if item.BidiLevel != 0 {
@@ -183,7 +185,8 @@ func (s *itemShaper) shape(index, end int) *text.ShapeResult {
 		[]text.RunSegmenterRange{item.segmentData.toRunSegmenterRange(item.StartOffset, end)})
 }
 
-// shapeText sets the TextShapeResult of each text item. The items that
+// shapeText sets the TextShapeResult of each text item, nil where it has no
+// characters: the transform of a first line can take them away. The items that
 // nothing between them keeps apart are shaped as one text, so that letters
 // kern and join over the tags of inline boxes, and the result is then cut to
 // the items (InlineNode::ShapeText, :1541/:1551).
@@ -194,6 +197,9 @@ func (data *InlineItemsData) shapeText(fonts text.FontConfig) {
 	shaper := itemShaper{
 		data: data, shaper: text.NewHarfBuzzShaper(data.TextContent), fonts: fonts,
 		styleFonts: map[*css.Style]styleFont{},
+	}
+	for _, item := range data.Items {
+		item.TextShapeResult = nil
 	}
 	var ranges []text.ShapeRange
 	for index := 0; index < len(data.Items); {
@@ -286,9 +292,10 @@ func shouldBreakShapingBeforeText(item, start *InlineItem) bool {
 }
 
 // equalFont reports whether text in the two styles can be shaped as one
-// (Font::operator==). canMergeShapingContext compares most of what Blink's
-// Font has. It is stricter than Blink in that it compares the direction
-// property, which is no part of a Font.
+// (Font::operator==, platform/fonts/font.cc:79 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). canMergeShapingContext compares
+// most of what Blink's Font has. It is stricter than Blink in that it compares
+// the direction property, which is no part of a Font.
 func equalFont(a, b *css.Style) bool {
 	return a == b || canMergeShapingContext(&InlineItem{Style: a}, &InlineItem{Style: b}) && equalRestOfFontDescription(a, b)
 }
@@ -297,8 +304,14 @@ func equalFont(a, b *css.Style) bool {
 // canMergeShapingContext leaves out (FontDescription::operator==, platform/
 // fonts/font_description.cc:136-157 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). In Chrome 159 a difference in any
-// of these ends the kerning of "A<span>V</span>". A Font also has whether its
-// size came from a keyword and from which, which a Style does not tell.
+// of those compared here ends the kerning of "A<span>V</span>". Not compared,
+// so that a difference in them does not:
+//
+//   - font-palette, text-rendering and -webkit-font-smoothing, until pkg/css
+//     inherits them. A Style has them only where they are set, so the text of
+//     a block that sets one would differ from that of the boxes in it.
+//   - whether the size came from a keyword and from which, which a Style does
+//     not tell.
 func equalRestOfFontDescription(a, b *css.Style) bool {
 	return a.ComputeFontOrientation() == b.ComputeFontOrientation() &&
 		a.GetFontSynthesis() == b.GetFontSynthesis() &&
@@ -307,19 +320,7 @@ func equalRestOfFontDescription(a, b *css.Style) bool {
 		a.GetTextSpacingTrim() == b.GetTextSpacingTrim() &&
 		a.GetFontLanguageOverride() == b.GetFontLanguageOverride() &&
 		a.GetFontVariantAlternates() == b.GetFontVariantAlternates() &&
-		slices.Equal(a.GetFontVariationSettings(), b.GetFontVariationSettings()) &&
-		keywordOr(a, "font-palette", "normal") == keywordOr(b, "font-palette", "normal") &&
-		keywordOr(a, "text-rendering", "auto") == keywordOr(b, "text-rendering", "auto") &&
-		keywordOr(a, "-webkit-font-smoothing", "auto") == keywordOr(b, "-webkit-font-smoothing", "auto")
-}
-
-// keywordOr returns the value of a property that css.Style has no getter for,
-// initial if it has none.
-func keywordOr(style *css.Style, property, initial string) string {
-	if value, ok := style.Get(property); ok {
-		return value
-	}
-	return initial
+		slices.Equal(a.GetFontVariationSettings(), b.GetFontVariationSettings())
 }
 
 // shouldBreakShapingBeforeBox reports whether the start edge of an inline
