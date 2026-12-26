@@ -16,8 +16,8 @@ import (
 // DOMURLUtilsReadOnly, the older name of UrlUtilsReadOnly).
 //
 // louis14 loads one document and never another, so of a navigation only the
-// one within the document happens: a URL that differs from the document's
-// in its fragment alone becomes the document's URL, and its fragment
+// one within the document happens: a URL that has a fragment and is
+// otherwise the document's becomes the document's URL, and its fragment
 // directive is resolved (notifyFragmentChanged). A navigation to any other
 // URL is not made.
 //
@@ -66,8 +66,12 @@ func (l *location) setLocation(context, url string) {
 	if !completedURL.IsValid() {
 		ctx.throwNamedError("SyntaxError", context+"'"+completedURL.GetString()+"' is not a valid URL.")
 	}
-	// A navigation within the document; see location.
-	if urlpkg.EqualIgnoringFragmentIdentifier(completedURL, ctx.url) {
+	// A navigation within the document; see location. Without a fragment it
+	// is a load of the document's URL
+	// (FrameLoader::ShouldPerformFragmentNavigation,
+	// core/loader/frame_loader.cc:1645, the fragment at :1654, @ feb46ee8;
+	// :1593 and :1602 @ a9f50e52).
+	if completedURL.HasFragmentIdentifier() && urlpkg.EqualIgnoringFragmentIdentifier(completedURL, ctx.url) {
 		ctx.url = completedURL
 		ctx.notifyFragmentChanged()
 	}
@@ -107,7 +111,8 @@ func (ctx *domContext) notifyFragmentChanged() {
 
 // setHref mirrors Location::setHref (location.cc:157).
 func (l *location) setHref(value goja.Value) {
-	l.setLocation(failedToSet("href", locationInterface), toUSVString(value))
+	context := failedToSet("href", locationInterface)
+	l.setLocation(context, toUSVString(l.ctx.vm, context, value))
 }
 
 // windowLocationSlot keys, on the global object, the Location
@@ -157,7 +162,8 @@ func registerLocationAPI(ctx *domContext, docObj *goja.Object) {
 			continue // of URL alone
 		case "hash":
 			set = func(l *location, value goja.Value) {
-				l.setHash(failedToSet("hash", locationInterface), toUSVString(value))
+				context := failedToSet("hash", locationInterface)
+				l.setHash(context, toUSVString(vm, context, value))
 			}
 		}
 		info.unforgeableAttribute(wrapper, attribute.name, stringAttribute(func(l *location) string { return attribute.get(l.url()) }), set)

@@ -196,7 +196,7 @@ func registerBlob(ctx *domContext) {
 						return
 					}
 				}
-				parts = append(parts, blobPart{text: toUSVString(part)})
+				parts = append(parts, blobPart{text: toUSVString(vm, context, part)})
 			})
 		}
 		endings, contentType := endingTransparent, ""
@@ -205,9 +205,7 @@ func registerBlob(ctx *domContext) {
 				if value := options.enumMember("endings", "EndingType", endingTransparent, endingNative); value != "" {
 					endings = value
 				}
-				if value := options.get("type"); !isUndefined(value) {
-					contentType = value.String()
-				}
+				contentType, _ = options.stringMember("type")
 			}
 		}
 		b := &blob{contentType: normalizeBlobType(contentType)}
@@ -236,7 +234,7 @@ func registerBlob(ctx *domContext) {
 			end = toClampedLongLong(v)
 		}
 		if v := call.Argument(2); !isUndefined(v) {
-			contentType = v.String()
+			contentType = toUSVString(vm, failedToExecute("slice", blobInterface), v)
 		}
 		return info.wrap(b.slice(start, end, contentType))
 	})

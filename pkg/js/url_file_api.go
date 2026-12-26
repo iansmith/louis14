@@ -31,8 +31,9 @@ func registerURLFileAPI(ctx *domContext) {
 	})
 	// URLFileAPI::revokeObjectURL (:39,48; :31,40).
 	ctx.urlType.staticMethod("revokeObjectURL", 1, func(call goja.FunctionCall) goja.Value {
-		requireArgumentCount(vm, failedToExecute("revokeObjectURL", urlInterface), call.Arguments, 1)
-		url := urlpkg.NewKURL(call.Arguments[0].String())
+		context := failedToExecute("revokeObjectURL", urlInterface)
+		requireArgumentCount(vm, context, call.Arguments, 1)
+		url := urlpkg.NewKURL(toUSVString(vm, context, call.Arguments[0]))
 		engine.removeURLFromMemoryCache(url)
 		engine.publicURLs.revoke(url)
 		return goja.Undefined()

@@ -242,7 +242,8 @@ func (r *fileReader) fireEvent(typ string) {
 
 // attributeEventListener returns the value of target's event handler IDL
 // attribute for typ, null when it has none
-// (EventTarget::GetAttributeEventListener).
+// (EventTarget::GetAttributeEventListener, core/dom/events/event_target.cc:849
+// @ feb46ee8, :829 @ a9f50e52).
 func (ctx *domContext) attributeEventListener(target *html.Node, typ string) goja.Value {
 	for _, l := range ctx.eventListeners[target][typ] {
 		if l.attribute && !l.removed {
@@ -280,7 +281,7 @@ func registerFileReader(ctx *domContext) {
 				// FileReader::readAsText (:249,260; :253,264).
 				r.encoding = ""
 				if label := call.Argument(1); !isUndefined(label) {
-					r.encoding = label.String()
+					r.encoding = toUSVString(vm, context, label)
 				}
 			}
 			r.readInternal(context, b, readType)

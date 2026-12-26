@@ -8,10 +8,12 @@ import "strings"
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The half that decodes the body
 // is stdnet.DecodeDataURL.
 
-// base::kWhitespaceASCII.
+// base::kWhitespaceASCII (base/strings/whitespace_constants.h:54 @ feb46ee8;
+// base/strings/string_util_constants.cc:49 @ a9f50e52).
 const baseWhitespaceASCII = "\t\n\v\f\r "
 
-// asciiLower mirrors base::ToLowerASCII.
+// asciiLower mirrors base::ToLowerASCII (base/strings/string_util.h:129 @
+// feb46ee8, :123 @ a9f50e52).
 func asciiLower(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r >= 'A' && r <= 'Z' {

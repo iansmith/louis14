@@ -117,7 +117,9 @@ func (info *wrapperTypeInfo[T]) wrap(impl *T) *goja.Object {
 }
 
 // toImpl returns the object v wraps, nil when v is not a wrapper of this
-// interface (V8URL::ToWrappable and the like).
+// interface: the test an interface's generated ToWrappable makes before
+// ToScriptWrappable (platform/bindings/script_wrappable.h:153 @ feb46ee8,
+// :149 @ a9f50e52).
 func (info *wrapperTypeInfo[T]) toImpl(v goja.Value) *T {
 	object, ok := v.(*goja.Object)
 	if !ok {
@@ -274,9 +276,20 @@ func isUndefinedOrNull(v goja.Value) bool {
 }
 
 // toUSVString converts v to an IDL USVString: its string, a lone surrogate
-// replaced by U+FFFD.
-func toUSVString(v goja.Value) string {
-	return v.String()
+// replaced by U+FFFD, which is what a Go string holds of a DOMString and a
+// ByteString too. The conversion is ECMAScript's ToString
+// (NativeValueTraits<IDLUSVStringBase>::NativeValue,
+// bindings/core/v8/native_value_traits_impl.h:425 @ feb46ee8, :444 @
+// a9f50e52, and of IDLStringBase, :363, :382), which throws for a Symbol,
+// also one an object's toString returns: V8's kSymbolToString
+// (src/common/message-template.h:372 @ v8 f2f87d77, :379 @ v8 656758a0, the
+// revisions of DEPS @ feb46ee8 and @ a9f50e52), after context.
+func toUSVString(vm *goja.Runtime, context string, v goja.Value) string {
+	s := v.ToString()
+	if _, isSymbol := s.(*goja.Symbol); isSymbol {
+		throwTypeError(vm, context+"Cannot convert a Symbol value to a string")
+	}
+	return s.String()
 }
 
 // forEachInSequence converts v to an IDL sequence, calling each for every
@@ -325,21 +338,36 @@ func (d *dictionary) get(member string) goja.Value {
 	return d.object.Get(member)
 }
 
+// memberContext is the context of an exception converting a member's value
+// throws.
+func (d *dictionary) memberContext(member string) string {
+	return d.context + "Failed to read the '" + member + "' property from '" + d.name + "': "
+}
+
 // throwForMember throws the TypeError of a member whose value cannot be
 // converted to its type.
 func (d *dictionary) throwForMember(member, message string) {
-	throwTypeError(d.vm, d.context+"Failed to read the '"+member+"' property from '"+d.name+"': "+message)
+	throwTypeError(d.vm, d.memberContext(member)+message)
+}
+
+// stringMember reads a member whose type is an IDL string: its string, and
+// whether the member is set.
+func (d *dictionary) stringMember(member string) (value string, isSet bool) {
+	v := d.get(member)
+	if isUndefined(v) {
+		return "", false
+	}
+	return toUSVString(d.vm, d.memberContext(member), v), true
 }
 
 // enumMember reads a member whose type is the IDL enum enumType, none of
 // whose values is the empty string: "" when the member is not set. A value
 // that is not one of values throws.
 func (d *dictionary) enumMember(member, enumType string, values ...string) string {
-	v := d.get(member)
-	if isUndefined(v) {
+	value, isSet := d.stringMember(member)
+	if !isSet {
 		return ""
 	}
-	value := v.String()
 	if !slices.Contains(values, value) {
 		d.throwForMember(member, "The provided value '"+value+"' is not a valid enum value of type "+enumType+".")
 	}
@@ -352,15 +380,11 @@ func (d *dictionary) enumMember(member, enumType string, values ...string) strin
 // bindings/core/v8/native_value_traits_impl.h:330 @ feb46ee8, :349 @
 // a9f50e52).
 func (d *dictionary) byteStringMember(member string) (value string, isSet bool) {
-	v := d.get(member)
-	if isUndefined(v) {
-		return "", false
-	}
-	value = v.String()
+	value, isSet = d.stringMember(member)
 	for _, r := range value {
 		if r > 0xFF {
 			d.throwForMember(member, "String contains non ISO-8859-1 code point.")
 		}
 	}
-	return value, true
+	return value, isSet
 }

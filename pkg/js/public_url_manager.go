@@ -139,8 +139,9 @@ func (f pageImageFetcher) Fetch(request images.ImageRequest) (images.ImageRespon
 	return f.engine.fetcherForURL(request.URL).Fetch(request)
 }
 
-// generateRandomV4UUID mirrors base::Uuid::GenerateRandomV4 with
-// AsLowercaseString: 122 random bits in the canonical lower-case form.
+// generateRandomV4UUID mirrors base::Uuid::GenerateRandomV4 (base/uuid.cc:73
+// at both SHAs) with AsLowercaseString (:149): 122 random bits in the
+// canonical lower-case form.
 func generateRandomV4UUID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])  // never fails (crypto/rand)

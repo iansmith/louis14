@@ -64,11 +64,12 @@ func parseURLAndBase(url string, base *string) (u *domURL, invalid string) {
 
 // urlAndBaseArguments reads the arguments (USVString url, optional
 // USVString base) of the constructor and the statics. A base that is
-// undefined is one not given.
-func urlAndBaseArguments(call []goja.Value) (url string, base *string) {
-	url = toUSVString(call[0])
+// undefined is one not given. context is that of the exceptions converting
+// them throws.
+func urlAndBaseArguments(vm *goja.Runtime, context string, call []goja.Value) (url string, base *string) {
+	url = toUSVString(vm, context, call[0])
 	if len(call) > 1 && !isUndefined(call[1]) {
-		b := toUSVString(call[1])
+		b := toUSVString(vm, context, call[1])
 		base = &b
 	}
 	return url, base
@@ -79,16 +80,18 @@ func urlAndBaseArguments(call []goja.Value) (url string, base *string) {
 func registerURL(ctx *domContext) {
 	vm := ctx.vm
 	info := newWrapperTypeInfo(vm, urlInterface, 1, func(arguments []goja.Value) *domURL {
-		requireArgumentCount(vm, failedToConstruct(urlInterface), arguments, 1)
-		url, base := urlAndBaseArguments(arguments)
+		context := failedToConstruct(urlInterface)
+		requireArgumentCount(vm, context, arguments, 1)
+		url, base := urlAndBaseArguments(vm, context, arguments)
 		return newDOMURL(vm, url, base)
 	})
 	ctx.urlType = info
 	_ = vm.GlobalObject().DefineDataProperty("webkitURL", info.constructor, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE)
 
 	info.staticMethod("parse", 1, func(call goja.FunctionCall) goja.Value {
-		requireArgumentCount(vm, failedToExecute("parse", urlInterface), call.Arguments, 1)
-		if u := parseDOMURL(urlAndBaseArguments(call.Arguments)); u != nil {
+		context := failedToExecute("parse", urlInterface)
+		requireArgumentCount(vm, context, call.Arguments, 1)
+		if u := parseDOMURL(urlAndBaseArguments(vm, context, call.Arguments)); u != nil {
 			return info.wrap(u)
 		}
 		return goja.Null()
@@ -96,8 +99,9 @@ func registerURL(ctx *domContext) {
 	// URL::canParse (url.cc:108,113 @ feb46ee8; DOMURL::canParse,
 	// dom_url.cc:107,112 @ a9f50e52).
 	info.staticMethod("canParse", 1, func(call goja.FunctionCall) goja.Value {
-		requireArgumentCount(vm, failedToExecute("canParse", urlInterface), call.Arguments, 1)
-		return vm.ToValue(parseDOMURL(urlAndBaseArguments(call.Arguments)) != nil)
+		context := failedToExecute("canParse", urlInterface)
+		requireArgumentCount(vm, context, call.Arguments, 1)
+		return vm.ToValue(parseDOMURL(urlAndBaseArguments(vm, context, call.Arguments)) != nil)
 	})
 
 	// UrlUtilsReadOnly::href (url_utils_read_only.cc:35 @ feb46ee8): a URL
@@ -106,17 +110,19 @@ func registerURL(ctx *domContext) {
 	// URL::setHref (url.cc:118 @ feb46ee8; DOMURL::setHref, dom_url.cc:117 @
 	// a9f50e52), the context ExceptionMessages::FailedToSet's
 	// (exception_messages.cc:147 at both).
+	hrefContext := failedToSet("href", urlInterface)
 	info.attribute("href", href, func(u *domURL, value goja.Value) {
-		url := urlpkg.NewKURL(toUSVString(value))
+		url := urlpkg.NewKURL(toUSVString(vm, hrefContext, value))
 		if !url.IsValid() {
-			throwTypeError(vm, failedToSet("href", urlInterface)+"Invalid URL")
+			throwTypeError(vm, hrefContext+"Invalid URL")
 		}
 		u.url = url
 	})
 	for _, attribute := range urlUtilsReadOnlyAttributes {
 		var set func(u *domURL, value goja.Value)
 		if setter := urlUtilsSetters[attribute.name]; setter != nil {
-			set = func(u *domURL, value goja.Value) { setter(u, toUSVString(value)) }
+			context := failedToSet(attribute.name, urlInterface)
+			set = func(u *domURL, value goja.Value) { setter(u, toUSVString(vm, context, value)) }
 		}
 		info.attribute(attribute.name, func(u *domURL) goja.Value { return vm.ToValue(attribute.get(u.url)) }, set)
 	}

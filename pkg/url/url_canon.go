@@ -32,7 +32,8 @@ type component struct {
 // some returns the component with the text s.
 func some(s string) component { return component{text: s, valid: true} }
 
-// isNonempty mirrors url::Component::is_nonempty.
+// isNonempty mirrors url::Component::is_nonempty
+// (url/third_party/mozilla/url_parse.h:76 at both SHAs).
 func (c component) isNonempty() bool { return c.valid && c.text != "" }
 
 // parsed holds the parts of a URL. Mirrors url::Parsed
@@ -314,7 +315,7 @@ func doPort(out []byte, port component, defaultPort int, np *parsed) (canonical 
 
 // appendInvalidNarrowString appends text that is part of an invalid URL: its
 // control characters and what is not ASCII percent-encoded. Mirrors
-// AppendInvalidNarrowString (url/url_canon_internal.cc @ feb46ee8).
+// AppendInvalidNarrowString (url/url_canon_internal.cc:224 at both SHAs).
 func appendInvalidNarrowString(out []byte, s string) []byte {
 	return appendStringOfType(out, s, isInC0ControlPercentEncodeSet)
 }

@@ -123,6 +123,12 @@ func createRequestWithString(ctx *domContext, context, input string, init reques
 		// "Normalize |method|." "Set |request|'s method to |method|."
 		request.method = normalizeMethod(init.method)
 	}
+	// "If |r|'s request's mode is "no-cors", run these substeps: If |r|'s
+	// request's method is not a CORS-safelisted method, throw a TypeError."
+	// (:758-766 @ feb46ee8, :835-843 @ a9f50e52)
+	if request.mode == requestModeNoCors && !isCorsSafelistedMethod(request.method) {
+		throwTypeError(ctx.vm, context+"'"+request.method+"' is unsupported in no-cors mode.")
+	}
 	// "If either |init|["body"] exists and is non-null or |inputBody| is
 	// non-null, and |request|'s method is `GET` or `HEAD`, throw a
 	// TypeError." (:805-816 @ feb46ee8, :881-892 @ a9f50e52)

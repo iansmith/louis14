@@ -20,7 +20,7 @@ func registerGlobalFetch(ctx *domContext) {
 	context := failedToExecute(name, "Window")
 	operation := newFunction(vm, name, 1, func(call goja.FunctionCall) goja.Value {
 		requireArgumentCount(vm, context, call.Arguments, 1)
-		input := toUSVString(call.Argument(0))
+		input := toUSVString(vm, context, call.Argument(0))
 		init := toRequestInit(vm, context, call.Argument(1))
 		// "Let |r| be the associated request of the result of invoking the
 		// initial value of Request as constructor with |input| and |init| as

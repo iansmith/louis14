@@ -61,13 +61,17 @@ type imageContent struct {
 	// oriented is the bitmap under kRespectImageOrientation, unoriented
 	// under kDoNotRespectImageOrientation, which is the same bitmap for an
 	// image its document may not read
-	// (ImageResourceContent::ForceOrientationIfNecessary).
+	// (ImageResourceContent::ForceOrientationIfNecessary,
+	// core/loader/resource/image_resource_content.cc:348 @ feb46ee8, :347 @
+	// a9f50e52).
 	oriented, unoriented image.Image
 }
 
 // imageDefaultObjectSize is the default object size an SVG image's natural
 // size is resolved in: kDefaultObjectSize of
-// ImageLoader::DensityCorrectedNaturalSize.
+// ImageLoader::DensityCorrectedNaturalSize (core/loader/image_loader.cc:940
+// @ feb46ee8; LayoutReplaced::kDefaultWidth and kDefaultHeight in
+// ImageLoader::AccessNaturalSize, :957 @ a9f50e52).
 var imageDefaultObjectSize = geometry.SizeF{Width: 300, Height: 150}
 
 // loadImageContent loads the image at src, a completed URL, through fetcher;
