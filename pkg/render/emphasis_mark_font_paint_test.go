@@ -38,3 +38,46 @@ func TestEmphasisMarkSitsOnMarkFontDescent(t *testing.T) {
 		t.Errorf("mark ink rows %d-%d, want %d-%d: those of a serif mark with its baseline at 115", top, bottom, wantTop, wantBottom)
 	}
 }
+
+// An upright emphasis mark in vertical text has the ink of its glyph, in
+// the font that has it, centered on the middle of its character along the
+// line, in whatever font that is and wherever the glyph sits on that font's
+// baseline (ShapeResultBloberizer::AddEmphasisMark adds the glyph of
+// Font::GetEmphasisMarkGlyphData's font, when the font and the mark's
+// rotation are upright, at mid_glyph_offset - glyph_center.y(), glyph_center
+// being the center of that font's BoundsForGlyph:
+// platform/fonts/shaping/shape_result_bloberizer.cc:237-264,
+// :563-580; platform/fonts/font.cc:112-127, :251-257;
+// ShapeResult::EmphasisMarkGlyphData, platform/fonts/shaping/
+// shape_result.cc:957-969; all @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// The 40px Ahem character is rows 100-139, so its middle is row 120. Ahem's
+// p is the descent box below the baseline; Ahem has neither U+FE45, the
+// sesame, nor U+56FD, which a CJK fallback font with vertical origins
+// draws, nor U+25CF, which the serif fallback draws. Skia draws the glyph
+// at whole pixels and its bounds are whole pixels, so the ink's center is
+// within half a pixel of the middle.
+//
+// A character after one that takes no mark, Ahem's full stop, has its mark
+// on its own middle, 40 rows on.
+func TestUprightEmphasisMarkInkIsCenteredOnItsCharacter(t *testing.T) {
+	const middle = 120
+	for _, c := range []struct {
+		text   string
+		middle float64
+	}{
+		{"X", middle},
+		// The base of a ruby, on the same rows: its one-character ruby
+		// text is shorter than it.
+		{"<ruby>X<rt>X</rt></ruby>", middle},
+		{".X", middle + 40},
+	} {
+		for _, mark := range []string{"p", "\uFE45", "\u56FD", "\u25CF"} {
+			top, bottom := inkRows(t, `<div style="position:absolute;top:100px;left:100px;writing-mode:vertical-rl;text-orientation:upright;font:40px/40px Ahem;color:white;text-emphasis:'`+mark+`' black">`+c.text+`</div>`)
+			if center := float64(top+bottom+1) / 2; center < c.middle-0.5 || center > c.middle+0.5 {
+				t.Errorf("%s, mark %q: ink rows %d-%d, centered on %.1f, want on %.0f", c.text, mark, top, bottom, center, c.middle)
+			}
+		}
+	}
+}
