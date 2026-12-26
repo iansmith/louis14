@@ -138,6 +138,19 @@ func TestLineBreaker_ItemShapeResults(t *testing.T) {
 		{"Arabic beside an isolate", kufi, `ع<bdi>ع</bdi>`, 214, [][]float64{{107, 107}}},
 		{"Arabic on both sides of an isolate", kufi, `ع<bdi>عع</bdi>ع`, 440, [][]float64{{107, 226, 107}}},
 		{"Arabic beside a ruby", kufi, `ع<ruby>ع</ruby>`, 214, [][]float64{{107, 107}}},
+		// The controls that are characters of the text do not keep Latin letters
+		// apart, unless the direction changes. Text of one bidi level is one box.
+		{"kerning over an isolate in the text", "", `A&#x2066;V&#x2069; x`, 428, [][]float64{{428}}},
+		{"kerning over an isolate in the text, min-content", "width:min-content", `A&#x2066;V&#x2069;`, 260, [][]float64{{260}}},
+		{"kerning over a right-to-left isolate in the text", "", `A&#x2067;V&#x2069;A`, 385, [][]float64{{125, 119, 141}}},
+		{"kerning over an embedding in the text", "", `A&#x202A;V&#x202C;A`, 385, [][]float64{{385}}},
+		{"kerning over two isolates in the text", "", `A&#x2066;&#x2066;V&#x2069;&#x2069;A`, 385, [][]float64{{385}}},
+		{"kerning over controls and tags", "", `<span>A&#x2066;</span>V<span>&#x2069;A</span>`, 385, [][]float64{{125, 119, 141}}},
+		{"no kerning over an override in the text", "", `A&#x202E;V&#x202C;A`, 417, [][]float64{{141, 135, 141}}},
+		{"no kerning over an isolating box", "", `A<bdi>V</bdi>A`, 417, [][]float64{{141, 135, 141}}},
+		{"ligature over an isolate in the text", "", `of&#x2066;fice&#x2069; x`, 689, [][]float64{{689}}},
+		{"lines beside an isolate in Latin text", breakAll, `A&#x2066;V&#x2069;A`, 0, [][]float64{{141}, {135}, {141}}},
+		{"Arabic over an embedding in the text", kufi, `ع&#x202B;ع&#x202C;ع`, 345, [][]float64{{345}}},
 		{"Arabic beside an isolate in the text", kufi, `ع&#x2067;ع&#x2069;`, 214, [][]float64{{214}}},
 		{"lines beside an isolate in the text", kufi + breakAll, `ع&#x2067;عع&#x2069;ع`, 0, [][]float64{{107}, {103}, {123}, {107}}},
 		{"Arabic beside an embedding", kufi, `ع<span style="direction:rtl;unicode-bidi:embed">ع</span>`, 226, [][]float64{{123, 103}}},
@@ -213,6 +226,8 @@ func TestLineBreaker_LetterSpacing(t *testing.T) {
 		{"kerning over a tag", "letter-spacing:10px", `A<span>V</span>`, 280 - 20, [][]float64{{135 - 10, 145 - 10}}},
 		{"no kerning of different spacing", "", `A<span style="letter-spacing:10px">V</span>`, 286 - 10, [][]float64{{141, 145 - 10}}},
 		{"no kerning of different spacing, both spaced", "letter-spacing:10px", `A<span style="letter-spacing:20px">V</span>`, 306 - 30, [][]float64{{151 - 10, 155 - 20}}},
+
+		{"break opportunity after an isolating box", wide, `<bdi>V</bdi><wbr>A`, 336 - 30, [][]float64{{165, 171 - 30}}},
 
 		{"soft hyphen before a tag", wide, `AV co&shy;<span>i</span>`, 769 - 30, [][]float64{{675, 94 - 30}}},
 		{"soft hyphen in the text", wide, `ab&shy;cd`, 577 - 30, [][]float64{{577 - 30}}},
