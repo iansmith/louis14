@@ -4,7 +4,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"louis14/pkg/css"
@@ -110,6 +109,9 @@ func (data *InlineItemsData) segmentScriptRuns() {
 		return
 	}
 	if !data.hasNonORC16BitCharacters() && !data.isBidiEnabled() {
+		// Also for text of only punctuation, whose script is Common: many
+		// fonts have the glyphs of a language for Latin, and not for a script
+		// that they do not know.
 		data.setSegmentData(segmentData{script: language.Latin})
 		return
 	}
@@ -133,12 +135,15 @@ func (data *InlineItemsData) setSegmentData(d segmentData) {
 	}
 }
 
-// hasNonORC16BitCharacters reports whether the text has a character that is
-// not Latin-1, U+FFFC not counted (InlineNodeData::HasNonOrc16BitCharacters,
-// inline_node_data.h:23 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// hasNonORC16BitCharacters reports whether the text has a character that does
+// not segment as Latin-1 text does: any but a Latin letter up to Extended-B,
+// general punctuation such as dashes, quotes and ellipsis, and U+FFFC
+// (IsNonOrc16BitCharacter, inline_items_builder.cc:218 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; any above Latin-1 but U+FFFC at
+// :228 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (data *InlineItemsData) hasNonORC16BitCharacters() bool {
 	return strings.ContainsFunc(data.TextContent, func(c rune) bool {
-		return c > unicode.MaxLatin1 && c != objectReplacementCharacter
+		return c >= 0x250 && (c < 0x2010 || c > 0x2027) && c != objectReplacementCharacter
 	})
 }
 
@@ -299,14 +304,35 @@ func (data *InlineItemsData) shapeText(shaper *itemShaper) {
 		item.TextShapeResult = nil
 	}
 	var ranges []text.ShapeRange
+	atParagraphStart := true
 	for index := 0; index < len(data.Items); {
 		start := data.Items[index]
 		if !start.hasCharactersToShape() {
+			if !start.isOpaqueToCollapsing() {
+				atParagraphStart = start.TextType == TextItemForcedLineBreak
+			}
 			index++
 			continue
 		}
 		endIndex, endOffset := data.endOfTextShapedWith(index)
-		result := shaper.shape(start, index, start.StartOffset, endOffset)
+		// Blink's text does not have the spaces that start a paragraph
+		// (InlineItemsBuilder::AppendCollapseWhitespace, inline_items_builder.cc:
+		// 802-890 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :806-894 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad). Here no line has them, but
+		// they would be part of a cluster with a U+200D that follows, so they
+		// are shaped apart.
+		firstEnd := endOffset
+		if atParagraphStart {
+			textStart := data.endOfLeadingSpaces(index, endIndex)
+			atParagraphStart = textStart == endOffset
+			if textStart > start.StartOffset {
+				firstEnd = textStart
+			}
+		}
+		result := shaper.shape(start, index, start.StartOffset, firstEnd)
+		if firstEnd < endOffset {
+			shaper.shape(start, index, firstEnd, endOffset).CopyRange(firstEnd, endOffset, result)
+		}
 		// Blink adds letter-spacing and word-spacing to the result here
 		// (ShapeResult::ApplySpacing, :1716-1726). In louis14 the results are
 		// without spacing, which the line breaker adds as it measures.
@@ -327,6 +353,26 @@ func (data *InlineItemsData) shapeText(shaper *itemShaper) {
 		}
 		result.CopyRanges(ranges)
 	}
+}
+
+// endOfLeadingSpaces is the offset after the collapsible spaces that the text
+// of the items from index to before endIndex starts with.
+func (data *InlineItemsData) endOfLeadingSpaces(index, endIndex int) int {
+	end := data.Items[index].StartOffset
+	for _, item := range data.Items[index:endIndex] {
+		if !item.hasCharactersToShape() {
+			continue
+		}
+		if cssPreservesWhitespace(item.Style) {
+			break
+		}
+		rest := strings.TrimLeftFunc(data.TextContent[item.StartOffset:item.EndOffset], text.IsCollapsibleSpace)
+		end = item.EndOffset - len(rest)
+		if rest != "" {
+			break
+		}
+	}
+	return end
 }
 
 // endOfTextShapedWith returns the index after the last item, and the offset

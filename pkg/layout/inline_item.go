@@ -816,11 +816,18 @@ func (item *InlineItem) fragmentItemType() InlineItemType {
 	return item.Type
 }
 
+// isOpaqueToCollapsing reports whether whitespace collapses across item as if it
+// were not there: it has no text content, or is a break opportunity
+// (InlineItem::kOpaqueToCollapsing).
+func (item *InlineItem) isOpaqueToCollapsing() bool {
+	return item.StartOffset == item.EndOffset || item.isBreakOpportunity()
+}
+
 // lastNonEmptyItem returns the last item with text content that is not opaque
 // to whitespace collapsing, or nil.
 func lastNonEmptyItem(data *InlineItemsData) *InlineItem {
 	for i := len(data.Items) - 1; i >= 0; i-- {
-		if item := data.Items[i]; item.StartOffset != item.EndOffset && !item.isBreakOpportunity() {
+		if item := data.Items[i]; !item.isOpaqueToCollapsing() {
 			return item
 		}
 	}

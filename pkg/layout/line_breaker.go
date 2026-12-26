@@ -1419,8 +1419,8 @@ type shapedLine struct {
 // break anywhere instead (kNoResultIfOverflow).
 //
 // Blink finds the first character that does not fit in the shape result of the
-// whole item, and the opportunity before it; this goes through the
-// opportunities up to it.
+// whole item, and goes back from it to an opportunity that fits; this goes
+// through the opportunities up to it.
 func (lb *LineBreaker) shapeLine(item *InlineItem, settings lineBreakSettings, start int, position, available float64) shapedLine {
 	content, textEnd := lb.itemsData.TextContent, item.EndOffset
 	at := func(end int) shapedLine {
@@ -1440,14 +1440,24 @@ func (lb *LineBreaker) shapeLine(item *InlineItem, settings lineBreakSettings, s
 		countLineWork(1)
 		return lb.textFits(item, position, start, end, available)
 	}
-	for {
-		wordEnd = lb.nextBreakOpportunity(it, settings, wordStart, textEnd)
-		if !fitsTo(wordEnd) {
-			break
+	for previous, next := start, start; ; previous = next {
+		next = lb.nextBreakOpportunity(it, settings, previous, textEnd)
+		if fitsTo(next) {
+			if next == textEnd {
+				return at(textEnd)
+			}
+			wordStart = next
+			continue
 		}
-		wordStart = wordEnd
-		if wordEnd == textEnd {
-			return at(textEnd)
+		if previous == wordStart {
+			wordEnd = next
+		} else if word := settings.withoutHangingSpaces(content[previous:next]); word != "" && previous+len(word) < next && fitsTo(previous+len(word)) {
+			wordStart, wordEnd = previous, next
+		}
+		// The text is wider if it ends inside a ligature over a space than if
+		// it goes on, so a later opportunity may fit where this one does not.
+		if next == textEnd || !lb.positionFits(item, start, next, available) {
+			break
 		}
 	}
 	if settings.hyphenation != nil {
@@ -3411,6 +3421,24 @@ func (lb *LineBreaker) textFits(item *InlineItem, position float64, start, end i
 		}
 	}
 	return lb.shapeTextAt(item, position, start, end).size <= available
+}
+
+// positionFits reports whether the offset end of item, no less than start, is
+// within available of start in the item's shape result, where the line's text
+// starts at start. The text may still not fit, for it is shaped again if end is
+// not safe to break at (the candidate_break of ShapingLineBreaker::ShapeLine,
+// platform/fonts/shaping/shaping_line_breaker.cc:303-332 @ a9f50e52, :307-336 @
+// feb46ee8, which is ShapeResult::CachedOffsetForPosition: not here, where the
+// result is without spacing). S5 replaces this.
+func (lb *LineBreaker) positionFits(item *InlineItem, start, end int, available float64) bool {
+	if item.isTab() {
+		return false
+	}
+	result := lb.positionedResultOf(item)
+	if firstSafe, lineStart := lb.lineStartResult(item.onLine(lb.useFirstLineStyle), start, item.EndOffset); lineStart != nil {
+		available += result.CachedWidth(start, firstSafe).Float64() - lineStart.SnappedWidth().Float64()
+	}
+	return lb.cachedTextSize(item, start, end) <= available
 }
 
 // shapeTextAt is the text of item from offset start to end, where the text the
