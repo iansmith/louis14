@@ -288,6 +288,46 @@ func TestHighlightRangeRect_SidewaysLineThroughWithoutHighlight(t *testing.T) {
 	}
 }
 
+// A vertical line's tab is painted as one character, with no tab stop, so
+// a highlight over it and over the text after it is where they are painted.
+func TestHighlightRangeRect_VerticalTabHasNoTabStop(t *testing.T) {
+	// The line starts below the page's top, so that nothing painted past
+	// its line-right end is clipped there.
+	const cell, top = rangeRectCellSize, 10 * rangeRectCellSize
+	for _, mode := range []struct{ writingMode, rules string }{
+		{"vertical-rl", ""},
+		{"vertical-rl", "text-orientation: upright"},
+		{"sideways-rl", ""},
+		{"sideways-lr", ""},
+	} {
+		// The text is three cells, as rangeRectCharacters is.
+		c := rangeRectCase{writingMode: mode.writingMode, direction: "ltr"}
+		cellRect := func(i int) image.Rectangle { return c.cellRect(c.cell(i)).Add(image.Pt(0, top)) }
+		for _, kind := range highlightKinds {
+			for _, start := range []int{1, 2} { // from the tab, from the text after it
+				t.Run(fmt.Sprintf("%s %s/%s/from %d", mode.writingMode, mode.rules, kind, start), func(t *testing.T) {
+					doc := render.ParsePage(t, fmt.Sprintf(`<!DOCTYPE html><style>
+	body { margin: %[5]dpx 0 0 }
+	div { font: %[1]dpx/%[1]dpx Ahem; color: black; white-space: pre; inline-size: %[2]dpx; writing-mode: %[3]s; %[6]s }
+	div::%[4]s { background-color: lime; color: lime }
+</style><div id="d">X&#9;X</div>`, cell, 3*cell, mode.writingMode, kind, top, mode.rules))
+					// The text after the tab is painted a cell after it.
+					plain, _ := render.RenderDocument(t, doc, cell, 2*top)
+					last := cellRect(2)
+					wantPixel(t, plain, last.Min.X+cell/2, last.Min.Y+cell/2, black, "the text after the tab")
+					highlightRange(doc, kind, doc.Root.ElementByID("d").Children[0], start, 3)
+					img, _ := render.RenderDocument(t, doc, cell, 2*top, render.WithEditingState())
+					want := cellRect(start).Union(last)
+					got := pixelBounds(img, func(p color.RGBA) bool { return p == inlineLayerLime })
+					if got != want {
+						t.Errorf("the highlight is at %v, want %v", got, want)
+					}
+				})
+			}
+		}
+	}
+}
+
 // highlightTextPage renders text in a div at the page's origin, in the
 // font family, with [start, end) of it under the highlight kind, which
 // paints a lime background and the given text color. It returns the image
