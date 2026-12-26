@@ -18,10 +18,11 @@ import (
 // (LayoutReplaced::ComputeNaturalSizingInfo, layout_replaced.cc:505-516 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An inline <svg> ignores
 // object-view-box (LayoutSVGRoot::ShouldApplyObjectViewBox,
-// layout_svg_root.h:166-169).
+// layout_svg_root.h:166-169), and so does a default size: a <textarea> is not
+// a LayoutReplaced (layout_text_control_multi_line.h:13).
 func GetNaturalSizingInfo(ctx *LayoutContext, node *LayoutInputNode) NaturalSizingInfo {
 	info := getNaturalDimensions(ctx, node)
-	if node.DOMNode == nil || node.DOMNode.TagName == "svg" {
+	if node.DOMNode == nil || node.DOMNode.TagName == "svg" || info.IsDefaultSize {
 		return info
 	}
 	s := node.Style()
@@ -80,8 +81,7 @@ func getNaturalDimensions(ctx *LayoutContext, node *LayoutInputNode) NaturalSizi
 		// define a natural ratio between width and height.
 		return MakeSizeNaturalSizingInfo(geometry.SizeF{Width: 300, Height: 150})
 	case "textarea":
-		// Form controls have intrinsic dimensions but no aspect ratio.
-		return MakeSizeNaturalSizingInfo(textareaNaturalSize(node.Style()))
+		return textareaNaturalSizingInfo(node)
 	case "input":
 		if isCheckboxOrRadio(node.DOMNode) {
 			return toggleNaturalDimensions(node.Style())
@@ -95,6 +95,18 @@ func getNaturalDimensions(ctx *LayoutContext, node *LayoutInputNode) NaturalSizi
 	default:
 		return MakeSizeNaturalSizingInfo(geometry.SizeF{Width: 300, Height: 150})
 	}
+}
+
+// textareaNaturalSizingInfo is a textarea's default size, with no aspect
+// ratio, and the scrollbars and gutters its box has.
+func textareaNaturalSizingInfo(node *LayoutInputNode) NaturalSizingInfo {
+	style := node.Style()
+	info := MakeSizeNaturalSizingInfo(textareaNaturalSize(style))
+	info.IsDefaultSize = true
+	wdm := NewWritingDirectionMode(style)
+	scrollbars := ToPhysicalEdges(computeScrollbarsForNode(node, style, wdm), wdm)
+	info.Scrollbar = geometry.SizeF{Width: scrollbars.Left + scrollbars.Right, Height: scrollbars.Top + scrollbars.Bottom}
+	return info
 }
 
 // textareaNaturalSize is a textarea's default content-box size, the classic
