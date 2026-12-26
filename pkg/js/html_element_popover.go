@@ -430,24 +430,16 @@ func toggleEventSource(element, source *html.Node) *html.Node {
 // feb46ee808abee961e9321277b70b55697d3f8ad) at element, and returns whether
 // it was canceled.
 func (ctx *domContext) dispatchToggleEvent(element *html.Node, typ string, cancelable bool, oldState, newState string, source *html.Node) (canceled bool) {
-	ctx.dispatchEventWithInit(element, typ, false, func(event *goja.Object) {
-		_ = event.Set("cancelable", cancelable)
-		_ = event.Set("oldState", oldState)
-		_ = event.Set("newState", newState)
-		_ = event.Set("source", goja.Null())
-		if source != nil {
-			_ = event.Set("composed", true)
-			_ = event.Set("source", ctx.elementProxy(toggleEventSource(element, source)))
-		}
-		if cancelable {
-			_ = event.Set("preventDefault", func(goja.FunctionCall) goja.Value {
-				canceled = true
-				_ = event.Set("defaultPrevented", true)
-				return goja.Undefined()
-			})
-		}
-	})
-	return canceled
+	event := ctx.newDOMEvent(typ, false, cancelable, ctx.elementProxy(element))
+	_ = event.obj.Set("oldState", oldState)
+	_ = event.obj.Set("newState", newState)
+	_ = event.obj.Set("source", goja.Null())
+	if source != nil {
+		_ = event.obj.Set("composed", true)
+		_ = event.obj.Set("source", ctx.elementProxy(toggleEventSource(element, source)))
+	}
+	ctx.dispatchDOMEvent(element, event)
+	return event.defaultPrevented
 }
 
 // queueToggleEvent posts the task that fires the toggle event for element's

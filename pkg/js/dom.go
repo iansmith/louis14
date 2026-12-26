@@ -28,7 +28,7 @@ type domContext struct {
 	// window is the Window as an event target: the key of the window's
 	// listeners in eventListeners. It is a node of no tree; Blink's
 	// LocalDOMWindow is an EventTarget that is not a Node, and it follows
-	// the document in an event's path (dispatchEventWithInit).
+	// the document in an event's path (dispatchDOMEvent).
 	window *html.Node
 
 	// documentProxies / windowProxies cache nested-document and
