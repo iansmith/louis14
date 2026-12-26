@@ -451,9 +451,10 @@ func isOverflowValueScrollableAlong(style *css.Style, horizontal bool) bool {
 
 // isScrollContainerBox mirrors LayoutObject::IsScrollContainer
 // (layout_object.h:1550-1561 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
-// replaced boxes never scroll.
+// replaced boxes never scroll, a textarea not being one of them here
+// (html.NeverScrolls).
 func isScrollContainerBox(style *css.Style, node *html.Node) bool {
-	if node != nil && IsReplacedElement(node) {
+	if node != nil && html.NeverScrolls(node) {
 		return false
 	}
 	return hasNonVisibleOverflow(style, node) && style.IsScrollContainer()

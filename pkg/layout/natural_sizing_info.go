@@ -14,6 +14,16 @@ type NaturalSizingInfo struct {
 	AspectRatio geometry.SizeF
 	HasWidth    bool
 	HasHeight   bool
+	// IsDefaultSize marks Size as a control's default size rather than a
+	// natural size, Blink's LayoutBox::DefaultIntrinsicContentInlineSize and
+	// DefaultIntrinsicContentBlockSize (core/layout/layout_box.cc:1339, :1387
+	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1248, :1296 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad). Only the textarea sets it for
+	// now.
+	IsDefaultSize bool
+	// Scrollbar is, for a default size, the thickness of the box's scrollbars
+	// and gutters on each physical axis.
+	Scrollbar geometry.SizeF
 }
 
 // NaturalSizingInfoNone mirrors NaturalSizingInfo::None: no natural size or

@@ -592,7 +592,6 @@ func expandNestingParts(css string, parentSelector string, parts *[]expandedPart
 		// rule act as if in a separate style rule whose selector is the
 		// parent's; equal-specificity overrides depend on source order
 		// (e.g. nesting-basic test-10 / test-11).
-		segments := splitBodySegments(body)
 
 		// Resolve the effective selector for declaration segments.
 		// - Top-level: "& at the top level counts as :scope" per CSS
@@ -601,8 +600,16 @@ func expandNestingParts(css string, parentSelector string, parts *[]expandedPart
 		declSel := sel
 		if parentSelector != "" {
 			declSel = resolveNestedSelector(parentSelector, sel)
+			// An invalid selector voids the list, and so the rule with
+			// the rules nested in it: Blink skips the whole block
+			// (CSSParserImpl::ConsumeStyleRule, css_parser_impl.cc:2964-2968
+			// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3109-3113 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad).
+			if !isValidSelectorList(declSel) {
+				continue
+			}
 		}
-		writeBodySegments(&result, segments, declSel, declSel)
+		writeBodySegments(&result, splitBodySegments(body), declSel, declSel)
 	}
 	return result.String()
 }
@@ -711,11 +718,14 @@ func nestScopePrelude(prelude, parentSelector string) string {
 	if !ok {
 		return prelude
 	}
-	resolve := func(sel string) string { return resolveNestedSelector(parentSelector, sel) }
-	return "@scope (" + mapSelectorGroup(start, resolve) + ")" + after
+	return "@scope (" + resolveNestedSelector(parentSelector, start) + ")" + after
 }
 
-// resolveNestedSelector resolves a nested selector relative to the parent.
+// resolveNestedSelector resolves a nested selector list relative to the
+// parent, each selector on its own (CSSSelectorParser::ConsumeComplexSelector,
+// css_selector_parser.cc:910-932 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :886-905 @ feb46ee808abee961e9321277b70b55697d3f8ad). An empty selector
+// stays empty, and so invalid: the parent alone would match the parent.
 // Per CSS Nesting (https://drafts.csswg.org/css-nesting/#nest-selector), when
 // `&` is substituted with the parent selector, the substitution is wrapped in
 // an implicit `:is(...)`. This makes the substitution behave like a single
@@ -729,11 +739,16 @@ func nestScopePrelude(prelude, parentSelector string) string {
 // rather than ".a, .b .child" (which would distribute incorrectly).
 func resolveNestedSelector(parent, nested string) string {
 	wrappedParent := wrapParentInIs(parent)
-	if strings.Contains(nested, "&") {
-		return strings.ReplaceAll(nested, "&", wrappedParent)
-	}
-	// Implicit: ".child" inside ".parent" becomes ":is(.parent) .child"
-	return wrappedParent + " " + nested
+	return mapSelectorGroup(nested, func(sel string) string {
+		switch {
+		case sel == "":
+			return ""
+		case strings.Contains(sel, "&"):
+			return strings.ReplaceAll(sel, "&", wrappedParent)
+		}
+		// Implicit: ".child" inside ".parent" becomes ":is(.parent) .child"
+		return wrappedParent + " " + sel
+	})
 }
 
 // nestingParentPseudo is the PseudoClasses entry for a `&` with no parent
@@ -1652,6 +1667,16 @@ func splitRulesAt(css string, starts *[]int) []string {
 	return rules
 }
 
+// isValidSelectorList reports whether every selector of list is valid: one
+// invalid one voids the list (CSSSelectorParser::ConsumeComplexSelectorList,
+// css_selector_parser.cc:311-359 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :293-337 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func isValidSelectorList(list string) bool {
+	return !slices.ContainsFunc(SplitTopLevelCommas(list), func(sel string) bool {
+		return !isValidSelector(sel)
+	})
+}
+
 // isValidSelector checks if a selector string looks valid enough to parse.
 // Returns false for clearly malformed selectors that should cause the rule to be skipped.
 func isValidSelector(s string) bool {
@@ -1702,8 +1727,11 @@ func isValidSelector(s string) bool {
 	if _, inHas := scanPseudoElements(s); inHas {
 		return false
 	}
-	if strings.ContainsAny(s, ">+~") && hasDoubledCombinator(tokenizeSelector(s)) {
-		return false
+	if strings.ContainsAny(s, ">+~") {
+		tokens := tokenizeSelector(s)
+		if hasDoubledCombinator(tokens) || endsInCombinator(tokens) {
+			return false
+		}
 	}
 	return !hasNonSelectorToken(s) && !namesInvalidPseudoElement(s)
 }
@@ -4378,6 +4406,21 @@ func hasDoubledCombinator(tokens []string) bool {
 		}
 	}
 	return false
+}
+
+// endsInCombinator reports whether no compound follows the last combinator
+// of tokens, tokenizeSelector's: a parse error too
+// (CSSSelectorParser::ConsumePartialComplexSelector,
+// css_selector_parser.cc:954 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :927 @ feb46ee808abee961e9321277b70b55697d3f8ad). Call it only on tokens
+// of a selector that keeps its pseudo-element: parseSelector cuts that off
+// first, which leaves the valid `.a > ::before` as `.a >`.
+func endsInCombinator(tokens []string) bool {
+	if len(tokens) == 0 {
+		return false
+	}
+	_, ok := combinatorOf(tokens[len(tokens)-1][0])
+	return ok
 }
 
 // tokenizeSelector splits a selector into tokens (handling combinators)

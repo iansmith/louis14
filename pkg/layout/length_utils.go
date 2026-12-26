@@ -661,17 +661,26 @@ func boxAspectRatio(ctx *LayoutContext, node *LayoutInputNode, style *css.Style)
 // Mirrors Blink's LayoutInputNode::IntrinsicSize and GetOverrideIntrinsicSize
 // (layout_input_node.cc:153-183, :236-253 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// A default size (info.IsDefaultSize) differs: a contained axis without a
+// length keeps it, and a length is a content size, to which the box's
+// scrollbar is added. Mirrors CalculateMinMaxSizesIgnoringChildren and
+// CalculateIntrinsicBlockSizeIgnoringChildren (length_utils.cc:1904-1967 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose override precedes the
+// default size and is added to border_scrollbar_padding.
 func replacedIntrinsicSize(style *css.Style, info NaturalSizingInfo, wdm WritingDirectionMode) (inline float64, hasInline bool, block float64, hasBlock bool) {
 	w, hasW := info.Size.Width, info.HasWidth
 	h, hasH := info.Size.Height, info.HasHeight
+	inlineScrollbar, blockScrollbar := info.Scrollbar.Width, info.Scrollbar.Height
 	if wdm.IsVertical() {
 		w, hasW, h, hasH = h, hasH, w, hasW
+		inlineScrollbar, blockScrollbar = blockScrollbar, inlineScrollbar
 	}
-	if size, _, contained := overrideIntrinsicContentInlineSize(style, wdm); contained {
-		w, hasW = size, true
+	if size, hasLength, contained := overrideIntrinsicContentInlineSize(style, wdm); contained && (hasLength || !info.IsDefaultSize) {
+		w, hasW = size+inlineScrollbar, true
 	}
-	if size, contained := overrideIntrinsicContentBlockSize(style, wdm); contained {
-		h, hasH = size, true
+	if size, hasLength, contained := overrideIntrinsicContentBlockSize(style, wdm); contained && (hasLength || !info.IsDefaultSize) {
+		h, hasH = size+blockScrollbar, true
 	}
 	return w, hasW, h, hasH
 }
@@ -703,16 +712,16 @@ func overrideIntrinsicContentInlineSize(style *css.Style, wdm WritingDirectionMo
 // overrideIntrinsicContentBlockSize is overrideIntrinsicContentInlineSize
 // for the block axis, contained under full size containment
 // (LayoutBox::OverrideIntrinsicContentBlockSize, layout_box.cc:1305-1336).
-func overrideIntrinsicContentBlockSize(style *css.Style, wdm WritingDirectionMode) (size float64, contained bool) {
+func overrideIntrinsicContentBlockSize(style *css.Style, wdm WritingDirectionMode) (size float64, hasLength, contained bool) {
 	if !style.ShouldApplySizeContainment() {
-		return 0, false
+		return 0, false, false
 	}
 	if wdm.IsVertical() {
-		size, _ = style.ContainIntrinsicWidth()
+		size, hasLength = style.ContainIntrinsicWidth()
 	} else {
-		size, _ = style.ContainIntrinsicHeight()
+		size, hasLength = style.ContainIntrinsicHeight()
 	}
-	return truncateLength(size), true
+	return truncateLength(size), hasLength, true
 }
 
 // replacedDefaultNaturalSize is the 300x150 default natural size, logical.
@@ -752,10 +761,12 @@ func computeNormalizedNaturalSize(style *css.Style, info NaturalSizingInfo, wdm 
 	return LogicalSize{}, false
 }
 
-// replacedFragmentGeometry is the border, padding and (absent) scrollbar
-// of a replaced box: a replaced box is never a scroll container
-// (isScrollContainerBox), so it reserves no scrollbar (ComputeScrollbars,
-// length_utils.cc:1543-1560 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// replacedFragmentGeometry is the border and padding a replaced box's size
+// is resolved against, with no scrollbar: only a scroll container reserves
+// one (ComputeScrollbarsForNonAnonymous, length_utils.cc:1543-1550 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The one replaced box here that
+// can be one, a textarea (html.NeverScrolls), gets its scrollbar from
+// CalculateInitialFragmentGeometry, inside the resolved border box.
 func replacedFragmentGeometry(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace) FragmentGeometry {
 	geom := ComputeFragmentGeometry(style, wdm, space.PercentageResolutionInlineSize)
 	geom.Scrollbar = LogicalEdges{}

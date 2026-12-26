@@ -4,6 +4,7 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/geometry/layoutunit"
+	"louis14/pkg/html"
 )
 
 // ScrollableOverflowCalculator determines a fragment's scrollable overflow
@@ -315,8 +316,9 @@ func flexHasLeftTopOverflow(style *css.Style, wdm WritingDirectionMode) (left, t
 
 // updateScrollableOverflow computes and records the fragment's scrollable
 // overflow from its children, when it is a fragment of a node (not a line
-// box or run) that is not replaced content (BoxFragmentBuilder::
-// ShouldCalculateScrollableOverflow, box_fragment_builder.h:749-757 @
+// box or run) that is not replaced content (html.NeverScrolls;
+// BoxFragmentBuilder::ShouldCalculateScrollableOverflow,
+// box_fragment_builder.h:749-757 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; louis14 has no paginated
 // root). louis14 child offsets are content-box relative where Blink's are
 // border-box relative, so the content origin is added back; both have the
@@ -328,7 +330,7 @@ func flexHasLeftTopOverflow(style *css.Style, wdm WritingDirectionMode) (left, t
 func (f *PhysicalFragment) updateScrollableOverflow() {
 	// Only a box fragment records its own scrollable overflow (a line box's
 	// is gathered by its container through addLineBoxItems).
-	if f.Type != FragmentBox || f.LayoutNode == nil || (f.Node != nil && IsReplacedElement(f.Node)) {
+	if f.Type != FragmentBox || f.LayoutNode == nil || (f.Node != nil && html.NeverScrolls(f.Node)) {
 		return
 	}
 	var borders, padding, scrollbar PhysicalEdges

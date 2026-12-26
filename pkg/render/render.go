@@ -3384,14 +3384,15 @@ func (r *Renderer) paintScrollbars(layer *PaintLayer) {
 	//     own scrollbar (overflow-body-propagation-011).
 	//   - Replaced elements (img, iframe, video, canvas, …) get the UA
 	//     `overflow: clip` treatment and never generate scrollbars even with
-	//     overflow: scroll (CSS Overflow §3.7).
+	//     overflow: scroll (CSS Overflow §3.7). A textarea is not one of
+	//     them here (html.NeverScrolls).
 	if box.Node != nil {
 		switch {
 		case box.Node.TagName == "html":
 			return
 		case IsViewportDefiningBody(box):
 			return
-		case html.IsReplacedElement(box.Node):
+		case html.NeverScrolls(box.Node):
 			return
 		}
 	}
