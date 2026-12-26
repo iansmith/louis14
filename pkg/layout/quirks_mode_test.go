@@ -68,9 +68,18 @@ var quirksViewportFillRows = []quirksRow{
 	{`<body style="border:3px solid;padding:7px"><div id=t style="height:50%"></div>`,
 		`html=0,0 800x600 body=8,8 784x584 t=18,18 764x282`,
 		`html=0,0 800x36 body=8,8 784x20 t=18,18 764x0`},
-	{`<body style="margin:0"><div id=t style="margin:25px 0"></div>`,
+	{`<html style="overflow:hidden"><body style="margin:0"><div id=t style="margin:25px 0"></div>`,
 		`html=0,0 800x625 body=0,25 800x575 t=0,25 800x0`,
 		`html=0,0 800x25 body=0,25 800x0 t=0,25 800x0`},
+	// The margins that moved a block as tall as its content, here a list
+	// item that holds only its marker, stay its end margin strut in both
+	// modes: they collapse with the block after it. A block size ends that.
+	{`<body style="margin:0"><ul style="margin:0"><li style="margin-top:10px"><div style="margin:20px 0"></div></li></ul><div id=t style="height:5px"></div>`,
+		`html=0,0 800x600 body=0,20 800x580 t=0,58 800x5`,
+		`html=0,0 800x63 body=0,20 800x43 t=0,58 800x5`},
+	{`<body style="margin:0"><ul style="margin:0"><li style="margin-top:10px;height:30px"><div style="margin:20px 0"></div></li></ul><div id=t style="height:5px"></div>`,
+		`html=0,0 800x600 body=0,20 800x580 t=0,50 800x5`,
+		`html=0,0 800x55 body=0,20 800x35 t=0,50 800x5`},
 	{`<body><div style="height:10px"></div><div id=t style="height:50%"></div>`,
 		`html=0,0 800x600 body=8,8 784x584 t=8,18 784x292`,
 		`html=0,0 800x26 body=8,8 784x10 t=8,18 784x0`},
@@ -146,6 +155,21 @@ var quirksPercentageRows = []quirksRow{
 	{`<body><div style="height:120px"><table cellspacing=0 cellpadding=0><tr><td><div><div id=t style="height:50%;width:5px"></div></div></table></div>`,
 		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x0`,
 		`html=0,0 800x136 body=8,8 784x120 t=8,8 5x0`},
+	// Only the in-flow block-level children of a cell are its "table cell
+	// children": a float in it passes the cell's height on, and so does a
+	// block in that float.
+	{`<body><table cellspacing=0 cellpadding=0><tr><td style="height:100px;vertical-align:top"><div style="float:left"><div id=t style="height:50%;width:5px"></div></div></table>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x50`,
+		`html=0,0 800x116 body=8,8 784x100 t=8,8 5x0`},
+	{`<body><table cellspacing=0 cellpadding=0><tr><td style="height:100px;vertical-align:top"><div style="float:left"><div><div id=t style="height:50%;width:5px"></div></div></div></table>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x50`,
+		`html=0,0 800x116 body=8,8 784x100 t=8,8 5x0`},
+	{`<body><table cellspacing=0 cellpadding=0><tr><td style="height:100px;vertical-align:top"><div><div id=t style="height:50%;width:5px"></div></div></table>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x0`,
+		`html=0,0 800x116 body=8,8 784x100 t=8,8 5x0`},
+	{`<body><table cellspacing=0 cellpadding=0><tr><td style="height:100px;vertical-align:top;position:relative"><div style="position:absolute"><div id=t style="height:50%;width:5px"></div></div></table>`,
+		`html=0,0 800x600 body=8,8 784x584 t=8,8 5x0`,
+		`html=0,0 800x116 body=8,8 784x100 t=8,8 5x0`},
 	{`<body><div style="height:120px"><fieldset style="margin:0;padding:0;border:0"><div id=t style="height:50%"></div></fieldset></div>`,
 		`html=0,0 800x600 body=8,8 784x584 t=8,8 784x60`,
 		`html=0,0 800x136 body=8,8 784x120 t=8,8 784x0`},
