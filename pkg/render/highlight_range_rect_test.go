@@ -371,6 +371,9 @@ func TestHighlightRangeRect_SelectedTabs(t *testing.T) {
 		// The leftmost tab of right-to-left text is its last.
 		{"tab-size: 100px; direction: rtl; unicode-bidi: bidi-override; width: 400px", "pp&#9;&#9;pp", 2, 3, image.Rect(260, 0, 360, 20)},
 		{"tab-size: 100px; direction: rtl; unicode-bidi: bidi-override; width: 400px", "pp&#9;&#9;pp", 3, 4, image.Rect(200, 0, 260, 20)},
+		{"tab-size: 100px; direction: rtl; unicode-bidi: bidi-override; width: 400px", "pp&#9;&#9;&#9;pp", 2, 3, image.Rect(260, 0, 360, 20)},
+		{"tab-size: 100px; direction: rtl; unicode-bidi: bidi-override; width: 400px", "pp&#9;&#9;&#9;pp", 3, 4, image.Rect(160, 0, 260, 20)},
+		{"tab-size: 100px; direction: rtl; unicode-bidi: bidi-override; width: 400px", "pp&#9;&#9;&#9;pp", 4, 5, image.Rect(100, 0, 160, 20)},
 		{"tab-size: 100px; writing-mode: vertical-rl; letter-spacing: 5px", "pp&#9;&#9;pp", 3, 4, image.Rect(0, 100, 20, 200)},
 		{"tab-size: 4; writing-mode: vertical-rl; text-orientation: upright; letter-spacing: 5px", "pp&#9;&#9;pp", 3, 4, image.Rect(0, 100, 20, 200)},
 		{"tab-size: 4; writing-mode: sideways-lr; height: 400px", "pp&#9;&#9;pp", 2, 3, image.Rect(0, 320, 20, 360)},

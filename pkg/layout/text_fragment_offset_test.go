@@ -80,9 +80,8 @@ func TestTextFragmentTextOffset(t *testing.T) {
 						t.Fatalf("fragment %q of %q has range %v after %d", b.Text, laid, r, end)
 					}
 					checkNoGap(r.Start)
-					logical := logicalText(b)
-					if shown := strings.ReplaceAll(laid[r.Start:r.End], string(text.SoftHyphen), ""); shown != logical {
-						t.Errorf("fragment %q has range %v, which shows %q", logical, r, shown)
+					if shown := strings.ReplaceAll(laid[r.Start:r.End], string(text.SoftHyphen), ""); shown != b.Text {
+						t.Errorf("fragment %q has range %v, which shows %q", b.Text, r, shown)
 					}
 					got = append(got, fragment{b.Text, r.Start, r.End})
 					end = r.End
@@ -138,11 +137,10 @@ func TestTruncatedTextFragmentTextOffset(t *testing.T) {
 			root := layoutRootTestHTML(t, ahemBlockPage("font:20px/20px Ahem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"+tc.css, tc.body))
 			var got []fragment
 			for _, b := range textFragments(root) {
-				logical := logicalText(b)
-				if shownText(b.laidText) != logical || len(b.laidText) != b.TextOffset.End-b.TextOffset.Start {
-					t.Errorf("fragment %q has range %v of %q", logical, b.TextOffset, b.laidText)
+				if shownText(b.laidText) != b.Text || len(b.laidText) != b.TextOffset.End-b.TextOffset.Start {
+					t.Errorf("fragment %q has range %v of %q", b.Text, b.TextOffset, b.laidText)
 				}
-				got = append(got, fragment{logical, b.TextOffset.Start, b.TextOffset.End, b.IsHiddenForPaint, b.LeftOutSpacing})
+				got = append(got, fragment{b.Text, b.TextOffset.Start, b.TextOffset.End, b.IsHiddenForPaint, b.LeftOutSpacing})
 			}
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("fragments %+v, want %+v", got, tc.want)
@@ -162,12 +160,4 @@ func textFragments(b *Box) []*Box {
 		boxes = append(boxes, textFragments(c)...)
 	}
 	return boxes
-}
-
-// logicalText returns the text of a text box in logical order.
-func logicalText(b *Box) string {
-	if DirectionFromLevel(b.BidiLevel) == DirectionRTL {
-		return ReverseAndMirrorRunes(b.Text)
-	}
-	return b.Text
 }

@@ -105,6 +105,25 @@ func TestFrameCaret_OffsetInTruncatedText(t *testing.T) {
 	})
 }
 
+// A block caret at the end of a text is as wide as the first character of the
+// next one, in the order of its text and not of the line: the i, at the right
+// of what is drawn as "Wi" (ComputeNextCharacterLogicalRect, core/layout/
+// inline/caret_rect.cc:129 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestFrameCaret_BlockBeforeRightToLeftText(t *testing.T) {
+	caret := func(dir, next string) image.Rectangle {
+		img := render.RenderWithCaret(t, `<!doctype html><style>@font-face{font-family:f;src:url(NotoSerif-Regular.ttf)}body{margin:0}#t{font:40px/60px f;color:transparent;outline:none;caret-color:lime;caret-animation:manual;caret-shape:block}</style><div id=t contenteditable>aa<bdo dir=`+dir+`>`+next+`</bdo></div>`, true,
+			func(target *html.Node) (*html.Node, int) { return render.CaretTextNode(target, false), 2 })
+		return pixelBounds(img, isGreen)
+	}
+	want := caret("ltr", "iW")
+	if want.Empty() || want == caret("ltr", "Wi") {
+		t.Fatalf("test premise: the caret, at %v, is as wide as the next character", want)
+	}
+	if got := caret("rtl", "iW"); got != want {
+		t.Errorf("caret at %v, want %v", got, want)
+	}
+}
+
 // caretCase is a page and where its caret is painted.
 type caretCase struct {
 	name, css, attr, body string

@@ -276,13 +276,12 @@ func TestLineTruncator_EllipsisBidiRuns(t *testing.T) {
 					kept = append(kept, b)
 					continue
 				}
-				logical := logicalText(b)
 				// Paint spaces a box's text as its style says.
 				if ls, ws := b.Style.GetLetterSpacing(), b.Style.GetWordSpacing(); ls != 0 || ws != 0 {
 					t.Errorf("ellipsis box %q is painted with letter-spacing %g and word-spacing %g", b.Text, ls, ws)
 				}
 				ellipsis = append(ellipsis, b)
-				got = append(got, run{logical, b.BidiLevel})
+				got = append(got, run{b.Text, b.BidiLevel})
 			}
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("ellipsis runs, left to right:\n got %#v\nwant %#v", got, tc.want)

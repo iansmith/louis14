@@ -19,8 +19,9 @@ import (
 // core/layout/inline/logical_line_builder.cc:250-257 and :452,
 // same SHA).
 
-// textBoxLines returns the text boxes of m as "text@x+width", those of a
-// line from left to right and the lines with " | " between.
+// textBoxLines returns the text boxes of m as "text@x+width", with " | "
+// between the lines. The boxes of a line, and the characters of each
+// (visualText), are from left to right.
 func textBoxLines(m *Box) string {
 	boxes := textBoxesByLine(m)
 	var s strings.Builder
@@ -31,7 +32,7 @@ func textBoxLines(m *Box) string {
 			}
 			s.WriteByte(' ')
 		}
-		fmt.Fprintf(&s, "%s@%g+%g", b.Text, b.X, b.Width)
+		fmt.Fprintf(&s, "%s@%g+%g", visualText(b), b.X, b.Width)
 	}
 	return s.String()
 }
@@ -139,7 +140,7 @@ func TestTextOnLineEndsWithHyphenString(t *testing.T) {
 		want  map[string]lineEnds
 	}{
 		{"", map[string]lineEnds{"re": {true, true}, "\u2022": {false, true}}},
-		{"direction:rtl;unicode-bidi:bidi-override", map[string]lineEnds{"er": {true, true}, "\u2022": {true, false}}},
+		{"direction:rtl;unicode-bidi:bidi-override", map[string]lineEnds{"re": {true, true}, "\u2022": {true, false}}},
 	} {
 		root := layoutRootTestHTML(t, ahemBlockPage(`hyphenate-character:'\2022';width:35px;text-decoration-skip-spaces:start end;`+c.style,
 			"re&shy;al"))
