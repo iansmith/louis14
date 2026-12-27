@@ -28,3 +28,7 @@ document.body.dispatchEvent(new Event("r\ud800"));
 var p = document.createElement("p");
 p.className = "\ufffd";
 log("contains " + p.classList.contains("\ufffd"));
+// The message of createEvent has the name as it was given.
+try { document.createEvent("a\ud800"); } catch (e) { log(e.name + " " + units(e.message.split("'")[5])); }
+try { document.createEvent({toString: function () { throw "T"; }}); } catch (e) { log(e); }
+try { document.createEvent(Symbol()); } catch (e) { log(e.name + " " + e.message); }
