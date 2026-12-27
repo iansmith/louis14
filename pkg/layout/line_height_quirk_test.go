@@ -88,6 +88,11 @@ var lineHeightQuirkTextRows = []quirksRow{
 	{`<div id=t style="width:100px;line-height:10px">x &#x2067;<span style="line-height:80px"> &#x2067;</span></div>`,
 		`t=0,0 100x80`,
 		`t=0,0 100x80`},
+	{`<div id=t style="width:100px"><span style="line-height:80px">
+&#x2066;
+</span><canvas width=30 height=10></canvas></div>`,
+		`t=0,0 100x80`,
+		`t=0,0 100x80`},
 	// So are those directly after a forced break, and those in a ruby base.
 	{`<div id=t style="width:100px"><span style="line-height:80px">x<br>&#x2067;<canvas id=a width=30 height=10></canvas></span></div>`,
 		`a=0,116 30x10 t=0,0 100x160`,
@@ -108,6 +113,17 @@ var lineHeightQuirkTextRows = []quirksRow{
 	{`<div id=t style="width:100px"><ruby><span style="line-height:80px">&#x2067;<canvas id=a width=30 height=10></canvas></span><rt>y</rt></ruby></div>`,
 		`a=0,36 30x10 t=0,0 100x80`,
 		`a=0,36 30x10 t=0,0 100x80`},
+	{`<div id=t style="width:100px">x<span><br>&#x2067;</span> <canvas id=a width=30 height=10></canvas></div>`,
+		`a=0,56 30x10 t=0,0 100x80`,
+		`a=0,56 30x10 t=0,0 100x80`},
+	{`<div id=t style="width:100px">x<span><br>&#x2066; &#x2069; </span><canvas width=30 height=10></canvas></div>`,
+		`t=0,0 100x80`,
+		`t=0,0 100x80`},
+	{`<div id=t style="width:100px"><ruby><span style="line-height:80px">
+&#x2066;
+<canvas width=30 height=10></canvas></span><rt>y</rt></ruby></div>`,
+		`t=0,0 100x80`,
+		`t=0,0 100x80`},
 	// One between two forced breaks is not text of the canvas's line.
 	{`<div id=t style="width:100px"><canvas id=a width=30 height=10></canvas><br>&#x2067;<br>x</div>`,
 		`a=0,0 30x10 t=0,0 100x90`,
