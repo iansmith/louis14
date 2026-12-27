@@ -1507,21 +1507,12 @@ type inlineBoxRun struct {
 // openIsLeft tells whether the box's open tag is at its line-left end
 // (placeInlineBoxEdges).
 func (box lineInlineBox) visualRuns(results []InlineItemResult, order []int, positions []float64, openIsLeft bool) []inlineBoxRun {
-	// The places of the box: those of its tags, if the line has them, and of
-	// its contents. What has no line item makes no run and parts none: its tags
-	// can be outside of a box with other contents.
-	var places []int
-	for li := max(box.openTag, 0); li < min(box.end+1, len(order)); li++ {
-		if i := order[li]; li == box.openTag || li == box.closeTag || results[i].hasLineItem() {
-			places = append(places, i)
-		}
-	}
+	places := slices.Clone(order[max(box.openTag, 0):min(box.end+1, len(order))])
 	slices.Sort(places)
-	parts := func(r InlineItemResult) bool { return r.hasLineItem() }
 	var runs []inlineBoxRun
 	for len(places) > 0 {
 		n := 1
-		for n < len(places) && !slices.ContainsFunc(results[places[n-1]+1:places[n]], parts) {
+		for n < len(places) && places[n] == places[n-1]+1 {
 			n++
 		}
 		first, last := places[0], places[n-1]
