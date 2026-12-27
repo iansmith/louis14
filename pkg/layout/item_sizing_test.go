@@ -243,3 +243,106 @@ func TestFlexRowItemsInFinalBlockSize(t *testing.T) {
 		{container: "display:flex;flex-wrap:wrap;align-items:center;min-height:70px", want: "0,30 30x10", wantContainer: "600x70"},
 	})
 }
+
+// A percentage in a math function counts in the minimum main size of a flex
+// item as a plain percentage does: against the container's content box
+// (BuildSpaceForLayout, core/layout/flex/flex_layout_algorithm.cc:720 and
+// :802 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFlexItemPercentageMathMinMainSize(t *testing.T) {
+	const row = "display:flex;width:200px"
+	runItemSizingCases(t, []itemSizingCase{
+		{container: row, style: "min-width:50%", want: "0,0 100x10", wantContainer: "200x10"},
+		{container: row, style: "min-width:calc(50% + 3px)", want: "0,0 103x10", wantContainer: "200x10"},
+		{container: row, style: "min-width:calc(50% + 3px);flex:none", want: "0,0 103x10", wantContainer: "200x10"},
+		{container: row, style: "min-width:calc(50% + 3px);max-width:60px", want: "0,0 103x10", wantContainer: "200x10"},
+		{container: row, style: "min-width:calc(50% + 3px);box-sizing:border-box;padding:0 4px", want: "0,0 103x10", wantContainer: "200x10"},
+		{container: row, style: "min-width:max(50%, 20px)", want: "0,0 100x10", wantContainer: "200x10"},
+		{container: "display:flex;writing-mode:vertical-lr;height:100px;width:80px", style: "min-height:calc(50% + 3px)", want: "0,0 80x53", wantContainer: "80x100"},
+		{container: "display:flex;flex-direction:column;height:100px;width:80px", style: "min-height:calc(50% + 3px)", want: "0,0 80x53", wantContainer: "80x100"},
+		{container: "display:flex;flex-direction:column;width:80px", style: "min-height:max(50%, 20px)", want: "0,0 80x20", wantContainer: "80x20"},
+	})
+}
+
+// layoutTwoFlexItems lays out a flex container with two items and returns where
+// they are from its corner.
+func layoutTwoFlexItems(t *testing.T, container, first, second string) (a, b PhysicalOffset) {
+	t.Helper()
+	fl := layoutFallbackHTML(t, `<!DOCTYPE html><div id=c style="display:flex;`+container+`"><div id=a style="`+first+
+		`"></div><div id=b style="`+second+`"></div></div>`, nil)
+	c := findBox(fl.root, byID("c"))
+	offset := func(id string) PhysicalOffset {
+		box := findBox(c, byID(id))
+		return PhysicalOffset{X: box.X - c.X, Y: box.Y - c.Y}
+	}
+	return offset("a"), offset("b")
+}
+
+// Where the lines of a wrapping container start, with space left and without:
+// two lines, of 10px and 14px (InitialContentPositionOffset, core/layout/flex/
+// flex_layout_algorithm.cc:1610-1663 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFlexAlignContentLineOffsets(t *testing.T) {
+	const contained, short, tall = "contain:size", "height:16px", "height:60px"
+	for _, tc := range []struct {
+		alignContent, size, wrap, wrapReverse string // the tops of the items in Chrome 159
+	}{
+		{"flex-start", contained, "0 10", "-10 -24"},
+		{"flex-start", short, "0 10", "6 -8"},
+		{"flex-start", tall, "0 10", "50 36"},
+		{"flex-end", contained, "-24 -14", "14 0"},
+		{"flex-end", short, "-8 2", "14 0"},
+		{"flex-end", tall, "36 46", "14 0"},
+		{"start", contained, "0 10", "14 0"},
+		{"end", contained, "-24 -14", "-10 -24"},
+		{"center", contained, "-12 -2", "2 -12"},
+		{"center", tall, "18 28", "32 18"},
+		{"space-between", contained, "0 10", "-10 -24"},
+		{"space-between", tall, "0 46", "50 0"},
+		{"space-around", contained, "0 10", "14 0"},
+		{"space-around", short, "0 10", "14 0"},
+		{"space-around", tall, "9 37", "41 9"},
+		{"space-evenly", contained, "0 10", "14 0"},
+		{"space-evenly", short, "0 10", "14 0"},
+		{"space-evenly", tall, "12 34", "38 12"},
+		{"safe center", contained, "0 10", "14 0"},
+		{"safe center", tall, "18 28", "32 18"},
+		{"unsafe center", contained, "-12 -2", "2 -12"},
+		{"unsafe center", short, "-4 6", "10 -4"},
+		{"safe flex-end", short, "0 10", "14 0"},
+		{"unsafe flex-end", short, "-8 2", "14 0"},
+		{"safe end", short, "0 10", "14 0"},
+	} {
+		for wrap, want := range map[string]string{"wrap": tc.wrap, "wrap-reverse": tc.wrapReverse} {
+			t.Run(tc.alignContent+"/"+tc.size+"/"+wrap, func(t *testing.T) {
+				a, b := layoutTwoFlexItems(t, "width:40px;flex-wrap:"+wrap+";align-content:"+tc.alignContent+";"+tc.size,
+					"width:30px;height:10px", "width:30px;height:14px")
+				if got := fmt.Sprintf("%g %g", a.Y, b.Y); got != want {
+					t.Errorf("the lines are at %s, Chrome 159 has %s", got, want)
+				}
+			})
+		}
+	}
+}
+
+// The main axis follows the same rules: the items of a reversed row that
+// overflow start at the row's start edge under space-around and space-evenly
+// ("safe center"), and leave it under space-between ("flex-start").
+func TestFlexJustifyContentReversedOverflow(t *testing.T) {
+	for _, tc := range []struct{ justifyContent, width, want string }{
+		{"space-around", "16px", "14 0"},
+		{"space-evenly", "16px", "14 0"},
+		{"space-between", "16px", "6 -8"},
+		{"center", "16px", "10 -4"},
+		{"safe center", "16px", "14 0"},
+		{"space-around", "60px", "41 9"},
+		{"space-evenly", "60px", "38 12"},
+	} {
+		t.Run(tc.justifyContent+"/"+tc.width, func(t *testing.T) {
+			a, b := layoutTwoFlexItems(t, "flex-direction:row-reverse;width:"+tc.width+";justify-content:"+tc.justifyContent,
+				"flex:none;width:10px;height:10px", "flex:none;width:14px;height:14px")
+			if got := fmt.Sprintf("%g %g", a.X, b.X); got != tc.want {
+				t.Errorf("the items are at %s, Chrome 159 has %s", got, tc.want)
+			}
+		})
+	}
+}
