@@ -57,6 +57,25 @@ func (s *Style) GetFontVariationSettings() []FontVariationAxis {
 	return nil
 }
 
+// parseFontVariationSettingsDescriptor parses the font-variation-settings
+// descriptor of @font-face, with the grammar of the property (core/css/parser/
+// at_rule_descriptor_parser.cc:407-409 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :404-406 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and converts it as FontFace::
+// GetFontVariationSettings does (core/css/font_face.cc:1195 @ feb46ee8,
+// :1130 @ a9f50e52): nil for normal, false for an invalid value.
+func parseFontVariationSettingsDescriptor(value string) ([]FontVariationAxis, bool) {
+	stream := NewCSSParserTokenStream(value)
+	if ConsumeIfIdent(stream, "normal") {
+		return nil, stream.AtEnd()
+	}
+	list, ok := consumeFontVariationList(stream)
+	if !ok || !stream.AtEnd() {
+		return nil, false
+	}
+	return fontVariationAxes(list, calcContext{}), true
+}
+
 // convertFontVariationSettings mirrors StyleBuilderConverter::
 // ConvertFontVariationSettings (core/css/resolver/
 // style_builder_converter.cc:727-757 @
@@ -64,7 +83,12 @@ func (s *Style) GetFontVariationSettings() []FontVariationAxis {
 // and the axes are sorted by tag.
 func convertFontVariationSettings(s *Style, value string) []FontVariationAxis {
 	list, _ := consumeFontVariationList(NewCSSParserTokenStream(value))
-	ctx := s.cssToLengthConversionData()
+	return fontVariationAxes(list, s.cssToLengthConversionData())
+}
+
+// fontVariationAxes is the axes of list sorted by tag, each with the last
+// value it has there.
+func fontVariationAxes(list []fontVariationTag, ctx calcContext) []FontVariationAxis {
 	values := make(map[string]float64, len(list))
 	for _, axis := range list {
 		values[axis.tag] = axis.value.ComputeValueInCanonicalUnit(ctx)

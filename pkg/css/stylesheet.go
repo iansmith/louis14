@@ -251,8 +251,8 @@ func CoversCodepoint(ranges []UnicodeRange, cp rune) bool {
 type FontFaceRule struct {
 	Family string             // font-family (unquoted)
 	Src    []FontFaceSrcValue // src url() entries in order; empty if none
-	Weight string             // font-weight value (e.g. "bold", "400", "700")
-	Style  string             // font-style value (e.g. "italic", "normal")
+	Weight string             // font-weight value (e.g. "bold", "400", "700"), "" when absent
+	Style  string             // font-style value (e.g. "italic", "normal"), "" when absent
 	// Stretch is the font-stretch descriptor's value, "" when absent. With
 	// Weight and Style it gives the face's FontSelectionCapabilities
 	// (GetFontSelectionCapabilities).
@@ -281,6 +281,12 @@ type FontFaceRule struct {
 	// when absent or "normal". Mirrors FontFace::feature_settings_
 	// (core/css/font_face.cc:522-523 @ 5992657f556bcd9d207a4aca187488462f027cab).
 	FeatureSettings string
+
+	// VariationSettings is the font-variation-settings descriptor's axes, nil
+	// when absent or "normal". Mirrors FontFace::variation_settings_ as
+	// FontFace::GetFontVariationSettings converts it (core/css/font_face.cc:
+	// 1195 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	VariationSettings []FontVariationAxis
 }
 
 // KeyframeRule represents a single keyframe stop in a @keyframes rule.
@@ -6602,7 +6608,7 @@ func parseFontFaceRule(ruleStr string) *FontFaceRule {
 	}
 	block := ruleStr[start+1 : end]
 
-	ff := &FontFaceRule{Weight: "normal", Style: "normal"}
+	ff := &FontFaceRule{}
 	family := "" // the font-family descriptor as written
 
 	// The block is an ordinary declaration list (Blink's ConsumeFontFaceRule
@@ -6665,6 +6671,10 @@ func parseFontFaceRule(ruleStr string) *FontFaceRule {
 			// 5992657f556bcd9d207a4aca187488462f027cab).
 			if !strings.EqualFold(val, "normal") {
 				ff.FeatureSettings = unescapeCSS(val)
+			}
+		case "font-variation-settings":
+			if axes, ok := parseFontVariationSettingsDescriptor(val); ok {
+				ff.VariationSettings = axes
 			}
 		}
 	}

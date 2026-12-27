@@ -706,7 +706,7 @@ func (fr *FontRegistry) segmentedFaces(family string, request fontselection.Font
 	var faces []FontDataForRangeSet
 	for i := len(fr.entries) - 1; i >= 0; i-- {
 		e := &fr.entries[i]
-		if e.Family != lowerFamily || e.capabilities != selected.capabilities || e.oblique != selected.oblique {
+		if e.Family != lowerFamily || !e.capabilities.Equal(selected.capabilities) || e.oblique != selected.oblique {
 			continue
 		}
 		fontPath := e.path()
