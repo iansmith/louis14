@@ -51,8 +51,8 @@ func registerDOMWindow(ctx *domContext, window *goja.Object, doc *html.Document)
 		if !ctx.engine.isAttached(doc) {
 			return goja.Null()
 		}
-		if parent := ctx.engine.parentDocument(doc); parent != nil {
-			return ctx.windowProxy(parent)
+		if owner := ctx.engine.frameOwner(doc); owner != nil {
+			return ctx.windowProxy(owner.GetDocument())
 		}
 		return window
 	})

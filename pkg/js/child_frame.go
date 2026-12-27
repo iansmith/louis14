@@ -53,7 +53,9 @@ import (
 //     again: Blink loads its source anew. Here it keeps the ones it had,
 //     without the animations that ran (html.Document.Shutdown), and its
 //     scripts go on (isContextDestroyed). contentDocument is that document,
-//     not null, while the frame is out of the page.
+//     not null, while the frame is out of the page. The load of a frame that
+//     is removed while it loads ends there (load): the scripts it had left and
+//     its load event do not run when it is inserted again.
 //   - The time origin of a frame's document (DocumentLoadTiming::
 //     ReferenceMonotonicTime, which DocumentTimeline::CalculateZeroTime,
 //     core/animation/document_timeline.cc:150-157 @
@@ -240,11 +242,10 @@ func (l *eventLoop) currentDocument(doc *html.Document) *html.Document {
 // when its owner is inserted or its source set.
 func (l *eventLoop) frameAwaitsLayout() bool {
 	for _, owner := range l.frameOwners {
-		container := owner.GetDocument()
-		if container == nil || !isInDocument(owner, container) || !l.isCurrent(container) {
+		if !isInItsDocument(owner) || !l.isCurrent(owner.GetDocument()) {
 			continue
 		}
-		if layout.AwaitsContentDocument(owner, container.BaseDir) ||
+		if layout.AwaitsContentDocument(owner, owner.GetDocument().BaseDir) ||
 			owner.NestedDocument != nil && !slices.Contains(l.documents, owner.NestedDocument) {
 			return true
 		}
@@ -252,56 +253,57 @@ func (l *eventLoop) frameAwaitsLayout() bool {
 	return false
 }
 
-// parentDocument returns the document that embeds doc, or nil when doc is
-// the page's top-level document or its frame is gone.
-func (l *eventLoop) parentDocument(doc *html.Document) *html.Document {
-	if owner := l.frameOwner(doc); owner != nil {
-		return owner.GetDocument()
-	}
-	return nil
-}
-
-// isAttached reports whether doc is shown in a frame of the page: whether it
-// is the page's top-level document, or the frames around it are all still
-// there. A frame pointed at another source shows the document it has until
-// the next one is loaded.
-func (l *eventLoop) isAttached(doc *html.Document) bool {
-	for doc != nil && doc != l.page.doc {
-		doc = l.parentDocument(doc)
-	}
-	return doc != nil
-}
-
-// frameState is what has become of the frame a document is in (frameState).
+// frameState is what has become of the frame a document is in. From
+// frameNavigated on the document is shown (isAttached).
 type frameState int
 
 const (
-	// frameGone: the frame has another document, or its owner another source
-	// (layout.FrameOwnerAttributeSet), or a frame around it has. That is for
-	// good.
+	// frameGone: the frame, or one around it, has another document, or is out
+	// of the page and its owner names another source. That is for good.
 	frameGone frameState = iota
 	// frameRemoved: the frame, or one around it, is out of the page. Its
 	// document is shown again when that one is inserted.
 	frameRemoved
+	// frameNavigated: the owner of the frame, or of one around it, names
+	// another source (layout.FrameOwnerAttributeSet). The document is shown
+	// until the next one is loaded.
+	frameNavigated
 	// frameCurrent: the document is shown in the page, or is the page's.
 	frameCurrent
 )
 
-// frameState returns the state of doc's frame. Where a frame is out of the page
-// what became of those around it does not matter yet.
+// frameState returns the state of doc's frame.
 func (l *eventLoop) frameState(doc *html.Document) frameState {
-	for doc != l.page.doc {
+	state := frameCurrent
+	// A way up of more frames than there are goes round in a circle out of the
+	// page: a frame was moved into its own document, or two into each other's.
+	// Blink has no such circle, as a removed frame leaves its document.
+	for range len(l.frameOwners) + 1 {
+		if doc == l.page.doc {
+			return state
+		}
 		owner := l.frameOwners[doc]
-		if doc.Source.Container == nil || owner == nil || owner.NestedDocument != doc {
+		if owner == nil || owner.NestedDocument != doc {
 			return frameGone
 		}
+		if doc.Source.Container == nil {
+			state = frameNavigated
+		}
 		if !isInItsDocument(owner) {
-			return frameRemoved
+			// What became of the frames around it does not matter yet.
+			break
 		}
 		doc = owner.GetDocument()
 	}
-	return frameCurrent
+	if state == frameNavigated {
+		return frameGone
+	}
+	return frameRemoved
 }
+
+// isAttached reports whether doc is shown in a frame of the page, or is the
+// page's top-level document.
+func (l *eventLoop) isAttached(doc *html.Document) bool { return l.frameState(doc) >= frameNavigated }
 
 // isCurrent reports whether doc is attached and no frame around it has been
 // pointed at another source.
