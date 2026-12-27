@@ -1257,9 +1257,7 @@ func (b *LayoutTreeBuilder) generateMissingTableParents(
 			}
 			run = append(run, child)
 			prevInFlowIsTablePart = true
-		case prevInFlowIsTablePart && child.IsText() &&
-			!whiteSpacePreservesBreaks(cmp.Or(child.Style(), parentStyle).GetWhiteSpace()) &&
-			containsOnlyWhitespaceOrEmpty(child.TextContent()):
+		case prevInFlowIsTablePart && isCollapsibleWhitespaceText(child, parentStyle):
 			// No box for this text (see above).
 		default:
 			closeRun()
@@ -1367,7 +1365,7 @@ func (b *LayoutTreeBuilder) wrapInlineRuns(children []*LayoutInputNode, parentSt
 	}
 
 	// Mixed content: wrap consecutive inline runs in anonymous blocks.
-	// Floats and abs-pos children go into whichever group they're adjacent to.
+	// Floats and out-of-flow boxes are part of the run they are in or before.
 	var result []*LayoutInputNode
 	var inlineRun []*LayoutInputNode
 
@@ -1384,6 +1382,17 @@ func (b *LayoutTreeBuilder) wrapInlineRuns(children []*LayoutInputNode, parentSt
 			inlineRun = nil
 			return
 		}
+		// A run that starts the parent takes all of its floats and
+		// out-of-flow boxes into the anonymous block
+		// (LayoutBlockFlow::MakeChildrenNonInline wraps the run that
+		// GetInlineRun finds, which they start:
+		// core/layout/layout_block_flow.cc:446-524 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		if len(result) > 0 {
+			first := lastFloatOrOutOfFlowBeforeInline(inlineRun, parentStyle)
+			result = appendOutOfFlowAndFloats(result, inlineRun[:first])
+			inlineRun = inlineRun[first:]
+		}
 		// The builder copies the parent's unicode-bidi (Blink
 		// SetUnicodeBidi, style_resolver.cc:3611 @ 5992657f556b), so a
 		// plaintext/bidi-override/isolate-override block keeps applying to
@@ -1399,16 +1408,7 @@ func (b *LayoutTreeBuilder) wrapInlineRuns(children []*LayoutInputNode, parentSt
 	}
 
 	for _, child := range children {
-		if isOutOfFlowOrFloat(child) {
-			// Neutral children: accumulate with current inline run if one
-			// is building, otherwise attach to block level.
-			if len(inlineRun) > 0 {
-				inlineRun = append(inlineRun, child)
-			} else {
-				// Between blocks or at the start: let them pass through.
-				result = append(result, child)
-			}
-		} else if isBlockLevel(child) {
+		if isBlockLevel(child) {
 			flushInlineRun()
 			result = append(result, child)
 		} else {
@@ -1418,6 +1418,40 @@ func (b *LayoutTreeBuilder) wrapInlineRuns(children []*LayoutInputNode, parentSt
 	flushInlineRun()
 
 	return result
+}
+
+// lastFloatOrOutOfFlowBeforeInline returns the index in run, the children of a
+// block after a block-level one, of the first child that the anonymous block
+// of the run has: the last float or out-of-flow box before the first
+// inline-level child, or 0 where there is none.
+//
+// LayoutBlockFlow::AddChild leaves such a box among the block children, and
+// makes the anonymous block for the first inline-level child
+// (core/layout/layout_block_flow.cc:217-295 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+// ReparentPrecedingFloatingOrOutOfFlow (:117-125 @ the same) then moves the box
+// before the new block into it. In spite of its name it moves one box: that
+// box's next sibling, from which its loop goes on, is the new block, which
+// ends the loop. White space that Blink has no LayoutText for is no
+// inline-level child.
+func lastFloatOrOutOfFlowBeforeInline(run []*LayoutInputNode, parentStyle *css.Style) int {
+	last := 0
+	for i, child := range run {
+		if isOutOfFlowOrFloat(child) {
+			last = i
+		} else if !isCollapsibleWhitespaceText(child, parentStyle) {
+			break
+		}
+	}
+	return last
+}
+
+// isCollapsibleWhitespaceText reports whether child, of a box of parentStyle,
+// is a text of nothing but white space whose line breaks are not preserved.
+func isCollapsibleWhitespaceText(child *LayoutInputNode, parentStyle *css.Style) bool {
+	return child.IsText() &&
+		!whiteSpacePreservesBreaks(cmp.Or(child.Style(), parentStyle).GetWhiteSpace()) &&
+		containsOnlyWhitespaceOrEmpty(child.TextContent())
 }
 
 // appendElementWithSiblingPseudoElements appends to nodes the layout node
@@ -3030,9 +3064,9 @@ func isBlockContainerStyle(st *css.Style) bool {
 	return isBlockContainer(d) || (d == css.DisplayInlineListItem && !st.IsInlineBoxListItem())
 }
 
-// appendOutOfFlowAndFloats appends the floats and out-of-flow boxes of a
-// discarded whitespace-only run to dst: they stay direct children of the
-// block container rather than sit in an anonymous block.
+// appendOutOfFlowAndFloats appends the floats and out-of-flow boxes of run to
+// dst: they stay direct children of the block container rather than sit in an
+// anonymous block. The rest of run is white space, which is discarded.
 func appendOutOfFlowAndFloats(dst, run []*LayoutInputNode) []*LayoutInputNode {
 	for _, n := range run {
 		if isOutOfFlowOrFloat(n) {

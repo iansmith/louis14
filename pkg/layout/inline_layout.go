@@ -3951,21 +3951,25 @@ func finiteOrZero(v float64) float64 {
 // computeTextAlignOffset computes the starting inline offset for text-align.
 // CSS Text §7.1: "start" and "end" are direction-relative; "left" and "right"
 // are physical and independent of direction. Mirrors Blink's
-// LineOffsetForTextAlign (core/layout/length_utils.cc:1607-1653 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), called by
 // InlineLayoutAlgorithm::ApplyTextAlign (inline/inline_layout_algorithm.cc:
-// 938-964): a line wider than its box stays at the start edge in LTR and
-// spills out of the left edge in RTL, whatever its alignment. The RTL case
-// is what makes a `direction:rtl; width:0` inline-block (the WPT outside-
-// marker idiom) hang its content to the left.
+// 938-964 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func computeTextAlignOffset(line *LineInfo, availableInline float64, wdm WritingDirectionMode) float64 {
-	space := availableInline - line.widthForAlignment()
-	isLTR := !wdm.IsRTL()
-
-	align := line.TextAlign
 	if line.isJustified {
 		return 0
 	}
+	return lineOffsetForTextAlign(line.TextAlign, wdm, availableInline-line.widthForAlignment())
+}
+
+// lineOffsetForTextAlign returns the line-left offset that align gives a line
+// with space left over. Space is negative for a line wider than its box, which
+// stays at the start edge in LTR and spills out of the left edge in RTL,
+// whatever its alignment. The RTL case is what makes a `direction:rtl; width:0`
+// inline-block (the WPT outside-marker idiom) hang its content to the left.
+// Mirrors Blink's LineOffsetForTextAlign (core/layout/length_utils.cc:1607-1653
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1611-1657 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func lineOffsetForTextAlign(align string, wdm WritingDirectionMode, space float64) float64 {
+	isLTR := !wdm.IsRTL()
 	if align == "justify" {
 		// A line that cannot be justified falls back to start.
 		align = "start"

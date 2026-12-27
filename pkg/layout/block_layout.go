@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"cmp"
 	"math"
 	"strings"
 	"sync/atomic"
@@ -1076,46 +1077,30 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				// containing block (AdjustFragmentainerDescendant).
 				staticBlockOffset := nextBorderEdge(prevMarginStrut)
 
-				// Static inline offset: block-level abspos starts at inline-start
-				// (0), before the justify-self shift below.
-				// Inline-level abspos (display:inline/inline-*) in a block FC would
-				// have established an anonymous inline line box — its hypothetical
-				// inline cursor is where that line box would begin, which is past
-				// any inline-start float exclusions active at this block position.
-				// Mirrors Blink's InlineLayoutAlgorithm sub-pass which queries the
-				// exclusion space for the line's inline-start when placing the
-				// hypothetical inline-level OOF.
-				staticInlineOffset := 0.0
-				if childStyle.IsOriginalDisplayInlineType() && bla.containerBuilder.GetExclusionSpace() != nil {
-					// FindLocalFloatOffsets returns inline-start offset in the
-					// same coordinate system the enclosing block uses when
-					// placing in-flow inline content (mirrors inline_layout.go
-					// line-start recomputation after placing floats).
-					bfcBlock := bfcBlockOrigin + staticBlockOffset
-					floatStartOff, _ := bla.containerBuilder.GetExclusionSpace().FindLocalFloatOffsets(bfcBlock, 0, bfcInlineOrigin, contentInlineSize, bfcContainerInlineSize)
-					if floatStartOff > 0 {
-						staticInlineOffset = floatStartOff
-					}
-				}
-
-				// A block-level one sits on a zero-thickness line across the
+				// An inline-level one sits on a zero-width line there. A
+				// block-level one sits on a zero-thickness line across the
 				// content box, aligned by its justify-self (auto: this box's
 				// justify-items) and align-self (align-items does not apply
 				// in block layout); a center or end edge moves the static
 				// point to the line's middle or end
 				// (BlockLayoutAlgorithm::HandleOutOfFlowPositioned,
-				// block_layout_algorithm.cc:1688-1716 @
-				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+				// block_layout_algorithm.cc:1664-1716 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1679-1731 @
+				// feb46ee808abee961e9321277b70b55697d3f8ad).
+				staticInlineOffset := 0.0
 				inlineEdge, blockEdge := StaticEdgeStart, StaticEdgeStart
-				if !childStyle.IsOriginalDisplayInlineType() {
+				if childStyle.IsOriginalDisplayInlineType() {
+					staticInlineOffset = calculateOutOfFlowStaticInlineLevelOffset(bla.style, wdm,
+						bla.containerBuilder.GetExclusionSpace(), bfcInlineOrigin, bfcBlockOrigin+staticBlockOffset, contentInlineSize)
+				} else {
 					childWDM := NewWritingDirectionMode(childStyle)
 					inlineEdge = InlineStaticPositionEdge(childStyle, bla.style, childWDM, wdm)
 					blockEdge = BlockStaticPositionEdge(childStyle, nil, childWDM, wdm)
 					switch inlineEdge {
 					case StaticEdgeCenter:
-						staticInlineOffset += contentInlineSize / 2
+						staticInlineOffset = contentInlineSize / 2
 					case StaticEdgeEnd:
-						staticInlineOffset += contentInlineSize
+						staticInlineOffset = contentInlineSize
 					}
 				}
 
@@ -3056,6 +3041,39 @@ func determineAlgorithmAndRun(ctx *LayoutContext, node *LayoutInputNode, space C
 		// For now, treat unknown display types as block.
 		return NewBlockLayoutAlgorithm(ctx, node, space).Layout()
 	}
+}
+
+// calculateOutOfFlowStaticInlineLevelOffset returns the inline offset, in the
+// content box of a block container of containerStyle, of the static position of
+// an inline-level out-of-flow child: where a zero-width line would be at
+// originBfcBlockOffset, or below it where floats leave no opportunity there,
+// moved by text-align and text-indent. bfcInlineOrigin is the content box's.
+//
+// Mirrors Blink's CalculateOutOfFlowStaticInlineLevelOffset
+// (block_layout_algorithm_utils.cc:121-162 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :126-167 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func calculateOutOfFlowStaticInlineLevelOffset(containerStyle *css.Style, wdm WritingDirectionMode, es *ExclusionSpace,
+	bfcInlineOrigin, originBfcBlockOffset, childAvailableInlineSize float64) float64 {
+	opportunity := newFCOpportunities{
+		exclusionSpace: es, bfcInlineOrigin: bfcInlineOrigin, contentInlineSize: childAvailableInlineSize,
+	}.find(originBfcBlockOffset, 0)
+	inlineOffset := opportunity.startOffset
+
+	// Align within the opportunity.
+	opportunityInlineSize := max(childAvailableInlineSize-opportunity.startOffset-opportunity.endOffset, 0)
+	textAlign, _ := containerStyle.Get("text-align")
+	lineOffset := lineOffsetForTextAlign(cmp.Or(textAlign, "start"), wdm, opportunityInlineSize)
+	if wdm.IsRTL() {
+		lineOffset = opportunityInlineSize - lineOffset
+	}
+	inlineOffset += lineOffset
+
+	indent := containerStyle.ResolveTextIndentLength(childAvailableInlineSize, false)
+	if shouldApplyTextIndent(indent, containerStyle.GetTextIndentFlags(), true, false) {
+		inlineOffset += indent
+	}
+	return inlineOffset
 }
 
 // newFCOpportunities finds the layout opportunities of a child that
