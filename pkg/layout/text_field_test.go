@@ -147,6 +147,20 @@ func TestTextFieldBox(t *testing.T) {
 		{attributes: "size=5", style: "width:50%", container: "width:30px", want: "0,0 23x26", after: "0,28 20x20"},
 		{attributes: "size=5", style: "flex:1", container: "width:30px", want: "0,0 108x26", after: "0,28 20x20"},
 		{attributes: "size=5", style: "width:100%;height:50%", container: "width:30px", want: "0,0 38x26", after: "0,28 20x20"},
+
+		// A flex item with size containment has no automatic minimum size
+		// (FlexLayoutAlgorithm::ShouldApplyAutoMinSize, core/layout/flex/
+		// flex_layout_algorithm.cc:431-438 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad), a grid item has.
+		{attributes: "size=5", style: "contain:size", container: "display:flex;width:50px", want: "0,0 50x26"},
+		{attributes: "size=5", style: "contain:strict", container: "display:flex;width:50px", want: "0,0 50x26"},
+		{attributes: "size=5", style: "container-type:size", container: "display:flex;width:50px", want: "0,0 50x26"},
+		{attributes: "size=5", style: "contain:size;min-width:60px", container: "display:flex;width:50px", want: "0,0 68x26"},
+		{attributes: "size=5", style: "contain:size;height:60px", container: "display:flex;flex-direction:column;width:200px;height:10px", want: "0,0 200x10"},
+		{attributes: "size=5", style: "contain:content", container: "display:flex;width:50px", want: "0,0 108x26"},
+		{attributes: "size=5", style: "contain:inline-size", container: "display:flex;width:50px", want: "0,0 108x26"},
+		{attributes: "size=5", style: "contain:size", container: "display:grid;width:50px", want: "0,0 108x26"},
+		{attributes: "size=5", style: "contain:size", container: "display:grid;grid-template-columns:50px", want: "0,0 50x26"},
 	}
 	for _, tc := range cases {
 		for _, value := range []string{"", `value="abc"`} {

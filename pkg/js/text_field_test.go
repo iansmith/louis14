@@ -27,6 +27,26 @@ func TestTextFieldScrollsItsInnerEditor(t *testing.T) {
 	}
 }
 
+// focus() scrolls a text field back to its caret, which is at the start of the
+// value (HTMLInputElement::UpdateSelectionOnFocus,
+// core/html/forms/html_input_element.cc:362-391 @
+// feb46ee808abee961e9321277b70b55697d3f8ad); select() and scrollIntoView()
+// leave its offset alone.
+func TestTextFieldFocusScrollsToCaret(t *testing.T) {
+	if err := runChrome159Page(t, "text_field_focus_scroll"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// -webkit-text-security is inherited (core/css/css_properties.json5:8138-8148 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), a password's is always disc, and
+// no script reads the marks.
+func TestTextSecurity(t *testing.T) {
+	if err := runChrome159Page(t, "text_security"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The offset is the inner editor's alone, with layout and without: two nodes
 // that both had one would scroll twice.
 func TestTextFieldKeepsNoScrollOffsetItself(t *testing.T) {

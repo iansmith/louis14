@@ -1,0 +1,1 @@
+masked: disc;child: disc;none: none;initial: none;inherit: disc;unset: disc;all-initial: none;all-unset: disc;invalid: disc;case: square;text: disc;password: disc;button: disc;outside: none;password-in-none: disc;password-none: disc;password-circle: disc;textContent: "ab cd";innerHTML: cd;data: cd;value: ab c|ab c|ab c
