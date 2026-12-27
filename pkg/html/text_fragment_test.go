@@ -392,3 +392,31 @@ func TestFindTextFragmentMatches_RejectedCandidateResumesAtItsEnd(t *testing.T) 
 		t.Errorf("got %d matches ([%d,%d)), want none", len(matches), matches[0].StartOffset, matches[0].EndOffset)
 	}
 }
+
+// Blink searches only what has a layout object: not the children of a media
+// element or an <iframe>, and nothing under [hidden]. It does find
+// hidden=until-found content.
+func TestFindTextFragmentMatches_SkipsTextNeverDrawn(t *testing.T) {
+	for _, tc := range []struct {
+		markup string
+		want   string // the text node the one match is in
+	}{
+		{`<audio><p>match first</p></audio>`, "match me"},
+		{`<video><p>match first</p></video>`, "match me"},
+		{`<iframe>match first</iframe>`, "match me"},
+		{`<div hidden><p>match first</p></div>`, "match me"},
+		{`<p hidden="">match first</p>`, "match me"},
+		{`<p hidden="until-found">match first</p>`, "match first"},
+		{`<p hidden="UNTIL-Found">match first</p>`, "match first"},
+		{`<math><video><mi>match first</mi></video></math>`, "match first"},
+	} {
+		doc, err := Parse(tc.markup + `<p>match me</p>`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		matches := FindTextFragmentMatches(doc.Root, []TextFragmentSelector{{Start: "match"}})
+		if len(matches) != 1 || matches[0].StartContainer.Text != tc.want {
+			t.Errorf("%s: matches = %v, want one in %q", tc.markup, matches, tc.want)
+		}
+	}
+}

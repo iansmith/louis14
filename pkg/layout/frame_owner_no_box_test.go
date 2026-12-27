@@ -1,0 +1,75 @@
+package layout
+
+import (
+	"testing"
+
+	"louis14/pkg/html"
+)
+
+// An <iframe> loads its document whether or not it has a box
+// (HTMLFrameElementBase::DidNotifySubtreeInsertionsToDocument,
+// core/html/html_frame_element_base.cc:200-211 @
+// feb46ee808abee961e9321277b70b55697d3f8ad); an <object> loads only with one
+// (Chrome 159). A source is fetched once, not on each layout pass.
+func TestFrameOwner_LoadsWithoutBox(t *testing.T) {
+	for _, tc := range []struct {
+		markup  string
+		loads   bool
+		fetches int
+	}{
+		{`<iframe id=f hidden src=child.html></iframe>`, true, 1},
+		{`<iframe id=f style="display:none" src=child.html></iframe>`, true, 1},
+		{`<div hidden><iframe id=f src=child.html></iframe></div>`, true, 1},
+		{`<iframe id=f hidden srcdoc="<p>child</p>"></iframe>`, true, 0},
+		{`<audio><iframe id=f src=child.html></iframe></audio>`, true, 1},
+		{`<video><iframe id=f src=child.html></iframe></video>`, true, 1},
+		{`<object id=f hidden data=child.html></object>`, false, 0},
+		{`<div hidden><object id=f data=child.html></object></div>`, false, 0},
+	} {
+		doc, err := html.Parse(`<!doctype html><body>` + tc.markup + `</body>`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fetches := 0
+		layoutPass := func() *html.Document {
+			e := NewLayoutEngine(400, 400)
+			e.SetDocumentFetcher(func(string) (string, string, error) {
+				fetches++
+				return `<p>child</p>`, "", nil
+			})
+			e.Layout(doc)
+			return doc.Root.ElementByID("f").NestedDocument
+		}
+		first, second := layoutPass(), layoutPass()
+		if (first != nil) != tc.loads || second != first || fetches != tc.fetches {
+			t.Errorf("%s: loaded %v, kept %v, %d fetches; want %v, true, %d",
+				tc.markup, first != nil, second == first, fetches, tc.loads, tc.fetches)
+		}
+	}
+}
+
+// The frames in the document of a frame that has no box load too.
+func TestFrameOwner_LoadsInDocumentWithoutBox(t *testing.T) {
+	doc, err := html.Parse(`<!doctype html><body><iframe id=f hidden src=outer.html></iframe></body>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := NewLayoutEngine(400, 400)
+	e.SetDocumentFetcher(func(uri string) (string, string, error) {
+		if uri == "outer.html" {
+			return `<iframe id=inner src=inner.html></iframe><object id=o data=inner.html></object>`, "", nil
+		}
+		return `<p>inner</p>`, "", nil
+	})
+	e.Layout(doc)
+	outer := doc.Root.ElementByID("f").NestedDocument
+	if outer == nil {
+		t.Fatal("the hidden <iframe> has no content document")
+	}
+	if outer.Root.ElementByID("inner").NestedDocument == nil {
+		t.Error("the <iframe> in it has no content document")
+	}
+	if outer.Root.ElementByID("o").NestedDocument != nil {
+		t.Error("the <object> in it, which has no box, has a content document")
+	}
+}
