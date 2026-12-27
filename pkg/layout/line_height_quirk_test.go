@@ -635,6 +635,93 @@ var lineHeightQuirkTextFitRows = []quirksRow{
 		`t=0,0 200x1600`},
 }
 
+// lineHeightQuirkBoxFragmentRows: whether an inline box creates a box fragment,
+// so that a top- or bottom-aligned box counts its line-height, is the same on all
+// lines it is on, from what is directly in it on any of them (InlineItemsBuilder::
+// BoxInfo::ShouldCreateBoxFragmentForChild, core/layout/inline/
+// inline_items_builder.cc:249-283 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+var lineHeightQuirkBoxFragmentRows = []quirksRow{
+	// A child on the next line decides.
+	{`<div id=t style="width:200px"><span style="vertical-align:top"></span><span style="vertical-align:bottom"></span><span style="line-height:80px"><b style="line-height:20px">x</b><br>y<canvas id=a width=10 height=10></canvas></span></div>`,
+		`a=20,116 10x10 t=0,0 200x160`,
+		`a=20,116 10x10 t=0,0 200x160`},
+	{`<div id=t style="width:200px"><span style="vertical-align:top"></span><span style="vertical-align:bottom"></span><span style="line-height:80px"><b style="line-height:20px">x</b><br>y<b class=s>x</b></span></div>`,
+		`t=0,0 200x160`,
+		`t=0,0 200x160`},
+	{`<div id=t style="width:200px"><span style="vertical-align:top"></span><span style="vertical-align:bottom"></span><span style="line-height:80px"><b style="line-height:20px">x</b><br>y<b style="margin-left:1px">x</b></span></div>`,
+		`t=0,0 200x160`,
+		`t=0,0 200x160`},
+	{`<div id=t style="width:200px"><span style="vertical-align:top"></span><span style="vertical-align:bottom"></span><span style="line-height:80px"><b style="line-height:20px">x</b><br>y<b style="vertical-align:1px">x</b></span></div>`,
+		`t=0,0 200x161`,
+		`t=0,0 200x161`},
+	{`<div id=t style="width:200px"><span style="vertical-align:top"></span><span style="vertical-align:bottom"></span><span style="line-height:80px"><b style="line-height:20px">x</b><br>y<span style="display:inline-block"><b class=s>x</b></span></span></div>`,
+		`t=0,0 200x160`,
+		`t=0,0 200x160`},
+	{`<div id=t style="width:200px"><span style="vertical-align:top"></span><span style="vertical-align:bottom"></span><span style="line-height:80px"><b style="line-height:20px">x</b><div>y</div></span></div>`,
+		`t=0,0 200x160`,
+		`t=0,0 200x160`},
+	{`<div id=t style="width:200px"><span style="vertical-align:top"></span><span style="vertical-align:bottom"></span><span style="line-height:80px"><b style="line-height:20px;text-box-trim:trim-both;text-box-edge:text">x</b><br>y</span></div>`,
+		`t=0,0 200x160`,
+		`t=0,0 200x160`},
+	{`<div id=t style="width:auto;writing-mode:vertical-rl;height:200px;float:left"><span style="vertical-align:top"></span><span style="vertical-align:bottom"></span><span style="line-height:80px"><b style="line-height:20px">x</b><br>y<canvas id=a width=10 height=10></canvas></span></div>`,
+		`a=35,20 10x10 t=0,0 160x200`,
+		`a=35,20 10x10 t=0,0 160x200`},
+	// Two lines later, and where the line wraps.
+	{`<div id=t style="width:200px"><span style="vertical-align:top"></span><span style="vertical-align:bottom"></span><span style="line-height:80px"><b style="line-height:20px">x</b><br>y<br>y<canvas id=a width=10 height=10></canvas></span></div>`,
+		`a=20,196 10x10 t=0,0 200x240`,
+		`a=20,196 10x10 t=0,0 200x240`},
+	{`<div id=t style="width:30px"><span style="vertical-align:top"></span><span style="vertical-align:bottom"></span><span style="line-height:80px"><b style="line-height:20px">x</b> y y <canvas id=a width=10 height=10></canvas></span></div>`,
+		`a=0,240 10x10 t=0,0 30x250`,
+		`a=0,276 10x10 t=0,0 30x320`},
+	// What is in an inner box decides for that box alone.
+	{`<div id=t style="width:200px"><span style="vertical-align:top"></span><span style="vertical-align:bottom"></span><span style="line-height:80px"><span style="line-height:60px"><b style="line-height:20px">x</b><br>y<canvas id=a width=10 height=10></canvas></span></span></div>`,
+		`a=20,86 10x10 t=0,0 200x120`,
+		`a=20,116 10x10 t=0,0 200x160`},
+	{`<div id=t style="width:200px"><span style="vertical-align:top"></span><span style="vertical-align:bottom"></span><span style="line-height:80px"><b style="line-height:20px">x</b><br>y<i><canvas id=a width=10 height=10></canvas></i></span></div>`,
+		`a=20,56 10x10 t=0,0 200x100`,
+		`a=20,116 10x10 t=0,0 200x160`},
+	// So does what is in a ruby.
+	{`<div id=t style="width:200px"><span style="vertical-align:top"></span><span style="vertical-align:bottom"></span><span style="line-height:80px"><b style="line-height:20px">x</b><br>y<ruby>x<canvas id=a width=10 height=10></canvas><rt>y</rt></ruby></span></div>`,
+		`a=40,56 10x10 t=0,0 200x100`,
+		`a=40,116 10x10 t=0,0 200x160`},
+	// An inline-block after the box, a float and an out-of-flow box do not decide.
+	{`<div id=t style="width:200px"><span style="vertical-align:top"></span><span style="vertical-align:bottom"></span><span style="line-height:80px"><b style="line-height:20px">x</b><br>y</span><span style="display:inline-block"><canvas id=a width=10 height=10></canvas></span></div>`,
+		`a=20,56 10x10 t=0,0 200x100`,
+		`a=20,116 10x10 t=0,0 200x160`},
+	{`<div id=t style="width:200px"><span style="vertical-align:top"></span><span style="vertical-align:bottom"></span><span style="line-height:80px"><b style="line-height:20px">x</b><br>y<div id=a style="float:left;width:5px;height:5px;margin:1px"></div></span></div>`,
+		`a=1,21 5x5 t=0,0 200x100`,
+		`a=1,81 5x5 t=0,0 200x160`},
+	{`<div id=t style="width:200px"><span style="vertical-align:top"></span><span style="vertical-align:bottom"></span><span style="line-height:80px"><b style="line-height:20px">x</b><br>y<i id=a class=o style="margin:1px;vertical-align:top"></i></span></div>`,
+		`a=21,21 3x3 t=0,0 200x100`,
+		`a=21,81 3x3 t=0,0 200x160`},
+	// A generated box with content decides for itself, whatever it holds.
+	{`<style>.p::before{content:"x"}</style><div id=t style="width:200px"><span class=p><span style="vertical-align:bottom"><span style="vertical-align:bottom"></span><canvas id=a width=10 height=30></canvas></span></span></div>`,
+		`a=20,0 10x30 t=0,0 200x44`,
+		`a=20,0 10x30 t=0,0 200x44`},
+	{`<style>.p::before{content:"x";font-size:10px;line-height:10px}</style><div id=t style="width:200px"><span class=p><span style="vertical-align:bottom"><span style="vertical-align:bottom"></span><canvas id=a width=10 height=30></canvas></span></span></div>`,
+		`a=10,0 10x30 t=0,0 200x32`,
+		`a=10,0 10x30 t=0,0 200x44`},
+	{`<style>.p::after{content:"x"}</style><div id=t style="width:200px"><span class=p></span><span style="vertical-align:bottom"><span style="vertical-align:bottom"></span><canvas id=a width=10 height=30></canvas></span></div>`,
+		`a=20,0 10x30 t=0,0 200x44`,
+		`a=20,0 10x30 t=0,0 200x44`},
+	{`<style>.p::first-letter{color:red}</style><div id=t class=p style="width:200px">x<span style="vertical-align:bottom"><span style="vertical-align:bottom"></span><canvas id=a width=10 height=30></canvas></span></div>`,
+		`a=20,0 10x30 t=0,0 200x44`,
+		`a=20,0 10x30 t=0,0 200x44`},
+	{`<div id=t style="width:200px"><span><q>x</q><span style="vertical-align:bottom"><span style="vertical-align:bottom"></span><canvas id=a width=10 height=30></canvas></span></span></div>`,
+		`a=60,0 10x30 t=0,0 200x44`,
+		`a=60,0 10x30 t=0,0 200x44`},
+	{`<style>.p::before{content:""}</style><div id=t style="width:200px"><span class=p><span style="vertical-align:bottom"><span style="vertical-align:bottom"></span><canvas id=a width=10 height=30></canvas></span></span></div>`,
+		`a=0,0 10x30 t=0,0 200x30`,
+		`a=0,0 10x30 t=0,0 200x44`},
+	{`<div id=t style="width:200px"><span><b>x</b><span style="vertical-align:bottom"><span style="vertical-align:bottom"></span><canvas id=a width=10 height=30></canvas></span></span></div>`,
+		`a=20,10 10x30 t=0,0 200x40`,
+		`a=20,0 10x30 t=0,0 200x44`},
+	// With text-fit.
+	{`<div id=t style="width:200px;text-fit:grow consistent"><span style="vertical-align:top"></span><span><span>x<canvas width=10 height=10 style="vertical-align:-50%"></canvas></span>xxx<span style="vertical-align:-50%">xxx</span></span>xxx</div>`,
+		`t=0,0 200x106`,
+		`t=0,0 200x106`},
+}
+
 var lineHeightQuirkElements = []string{"a", "t"}
 
 // checkLineHeightQuirkPage checks page in the two modes that have the quirk.
@@ -692,6 +779,10 @@ func TestLineHeightQuirkRuby(t *testing.T) {
 	testLineHeightQuirkRows(t, lineHeightQuirkRubyRows)
 }
 
+func TestLineHeightQuirkBoxFragment(t *testing.T) {
+	testLineHeightQuirkRows(t, lineHeightQuirkBoxFragmentRows)
+}
+
 func TestLineHeightQuirkTextFit(t *testing.T) {
 	testLineHeightQuirkRows(t, lineHeightQuirkTextFitRows)
 }
@@ -721,11 +812,27 @@ func TestLineHeightQuirkTextFitBoxWithoutText(t *testing.T) {
 
 // A box that opens on the line has the scale of the collapsed white space
 // directly in it, as its text (TestLineHeightQuirkTextFit). No-quirks mode is
-// not checked: louis14 gives the box no scale there, and Chrome has
-// `a=0,163 10x10 t=0,0 200x173`.
+// not checked: louis14 gives the box no scale there, and Chrome has, in order,
+// `a=0,163 10x10 t=0,0 200x173` and heights of 70.98438, 70.98438, 114.6563, 97 and 396.
 func TestLineHeightQuirkTextFitBoxWithCollapsedText(t *testing.T) {
-	checkLineHeightQuirkPage(t, `<div id=t style="width:200px;text-fit:grow"><wbr><span class=s> <canvas id=a width=10 height=10 style="vertical-align:sub"></canvas><b>y</b></span></div>`,
-		`a=0,91 10x10 t=0,0 200x101`)
+	const canvas = `<canvas width=10 height=10 style="vertical-align:sub"></canvas>`
+	for _, row := range []struct{ page, want string }{
+		{`<div id=t style="width:200px;text-fit:grow"><wbr><span class=s> <canvas id=a width=10 height=10 style="vertical-align:sub"></canvas><b>y</b></span></div>`,
+			`a=0,91 10x10 t=0,0 200x101`},
+		// After white space, the white space is right after the tag of the box.
+		{`<div id=t style="width:200px;text-fit:grow"><b class=s>x </b><span class=s> ` + canvas + `<b>y</b></span></div>`,
+			`t=0,0 200x37.3125`},
+		{`<div id=t style="width:200px;text-fit:grow"><b class=s>x </b><i class=s><span> ` + canvas + `</span><b>y</b></i></div>`,
+			`t=0,0 200x37.3125`},
+		{`<div id=t style="width:200px;text-fit:grow"><b class=s>x<br>x </b><span class=s> ` + canvas + `<b>y</b></span></div>`,
+			`t=0,0 200x47.3125`},
+		{`<div id=t style="width:200px;text-fit:grow"><b class=s>x <span> ` + canvas + `</span></b></div>`,
+			`t=0,0 200x53`},
+		{`<div id=t style="width:200px;text-fit:grow;line-height:2"><b class=s>x </b><span style="line-height:3;padding:0 1px"> <b class=s>y</b></span></div>`,
+			`t=0,0 200x396`},
+	} {
+		checkLineHeightQuirkPage(t, row.page, row.want)
+	}
 }
 
 // The line-height of the boxes that a bottom-aligned box is aligned with is not
