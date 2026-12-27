@@ -298,6 +298,32 @@ func TestLineBreaker_JoinedLineEnd(t *testing.T) {
 	}
 }
 
+// TestLineBreaker_RetriedLineStart: the second line starts inside the ligature
+// of "ffi", so its text is shaped again (ShapingLineBreaker::
+// IsStartOfWrappedLine, platform/fonts/shaping/shaping_line_breaker.h:105-107 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). It is too high to be between the
+// floats, and is broken again below them: a forced break that it ends with is
+// not one of the line before it. The numbers are Chrome 159's.
+func TestLineBreaker_RetriedLineStart(t *testing.T) {
+	fonts := shapeResultFonts(t)
+	const floats = `<div style="float:left;width:300px;height:300px"></div>` +
+		`<div style="float:left;clear:left;width:780px;height:100px"></div>`
+	for _, content := range []string{"mof&shy;fi", "mof&shy;fi<br>", "mof&shy;fi<br>x", "mof&shy;fi\nx"} {
+		_, texts := layoutTextBoxes(t, fonts, "width:780px;white-space:pre-wrap", floats+content)
+		if len(texts) < 3 {
+			t.Fatalf("%q: the text is %q, want 2 lines", content, textsOf(texts))
+		}
+		for i, want := range []struct{ x, width float64 }{{300, 378}, {678, 62}, {0, 133}} {
+			if got := texts[i]; !nearChrome(got.X, want.x) || !nearChrome(got.Width, want.width) {
+				t.Errorf("%q: %q is %.2f wide at %.2f, want %v at %v", content, got.Text, got.Width, got.X, want.width, want.x)
+			}
+		}
+		if top := texts[2].Y - texts[0].Y; top != 400 {
+			t.Errorf("%q: the second line is %v below the first, want 400", content, top)
+		}
+	}
+}
+
 // TestLineBreaker_LetterSpacing: letter-spaced text has no ligatures, sizes its
 // block as wide as its lines are, and has the spacing after its last letter. The
 // widths are Chrome 159's.
