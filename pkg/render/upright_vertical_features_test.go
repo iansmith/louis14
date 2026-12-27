@@ -69,9 +69,8 @@ func paintUpright(t *testing.T, file string, fetch text.FontFetcher, s, settings
 	const size = 64
 	target := image.NewRGBA(image.Rect(0, 0, 4*size, 6*size))
 	r := NewRendererForImage(target)
-	src := []css.FontFaceSrcValue{{URL: css.CSSURIValue{Data: css.URLData{Relative: file, Absolute: file}}}}
 	r.SetFonts(text.DefaultFontConfig().WithUserFontFaces([]css.FontFaceRule{
-		{Family: "LOU1231", Src: src, Weight: "normal", Style: "normal"},
+		faceOf(css.FontFaceRule{Family: "LOU1231"}, file),
 	}, fetch))
 	t.Cleanup(r.closeTempFonts)
 	style := css.NewStyle()

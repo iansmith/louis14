@@ -6,7 +6,6 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/layout"
-	"louis14/pkg/text"
 	"mazarin/textshape"
 )
 
@@ -35,13 +34,10 @@ func TestResolveFontFeatureSettingsDescriptor(t *testing.T) {
 // LOU465-FFS with a font-feature-settings descriptor, LOU465-Plain without.
 func descriptorTestRenderer(t *testing.T, descriptor string) *Renderer {
 	t.Helper()
-	src := []css.FontFaceSrcValue{{URL: css.CSSURIValue{Data: css.URLData{Relative: "Ahem.ttf", Absolute: "Ahem.ttf"}}}}
-	fc := text.DefaultFontConfig().WithUserFontFaces([]css.FontFaceRule{
-		{Family: "LOU465-FFS", Src: src, Weight: "normal", Style: "normal", FeatureSettings: descriptor},
-		{Family: "LOU465-Plain", Src: src, Weight: "normal", Style: "normal"},
-	}, repoFontFetcher)
 	r := NewRenderer(10, 10)
-	r.SetFonts(fc)
+	useFaces(r,
+		faceOf(css.FontFaceRule{Family: "LOU465-FFS", FeatureSettings: descriptor}, "Ahem.ttf"),
+		faceOf(css.FontFaceRule{Family: "LOU465-Plain"}, "Ahem.ttf"))
 	t.Cleanup(r.closeTempFonts)
 	return r
 }

@@ -45,8 +45,10 @@ func TestTextSpacingTrim_StringsAreAsTheShapeResult(t *testing.T) {
 		{name: "a first-line text-transform", body: pairs, stringed: `<div class=upper>国）（国国`},
 		{name: "a face with feature settings", property: "font-family: settings", body: pairs},
 		{name: "small caps", style: "font-family: serif", body: pairs, stringed: `<div class=caps>国）（国国`},
-		// The marks are white, and below the text.
-		{name: "right to left with emphasis marks", property: "text-emphasis: dot white; text-emphasis-position: under right", body: `<div><bdo dir=rtl>国）（国国`},
+		// The marks are white, and below the text. A string of right-to-left
+		// text has no full-width brackets mirrored (layout.ReverseAndMirrorRunes),
+		// so those texts have none.
+		{name: "right to left with emphasis marks", property: "text-emphasis: dot white; text-emphasis-position: under right", body: `<div><bdo dir=rtl>国、。国国`},
 		{name: "a fallback font", property: alternates, style: "font-family: serif", body: `<div>ab）（国c`},
 		{name: "space-all", property: alternates, style: "text-spacing-trim: space-all", body: pairs, full: true},
 		{name: "palt", property: alternates, style: "font-feature-settings: 'palt'", body: pairs, full: true},
@@ -54,10 +56,11 @@ func TestTextSpacingTrim_StringsAreAsTheShapeResult(t *testing.T) {
 		{name: "another element beside it", property: alternates, body: `<div>` + spans},
 		{name: "letter-spacing", property: alternates, style: "letter-spacing: 4px", body: pairs},
 		{name: "underline", property: alternates, style: "text-decoration: underline", body: pairs},
-		{name: "right to left with letter-spacing", property: alternates, style: "letter-spacing: 4px", body: `<div><bdo dir=rtl>国）（国国`},
+		{name: "right to left with letter-spacing", property: alternates, style: "letter-spacing: 4px", body: `<div><bdo dir=rtl>国、。国国`},
 		{name: "upright", property: alternates, body: uprightPairs},
 		{name: "upright, space-all", property: alternates, style: "text-spacing-trim: space-all", body: uprightPairs, full: true},
 		{name: "upright, another element beside it", property: alternates, body: `<div class=up>` + spans},
+		{name: "upright, right to left", property: alternates, body: `<div class=up><bdo dir=rtl>国、。国国`},
 		{name: "upright, letter-spacing", property: alternates, style: "letter-spacing: 4px", body: uprightPairs},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

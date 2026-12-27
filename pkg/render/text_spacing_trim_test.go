@@ -11,6 +11,9 @@ import (
 	"louis14/pkg/text"
 )
 
+// halvingFont is a font with the features halt and vhal.
+const halvingFont = "../pkg/visualtest/testdata/wpt-css3/fonts/noto/cjk/NotoSansCJKjp-Regular-subset-halt.otf"
+
 // When layout halves full-width punctuation, text drawn as strings is as in the
 // shape result: each string starts where layout has its first character, and the
 // strings of two parts, cut anywhere, are together as long as the result.
@@ -36,8 +39,7 @@ func TestTextSpacingTrim_StringsAreWhereTheyAreLaidOut(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r, rec, _ := recordingRenderer(t)
-			useFace(r, css.FontFaceRule{Family: face, FeatureSettings: tt.featureSettings},
-				"../pkg/visualtest/testdata/wpt-css3/fonts/noto/cjk/NotoSansCJKjp-Regular-subset-halt.otf")
+			useFace(r, css.FontFaceRule{Family: face, FeatureSettings: tt.featureSettings}, halvingFont)
 			style := map[string]string{"font-family": face, "font-size": "40px"}
 			maps.Copy(style, tt.style)
 			newLayer := shapedTextLayer
@@ -78,6 +80,32 @@ func TestTextSpacingTrim_StringsAreWhereTheyAreLaidOut(t *testing.T) {
 				offset += len(drawn[i])
 			}
 		})
+	}
+}
+
+// An underline in Ahem skips the characters of a fallback font where layout has
+// them, those after a halved pair included.
+func TestTextSpacingTrim_UnderlineSkipsCharactersWhereTheyAreLaidOut(t *testing.T) {
+	const str = "X国）（国X"
+	r, _, _ := recordingRenderer(t)
+	useFaces(r, faceOf(css.FontFaceRule{Family: "Ahem"}, "Ahem.ttf"), faceOf(css.FontFaceRule{Family: "fallback"}, halvingFont))
+	layer := shapedTextLayer(r, map[string]string{"font-family": "Ahem, fallback", "font-size": "40px"}, str)
+	result := layer.Box.TextShapeResult
+	if !hasHalvedCluster(result, layer.FontSize) {
+		t.Fatal("nothing is halved in the shape result")
+	}
+
+	glyphs := r.skipInkGlyphs(layer, str, r.fontIDForLayer(layer), 0)
+	ends := text.GraphemeClusterEnds(str)
+	if len(glyphs) != len(ends) {
+		t.Fatalf("%d characters are skipped, want %d", len(glyphs), len(ends))
+	}
+	positions := result.CaretPositionsForOffsets(append([]int{0}, ends...), ends)
+	for i, got := range glyphs {
+		want := glyphExtent{Start: positions[i], End: positions[i+1]}
+		if math.Abs(got.Start-want.Start) > 0.01 || math.Abs(got.End-want.End) > 0.01 {
+			t.Errorf("character %d of %q is skipped at %v, want %v", i, str, got, want)
+		}
 	}
 }
 
