@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -564,7 +565,7 @@ func (r *Renderer) runFeatures(run string, fontID int32, in fontFeatureInputs) [
 	if in.shaped == nil {
 		return features
 	}
-	return in.shaped.AppendHanKerningFeatures(features, run, in.start, in.visualOrder)
+	return in.shaped.AppendHanKerningFeatures(features, run, in.start, in.visualOrder, true)
 }
 
 // shapeFeaturesMemoSize bounds shapeFeaturesMemo: enough for a run's font
@@ -5726,9 +5727,10 @@ type uprightCluster struct {
 
 // uprightVerticalClusters returns the cells drawUprightClusters draws str
 // in, from the top of the line: the clusters of the fragment's shape result
-// or, for a text that is not the result's (shapeResultOf), of one made here as
-// layout does (text.Font.ShapeUprightVertical). Each advances by its glyphs'
-// vertical advances — those of the shape result Blink paints
+// or, for a text that is not the result's (shapeResultOf) or that starts or ends
+// inside a cluster, of one made here as layout does
+// (text.Font.ShapeUprightVertical). Each advances by its glyphs' vertical
+// advances — those of the shape result Blink paints
 // (HarfBuzzGetGlyphVerticalAdvance,
 // platform/fonts/shaping/harfbuzz_face.cc:359-372 @
 // 5992657f556bcd9d207a4aca187488462f027cab) — and the letter-spacing and
@@ -5749,23 +5751,43 @@ type uprightCluster struct {
 // layout ceils only the sum of the same advances
 // (text.Font.MeasureTextVertical), the glyphs never paint past the layout box.
 func uprightVerticalClusters(layer *PaintLayer, str string, font *text.Font) []uprightCluster {
-	logical := layer.logicalText(str)
-	shaped, textStart := layer.shapeResultOf(str), layer.textStart
+	logical, textStart := layer.logicalText(str), layer.textStart
 	spacing := func(int, int) float64 { return 0 } // in the result's advances already
-	if shaped == nil || !shaped.HasVerticalOffsets() {
-		_, spacing = layer.spacingOf(str)
-		shaped, textStart = font.ShapeUprightVertical(logical, layer.FontSize, layer.FontFeatures), 0
+	var cells []text.ShapeResultCluster
+	ok := false
+	if shaped := layer.shapeResultOf(str); shaped != nil && shaped.HasVerticalOffsets() {
+		cells, ok = clustersBetween(shaped, textStart, textStart+len(str))
 	}
-	var clusters []uprightCluster
-	for _, c := range shaped.Clusters() {
-		if start, end := c.Start-textStart, c.End-textStart; start >= 0 && end <= len(str) {
-			clusters = append(clusters, uprightCluster{text: logical[start:end], advance: c.Advance + spacing(start, end), offsetY: c.OffsetY, fontPath: c.FontPath})
+	if !ok {
+		features := layer.FontFeatures
+		if in := layer.stringInputs(str); in.shaped != nil {
+			features = in.shaped.AppendHanKerningFeatures(features, logical, textStart, false, false)
 		}
+		_, spacing = layer.spacingOf(str)
+		cells, textStart = font.ShapeUprightVertical(logical, layer.FontSize, features).Clusters(), 0
+	}
+	clusters := make([]uprightCluster, len(cells))
+	for i, c := range cells {
+		start, end := c.Start-textStart, c.End-textStart
+		clusters[i] = uprightCluster{text: logical[start:end], advance: c.Advance + spacing(start, end), offsetY: c.OffsetY, fontPath: c.FontPath}
 	}
 	if layer.isRightToLeft() {
 		slices.Reverse(clusters)
 	}
 	return clusters
+}
+
+// clustersBetween returns the clusters of result from start to end, or false if
+// start or end is inside one: a ligature, or a letter with its marks.
+func clustersBetween(result *text.ShapeResult, start, end int) ([]text.ShapeResultCluster, bool) {
+	clusters := result.Clusters()
+	from := sort.Search(len(clusters), func(i int) bool { return clusters[i].End > start })
+	to := sort.Search(len(clusters), func(i int) bool { return clusters[i].Start >= end })
+	clusters = clusters[from:max(from, to)]
+	if n := len(clusters); n > 0 && (clusters[0].Start < start || clusters[n-1].End > end) {
+		return nil, false
+	}
+	return clusters, true
 }
 
 // setHighlightColor gives a highlighted part of a text fragment its colors:

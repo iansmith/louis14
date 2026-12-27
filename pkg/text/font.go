@@ -41,9 +41,10 @@ type Font struct {
 	// not in the shaper's FontDescription because the fonts text is shaped
 	// with depend on it, so it is part of cacheKeyID.
 	variantEmoji css.FontVariantEmoji
-	// textSpacingTrim is FontDescription::TextSpacingTrim. It is on the Font
-	// for the callers that shape with a Font alone (Shape, ShapeUprightVertical).
-	// It is empty for the initial value, normal.
+	// textSpacingTrim is FontDescription::text_spacing_trim_ (platform/fonts/
+	// font_description.h:599 @ feb46ee808abee961e9321277b70b55697d3f8ad). It is
+	// on the Font for the callers that shape with a Font alone (Shape,
+	// ShapeUprightVertical). It is empty for the initial value, normal.
 	textSpacingTrim css.TextSpacingTrim
 }
 
@@ -81,7 +82,7 @@ func (f *Font) WithVariantEmoji(variantEmoji css.FontVariantEmoji) *Font {
 }
 
 // WithTextSpacingTrim returns f with the text-spacing-trim value trim
-// (FontDescription::SetTextSpacingTrim, font_description.h @
+// (FontDescription::SetTextSpacingTrim, platform/fonts/font_description.h:405 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (f *Font) WithTextSpacingTrim(trim css.TextSpacingTrim) *Font {
 	if trim == css.TextSpacingTrimNormal {
@@ -96,7 +97,8 @@ func (f *Font) WithTextSpacingTrim(trim css.TextSpacingTrim) *Font {
 }
 
 // TextSpacingTrim is the text-spacing-trim value of f, the initial one,
-// normal, if it is empty (FontDescription::GetTextSpacingTrim).
+// normal, if it is empty (FontDescription::GetTextSpacingTrim, platform/fonts/
+// font_description.h:262 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (f *Font) TextSpacingTrim() css.TextSpacingTrim { return f.textSpacingTrim }
 
 // PrimaryFontPath is the path of the first font of the list, whatever

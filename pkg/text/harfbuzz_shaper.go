@@ -342,8 +342,8 @@ func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRang
 		shapeEnd := min(rc.end, currentQueueItem.startIndex+currentQueueItem.numCharacters)
 		var hanKerningFeatures []FontFeatureRange
 		isHanKerned := false
+		font := simpleFontData{platformData: fontPlatformData{fontPath: currentFontDataForRangeSet.fontPath, size: rc.description.Size}}
 		if hanKerning.MayApply() {
-			font := simpleFontData{platformData: fontPlatformData{fontPath: currentFontDataForRangeSet.fontPath, size: rc.description.Size}}
 			hanKerningFeatures, isHanKerned = hanKerning.AppendFontFeatures(shapeStart, shapeEnd, font, rc.font.locale(), HanKerningOptions{
 				IsHorizontal: !canvasRotation.isUpright(),
 				IsLineStart:  rc.options.IsLineStart && rc.start == shapeStart,
@@ -353,6 +353,9 @@ func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRang
 		}
 		glyphs := rc.shapeRange(currentFontDataForRangeSet, shapeStart, shapeEnd, direction, segment.Script, mode, hanKerningFeatures)
 		markHanKerned(glyphs, hanKerningFeatures)
+		if isHanKerned && hanKerning.lastFontData.hasContextualSpacing {
+			font.markContextuallySpaced(glyphs, !canvasRotation.isUpright())
+		}
 		s.extractShapeResults(rc, &fontCycleQueued, shapeEnd, currentFontDataForRangeSet, glyphs, segment.Script, canvasRotation, &stage, result)
 		if isHanKerned {
 			if unsafeToBreakBefore := hanKerning.UnsafeToBreakBefore(); len(unsafeToBreakBefore) > 0 {

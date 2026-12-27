@@ -234,6 +234,40 @@ func TestHarfBuzzShaper_ContextualSpacing(t *testing.T) {
 	}
 }
 
+// A character shaped alone with the features of AppendHanKerningFeatures is as
+// wide as in the result, whether HanKerning or the font halved it there.
+func TestShapeResult_AppendHanKerningFeatures(t *testing.T) {
+	halt := notoCJKData(t, "halt", testFontSize)
+	chws, vchw := contextualSpacingData(t, "palt", "chws"), contextualSpacingData(t, "vpal", "vchw")
+	const text, trimmed, byFont = "国）（国（", "国）（*国（", "国）*（*国（*"
+	for _, tc := range []struct {
+		orientation css.FontOrientation
+		font        simpleFontData
+		features    []textshape.FontFeature
+		want        string
+	}{
+		{css.FontOrientationHorizontal, halt, nil, trimmed},
+		{css.FontOrientationHorizontal, chws, nil, byFont},
+		{css.FontOrientationHorizontal, chws, []textshape.FontFeature{ff("chws", 1)}, byFont},
+		{css.FontOrientationVerticalUpright, halt, nil, trimmed},
+		{css.FontOrientationVerticalUpright, vchw, nil, byFont},
+		{css.FontOrientationVerticalUpright, vchw, []textshape.FontFeature{ff("vchw", 1)}, byFont},
+	} {
+		shape := hanKernedShape{text: text, fonts: []simpleFontData{tc.font}, description: FontDescription{Orientation: tc.orientation, Features: tc.features}}
+		shape.check(t, tc.want)
+		result, _ := shape.shape()
+		var alone strings.Builder
+		for offset, c := range text {
+			shape.text = string(c)
+			shape.description.Features = result.AppendHanKerningFeatures(tc.features, shape.text, offset, false, tc.orientation == css.FontOrientationHorizontal)
+			alone.WriteString(shape.halved(t))
+		}
+		if alone.String() != tc.want {
+			t.Errorf("orientation %v, %+v: alone %s, want %s", tc.orientation, tc.features, alone.String(), tc.want)
+		}
+	}
+}
+
 // A halved opening bracket loses the half before its ink, so its glyph moves
 // back by half an em; a closing one loses the half after it.
 func TestHarfBuzzShaper_HanKerningGlyphOffsets(t *testing.T) {
