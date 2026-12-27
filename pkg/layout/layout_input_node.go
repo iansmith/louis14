@@ -395,6 +395,13 @@ func (n *LayoutInputNode) IsReplaced() bool {
 	return n != nil && n.DOMNode != nil && IsReplacedElement(n.DOMNode)
 }
 
+// IsSlider reports whether the node is a range input. Mirrors
+// LayoutInputNode::IsSlider (core/layout/layout_input_node.cc:101-105 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (n *LayoutInputNode) IsSlider() bool {
+	return n != nil && n.DOMNode != nil && html.IsRangeInput(n.DOMNode)
+}
+
 // IsSemiReplaced reports whether the node is an <img> or a form control
 // other than <fieldset>. Mirrors LayoutBox::IsSemiReplaced (layout_box.cc:
 // 3203-3212 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).

@@ -84,17 +84,25 @@ func (d *Document) SelectTextControl(control *Node) {
 		EndOffset: len(control.Children), TextControl: control}
 }
 
+// IsDisabledFormControl reports whether the form control control is disabled,
+// by its own attribute or by a <fieldset> it is in. Mirrors
+// HTMLFormControlElement::IsDisabledFormControl (core/html/forms/
+// html_form_control_element.cc:308-330) and ListedElement::IsActuallyDisabled
+// (listed_element.cc:728-734, both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func IsDisabledFormControl(control *Node) bool {
+	_, disabled := control.GetAttribute("disabled")
+	return disabled || hasDisabledFieldsetAncestor(control)
+}
+
 // isFocusableFormControl reports whether a form control can take focus: it
 // is not disabled (HTMLFormControlElement::SupportsFocus,
 // core/html/forms/html_form_control_element.cc:344-347 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and, for an <input>, not in
 // the Hidden state, which has no box (IsFocusable needs a layout object).
-// A disabled ancestor <fieldset> is not considered.
 func isFocusableFormControl(control *Node) bool {
-	if _, disabled := control.GetAttribute("disabled"); disabled {
-		return false
-	}
-	return control.TagName != "input" || InputTypeName(control) != "hidden"
+	return !IsDisabledFormControl(control) &&
+		(control.TagName != "input" || InputTypeName(control) != "hidden")
 }
 
 // SetTextAreaValue replaces a <textarea>'s text with value. Mirrors

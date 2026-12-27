@@ -35,22 +35,32 @@ func (s *Style) HasLineIfEmpty() bool {
 	return s.Properties[InternalEmptyLineHeightProperty] == "fabricated"
 }
 
-// adjustTextButtonStyle makes the changes of the theme to the computed style
-// of an input button (html.IsTextButton) that has an `appearance`. Its display
-// is that of a widget (IsLaidOutAsWidget, :164-171). Unless `appearance` is
-// button (AdjustAppearanceWithElementType, :254-258) or the author gave it a
-// background or a border (hasAuthorLook; IsControlStyled, :490-497), it is
-// drawn as a push button, whose line-height is normal (AdjustPushButtonStyle,
-// :566-568). Mirrors LayoutTheme::AdjustStyle (:293-350), which does so for
-// every form control.
-func adjustTextButtonStyle(style *Style, hasAuthorLook bool) {
-	// Its UA style has one, so without one the author's is the initial none.
+// nativeAppearance returns the computed `appearance` of an <input> whose UA
+// style has one, and false when that is none.
+func nativeAppearance(style *Style) (string, bool) {
+	// Without one the author's is the initial none.
 	appearance, ok := style.Get("appearance")
 	if !ok || !style.HasAppearance() {
-		return
+		return "", false
 	}
 	if prefixed, ok := style.Get("-webkit-appearance"); ok { // the author's, as HasAppearance has it
 		appearance = prefixed
+	}
+	return appearance, true
+}
+
+// adjustInputStyle makes the changes of the theme to the computed style of an
+// input button (html.IsTextButton) or a range input that has an `appearance`.
+// Its display is that of a widget (IsLaidOutAsWidget, :164-171). Unless
+// `appearance` is button (AdjustAppearanceWithElementType, :254-258) or the
+// author gave it a background or a border (hasAuthorLook; IsControlStyled,
+// :490-497), an input button is drawn as a push button, whose line-height is
+// normal (AdjustPushButtonStyle, :566-568). Mirrors LayoutTheme::AdjustStyle
+// (:293-350), which does so for every form control.
+func adjustInputStyle(node *html.Node, style *Style, hasAuthorLook bool) {
+	appearance, ok := nativeAppearance(style)
+	if !ok {
+		return
 	}
 	switch style.GetDisplay() {
 	case DisplayInline, DisplayInlineTable, DisplayTableRowGroup, DisplayTableHeaderGroup,
@@ -60,7 +70,7 @@ func adjustTextButtonStyle(style *Style, hasAuthorLook bool) {
 	case DisplayListItem, DisplayTable:
 		setDisplay(style, DisplayBlock)
 	}
-	if !hasAuthorLook && !strings.EqualFold(appearance, "button") {
+	if html.IsTextButton(node) && !hasAuthorLook && !strings.EqualFold(appearance, "button") {
 		style.Set("line-height", "normal")
 	}
 }
@@ -117,18 +127,33 @@ func isBackgroundOrBorder(property string) bool {
 	return strings.HasPrefix(property, "background") || strings.HasPrefix(property, "border")
 }
 
-// buttonTextStyle is what a button does not take from its parent, next to the
-// longhands of `font` (core/html/resources/html.css:424-440 and :896-908). The
-// other form controls of louis14 still inherit it.
-var buttonTextStyle = []struct{ property, value string }{
+// formControlTextStyle is what a button or a range input does not take from
+// its parent, next to the longhands of `font` (core/html/resources/html.css:
+// 424-440 and, for a button, :896-908). The other form controls of louis14
+// still inherit it.
+var formControlTextStyle = []struct{ property, value string }{
 	{"line-height", "normal"},
 	{"letter-spacing", "normal"},
 	{"word-spacing", "normal"},
 	{"text-transform", "none"},
 	{"text-indent", "0px"},
 	{"text-shadow", "none"},
-	{"color", "buttontext"},
 	{"cursor", "default"},
+}
+
+// applyFormControlTextStyles gives style formControlTextStyle and the initial
+// value of the longhands of `font` that applyUserAgentStyles does not set.
+func applyFormControlTextStyles(style *Style) {
+	for _, longhand := range shorthandLonghands["font"] {
+		switch longhand {
+		case "font-family", "font-size", "font-style", "font-weight": // applyUserAgentStyles has them
+		default:
+			applyInitialOrUnset(style, longhand, "initial")
+		}
+	}
+	for _, d := range formControlTextStyle {
+		style.Set(d.property, d.value)
+	}
 }
 
 // applyButtonUserAgentStyles gives style what a <button> and an input button
@@ -147,16 +172,8 @@ var buttonTextStyle = []struct{ property, value string }{
 // submit_input_type.cc:87-91, reset_input_type.cc:64-68, all @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func applyButtonUserAgentStyles(node *html.Node, style *Style) {
-	for _, longhand := range shorthandLonghands["font"] {
-		switch longhand {
-		case "font-family", "font-size", "font-style", "font-weight": // applyUserAgentStyles has them
-		default:
-			applyInitialOrUnset(style, longhand, "initial")
-		}
-	}
-	for _, d := range buttonTextStyle {
-		style.Set(d.property, d.value)
-	}
+	applyFormControlTextStyles(style)
+	style.Set("color", "buttontext")
 	style.Set(InternalAlignContentBlockProperty, "center")
 	if node.IsHTMLElement() {
 		style.Set(InternalInlineBlockBaselineEdgeProperty, "content-box")
@@ -196,13 +213,27 @@ func TextButtonLayoutDisplay(d DisplayType) DisplayType {
 	return blockFlowDisplay(d)
 }
 
+// RangeInputLayoutDisplay is TextButtonLayoutDisplay for a range input, which
+// always makes a LayoutFlexibleBox (RangeInputType::CreateLayoutObject,
+// core/html/forms/range_input_type.cc:293-296 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func RangeInputLayoutDisplay(d DisplayType) DisplayType {
+	switch d = TextButtonLayoutDisplay(d); d {
+	case DisplayInlineBlock:
+		return DisplayInlineFlex
+	case DisplayBlock:
+		return DisplayFlex
+	}
+	return d
+}
+
 // respectsHeightAndWidthAttributes reports whether the width and height
-// attributes size node: not an input button. Mirrors InputType::
+// attributes size node: not an input button or a range input. Mirrors InputType::
 // ShouldRespectHeightAndWidthAttributes (core/html/forms/input_type.cc:972 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which only image and hidden
 // inputs override; the other types are not ported.
 func respectsHeightAndWidthAttributes(node *html.Node) bool {
-	return !html.IsTextButton(node)
+	return !html.IsTextButton(node) && !html.IsRangeInput(node)
 }
 
 // textButtonOrElementDirectionality returns the directionality of node with an

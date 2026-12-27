@@ -754,9 +754,8 @@ func (gla *GridLayoutAlgorithm) PlaceGridItems(builder *BoxFragmentBuilder, geom
 				data.MainGaps[row-1].hasBlockedRange = true
 			}
 		} else {
-			builder.AddResult(item.node, item.result, offset, relativeOffset)
+			gla.addItemResult(builder, item, item.result, offset, relativeOffset)
 			baselines.accumulate(item, item.result, contentStart+blockOffset)
-			builder.PropagateOOFPositionedInfo(item.result, item.style, offset, relativeOffset)
 		}
 
 		// The break value before a row is the strongest of its items'
@@ -1235,8 +1234,7 @@ func (gla *GridLayoutAlgorithm) PlaceGridItemsForFragmentation(builder *BoxFragm
 	fragmentContentStart := builder.BorderScrollbarPadding().BlockStart
 	for _, f := range resultAndOffsets {
 		offset := LogicalOffset{InlineOffset: f.offset.InlineOffset, BlockOffset: f.offset.BlockOffset - fragmentContentStart}
-		builder.AddResult(f.item.node, f.result, offset, f.relativeOffset)
-		builder.PropagateOOFPositionedInfo(f.result, f.item.style, offset, f.relativeOffset)
+		gla.addItemResult(builder, f.item, f.result, offset, f.relativeOffset)
 	}
 
 	// Propagate the baselines.
@@ -1741,6 +1739,12 @@ func (gla *GridLayoutAlgorithm) shouldStretchInline(item *gridItem, wdm WritingD
 	return item.columns.stretches() && isAutoOrUnsetInline(item.style, wdm)
 }
 
+// stretchFixesInlineSize reports whether the item's stretched size is fixed:
+// that of an item with an aspect ratio may yield to the ratio.
+func (gla *GridLayoutAlgorithm) stretchFixesInlineSize(item *gridItem) bool {
+	return gla.shouldStretchInline(item, gla.space.WritingDirection) && !gla.implicitStretchYieldsToAspectRatio(item, true)
+}
+
 // shouldStretchBlock is shouldStretchInline for the grid's block axis: the
 // item's rows auto behaviour stretches and its size there is auto (stretch
 // applies only to auto sizes).
@@ -2029,15 +2033,44 @@ func (gla *GridLayoutAlgorithm) layoutItemAtColumns(item *gridItem, itemInline, 
 	size := LogicalSize{InlineSize: itemInline, BlockSize: blockSize}
 	item.measuredInlineSize, item.availableBlockSize = itemInline, blockSize
 	resumeKeeping := gla.ctx.dropSubgridMeasures()
-	item.result = layoutElement(gla.ctx, item.node, gla.itemSpaceBuilder(item, size, size).Build())
+	item.result = layoutElement(gla.ctx, item.node, gla.itemColumnsSpaceBuilder(item, size).Build())
 	resumeKeeping()
 	item.margins = ResolveMargins(item.style, gla.space.WritingDirection, itemInline)
 }
 
-// itemSpaceBuilder starts an in-flow item's constraint space: its grid
-// area's inline size is available.InlineSize, and available.BlockSize and
-// percentage what its block size and percentages resolve against. Mirrors
-// GridLayoutAlgorithm::CreateConstraintSpace (grid_layout_algorithm.cc:
+// addItemResult adds an item's result at its place to the builder. The
+// fragment records the margins the grid resolved against the grid area: the
+// item's own layout may have seen less than that (itemAvailableInlineSize).
+func (gla *GridLayoutAlgorithm) addItemResult(builder *BoxFragmentBuilder, item *gridItem, result *LayoutResult, offset, relativeOffset LogicalOffset) {
+	setFragmentMargins(result.Fragment, item.margins, gla.space.WritingDirection)
+	builder.AddResult(item.node, result, offset, relativeOffset)
+	builder.PropagateOOFPositionedInfo(result, item.style, offset, relativeOffset)
+}
+
+// itemColumnsSpaceBuilder is itemSpaceBuilder for an item in area, whose block
+// size the item's block margins are not taken off.
+func (gla *GridLayoutAlgorithm) itemColumnsSpaceBuilder(item *gridItem, area LogicalSize) *ConstraintSpaceBuilder {
+	return gla.itemSpaceBuilder(item, LogicalSize{InlineSize: gla.itemAvailableInlineSize(item, area.InlineSize), BlockSize: area.BlockSize}, area)
+}
+
+// itemAvailableInlineSize is the available inline size of an item in columns
+// itemInline long: without its margins, as a stretched or shrink-to-fit size is
+// taken from it. Blink's space has the whole area, and
+// ResolveInlineLengthInternal takes the margins off it (length_utils.cc:46-64
+// and :143-146 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), as louis14's
+// replacedLengthResolver does for a replaced box.
+func (gla *GridLayoutAlgorithm) itemAvailableInlineSize(item *gridItem, itemInline float64) float64 {
+	wdm := gla.space.WritingDirection
+	if itemInline == Indefinite || item.node.IsReplaced() && !gla.stretchFixesInlineSize(item) {
+		return itemInline
+	}
+	return max(0, itemInline-ResolveMargins(item.style, wdm, itemInline).InlineSum())
+}
+
+// itemSpaceBuilder starts an in-flow item's constraint space: available is
+// the room for it, and percentage what its percentages resolve against: the
+// grid area, whose block size itemAreaSpaceBuilder gives without the item's
+// margins. Mirrors GridLayoutAlgorithm::CreateConstraintSpace (grid_layout_algorithm.cc:
 // 1405-1455 @ feb46ee808abee961e9321277b70b55697d3f8ad; :1358-1408 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); its fragmentation setup is the
 // caller's (PlaceGridItemsForFragmentation).
@@ -2072,8 +2105,8 @@ func (gla *GridLayoutAlgorithm) itemSpaceBuilder(item *gridItem, available, perc
 		SetOrthogonalFallbackBlockSize(gla.space.OrthogonalFallbackBlockSize).
 		SetAvailableSize(available).
 		SetPercentageResolutionSize(percentage).
-		SetPercentageResolutionInlineSize(available.InlineSize).
-		SetIsFixedInlineSize(stretchInline && !gla.implicitStretchYieldsToAspectRatio(item, true))
+		SetPercentageResolutionInlineSize(percentage.InlineSize).
+		SetIsFixedInlineSize(gla.stretchFixesInlineSize(item))
 }
 
 // itemAreaSpaceBuilder starts the constraint space of an item laid out in
@@ -2116,7 +2149,7 @@ func (gla *GridLayoutAlgorithm) itemAreaSpaceBuilder(item *gridItem, layoutData 
 	// The grid area, with the item's inline auto behaviour (fit-content
 	// unless it stretches): the item sizes itself, as on the first pass.
 	return gla.itemSpaceBuilder(item,
-		LogicalSize{InlineSize: itemInline, BlockSize: reLayoutBlock},
+		LogicalSize{InlineSize: gla.itemAvailableInlineSize(item, itemInline), BlockSize: reLayoutBlock},
 		LogicalSize{InlineSize: itemInline, BlockSize: availBlock}).
 		SetBlockAutoBehavior(gridItemAutoBehavior(item.rows, stretchBlock)).
 		SetIsFixedBlockSize(stretchBlock)
@@ -2186,5 +2219,5 @@ func (gla *GridLayoutAlgorithm) itemSpaceBuilderForLayout(item *gridItem, layout
 		InlineSize: layoutData.columns.calculateSetSpanSize(item.colStart, item.colEnd),
 		BlockSize:  item.availableBlockSize,
 	}
-	return gla.itemSpaceBuilder(item, size, size)
+	return gla.itemColumnsSpaceBuilder(item, size)
 }
