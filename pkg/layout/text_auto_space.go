@@ -154,13 +154,11 @@ type spacingApplier struct {
 	style              *css.Style
 	isDisabledByStyle  bool
 	offsetsWithSpacing []text.OffsetWithSpacing
-	// spacings is the size of a gap in each style that has one.
-	spacings map[*css.Style]float64
 }
 
 // newSpacingApplier returns the applier with a gap before offset (:92-119).
 func newSpacingApplier(offset int, items []*InlineItem, shaper *itemShaper) *spacingApplier {
-	a := &spacingApplier{shaper: shaper, items: items, ignoreRubyAnnotation: len(shaper.rubyAnnotations) > 0, spacings: map[*css.Style]float64{}}
+	a := &spacingApplier{shaper: shaper, items: items, ignoreRubyAnnotation: len(shaper.rubyAnnotations) > 0}
 	a.didChangeItem()
 	for !a.isFirstItemFor(offset) {
 		a.advanceItem()
@@ -225,18 +223,7 @@ func (a *spacingApplier) addOffset(offset int) {
 // (ApplyIfNeeded and Apply, :163-188). It changes the result: shapeText has
 // just made it, and nothing else has it.
 func (a *spacingApplier) applyIfNeeded(item *InlineItem) {
-	if len(a.offsetsWithSpacing) == 0 {
-		return
-	}
-	spacing, ok := a.spacings[item.Style]
-	if !ok {
-		spacing = a.shaper.textAutoSpaceInlineSize(item.Style)
-		a.spacings[item.Style] = spacing
-	}
-	for i := range a.offsetsWithSpacing {
-		a.offsetsWithSpacing[i].Spacing = spacing
-	}
-	item.TextShapeResult.ApplyTextAutoSpacing(a.offsetsWithSpacing)
+	a.shaper.applyTextAutoSpacing(item.TextShapeResult, a.offsetsWithSpacing, item.Style)
 	a.offsetsWithSpacing = a.offsetsWithSpacing[:0]
 }
 
@@ -273,8 +260,29 @@ func (a *spacingApplier) didChangeItem() {
 	a.isDisabled = a.isDisabledByStyle
 }
 
-// textAutoSpaceInlineSize is the width of a gap in style.
+// applyTextAutoSpacing puts gaps as wide as those of style into result at
+// offsets, if there are any.
+func (s *itemShaper) applyTextAutoSpacing(result *text.ShapeResult, offsets []text.OffsetWithSpacing, style *css.Style) {
+	if len(offsets) == 0 {
+		return
+	}
+	spacing := s.textAutoSpaceInlineSize(style)
+	for i := range offsets {
+		offsets[i].Spacing = spacing
+	}
+	result.ApplyTextAutoSpacing(offsets)
+}
+
+// textAutoSpaceInlineSize is the width of a gap in style, measured once.
 func (s *itemShaper) textAutoSpaceInlineSize(style *css.Style) float64 {
-	f := s.fontOf(style)
-	return f.font.TextAutoSpaceInlineSize(f.description)
+	spacing, ok := s.autoSpaceSizes[style]
+	if !ok {
+		f := s.fontOf(style)
+		spacing = f.font.TextAutoSpaceInlineSize(f.description)
+		if s.autoSpaceSizes == nil {
+			s.autoSpaceSizes = map[*css.Style]float64{}
+		}
+		s.autoSpaceSizes[style] = spacing
+	}
+	return spacing
 }

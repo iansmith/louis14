@@ -216,6 +216,8 @@ type itemShaper struct {
 	wordSpacingAnywhere bool
 	// styleFonts is the Font of each style, which a ComputedStyle holds.
 	styleFonts map[*css.Style]styleFont
+	// autoSpaceSizes is the width of a gap in each style that has had one.
+	autoSpaceSizes map[*css.Style]float64
 }
 
 func (data *InlineItemsData) newItemShaper(fonts text.FontConfig, rubyAnnotations []TextOffsetRange) *itemShaper {

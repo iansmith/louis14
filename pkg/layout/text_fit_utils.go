@@ -224,15 +224,12 @@ func (data *InlineItemsData) shapeInStyle(r *InlineItemResult, style *css.Style)
 	result := data.shaper.shape(&item, r.ItemIndex, r.TextStart, r.TextEnd)
 	if original := item.TextShapeResult; original != nil {
 		var offsets []text.OffsetWithSpacing
-		spacing := data.shaper.textAutoSpaceInlineSize(style)
 		for i := r.TextStart; i < r.TextEnd; i++ {
 			if original.HasAutoSpacingAfter(i) {
-				offsets = append(offsets, text.OffsetWithSpacing{Offset: i + 1, Spacing: spacing})
+				offsets = append(offsets, text.OffsetWithSpacing{Offset: i + 1})
 			}
 		}
-		if len(offsets) > 0 {
-			result.ApplyTextAutoSpacing(offsets)
-		}
+		data.shaper.applyTextAutoSpacing(result, offsets, style)
 	}
 	return newShapedText(result.View())
 }
