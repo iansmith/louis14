@@ -112,28 +112,47 @@ func TestLastResortFallbackFontFollowsTheGenericFamily(t *testing.T) {
 	}
 }
 
-// onlyInLiberationSans is a character that, of the bundled fonts, Liberation
-// Sans alone has: U+263F MERCURY.
-const onlyInLiberationSans = '\u263F'
+// firstInLiberationSans is a character that, of the fonts of system fallback,
+// Liberation Sans is the first to have: U+263F MERCURY.
+const firstInLiberationSans = '\u263F'
 
 // Liberation Sans is a font of system fallback, as every installed font is
 // in fontconfig's sorted set (gfx::CachedFontSet,
 // ui/gfx/font_fallback_linux.cc:454-479 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a character it alone has is
-// drawn whatever the last resort font of the list is.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a character no font before it has
+// is drawn whatever the last resort font of the list is.
 func TestSystemFallbackHasLiberationSans(t *testing.T) {
 	sans := bundled("LiberationSans-Regular.ttf")
 	for _, family := range []string{`serif`, `monospace`, `Consolas, monospace`, `Arial`, `"Some Face"`} {
 		f := fontOfFamily(DefaultFontConfig(), family, fontselection.NormalRequest)
-		if got := f.fontFallbackList.fallbackFontForCharacter(onlyInLiberationSans, FontFallbackPriorityText); got != sans {
-			t.Errorf("font-family: %s: fallback for %U = %q, want Liberation Sans", family, onlyInLiberationSans, got)
+		if got := f.fontFallbackList.fallbackFontForCharacter(firstInLiberationSans, FontFallbackPriorityText); got != sans {
+			t.Errorf("font-family: %s: fallback for %U = %q, want Liberation Sans", family, firstInLiberationSans, got)
 		}
-		r := f.Shape(string(onlyInLiberationSans), nil, 20, nil)
+		r := f.Shape(string(firstInLiberationSans), nil, 20, nil)
 		if got, want := runFonts(r), []string{sans}; !slices.Equal(got, want) {
 			t.Errorf("font-family: %s: run fonts = %v, want %v", family, got, want)
 		}
 		if ids := glyphIDs(r); slices.Contains(ids, 0) {
-			t.Errorf("font-family: %s: %U is .notdef", family, onlyInLiberationSans)
+			t.Errorf("font-family: %s: %U is .notdef", family, firstInLiberationSans)
 		}
+	}
+}
+
+// DejaVu Sans is a font of system fallback too, for every character it has, of
+// whatever script. It comes after Liberation Sans, and a character with emoji
+// presentation has the colour emoji font.
+func TestSystemFallbackHasDejaVuSans(t *testing.T) {
+	dejaVu := bundled("DejaVuSans.ttf")
+	const umbrellaWithRain = '\u2614'
+	for _, c := range []rune{firstInLiberationSans, umbrellaWithRain} {
+		if GlyphForCharacter(dejaVu, 16, c) == 0 {
+			t.Fatalf("test premise: %s has a glyph for %U", dejaVu, c)
+		}
+	}
+	checkFallbackFonts(t, "", string(firstInLiberationSans), bundled("LiberationSans-Regular.ttf"), bundled("LiberationSans-Bold.ttf"))
+	checkFallbackFonts(t, "", "\u1681\u1401", dejaVu, bundled("DejaVuSans-Bold.ttf")) // Ogham, Canadian Aboriginal
+	r := newTestFont(DefaultFontConfig(), "serif").Shape(string(umbrellaWithRain), nil, 20, nil)
+	if got, want := runFonts(r), []string{bundled("NotoColorEmoji-Regular.ttf")}; !slices.Equal(got, want) {
+		t.Errorf("run fonts of %U = %v, want %v", umbrellaWithRain, got, want)
 	}
 }

@@ -8,16 +8,17 @@ import (
 	"louis14/pkg/text/fontselection"
 )
 
-// notoScriptFaces are the Noto families bundled for one script each: those
-// Chrome's system fallback finds for the script on the wpt.fyi runners, whose
-// image has fonts-noto (wpt tools/docker/Dockerfile). text is of the script,
-// and languages are content languages the fonts are fonts of to fontconfig.
-var notoScriptFaces = []struct {
+// scriptFaces are the families bundled for a script: those Chrome's system
+// fallback finds for it on the wpt.fyi runners. text is of the script, and
+// languages are content languages the fonts are fonts of to fontconfig.
+var scriptFaces = []struct {
 	family, regular, bold string
 	text                  string
 	languages             []string
 }{
-	{"Noto Kufi Arabic", "NotoKufiArabic-Regular.ttf", "NotoKufiArabic-Bold.ttf", "التدويل", []string{"ar", "fa", "ur"}},
+	{"DejaVu Sans", "DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "التدويل", []string{"ar", "fa", "pes", "prs", "ug", "ota", "sd", "ckb"}},
+	// Both languages have the two letters, which DejaVu Sans lacks.
+	{"Noto Kufi Arabic", "NotoKufiArabic-Regular.ttf", "NotoKufiArabic-Bold.ttf", "\u06C3\u06D2", []string{"ur", "lah"}},
 	{"Noto Sans Devanagari", "NotoSansDevanagari-Regular.ttf", "NotoSansDevanagari-Bold.ttf", "हिन्दी", []string{"hi", "mr", "ne"}},
 	{"Noto Sans Bengali", "NotoSansBengali-Regular.ttf", "NotoSansBengali-Bold.ttf", "বাংলা", []string{"bn", "as", "mni"}},
 	{"Noto Serif Tibetan", "NotoSerifTibetan-Regular.ttf", "NotoSerifTibetan-Bold.ttf", "ལྷ་སའི་སྐད་", []string{"bo", "dz"}},
@@ -30,20 +31,15 @@ var notoScriptFaces = []struct {
 	{"Noto Sans Tai Le", "NotoSansTaiLe-Regular.ttf", "NotoSansTaiLe-Regular.ttf", "ᥖᥭᥰᥖᥬᥳ", nil},
 }
 
-// notoFamiliesWithoutRow are the families of notoScriptFaces that have no row
-// of fallbackFonts yet, for the reasons its comment gives: a family leaves this
-// list when its row is added.
-var notoFamiliesWithoutRow = []string{"Noto Kufi Arabic", "Noto Serif Tibetan", "Noto Sans Khmer"}
-
-// A Noto family of one script is found by its name, in the face of the
+// A family bundled for a script is found by its name, in the face of the
 // request's weight, as fontconfig matches it (FontCache::CreateTypeface,
 // third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc:293-295 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). None has an italic face: an
 // italic request keeps the upright face. The faces open and have the glyphs
 // of their script.
-func TestNotoScriptFaces(t *testing.T) {
+func TestScriptFaces(t *testing.T) {
 	fc := DefaultFontConfig()
-	for _, tc := range notoScriptFaces {
+	for _, tc := range scriptFaces {
 		checkUprightFacesByWeight(t, fc, tc.family, tc.regular, tc.bold)
 		for _, file := range []string{tc.regular, tc.bold} {
 			if openFont(bundled(file), kFallbackCoverageFontSize).FontID < 0 {
@@ -59,20 +55,15 @@ func TestNotoScriptFaces(t *testing.T) {
 	}
 }
 
-// Text of these scripts in a font without them is drawn in the script's Noto
-// font: the first font of fontconfig's sorted set whose charset has the
+// Text of these scripts in a font without them is drawn in the script's font:
+// the first font of fontconfig's sorted set whose charset has the
 // character (gfx::CachedFontSet::GetFallbackFontForChar,
 // ui/gfx/font_fallback_linux.cc:441-451 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whatever the content language.
 // The face follows the weight, and a monospace text has the same font.
-// Text of a script whose family has no row yet has no fallback font for now.
-func TestFallbackFontForCharacterNotoScripts(t *testing.T) {
-	for _, tc := range notoScriptFaces {
+func TestFallbackFontForCharacterOfScript(t *testing.T) {
+	for _, tc := range scriptFaces {
 		for _, locale := range append([]string{"", "en", "ja"}, tc.languages...) {
-			if slices.Contains(notoFamiliesWithoutRow, tc.family) {
-				checkFallbackFonts(t, locale, tc.text, "", "")
-				continue
-			}
 			checkFallbackFonts(t, locale, tc.text, bundled(tc.regular), bundled(tc.bold))
 			fc := DefaultFontConfig().WithLocale(locale)
 			f := fc.NewFont("sans-serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
@@ -87,22 +78,24 @@ func TestFallbackFontForCharacterNotoScripts(t *testing.T) {
 	}
 }
 
-// In a language one of the fonts with a row is a font of, system fallback asks that
-// font before Liberation Serif (see TestFallbackFontForCharacterByLocale):
-// each has U+25CC, as Liberation Serif does. fontconfig matches Pashto,
-// Azerbaijani and Kurdish with another font than the Arabic one first, which
-// guards the languages of the Arabic row when it is added, and has no Tai Nüa.
-func TestFallbackFontForCharacterNotoScriptsByLocale(t *testing.T) {
+// In a language one of the fonts is a font of, system fallback asks that font
+// before Liberation Serif (see TestFallbackFontForCharacterByLocale): each has
+// U+25CC, as Liberation Serif does. The letters DejaVu Sans and Noto Kufi Arabic
+// both have are the language's font's too. Pashto, Punjabi and Kashmiri are no
+// languages of the two fonts with Arabic letters, for the reasons at their
+// rows; Azerbaijani and Kurdish are written in Latin letters too, and
+// fontconfig has no Tai Nüa.
+func TestFallbackFontForCharacterOfScriptByLocale(t *testing.T) {
 	const dottedCircle = "\u25CC"
-	for _, tc := range notoScriptFaces {
-		if slices.Contains(notoFamiliesWithoutRow, tc.family) {
-			continue
-		}
+	for _, tc := range scriptFaces {
 		for _, locale := range tc.languages {
 			checkFallbackFonts(t, locale, dottedCircle, bundled(tc.regular), bundled(tc.bold))
 		}
 	}
-	for _, locale := range []string{"", "en", "ps", "az", "ku", "tdd"} {
+	for _, locale := range []string{"ur", "lah"} {
+		checkFallbackFonts(t, locale, "التدويل", bundled("NotoKufiArabic-Regular.ttf"), bundled("NotoKufiArabic-Bold.ttf"))
+	}
+	for _, locale := range []string{"", "en", "ps", "pa", "ks", "az", "ku", "tdd"} {
 		checkFallbackFonts(t, locale, dottedCircle, bundled("LiberationSerif-Regular.ttf"), bundled("LiberationSerif-Bold.ttf"))
 	}
 }
