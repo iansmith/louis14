@@ -3796,7 +3796,11 @@ func (s lineBaselineShifts) enteringBox(i int) float64 {
 // quirk is the line's line-height quirk (InlineLayoutStateStack.quirk).
 func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, quirk *lineHeightQuirk, lineStyle *css.Style, enteringSpanStack []*InlineItem, percentageBase float64) (maxAscent, maxDescent float64, shifts lineBaselineShifts) {
 	states := InlineLayoutStateStack{wdm: wdm, fonts: fonts, centralBaseline: centralBaseline, percentageBase: percentageBase, quirk: quirk}
-	enteringPlaceholders := states.OnBeginPlaceItems(lineStyle, enteringSpanStack, line.textFitScale)
+	openBoxes := enteringSpanStack
+	if quirk != nil && len(quirk.reopenedBoxes) > 0 {
+		openBoxes = slices.Concat(openBoxes, quirk.reopenedBoxes)
+	}
+	enteringPlaceholders := states.OnBeginPlaceItems(lineStyle, openBoxes, line.textFitScale)[:len(enteringSpanStack)]
 	if quirk != nil {
 		states.rebuildTextFitScales(line)
 		// "List items trigger strict line height, i.e. we make room for the
@@ -3869,6 +3873,12 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 		states.EnsureTextMetrics(box, style, box.style, nil)
 	}
 
+	// hasText reports whether r is a text with characters on Blink's line: the
+	// standards path does not count those that StripBidiControls removed.
+	hasText := func(r *InlineItemResult) bool {
+		return !r.isEmptyText() || quirk != nil && r.hasOnlyBidiControls()
+	}
+
 	// handleRubyBase unites the item results of a ruby column's base line
 	// into the box that is open where the column starts: Blink handles them
 	// by re-entering the line's own HandleItemResults
@@ -3899,8 +3909,14 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	// boxes are the box the column is in and above it the inline boxes of the
 	// bases that are open where base starts. What is in a box is united into
 	// all of them, so that a control finds whether its own box has metrics.
-	var handleRubyBase func(base []InlineItemResult, boxes []*InlineBoxState)
-	handleRubyBase = func(base []InlineItemResult, boxes []*InlineBoxState) {
+	//
+	// items are the items that the column is one of, under the line-height quirk.
+	var handleRubyBase func(column *InlineItemResult, items []*InlineItem, boxes []*InlineBoxState)
+	handleRubyBase = func(column *InlineItemResult, items []*InlineItem, boxes []*InlineBoxState) {
+		if column.RubyColumn == nil || column.RubyColumn.BaseLine == nil {
+			return
+		}
+		base := column.RubyColumn.BaseLine.Results
 		unite := func(metrics text.FontHeight) {
 			for _, box := range boxes {
 				box.metrics.Unite(metrics)
@@ -3918,10 +3934,31 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			unite(box.metrics)
 		}
 		var topBottomDepth int
+		uniteText := func(style *css.Style, usedFonts []string) {
+			if topBottomDepth == 0 && !isTopOrBottomAligned(style) {
+				unite(states.textMetricsWithUsedFonts(style, usedFonts))
+			}
+		}
+		// uniteTextsWithoutResult is placeItemsWithoutResult for the base.
+		nextItem := 0
+		uniteTextsWithoutResult := func(end int) {
+			for ; nextItem < end; nextItem++ {
+				if item := items[nextItem]; quirk.itemsData.hasOnlyBidiControls(item) {
+					uniteText(item.onLine(quirk.useFirstLineStyle).Style, nil)
+				}
+			}
+		}
+		if quirk != nil {
+			items = items[column.ItemIndex+1 : ParseRubyInInlineItems(items, column.ItemIndex).BaseEnd]
+		}
 		for _, j := range logicalOrder(base) {
 			r := &base[j]
 			if r.Item == nil {
 				continue
+			}
+			if quirk != nil {
+				uniteTextsWithoutResult(r.ItemIndex)
+				nextItem = max(nextItem, itemAfter(items, r))
 			}
 			rStyle := r.EffectiveStyle()
 			switch r.Item.fragmentItemType() {
@@ -3953,8 +3990,8 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 					handleControl(r)
 					continue
 				}
-				if r.TextEnd > r.TextStart && topBottomDepth == 0 && !isTopOrBottomAligned(rStyle) {
-					unite(states.textMetricsWithUsedFonts(rStyle, r.usedFonts()))
+				if hasText(r) {
+					uniteText(rStyle, r.usedFonts())
 				}
 			case InlineItemAtomicInline:
 				metrics, ok := atomicInlineMetrics(r)
@@ -3969,11 +4006,10 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 					unite(metrics)
 				}
 			case InlineItemOpenRubyColumn:
-				if r.RubyColumn != nil && r.RubyColumn.BaseLine != nil {
-					handleRubyBase(r.RubyColumn.BaseLine.Results, boxes)
-				}
+				handleRubyBase(r, items, boxes)
 			}
 		}
+		uniteTextsWithoutResult(len(items))
 	}
 
 	// addText adds line.Results[i], a text or a control, which is placed by the
@@ -3986,8 +4022,48 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 		resultItems[i] = states.AddItem()
 	}
 
+	closeTag := func(item *InlineItem, style *css.Style) {
+		if quirk != nil && tagHasTextMetrics(item) {
+			if i := states.openBoxIndex(item.Node); i > 0 {
+				box := &states.stack[i]
+				states.EnsureTextMetrics(box, style, box.style, nil)
+			}
+		}
+		states.OnCloseTagOf(item.Node)
+	}
+
+	// placeItemsWithoutResult places the items from nextItem to end, which have no
+	// result, under the line-height quirk: a text of nothing but bidi control
+	// characters, the close tag of a reopened box, and the controls that the
+	// builder wrote.
+	var items []*InlineItem
+	nextItem, endItem := 0, 0
+	if quirk != nil {
+		items, nextItem, endItem = quirk.itemsData.Items, quirk.startItem, quirk.endItem
+	}
+	placeItemsWithoutResult := func(end int) {
+		for ; nextItem < min(end, endItem); nextItem++ {
+			item := items[nextItem]
+			switch {
+			case quirk.itemsData.hasOnlyBidiControls(item):
+				box := states.current()
+				states.EnsureTextMetrics(box, item.onLine(quirk.useFirstLineStyle).Style, box.style, line.textScale())
+				states.AddItem()
+			case item.Type == InlineItemCloseTag:
+				closeTag(item, item.Style)
+			}
+			if item.bidiControlOnLine {
+				states.AddItem()
+			}
+		}
+	}
+
 	for _, i := range logicalOrder(line.Results) {
 		r := &line.Results[i]
+		if quirk != nil {
+			placeItemsWithoutResult(r.ItemIndex)
+			nextItem = max(nextItem, itemAfter(items, r))
+		}
 		rStyle := r.EffectiveStyle()
 		switch r.Item.fragmentItemType() {
 		case InlineItemOpenTag:
@@ -4013,17 +4089,11 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			}
 
 		case InlineItemCloseTag:
-			if quirk != nil && tagHasTextMetrics(r.Item) {
-				if i := states.openBoxIndex(r.Item.Node); i > 0 {
-					box := &states.stack[i]
-					states.EnsureTextMetrics(box, rStyle, box.style, nil)
-				}
-			}
-			states.OnCloseTagOf(r.Item.Node)
+			closeTag(r.Item, rStyle)
 
 		case InlineItemText:
-			if r.TextEnd <= r.TextStart {
-				continue
+			if !hasText(r) {
+				break
 			}
 			switch {
 			case quirk != nil && r.Item.isTab():
@@ -4046,7 +4116,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 
 		case InlineItemControl:
 			if r.Item.isGeneratedForLineBreak {
-				continue
+				break
 			}
 			// A forced break or a <wbr> adds no metrics of its own
 			// (LogicalLineBuilder::PlaceControlItem, logical_line_builder.cc:
@@ -4064,7 +4134,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			// of its own, so that its vertical-align applies to it.
 			metrics, ok := atomicInlineMetrics(r)
 			if !ok {
-				continue
+				break
 			}
 			box := states.OnOpenAtomicInline(r.Item.Style)
 			box.isTextCombine = r.Item.LayoutNode.IsTextCombine()
@@ -4084,11 +4154,15 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			// The column is one item of the line: the box it is in moves
 			// its base and annotation together.
 			resultItems[i] = states.AddItem()
-			if r.RubyColumn != nil && r.RubyColumn.BaseLine != nil {
-				handleRubyBase(r.RubyColumn.BaseLine.Results, []*InlineBoxState{states.current()})
-			}
+			handleRubyBase(r, items, []*InlineBoxState{states.current()})
+		}
+		if quirk != nil && r.isBeforeBidiControl() {
+			// logical_line_builder.cc:342-343 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad.
+			states.AddItem()
 		}
 	}
+	placeItemsWithoutResult(endItem)
 	states.OnEndPlaceItems()
 	if quirk != nil && (len(line.RubyColumns) > 0 || quirk.hasLineEvenIfEmpty) {
 		// An annotation is placed by the strut, which what is aligned to the
@@ -4327,6 +4401,11 @@ func isInlineBoxEdgeEmpty(style *css.Style, wm WritingMode, percentageBase float
 	hasBorderOrPadding, hasMargin := inlineBoxEdge(style, wm, percentageBase, isStart)
 	return !hasBorderOrPadding && !hasMargin
 }
+
+// unknownPercentageBase is the percentageBase for asking inlineBoxEdge whether
+// the lengths of a style are zero, as Blink does: a percentage is not, whatever
+// it is of. The base is so large that only a tiny percentage rounds to zero.
+const unknownPercentageBase = 1 << 20
 
 // inlineBoxEdge reports what an inline box has on its start (or end) edge in
 // the inline axis: a border or padding, and a margin.

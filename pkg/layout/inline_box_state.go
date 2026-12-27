@@ -2,6 +2,7 @@ package layout
 
 import (
 	"cmp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -154,6 +155,9 @@ type lineHeightQuirk struct {
 	// would not be needed.
 	itemsData          *InlineItemsData
 	startItem, endItem int
+	// reopenedBoxes are the open tags of the inline boxes that are open at
+	// startItem, but closed before the line breaker's line starts, outermost first.
+	reopenedBoxes []*InlineItem
 	// boxFragmentItems are the open tags of the block's inline boxes that
 	// create a box fragment (InlineLayoutStateStack.boxFragmentItems).
 	boxFragmentItems map[*InlineItem]bool
@@ -185,10 +189,54 @@ func (bla *BlockLayoutAlgorithm) newLineHeightQuirk(wdm WritingDirectionMode, is
 
 // setLineItems records the items of the line that lb has just broken.
 func (quirk *lineHeightQuirk) setLineItems(lb *LineBreaker) {
-	quirk.itemsData, quirk.startItem, quirk.endItem = lb.itemsData, lb.lineStartItem, lb.currentItemIndex
-	if items := lb.itemsData.Items; quirk.endItem < len(items) && lb.isInsideItem(items[quirk.endItem]) {
+	data := lb.itemsData
+	items := data.Items
+	quirk.itemsData, quirk.startItem, quirk.endItem = data, lb.lineStartItem, lb.currentItemIndex
+	if quirk.startItem == len(items) || lb.lineStartOffset <= items[quirk.startItem].StartOffset {
+		quirk.startItem = data.bidiControlsAfterForcedBreak(quirk.startItem)
+	}
+	if quirk.endItem < len(items) && lb.isInsideItem(items[quirk.endItem]) {
 		quirk.endItem++
 	}
+	quirk.endItem = data.bidiControlsAfterForcedBreak(quirk.endItem)
+
+	quirk.reopenedBoxes = nil
+	if quirk.startItem < lb.lineStartItem {
+		open := rebuildOpenInlineStack(items[:quirk.startItem])
+		stillOpen := advanceOpenInlineStack(open, items[quirk.startItem:lb.lineStartItem])
+		quirk.reopenedBoxes = open[len(stillOpen):]
+	}
+}
+
+// bidiControlsAfterForcedBreak is where the line starts in Blink that starts at
+// data.Items[lineStart] here: at the first text of nothing but bidi control
+// characters after a forced break. That text is empty or one collapsible space
+// here, and the line breaker takes it with the break, with the close tags around
+// it (LineBreaker::HandleForcedLineBreak, core/layout/inline/
+// line_breaker.cc:2948-2966 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (data *InlineItemsData) bidiControlsAfterForcedBreak(lineStart int) int {
+	start := lineStart
+	for i, item := range slices.Backward(data.Items[:lineStart]) {
+		switch {
+		case item.TextType == TextItemForcedLineBreak:
+			return start
+		case data.hasOnlyBidiControls(item):
+			start = i
+		case item.Type == InlineItemCloseTag, item.Type == InlineItemText && item.StartOffset == item.EndOffset:
+		default:
+			return lineStart
+		}
+	}
+	return lineStart
+}
+
+// itemAfter is the index in items of the item after r, which may be a ruby
+// column.
+func itemAfter(items []*InlineItem, r *InlineItemResult) int {
+	if r.Item.Type == InlineItemOpenRubyColumn {
+		return ParseRubyInInlineItems(items, r.ItemIndex).ColumnEnd + 1
+	}
+	return r.ItemIndex + 1
 }
 
 // findTextScale is the text-fit scale of the first text from startItem on that
@@ -604,9 +652,6 @@ func (s *InlineLayoutStateStack) ShouldCreateBoxFragmentForChild(child *InlineBo
 // inline_items_builder.cc:249-283, :1302-1309, :1324-1331, :1605-1615 and
 // :1672-1700 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (s *InlineLayoutStateStack) boxFragmentItems(data *InlineItemsData) map[*InlineItem]bool {
-	// Whether a tag is empty depends on its style alone, so a percentage counts
-	// whatever it is of.
-	const percentageBase = 1 << 20
 	type inlineBox struct {
 		openTag *InlineItem
 		// nonEmptyBefore is nonEmpty where the box starts: the box is empty when
@@ -645,7 +690,7 @@ func (s *InlineLayoutStateStack) boxFragmentItems(data *InlineItemsData) map[*In
 					addInnermost()
 				}
 			}
-			if !isEmptyTagItem(item, s.wdm.WM, percentageBase) {
+			if !isEmptyTagItem(item, s.wdm.WM, unknownPercentageBase) {
 				nonEmpty++
 			}
 			open = append(open, inlineBox{openTag: item, nonEmptyBefore: nonEmpty})
@@ -657,7 +702,7 @@ func (s *InlineLayoutStateStack) boxFragmentItems(data *InlineItemsData) map[*In
 			for i := len(open) - 1; i >= 0; i-- {
 				if open[i].openTag.Node == item.Node {
 					closeBoxes(i)
-					if !isEmptyTagItem(item, s.wdm.WM, percentageBase) {
+					if !isEmptyTagItem(item, s.wdm.WM, unknownPercentageBase) {
 						nonEmpty++
 					}
 					break
@@ -669,7 +714,7 @@ func (s *InlineLayoutStateStack) boxFragmentItems(data *InlineItemsData) map[*In
 		case InlineItemControl:
 			nonEmpty++
 		case InlineItemText:
-			if item.StartOffset < item.EndOffset && !data.isCollapsibleSpaceOnly(item) {
+			if item.startsWithBidiControl || item.StartOffset < item.EndOffset && !data.isCollapsibleSpaceOnly(item) {
 				nonEmpty++
 			}
 		}
