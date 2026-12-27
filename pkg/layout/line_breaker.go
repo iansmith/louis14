@@ -3340,7 +3340,7 @@ func (lb *LineBreaker) truncateText(item *InlineItem, source *text.ShapeResultVi
 	if !lb.needsAccurateEndPosition(item) {
 		return newShapedText(subView(source, start, end))
 	}
-	lastSafe := lb.positionedResultOf(item).CachedPreviousSafeToBreakOffset(end)
+	lastSafe := source.PreviousSafeToBreakOffset(end)
 	if lastSafe <= start || end <= lastSafe {
 		return newShapedText(subView(source, start, end))
 	}
