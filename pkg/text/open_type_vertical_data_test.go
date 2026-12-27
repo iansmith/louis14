@@ -375,7 +375,7 @@ func TestHarfBuzzFace_VerticalTranslationFromVmtx(t *testing.T) {
 // gives for a font that cannot be opened.
 func TestShapeUprightVertical_UnshapedGlyphOffset(t *testing.T) {
 	const missing = "/nonexistent/LOU1300-missing.ttf"
-	shape := shapeRangeWith("a", defaultLocale, nil, glyphShaper{}, uprightVerticalGlyphShaper(20, nil))
+	shape := shapeRangeWith("a", defaultLocale, nil, glyphShaper{}, uprightVerticalGlyphShaper(20, nil), nil)
 	for _, tc := range []struct {
 		name string
 		font FontDataForRangeSet

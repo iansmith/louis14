@@ -254,7 +254,7 @@ func TestShapeOutOfRangeVariationSequenceHasOneNotdef(t *testing.T) {
 		font := FontDataForRangeSet{fontPath: paths[0], ranges: []css.UnicodeRange{r}}
 		for direction, want := range map[textshape.Direction][]int{textshape.LTR: {0, 6}, textshape.RTL: {6, 0}} {
 			var got []int
-			for _, g := range shapeRangeWith(text, defaultLocale, fc.Registry, shaper, shaper)(font, 0, len(text), direction, language.Han, kUseSpecifiedVariationSelector, nil) {
+			for _, g := range shapeRangeWith(text, defaultLocale, fc.Registry, shaper, shaper, nil)(font, 0, len(text), direction, language.Han, kUseSpecifiedVariationSelector, nil) {
 				if g.Glyph != 0 {
 					t.Errorf("range %v, direction %v: glyph %+v is not .notdef", r, direction, g)
 				}

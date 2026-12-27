@@ -289,7 +289,8 @@ func (d simpleFontData) horizontalAdvance(g ShapeResultGlyph) float64 {
 // markContextuallySpaced marks the glyphs that the font's chws, or vchw in
 // vertical text, set at half their widths as halved, as markHanKerned does those
 // of HanKerning: the glyphs that lost more than a quarter of their own advance,
-// which no kerning takes.
+// which no kerning takes. A glyph without an advance is a hidden character or a
+// mark.
 func (d simpleFontData) markContextuallySpaced(glyphs []ShapeResultGlyph, isHorizontal bool) {
 	vertical := d.platformData.GetHarfBuzzFace().VerticalData()
 	if !vertical.IsOpenType() {
@@ -302,7 +303,7 @@ func (d simpleFontData) markContextuallySpaced(glyphs []ShapeResultGlyph, isHori
 		if isHorizontal {
 			advance, own = advance*scale, vertical.advanceWidthUnits(Glyph(g.Glyph))*vertical.sizePerUnit
 		}
-		if advance < own*3/4 {
+		if advance > 0 && advance < own*3/4 {
 			g.isHanKerned = true
 		}
 	}

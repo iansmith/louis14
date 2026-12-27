@@ -275,7 +275,7 @@ func TestShapeRangeWithStretchesInOneDirection(t *testing.T) {
 	font := FontDataForRangeSet{fontPath: "f1", ranges: []css.UnicodeRange{{From: 'A', To: 'z'}}}
 	for _, text := range []string{"ab-XY", "--ab", "ab--XY-cd"} {
 		for _, direction := range []textshape.Direction{textshape.LTR, textshape.RTL, textshape.TTB, textshape.BTT} {
-			glyphs := shapeRangeWith(text, "en", nil, shaper, shaper)(font, 0, len(text), direction, language.Latin, kUseSpecifiedVariationSelector, nil)
+			glyphs := shapeRangeWith(text, "en", nil, shaper, shaper, nil)(font, 0, len(text), direction, language.Latin, kUseSpecifiedVariationSelector, nil)
 			if isBackward(direction) {
 				slices.Reverse(glyphs)
 			}

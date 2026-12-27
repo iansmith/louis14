@@ -731,8 +731,8 @@ func (r *ShapeResult) AppendHanKerningFeatures(features []textshape.FontFeature,
 func (r *ShapeResult) isHanKernedAt(offset int) bool {
 	for i := range r.Runs {
 		if run := &r.Runs[i]; offset < run.EndIndex() {
-			glyphs := findGlyphDataRange(run.Glyphs, run.RTL, offset, offset+1)
-			return len(glyphs) > 0 && glyphs[0].isHanKerned
+			return slices.ContainsFunc(findGlyphDataRange(run.Glyphs, run.RTL, offset, offset+1),
+				func(g ShapeResultGlyph) bool { return g.isHanKerned })
 		}
 	}
 	return false

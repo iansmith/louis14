@@ -558,14 +558,15 @@ func (r *Renderer) shapeFeatures(fontID int32, in fontFeatureInputs) []textshape
 	return result
 }
 
-// runFeatures is shapeFeatures of run, a text of in, with the features that
-// halve its full-width punctuation.
-func (r *Renderer) runFeatures(run string, fontID int32, in fontFeatureInputs) []textshape.FontFeature {
+// runFeatures returns run, a text of in, as it is to be shaped, and its
+// shapeFeatures with those that halve its full-width punctuation, which is
+// looked up by its offset in run as it was.
+func (r *Renderer) runFeatures(run string, fontID int32, in fontFeatureInputs) (string, []textshape.FontFeature) {
 	features := r.shapeFeatures(fontID, in)
-	if in.shaped == nil {
-		return features
+	if in.shaped != nil {
+		features = in.shaped.AppendHanKerningFeatures(features, run, in.start, in.visualOrder, true)
 	}
-	return in.shaped.AppendHanKerningFeatures(features, run, in.start, in.visualOrder, true)
+	return text.SeparatorsAsSpaces(run), features
 }
 
 // shapeFeaturesMemoSize bounds shapeFeaturesMemo: enough for a run's font
@@ -4698,13 +4699,13 @@ func (r *Renderer) drawTextStr(text string, fontID int32, x, y float64, in fontF
 // gives it.
 func (r *Renderer) drawTextRuns(dc textshape.DrawContext, content string, fontID int32, x, y float64, in fontFeatureInputs) {
 	draw := func(run string, fontID int32, x float64, in fontFeatureInputs) {
-		run = text.SeparatorsAsSpaces(run)
 		if skewX := r.syntheticItalicSkewX(fontID, in.layer); skewX != 0 {
 			dc.Push()
 			defer dc.Pop()
 			slantAboutBaseline(dc, skewX, y)
 		}
-		if features := r.runFeatures(run, fontID, in); len(features) > 0 {
+		run, features := r.runFeatures(run, fontID, in)
+		if len(features) > 0 {
 			dc.DrawTextWithFeatures(run, fontID, x, y, features)
 		} else {
 			dc.DrawText(run, fontID, x, y)
@@ -4811,8 +4812,8 @@ func (r *Renderer) measureTextStr(text string, fontID int32, in fontFeatureInput
 // measureInFont measures run in the one font fontID, as drawTextRuns draws
 // it.
 func (r *Renderer) measureInFont(run string, fontID int32, in fontFeatureInputs) float64 {
-	run = text.SeparatorsAsSpaces(run)
-	if features := r.runFeatures(run, fontID, in); len(features) > 0 {
+	run, features := r.runFeatures(run, fontID, in)
+	if len(features) > 0 {
 		return r.dc.MeasureTextWithFeatures(run, fontID, features)
 	}
 	return r.dc.MeasureText(run, fontID)

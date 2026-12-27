@@ -262,14 +262,15 @@ func (s *HarfBuzzShaper) segments(orientation css.FontOrientation, start, end in
 // the direction are the caller's to set.
 func (s *HarfBuzzShaper) newRangeContext(font *Font, description FontDescription) *rangeContext {
 	description.Features = appendContextualSpacingFeature(description, font.textSpacingTrim)
+	features, ranges := splitFeatureRanges(description.Features, s.text)
 	var upright glyphShaper
 	if description.Orientation != css.FontOrientationHorizontal {
-		upright = uprightVerticalGlyphShaper(description.Size, description.Features)
+		upright = uprightVerticalGlyphShaper(description.Size, features)
 	}
-	horizontal := horizontalGlyphShaper(description.Size, description.Features)
+	horizontal := horizontalGlyphShaper(description.Size, features)
 	return &rangeContext{
 		font: font, description: description,
-		shapeRange: shapeRangeWith(s.text, font.locale(), font.fontFallbackList.fc.Registry, horizontal, upright),
+		shapeRange: shapeRangeWith(s.text, font.locale(), font.fontFallbackList.fc.Registry, horizontal, upright, ranges),
 	}
 }
 
@@ -652,7 +653,7 @@ func withContext(text string, start, end int) (params textshape.ShapingParams, t
 
 // shapeRangeWith returns the shapeRangeFunc of text, which is in the language
 // of locale. It shapes with upright in a vertical direction, else with
-// horizontal.
+// horizontal, and with ranges, ascending, besides the features of those two.
 //
 // A character outside the font's unicode-range gets glyph 0 with the font's
 // .notdef advance, without being shaped: Blink enforces the range where
@@ -668,7 +669,7 @@ func withContext(text string, start, end int) (params textshape.ShapingParams, t
 // advancing by the shaper's estimate when it is the last font's: the
 // unopenedAdvanceRatio estimate, which measureWidth rounds over the whole
 // text and this leaves unrounded per character.
-func shapeRangeWith(text, locale string, registry *FontRegistry, horizontal, upright glyphShaper) shapeRangeFunc {
+func shapeRangeWith(text, locale string, registry *FontRegistry, horizontal, upright glyphShaper, ranges []FontFeatureRange) shapeRangeFunc {
 	return func(font FontDataForRangeSet, start, end int, direction textshape.Direction, script language.Script, mode variationSelectorMode, hanKerning []FontFeatureRange) []ShapeResultGlyph {
 		shaper := horizontal
 		if direction == textshape.TTB || direction == textshape.BTT {
@@ -684,7 +685,8 @@ func shapeRangeWith(text, locale string, registry *FontRegistry, horizontal, upr
 				params, textStart := withContext(text, spanStart, spanEnd)
 				params.Direction, params.ExplicitDirection = direction, true
 				params.Script, params.Language = textshape.Script(script), locale
-				params.Features = itemFeatures(hanKerning, text, spanStart, spanEnd, params.ItemOffset)
+				params.Features = append(itemFeatures(hanKerning, text, spanStart, spanEnd, params.ItemOffset),
+					itemFeatures(ranges, text, spanStart, spanEnd, params.ItemOffset)...)
 				if glyphs, shaped = shaper.shapeItem(font.fontPath, params); shaped {
 					glyphs = glyphsAtByteOffsets(glyphs, params.Text, textStart)
 					setUnmatchedGlyphs(glyphs, unmatchedCharacters(registry, font.fontPath, text[spanStart:spanEnd], mode), spanStart, isBackward(direction))
@@ -707,6 +709,29 @@ func shapeRangeWith(text, locale string, registry *FontRegistry, horizontal, upr
 		}
 		return slices.Concat(spans...)
 	}
+}
+
+// splitFeatureRanges returns the features that are for the whole of text, and
+// those for a part of it, whose characters are counted from its start: the
+// shaper is given items of the text and counts from the start of each.
+func splitFeatureRanges(features []textshape.FontFeature, text string) (whole []textshape.FontFeature, ranges []FontFeatureRange) {
+	isRange := func(f textshape.FontFeature) bool { return f.Start != 0 || f.End != 0 }
+	if !slices.ContainsFunc(features, isRange) {
+		return features, nil
+	}
+	offsets := runeIndexToByteOffsets(text)
+	for _, f := range features {
+		if !isRange(f) {
+			whole = append(whole, f)
+			continue
+		}
+		end := len(offsets) - 1
+		if f.End != 0 {
+			end = min(int(f.End), end)
+		}
+		ranges = append(ranges, FontFeatureRange{Tag: f.Tag, Value: f.Value, Start: offsets[min(int(f.Start), end)], End: offsets[end]})
+	}
+	return whole, ranges
 }
 
 // itemFeatures returns the parts of features, which are ascending, that are in
