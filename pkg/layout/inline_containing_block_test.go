@@ -18,18 +18,17 @@ const (
 // wants are Chrome 159's. TestRubyLineReadInTextOrder has the first two on a
 // ruby base.
 func TestInlineContainingBlockLeavesOutEmptyPiece(t *testing.T) {
-	const rtl = "direction:rtl;" + rubyAlignStart
 	onRuby := func(base string) string { return `<ruby>` + base + `<rt>Y</rt></ruby>` }
 	checkLinePositions(t, []linePositionCase{
 		// The empty piece comes last on the line, and first.
 		{"300px", "", absRight + `X<span></span></span>אבגד`, "300x10 |0:@0Xדגבא [7,0,3,5]"},
-		{"300px", rtl, absLeft + `אב<span></span></span>XY`, "300x10 |0:@269XYבא [289,0,3,5]"},
+		{"300px", rtlRubyAlignStart, absLeft + `אב<span></span></span>XY`, "300x10 |0:@269XYבא [289,0,3,5]"},
 		// Empty pieces only.
 		{"300px", "", absRight + `<span></span><span></span></span>אבX`, "300x10 |0:@0באX [-3,0,3,5]"},
 		{"300px", "", `X` + absRight + `<span></span></span>אב`, "300x10 |0:@0Xבא [7,0,3,5]"},
-		{"300px", rtl, `אב` + absRight + `<span></span></span>XY`, "300x10 |0:@269XYבא [266,0,3,5]"},
+		{"300px", rtlRubyAlignStart, `אב` + absRight + `<span></span></span>XY`, "300x10 |0:@269XYבא [266,0,3,5]"},
 		{"300px", rubyAlignStart, onRuby(absRight + `<span></span><span></span></span>אבX`), "300x15 |0:@0Y |5:@0באX [-3,5,3,5]"},
 		{"300px", rubyAlignStart, onRuby(`X` + absRight + `<span></span></span>אב`), "300x15 |0:@0Y |5:@0Xבא [7,5,3,5]"},
-		{"300px", rtl, onRuby(`אב` + absRight + `<span></span></span>XY`), "300x15 |0:@295Y |5:@269XYבא [266,5,3,5]"},
+		{"300px", rtlRubyAlignStart, onRuby(`אב` + absRight + `<span></span></span>XY`), "300x15 |0:@295Y |5:@269XYבא [266,5,3,5]"},
 	})
 }

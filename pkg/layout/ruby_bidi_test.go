@@ -11,6 +11,8 @@ import (
 // were read off a screenshot: getClientRects counts the room to the glyph.
 const rubyAlignStart = "ruby-align:start"
 
+const rtlRubyAlignStart = "direction:rtl;" + rubyAlignStart
+
 // TestRubyAnnotationBidiReorder checks the visual order of an annotation line,
 // which is reordered on its own, before the room of ruby-align goes between
 // its items (LogicalLineBuilder::PlaceRubyAnnotation, core/layout/inline/
@@ -29,7 +31,7 @@ func TestRubyAnnotationBidiReorder(t *testing.T) {
 		{"100px", "", `<ruby>XXXXXX` + override + `XY<ib 20></>Y</rt></ruby>`, "100x21 |6:@13Y@38YX |11:@0XXXXXX"},
 		{"100px", rubyAlignStart, `<ruby>XXXXXX<rt>X<bdo dir=rtl>XY<B>Y</>X</bdo>Y</rt></ruby>`, "100x15 |0:@0XX@14Y@23YXY |5:@0XXXXXX"},
 		{"100px", rubyAlignStart, `<ruby>XXXXXX<rt>XY<S>Y<E>XY</>X</>X</rt></ruby>`, "100x15 |0:@0XY@16YXY@37XX |5:@0XXXXXX"},
-		{"100px", "direction:rtl;" + rubyAlignStart, `<ruby>XXXXXX<rt>XY<S>Y<E>XY</>X</>X</rt></ruby>`, "100x15 |0:@53XY@69YXY@90XX |5:@40XXXXXX"},
+		{"100px", rtlRubyAlignStart, `<ruby>XXXXXX<rt>XY<S>Y<E>XY</>X</>X</rt></ruby>`, "100x15 |0:@53XY@69YXY@90XX |5:@40XXXXXX"},
 		{"100px", "ruby-align:space-between", `<ruby>XXXXXX<rt dir=rtl>X, Y Y!</rt></ruby>`, "100x15 |0:@0!X,@33Y@55Y |5:@0XXXXXX"},
 		{"100px", "ruby-align:center", `<ruby>XXXXXX<rt dir=rtl>X, Y Y!</rt></ruby>`, "100x15 |0:@13!X,@33Y@43Y |5:@0XXXXXX"},
 		{"100px", "", `<ruby>XXXXXX<rt dir=rtl>X, Y Y!</rt></ruby>`, "100x15 |0:@4!X,@32Y@51Y |5:@0XXXXXX"},
@@ -52,8 +54,8 @@ func TestRubyBaseBidiReorder(t *testing.T) {
 		{"100px", rubyAlignStart, `<ruby><bdo dir=rtl>X<B>Y<B>XY</>Y</>X</bdo><rt>Y</rt></ruby>`, "100x15 |0:@0Y |5:@0X@14Y@28YX@52Y@66X"},
 		{"100px", rubyAlignStart, `<ruby><bdo dir=rtl><S>Y<span dir=ltr style="unicode-bidi:bidi-override;padding-left:3px">XY</span>Y</>X</bdo><rt>Y</rt></ruby>`, "100x15 |0:@0Y |5:@0X@16Y@29XYY"},
 		{"100px", rubyAlignStart, `<ruby>X<S>Y<E>XY</>Y</>X<rt>Y</rt></ruby>`, "100x15 |0:@0Y |5:@0X@16YXY@52YX"},
-		{"100px", "direction:rtl;" + rubyAlignStart, `<ruby>X<S>Y<E>XY</>Y</>X<rt>Y</rt></ruby>`, "100x15 |0:@95Y |5:@28X@44YXY@80YX"},
-		{"100px", "direction:rtl;" + rubyAlignStart, `<ruby>X <S>Y XX</>, Y<rt>Y</rt></ruby>`, "100x15 |0:@95Y |5:@4X@30Y@50XX,@90Y"},
+		{"100px", rtlRubyAlignStart, `<ruby>X<S>Y<E>XY</>Y</>X<rt>Y</rt></ruby>`, "100x15 |0:@95Y |5:@28X@44YXY@80YX"},
+		{"100px", rtlRubyAlignStart, `<ruby>X <S>Y XX</>, Y<rt>Y</rt></ruby>`, "100x15 |0:@95Y |5:@4X@30Y@50XX,@90Y"},
 	})
 }
 
@@ -82,14 +84,25 @@ func TestRubyColumnAfterLastAnnotation(t *testing.T) {
 	}...))
 }
 
-// inlineBoxNotation is what the contents of TestRubyInlineBoxBidiSplit write
-// for boxes that linePositions reports.
+// inlineBoxNotation is what the contents of the tests below write for boxes that
+// linePositions reports.
 var inlineBoxNotation = strings.NewReplacer(
+	"<L>", `<span class=q style="background:#9f9;padding-left:5px">`,
 	"<Q>", `<span class=q style="background:#9f9">`,
 	"<P>", `<span class=q style="background:#9f9;padding:0 2px 0 5px;margin:0 3px 0 4px">`,
 	"<CLONE>", `<span class=q style="background:#9f9;padding:0 2px 0 5px;box-decoration-break:clone">`,
 	"<REL>", `<span class=q style="background:#9f9;position:relative;left:7px;top:3px">`,
 	"<IB>", `<span class=q style="background:#9f9;display:inline-block;width:6px;height:5px"></span>`)
+
+// checkInlineBoxPositions is checkLinePositions for contents in
+// inlineBoxNotation.
+func checkInlineBoxPositions(t *testing.T, cases []linePositionCase) {
+	t.Helper()
+	for i := range cases {
+		cases[i].content = inlineBoxNotation.Replace(cases[i].content)
+	}
+	checkLinePositions(t, cases)
+}
 
 // TestRubyInlineBoxBidiSplit checks the fragments of an inline box of a ruby
 // base or annotation whose edge is inside a run of the other direction. The
@@ -104,19 +117,19 @@ var inlineBoxNotation = strings.NewReplacer(
 // have edges is without an annotation in rtl, where Chrome starts the
 // annotation at the edge.
 func TestRubyInlineBoxBidiSplit(t *testing.T) {
-	cases := []linePositionCase{
+	checkInlineBoxPositions(t, []linePositionCase{
 		{"300px", rubyAlignStart, `<ruby><Q>Xאב</><Q>גדY</><rt>Y</rt></ruby>`, "300x15 |0:@0Y |5:@0XדגבאY [0,5,10,10] [10,5,8,10] [18,5,11,10] [29,5,10,10]"},
 		{"300px", rubyAlignStart, `<ruby>XXXXXXXXXXXX<rt><Q>Xאב</><Q>גדY</></rt></ruby>`, "300x15 |0:@0XדגבאY |5:@0XXXXXXXXXXXX [0,0,5,5] [14,0,106,5] [5,0,4,5] [9,0,5,5]"},
 		{"300px", rubyAlignStart, `<ruby><Q>אבX</><Q>Yגד</><rt>Y</rt></ruby>`, "300x15 |0:@0Y |5:@0באXYדג [0,5,21,10] [21,5,18,10]"},
 		{"300px", rubyAlignStart, `<ruby>XXXXXXXXXXXX<rt><Q>אבX</><Q>Yגד</></rt></ruby>`, "300x15 |0:@0באXYדג |5:@0XXXXXXXXXXXX [0,0,10,5] [10,0,110,5]"},
 		{"300px", rubyAlignStart, `<ruby><P>Xאב</><P>גדY</><rt>Y</rt></ruby>`, "300x15 |0:@0Y |5:@9X@28דגבא@52Y [23,5,13,10] [36,5,13,10] [4,5,15,10] [52,5,12,10]"},
 		{"300px", rubyAlignStart, `<ruby>XXXXXXXXXXXX<rt><P>Xאב</><P>גדY</></rt></ruby>`, "300x15 |0:@9X@23דגבא@37Y |5:@0XXXXXXXXXXXX [18,0,9,5] [27,0,7,5] [37,0,80,5] [4,0,10,5]"},
-		{"300px", "direction:rtl;" + rubyAlignStart, `<ruby><Q>Xאב</><Q>גדY</><rt>Y</rt></ruby>`, "300x15 |0:@295Y |5:@261YדגבאX [261,5,18,10] [279,5,21,10]"},
-		{"300px", "direction:rtl;" + rubyAlignStart, `<ruby>XXXXXXXXXXXX<rt><Q>Xאב</><Q>גדY</></rt></ruby>`, "300x15 |0:@281YדגבאX |5:@180XXXXXXXXXXXX [180,0,110,5] [290,0,10,5]"},
-		{"300px", "direction:rtl;" + rubyAlignStart, `<ruby><Q>אבX</><Q>Yגד</><rt>Y</rt></ruby>`, "300x15 |0:@295Y |5:@261דגXYבא [261,5,8,10] [269,5,10,10] [279,5,10,10] [289,5,11,10]"},
-		{"300px", "direction:rtl;" + rubyAlignStart, `<ruby>XXXXXXXXXXXX<rt><Q>אבX</><Q>Yגד</></rt></ruby>`, "300x15 |0:@281דגXYבא |5:@180XXXXXXXXXXXX [180,0,105,5] [285,0,5,5] [290,0,5,5] [295,0,5,5]"},
-		{"300px", "direction:rtl;" + rubyAlignStart, `<ruby>X<P>Yאב</><P>גדX</>Y<rt></rt></ruby>`, "300x10 |0:@222XYדג@264באXY [217,0,15,10] [242,0,10,10] [259,0,16,10] [285,0,12,10]"},
-		{"300px", "direction:rtl;" + rubyAlignStart, `<ruby>XXXXXXXXXXXX<rt><P>Xאב</><P>גדY</></rt></ruby>`, "300x15 |0:@262Yדג@285באX |5:@180XXXXXXXXXXXX [184,0,89,5] [280,0,17,5]"},
+		{"300px", rtlRubyAlignStart, `<ruby><Q>Xאב</><Q>גדY</><rt>Y</rt></ruby>`, "300x15 |0:@295Y |5:@261YדגבאX [261,5,18,10] [279,5,21,10]"},
+		{"300px", rtlRubyAlignStart, `<ruby>XXXXXXXXXXXX<rt><Q>Xאב</><Q>גדY</></rt></ruby>`, "300x15 |0:@281YדגבאX |5:@180XXXXXXXXXXXX [180,0,110,5] [290,0,10,5]"},
+		{"300px", rtlRubyAlignStart, `<ruby><Q>אבX</><Q>Yגד</><rt>Y</rt></ruby>`, "300x15 |0:@295Y |5:@261דגXYבא [261,5,8,10] [269,5,10,10] [279,5,10,10] [289,5,11,10]"},
+		{"300px", rtlRubyAlignStart, `<ruby>XXXXXXXXXXXX<rt><Q>אבX</><Q>Yגד</></rt></ruby>`, "300x15 |0:@281דגXYבא |5:@180XXXXXXXXXXXX [180,0,105,5] [285,0,5,5] [290,0,5,5] [295,0,5,5]"},
+		{"300px", rtlRubyAlignStart, `<ruby>X<P>Yאב</><P>גדX</>Y<rt></rt></ruby>`, "300x10 |0:@222XYדג@264באXY [217,0,15,10] [242,0,10,10] [259,0,16,10] [285,0,12,10]"},
+		{"300px", rtlRubyAlignStart, `<ruby>XXXXXXXXXXXX<rt><P>Xאב</><P>גדY</></rt></ruby>`, "300x15 |0:@262Yדג@285באX |5:@180XXXXXXXXXXXX [184,0,89,5] [280,0,17,5]"},
 		{"300px", rubyAlignStart, `<ruby><Q>X<P>Yאב</>ג</>דY<rt>Y</rt></ruby>`, "300x15 |0:@0Y |5:@0X@19Yדגבא@53Y [0,5,29,10] [14,5,15,10] [34,5,19,10] [37,5,13,10]"},
 		{"300px", rubyAlignStart, `<ruby>XXXXXXXXXXXX<rt><Q>X<P>Yאב</>ג</>דY</rt></ruby>`, "300x15 |0:@0X@14Yדגבא@33Y |5:@0XXXXXXXXXXXX [0,0,19,5] [21,0,12,5] [23,0,7,5] [9,0,10,5]"},
 		{"300px", rubyAlignStart, `<ruby>X<CLONE>Yאב</>גדX<rt>Y</rt></ruby>`, "300x15 |0:@0Y |5:@0X@15Yדגבא@46X [10,5,15,10] [33,5,13,10]"},
@@ -126,13 +139,9 @@ func TestRubyInlineBoxBidiSplit(t *testing.T) {
 		{"300px", rubyAlignStart, `<Q>X<ruby>Yאב<rt>Y</rt></ruby></>גדX`, "300x15 |0:@10Y |5:@0XYבאדגX [0,5,31,10]"},
 		// A box in one piece, in rtl: an empty one with its padding, and that
 		// of the ruby text, whose padding at the top and bottom is the line's.
-		{"300px", "direction:rtl;" + rubyAlignStart, `<ruby>XXXXXXXX<rt>אב<CLONE></>גד</rt></ruby>`, "300x15 |0:@284דג@295בא |5:@220XXXXXXXX [288,0,7,5]"},
-		{"300px", "direction:rtl;" + rubyAlignStart, `<ruby>XXXX<rt style="padding:7px 1px 2px 4px">אב</rt></ruby>`, "300x24 |7:@294בא |14:@260XXXX"},
-	}
-	for i := range cases {
-		cases[i].content = inlineBoxNotation.Replace(cases[i].content)
-	}
-	checkLinePositions(t, cases)
+		{"300px", rtlRubyAlignStart, `<ruby>XXXXXXXX<rt>אב<CLONE></>גד</rt></ruby>`, "300x15 |0:@284דג@295בא |5:@220XXXXXXXX [288,0,7,5]"},
+		{"300px", rtlRubyAlignStart, `<ruby>XXXX<rt style="padding:7px 1px 2px 4px">אב</rt></ruby>`, "300x24 |7:@294בא |14:@260XXXX"},
+	})
 
 	for _, tc := range []struct{ writingMode, content, want string }{
 		{"vertical-rl", `<ruby><Q>Xאב</><Q>גדY</><rt><Q>Xאב</>גדY</rt></ruby>`, " [0,0,10,10] [0,10,10,8] [0,18,10,11] [0,29,10,10] [10,0,5,5] [10,9,5,5]"},
@@ -154,15 +163,14 @@ func TestRubyInlineBoxBidiSplit(t *testing.T) {
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); and which contents of a base are in
 // a box with vertical-align: top. The wants are Chrome 159's.
 func TestRubyLineReadInTextOrder(t *testing.T) {
-	const rtl = "direction:rtl;" + rubyAlignStart
 	checkLinePositions(t, []linePositionCase{
 		{"300px", rubyAlignStart, `<ruby>` + absRight + `X<span></span></span>אבגד<rt>Y</rt></ruby>`, "300x15 |0:@0Y |5:@0Xדגבא [7,5,3,5]"},
-		{"300px", rtl, `<ruby>` + absLeft + `אב<span></span></span>XY<rt>Y</rt></ruby>`, "300x15 |0:@295Y |5:@269XYבא [289,5,3,5]"},
-		{"300px", rtl, `<ruby>XXXX<rt style="padding:7px 1px 2px 4px"><span></span></rt></ruby>`, "300x24 |14:@260XXXX"},
+		{"300px", rtlRubyAlignStart, `<ruby>` + absLeft + `אב<span></span></span>XY<rt>Y</rt></ruby>`, "300x15 |0:@295Y |5:@269XYבא [289,5,3,5]"},
+		{"300px", rtlRubyAlignStart, `<ruby>XXXX<rt style="padding:7px 1px 2px 4px"><span></span></rt></ruby>`, "300x24 |14:@260XXXX"},
 		{"300px", rubyAlignStart, `<ruby>XXXX<rt style="padding:7px 1px 2px 4px"><span></span></rt></ruby>`, "300x24 |14:@0XXXX"},
-		{"300px", rtl, `<ruby>XXXX<rt style="padding:7px 0 2px"><span></span></rt></ruby>`, "300x10 |0:@260XXXX"},
+		{"300px", rtlRubyAlignStart, `<ruby>XXXX<rt style="padding:7px 0 2px"><span></span></rt></ruby>`, "300x10 |0:@260XXXX"},
 		{"300px", rubyAlignStart, `<ruby>XXXX<rt style="padding:7px 0 2px"></rt></ruby>`, "300x10 |0:@0XXXX"},
-		{"300px", rtl, `<ruby>XXXX<rt style="margin:7px 0 2px;padding:3px 0 1px"><span></span></rt></ruby>`, "300x19 |9:@260XXXX"},
+		{"300px", rtlRubyAlignStart, `<ruby>XXXX<rt style="margin:7px 0 2px;padding:3px 0 1px"><span></span></rt></ruby>`, "300x19 |9:@260XXXX"},
 		{"300px", rubyAlignStart, `<ruby>XXXX<rt class=q style="background:#9f9;margin:7px 0 2px;padding:3px 0 1px"><span></span></rt></ruby>`, "300x19 |9:@0XXXX [0,7,40,0]"},
 		// Edges that add up to nothing are edges.
 		{"300px", rubyAlignStart, `<ruby>XXXX<rt style="padding:7px 5px;margin:0 -5px"></rt></ruby>`, "300x29 |19:@0XXXX"},
@@ -173,4 +181,39 @@ func TestRubyLineReadInTextOrder(t *testing.T) {
 	if got := describeLayout(t, page, func(m *Box) string { return fmt.Sprint(m.Height) }); got != "120" {
 		t.Errorf("vertical-align: top in a base: the line is %spx high, want 120px", got)
 	}
+}
+
+// TestRubyBaseEndsAtTheLevelOfWhatFollows checks where an empty inline box at
+// the end of a ruby base goes: beside the text before it if the ruby text, which
+// comes next, reads the same way, and to the end of the base if not. Blink ends
+// the base with a kRubyLinePlaceholder (InlineItemsBuilder::EnterInline, core/
+// layout/inline/inline_items_builder.cc:1600), which has the bidi level of the
+// text after it (InlineItem::SetBidiLevel, inline_item.cc:238-251), and the tags
+// before it take its level (LogicalLineBuilder::BidiReorder,
+// logical_line_builder.cc:738-750, all @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The wants are Chrome 159's.
+func TestRubyBaseEndsAtTheLevelOfWhatFollows(t *testing.T) {
+	checkInlineBoxPositions(t, []linePositionCase{
+		{"300px", rtlRubyAlignStart, `<ruby>XY<L></><rt>Y</rt></ruby>`, "300x15 |0:@295Y |5:@275XY [295,5,5,10]"},
+		{"300px", rtlRubyAlignStart, `<ruby>XY<L></><rt>גד</rt></ruby>`, "300x15 |0:@296דג |5:@280XY [275,5,5,10]"},
+		{"300px", rubyAlignStart, `<ruby>אב<L></><rt>ד</rt></ruby>`, "300x15 |0:@0ד |5:@5בא [0,5,5,10]"},
+		{"300px", rubyAlignStart, `<ruby>אב<L></><rt>XY</rt></ruby>`, "300x15 |0:@0XY |5:@0בא [11,5,5,10]"},
+		// A box that is not empty is where its text is.
+		{"300px", rtlRubyAlignStart, `<ruby>XY<L>X</><rt>Y</rt></ruby>`, "300x15 |0:@295Y |5:@265XY@290X [285,5,15,10]"},
+		{"300px", rtlRubyAlignStart, `<ruby>XY<L>X</><rt>גד</rt></ruby>`, "300x15 |0:@296דג |5:@265XY@290X [285,5,15,10]"},
+		{"300px", rubyAlignStart, `<ruby>אב<L>ג</><rt>ד</rt></ruby>`, "300x15 |0:@0ד |5:@5גבא [0,5,8,10]"},
+		// Without ruby text the end of the column comes next.
+		{"300px", rtlRubyAlignStart, `<ruby>XY<L></><rt></rt></ruby>`, "300x10 |0:@280XY [275,0,5,10]"},
+		{"300px", rtlRubyAlignStart, `<ruby>XY<L></></ruby>`, "300x10 |0:@280XY [275,0,5,10]"},
+		{"300px", rubyAlignStart, `<ruby>אב<L></><rt></rt></ruby>`, "300x10 |0:@0בא [11,0,5,10]"},
+		{"300px", rubyAlignStart, `<ruby>אב<L></></ruby>`, "300x10 |0:@0בא [11,0,5,10]"},
+		// A ruby in the ruby text, and in the base.
+		{"300px", rtlRubyAlignStart, `<ruby>XYXYXY<rt><ruby>XY<L></><rt>Y</rt></ruby></rt></ruby>`, "300x18 |0:@252Y |3:@285XY |8:@240XYXYXY [295,3,5,5]"},
+		{"300px", rtlRubyAlignStart, `<ruby>XY<L></><rt><ruby>Y<rt>גד</rt></ruby></rt></ruby>`, "300x18 |0:@278דג |3:@295Y |8:@280XY [275,8,5,10]"},
+		{"300px", rubyAlignStart, `<ruby>אבאבאב<rt><ruby>אב<L></><rt>ד</rt></ruby></rt></ruby>`, "300x18 |0:@0ד |3:@5בא |8:@0באבאבא [0,3,5,5]"},
+		{"300px", rtlRubyAlignStart, `<ruby><ruby>XY<L></><rt>Y</rt></ruby><L></><rt>Y</rt></ruby>`, "300x20 |0:@295Y |5:@295Y |10:@275XY [270,10,5,10] [295,10,5,10]"},
+		{"300px", rtlRubyAlignStart, `<ruby><ruby>XY<L></><rt>Y</rt></ruby><L></><rt>גד</rt></ruby>`, "300x20 |0:@296דג |5:@295Y |10:@275XY [270,10,5,10] [295,10,5,10]"},
+		{"300px", rubyAlignStart, `<ruby><ruby>אב<L></><rt>ד</rt></ruby><L></><rt>ד</rt></ruby>`, "300x20 |0:@0ד |5:@0ד |10:@5בא [0,10,5,10] [16,10,5,10]"},
+		{"300px", rubyAlignStart, `<ruby><ruby>אב<L></><rt>ד</rt></ruby><L></><rt>XY</rt></ruby>`, "300x20 |0:@0XY |5:@0ד |10:@5בא [0,10,5,10] [16,10,5,10]"},
+	})
 }
