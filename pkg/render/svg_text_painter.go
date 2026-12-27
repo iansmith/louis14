@@ -358,8 +358,10 @@ func (tp *svgTextPainter) paintSegmentGlyphs(font *svgTextFont, seg resolvedSVGT
 		pieceX := seg.x
 		for _, piece := range font.layer.spacedPieces(seg.text) {
 			prevEnd := 0.0
-			for i, ch := range piece.text {
-				end := r.measureTextStr(piece.text[:i+utf8.RuneLen(ch)], font.fontID, font.layer.featureInputs())
+			for i := 0; i < len(piece.text); {
+				ch, size := utf8.DecodeRuneInString(piece.text[i:])
+				i += size
+				end := r.measureTextStr(piece.text[:i], font.fontID, font.layer.featureInputs())
 				adv, glyphX := end-prevEnd, pieceX+prevEnd
 				// A space has an advance but no glyph contour to stroke — Ahem's
 				// "space" glyph (confirmed via font dump) is a zero-contour

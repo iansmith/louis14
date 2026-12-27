@@ -310,6 +310,10 @@ type PaintLayer struct {
 	// (textPart), which has the whole fragment's result.
 	textStart int
 
+	// textParent is the box that vertical text is moved to a whole pixel with
+	// (textPaintBox), nil for other text.
+	textParent *layout.Box
+
 	// TextDecorationSkipInk is the resolved text-decoration-skip-ink property
 	// (CSS Text Decor 4 §1.1.5). When auto (the default), the decoration line
 	// is interrupted where it would otherwise cross over a glyph's extent.
@@ -1257,6 +1261,9 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	layer.WordSpacing = s.GetWordSpacing()
 	layer.TabSize, layer.TabSizeIsLength = s.GetTabSize()
 	layer.IsVerticalText = box.IsVerticalText
+	if box.IsVerticalText && box.Text != "" {
+		layer.textParent = textParentBox(box)
+	}
 	layer.IsSidewaysLR = box.IsSidewaysLR
 	layer.IsSidewaysRL = box.IsSidewaysRL
 	layer.IsWritingModeVerticalLR = box.IsWritingModeVerticalLR

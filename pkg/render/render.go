@@ -5556,6 +5556,10 @@ func (p *highlightPainter) segmentClipRect(lineLeft, lineRight highlightEdgeInfo
 		advEnd = pad * 4
 	}
 	clipX, clipY, clipW, clipH := localRect(p.layer, lineLeft.x-advStart, lineRight.x-lineLeft.x+advStart+advEnd, p.crossOrigin-pad, p.crossExtent+2*pad)
+	// The text is clipped where it is painted (HighlightPainter::box_origin_,
+	// core/paint/text_fragment_painter.cc:643-645 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	clipY += p.layer.textPaintShift()
 	return math.Floor(clipX), math.Floor(clipY), math.Ceil(clipX + clipW), math.Ceil(clipY + clipH)
 }
 
@@ -5954,24 +5958,28 @@ func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer,
 
 // textPaintBox returns the box that layer's text, its decorations and its
 // emphasis marks are painted in, of box, that of the text's fragment or of a
-// part of it: that of vertical text is moved so that the line it is in starts at
-// a whole pixel (ComputePhysicalBoxGeometry, core/paint/
-// text_fragment_painter.cc:67-101 @ feb46ee808abee961e9321277b70b55697d3f8ad).
-// Blink rounds the top of the inline box around the text, if that paints
-// anything, in place of the line's, and moves horizontal text too, whose
-// baseline is rounded here instead (drawFragmentText). Highlight backgrounds
-// stay where the box is (selection_offset).
+// part of it: box moved by textPaintShift.
 func (layer *PaintLayer) textPaintBox(box *layout.Box) *layout.Box {
-	if !layer.IsVerticalText {
-		return box
-	}
-	line := containingLineBox(box)
-	if line == nil {
+	shift := layer.textPaintShift()
+	if shift == 0 {
 		return box
 	}
 	moved := *box
-	moved.Y += math.Round(line.Y) - line.Y
+	moved.Y += shift
 	return &moved
+}
+
+// textPaintShift is how far down vertical text is painted from where its box
+// is, so that the box around it (textParentBox) starts at a whole pixel
+// (ComputePhysicalBoxGeometry, core/paint/text_fragment_painter.cc:67-101 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Blink moves horizontal text too,
+// whose baseline is rounded here instead (drawFragmentText). Highlight
+// backgrounds stay where the box is (selection_offset).
+func (layer *PaintLayer) textPaintShift() float64 {
+	if layer.textParent == nil {
+		return 0
+	}
+	return math.Round(layer.textParent.Y) - layer.textParent.Y
 }
 
 // drawUprightClusters draws on dc the clusters of an upright vertical text
@@ -6082,17 +6090,16 @@ func (r *Renderer) emphasizedCharacters(layer *PaintLayer, info textFragmentPain
 	if info.shapeResult != nil {
 		// The text is left-to-right: shapeResultToDraw gives no result of
 		// a right-to-left text with marks.
-		clusterEnds := text.GraphemeClusterEnds(info.box.Text)
-		// They are those of str: info may have more glyphs, of a ligature
-		// the part starts in (sliceWithPartialGlyphs).
-		result, offset := info.box.TextShapeResult, layer.textStart
-		position := result.CaretPositionForOffset(offset, clusterEnds)
-		start := 0
+		// The characters are those of str: info may have more glyphs, of
+		// a ligature the part starts in (sliceWithPartialGlyphs).
+		offsets := []int{layer.textStart}
 		for _, end := range text.GraphemeClusterEnds(str) {
-			first, _ := utf8.DecodeRuneInString(str[start:])
-			next := result.CaretPositionForOffset(offset+end, clusterEnds)
-			characters = append(characters, emphasizedCharacter{first: first, advance: next - position})
-			start, position = end, next
+			offsets = append(offsets, layer.textStart+end)
+		}
+		positions := info.box.TextShapeResult.CaretPositionsForOffsets(offsets, text.GraphemeClusterEnds(info.box.Text))
+		for i, offset := range offsets[:len(offsets)-1] {
+			first, _ := utf8.DecodeRuneInString(str[offset-layer.textStart:])
+			characters = append(characters, emphasizedCharacter{first: first, advance: positions[i+1] - positions[i]})
 		}
 		return characters
 	}
@@ -6576,17 +6583,8 @@ func (r *Renderer) spaceWidthsAtEnds(layer *PaintLayer) (start, end float64) {
 		return layer.decorationInlineSize(), layer.decorationInlineSize()
 	}
 	if fromResult {
-		clusterEnds := text.GraphemeClusterEnds(str)
-		position := func(offset int) float64 {
-			return box.TextShapeResult.CaretPositionForOffset(offset, clusterEnds)
-		}
-		if leading > 0 {
-			start = math.Abs(position(leading) - position(0))
-		}
-		if trailing < len(str) {
-			end = math.Abs(position(len(str)) - position(trailing))
-		}
-		return start, end
+		positions := box.TextShapeResult.CaretPositionsForOffsets([]int{0, leading, trailing, len(str)}, text.GraphemeClusterEnds(str))
+		return math.Abs(positions[1] - positions[0]), math.Abs(positions[3] - positions[2])
 	}
 
 	fontID := r.fontIDForLayer(layer)
