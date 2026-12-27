@@ -6078,12 +6078,14 @@ func (r *Renderer) emphasizedCharacters(layer *PaintLayer, info textFragmentPain
 		// The text is left-to-right: shapeResultToDraw gives no result of
 		// a right-to-left text with marks.
 		clusterEnds := text.GraphemeClusterEnds(info.box.Text)
-		offset := info.from
+		result, offset := info.box.TextShapeResult, info.from
+		position := result.CaretPositionForOffset(offset, clusterEnds)
+		// Called once for each cluster, in order.
 		advance = func(c spacedText) float64 {
-			start := offset
+			start := position
 			offset += len(c.text)
-			return info.box.TextShapeResult.CaretPositionForOffset(offset, clusterEnds) -
-				info.box.TextShapeResult.CaretPositionForOffset(start, clusterEnds)
+			position = result.CaretPositionForOffset(offset, clusterEnds)
+			return position - start
 		}
 	}
 	for _, c := range layer.spacedClusters(str) {
@@ -6569,7 +6571,13 @@ func (r *Renderer) spaceWidthsAtEnds(layer *PaintLayer) (start, end float64) {
 		position := func(offset int) float64 {
 			return box.TextShapeResult.CaretPositionForOffset(offset, clusterEnds)
 		}
-		return math.Abs(position(leading) - position(0)), math.Abs(position(len(str)) - position(trailing))
+		if leading > 0 {
+			start = math.Abs(position(leading) - position(0))
+		}
+		if trailing < len(str) {
+			end = math.Abs(position(len(str)) - position(trailing))
+		}
+		return start, end
 	}
 
 	fontID := r.fontIDForLayer(layer)
