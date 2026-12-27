@@ -5597,6 +5597,20 @@ func (r *Renderer) fontPathForLayer(layer *PaintLayer) string {
 	return r.fontOfLayer(layer).FontPathForCharacter(' ')
 }
 
+// fontAscentAndDescent is the ascent and descent of the primary font of
+// layer's text at fontSize, the ones layout places the text's box by
+// (textFragmentMetrics): whole pixels, of the face's ascent-override and
+// descent-override if it has them. Blink rounds them once, for layout and
+// paint alike (FontMetrics::AscentDescentWithHacks, platform/fonts/
+// font_metrics.cc:63-66, :116-118, which SimpleFontData::PlatformInit keeps,
+// simple_font_data.cc:131-136), and paints text at the integer Ascent()
+// (TextFragmentPainter::Paint, core/paint/text_fragment_painter.cc:517-518),
+// all @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+func (r *Renderer) fontAscentAndDescent(layer *PaintLayer, fontSize float64) (ascent, descent float64) {
+	fontPath := r.fontPathForLayer(layer)
+	return text.FontAscentFromFont(fontSize, fontPath, r.fonts.Registry), text.FontDescentFromFont(fontSize, fontPath, r.fonts.Registry)
+}
+
 // usedFontUnderlineThickness returns textDecorationInfo's reader of that
 // name for layer's text. The thickness is the primary font's post table
 // value at the font's size (SimpleFontData::PlatformInit,
@@ -5846,8 +5860,7 @@ func (r *Renderer) paintTextFragment(layer *PaintLayer, info textFragmentPaintIn
 	if fontID < 0 {
 		return
 	}
-	metrics := r.dc.GetFontMetrics(fontID)
-	ascent := float64(metrics.Ascent) / 64.0
+	ascent, _ := r.fontAscentAndDescent(layer, layer.FontSize)
 
 	sideways := layer.isSideways()
 	if sideways && (box.Width <= 0 || box.Height <= 0) {
@@ -5871,7 +5884,7 @@ func (r *Renderer) paintTextFragment(layer *PaintLayer, info textFragmentPaintIn
 		decorate = func(onlyLineThrough bool) {
 			r.dc.Push()
 			rotated := concatRelativeToPhysical(r.dc, box, layer.IsSidewaysLR)
-			r.drawTextDecoration(layer, str, rotated, fontID, ascent, skip, onlyLineThrough)
+			r.drawTextDecoration(layer, str, rotated, fontID, skip, onlyLineThrough)
 			r.dc.Pop()
 		}
 	case layer.IsVerticalText:
@@ -5885,11 +5898,11 @@ func (r *Renderer) paintTextFragment(layer *PaintLayer, info textFragmentPaintIn
 			glyphs = r.skipInkGlyphs(layer, str, fontID, box.Y)
 		}
 		decorate = func(onlyLineThrough bool) {
-			r.drawLineRelativeTextDecoration(layer, box, fontID, ascent, glyphs, skip, onlyLineThrough)
+			r.drawLineRelativeTextDecoration(layer, box, glyphs, skip, onlyLineThrough)
 		}
 	default:
 		decorate = func(onlyLineThrough bool) {
-			r.drawTextDecoration(layer, str, box, fontID, ascent, skip, onlyLineThrough)
+			r.drawTextDecoration(layer, str, box, fontID, skip, onlyLineThrough)
 		}
 	}
 
@@ -5988,7 +6001,7 @@ func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer,
 // core/paint/text_fragment_painter.cc:511-521 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *Renderer) textFitAscent(layer *PaintLayer, scale *layout.TextFitScale) float64 {
-	ascent, _ := layout.FixedAscentAndDescent(layer.FontSize*scale.FontScale, r.fontPathForLayer(layer), false)
+	ascent, _ := r.fontAscentAndDescent(layer, layer.FontSize*scale.FontScale)
 	return ascent * scale.Scale
 }
 
@@ -6668,14 +6681,13 @@ func (r *Renderer) spaceWidthsAtEnds(layer *PaintLayer) (start, end float64) {
 // skip is what text-decoration-skip-spaces takes off the lines' ends
 // (computeSpaceSkipWidths). onlyLineThrough controls the paint phase (see
 // drawOneAppliedTextDecoration).
-func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layout.Box, fontID int32, ascent float64, skip spaceSkipWidths, onlyLineThrough bool) {
+func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layout.Box, fontID int32, skip spaceSkipWidths, onlyLineThrough bool) {
 	// Fast path when there are no accumulated decorations and no legacy entry.
 	if !layer.hasTextDecoration() {
 		return
 	}
 
-	metrics := r.dc.GetFontMetrics(fontID)
-	descent := float64(metrics.Descent) / 64.0
+	ascent, descent := r.fontAscentAndDescent(layer, layer.FontSize)
 	// The lines span the fragment's laid-out inline size
 	// (PaintLayer.decorationInlineSize).
 	inlineSize := layer.decorationInlineSize()
@@ -7098,12 +7110,11 @@ func (layer *PaintLayer) hasTextDecoration() bool {
 // onlyLineThrough picks the line-through, painted after the glyphs, over
 // the under- and overlines, painted before them, as drawTextDecoration's
 // does.
-func (r *Renderer) drawLineRelativeTextDecoration(layer *PaintLayer, box *layout.Box, fontID int32, ascent float64, glyphs []glyphExtent, skip spaceSkipWidths, onlyLineThrough bool) {
+func (r *Renderer) drawLineRelativeTextDecoration(layer *PaintLayer, box *layout.Box, glyphs []glyphExtent, skip spaceSkipWidths, onlyLineThrough bool) {
 	r.dc.Push() // the decorations' colours stay off the glyphs
 	defer r.dc.Pop()
 
-	metrics := r.dc.GetFontMetrics(fontID)
-	descent := float64(metrics.Descent) / 64.0
+	ascent, descent := r.fontAscentAndDescent(layer, layer.FontSize)
 
 	// Upright text's line-under side is physical left in vertical-rl and
 	// vertical-lr alike: Blink rotates both clockwise (TextFragmentPainter::

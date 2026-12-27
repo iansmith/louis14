@@ -3409,8 +3409,8 @@ func (r *Renderer) textInkOverflowRect(layer *PaintLayer) geometry.PhysicalRect 
 	ink := fragmentRect(box)
 	if len(layer.AppliedTextDecorations) > 0 && !layer.IsVerticalText && !layer.IsSidewaysRL && !layer.IsSidewaysLR {
 		if fontID := r.openFont(r.fontPathForLayer(layer), layer.FontSize); fontID >= 0 {
-			m := r.dc.GetFontMetrics(fontID)
-			info := newTextDecorationInfo(box, box.Width, layer.FontSize, float64(m.Ascent)/64, float64(m.Descent)/64, r.usedFontUnderlineThickness(layer))
+			ascent, descent := r.fontAscentAndDescent(layer, layer.FontSize)
+			info := newTextDecorationInfo(box, box.Width, layer.FontSize, ascent, descent, r.usedFontUnderlineThickness(layer))
 			lo, hi := box.Y, box.Y+box.Height
 			for _, td := range layer.AppliedTextDecorations {
 				t := info.computeThickness(td)

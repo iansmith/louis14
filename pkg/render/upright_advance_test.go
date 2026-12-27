@@ -65,8 +65,7 @@ func TestDrawLineRelativeTextDecoration_LengthIsUprightAdvance(t *testing.T) {
 		Box: box, FontFamily: "serif", FontSize: size, IsVerticalText: true,
 		TextDecoration: css.TextDecorationLineThrough, TextDecorationColor: red, TextDecorationThickness: 2,
 	}
-	fontID := r.fontIDForLayer(layer)
-	r.drawLineRelativeTextDecoration(layer, box, fontID, float64(r.dc.GetFontMetrics(fontID).Ascent)/64, nil, spaceSkipWidths{}, true)
+	r.drawLineRelativeTextDecoration(layer, box, nil, spaceSkipWidths{}, true)
 
 	rowHasRed := func(y int) bool {
 		for x := 0; x < target.Bounds().Dx(); x++ {
