@@ -324,7 +324,7 @@ func CreateForTabulationCharacters(space *ShapeResult, direction geometry.Direct
 	run := ShapeResultRun{StartIndex: startIndex, NumCharacters: length, RTL: r.isRTL(), Glyphs: make([]ShapeResultGlyph, length), script: language.Common}
 	glyph := uint32(0)
 	if space.NumGlyphs() > 0 {
-		run.FontPath, glyph = space.Runs[0].FontPath, space.Runs[0].Glyphs[0].Glyph
+		run.FontPath, run.FontSize, glyph = space.Runs[0].FontPath, space.Runs[0].FontSize, space.Runs[0].Glyphs[0].Glyph
 	}
 	advance := inlineLayoutUnitFromFloatRound(first)
 	for i := range run.Glyphs {
@@ -678,7 +678,7 @@ func (r *ShapeResultRun) createSubRun(start, end, indexDiff int) (sub ShapeResul
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *ShapeResultRun) mergeIfPossible(other *ShapeResultRun) bool {
 	if r.EndIndex() != other.StartIndex || r.canvasRotation != other.canvasRotation ||
-		r.FontPath != other.FontPath || r.RTL != other.RTL || r.script != other.script {
+		r.FontPath != other.FontPath || r.FontSize != other.FontSize || r.RTL != other.RTL || r.script != other.script {
 		return false
 	}
 	if r.RTL {

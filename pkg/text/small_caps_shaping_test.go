@@ -404,3 +404,18 @@ func TestSmallCapsSizeOfAdjustedFont(t *testing.T) {
 		t.Errorf("font-size-adjust: the small capital is %v wide in a font of %v, want 14", advance, opened)
 	}
 }
+
+// The small font keeps the variation position of the font, and a font without
+// size-adjust its path.
+func TestWithoutSizeAdjust(t *testing.T) {
+	fr := NewFontRegistry()
+	path := sizeAdjustFace(t, fr, "size-adjust: 150%;")
+	const position = variedPathSeparator + "77676874" + "700"
+	if got, want := fr.withoutSizeAdjust(path+position), fr.withoutSizeAdjust(path)+position; got != want || fr.withoutSizeAdjust(path) == path {
+		t.Errorf("path = %q, want %q", got, want)
+	}
+	latin := latinFont().PrimaryFontPath()
+	if got := fr.withoutSizeAdjust(latin + position); got != latin+position {
+		t.Errorf("path = %q, want %q", got, latin+position)
+	}
+}

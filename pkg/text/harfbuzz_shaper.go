@@ -10,6 +10,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
+	"louis14/pkg/wtf"
 
 	"github.com/go-text/typesetting/font"
 	"github.com/go-text/typesetting/font/opentype/tables"
@@ -147,7 +148,19 @@ type rangeContext struct {
 	options      ShapeOptions
 	reshapeQueue []reshapeQueueItem
 
+	// shapeRange shapes the text at the description's size.
 	shapeRange shapeRangeFunc
+	// caps is nil when the text has the font-variant-caps normal.
+	caps *capsContext
+}
+
+// capsContext is what shapeRangeWithCaps needs besides the rangeContext.
+type capsContext struct {
+	caseMapping *caseMappingBufferFiller
+	// features are the description's for the whole text, featureRanges those
+	// for a part of it.
+	features      []textshape.FontFeature
+	featureRanges []FontFeatureRange
 }
 
 // harfBuzzDirection is RangeContext::HarfBuzzDirection.
@@ -280,12 +293,16 @@ var languagesOfMoreSystems = map[string]string{
 }
 
 // HarfBuzzShaper shapes a text, or ranges of it. The characters around a
-// range are context for it and are not shaped. Mirrors HarfBuzzShaper
-// (harfbuzz_shaper.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// range are context for it and are not shaped. A shaper is for one goroutine at
+// a time. Mirrors HarfBuzzShaper (harfbuzz_shaper.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type HarfBuzzShaper struct {
 	text string
 	// is8Bit is String::Is8Bit: the text has no character after U+00FF.
 	is8Bit bool
+	// caseMapping is of the locale last shaped with a font-variant-caps other
+	// than normal.
+	caseMapping *caseMappingBufferFiller
 }
 
 // NewHarfBuzzShaper returns a shaper of text.
@@ -345,15 +362,47 @@ func (s *HarfBuzzShaper) segments(orientation css.FontOrientation, start, end in
 func (s *HarfBuzzShaper) newRangeContext(font *Font, description FontDescription) *rangeContext {
 	description.Features = appendContextualSpacingFeature(description, font.textSpacingTrim)
 	features, ranges := splitFeatureRanges(description.Features, s.text)
+	rc := &rangeContext{font: font, description: description}
+	rc.shapeRange = rc.shapeRangeOf(s.text, description.Size, features, ranges)
+	if description.VariantCaps != FontVariantCapsNormal {
+		rc.caps = &capsContext{caseMapping: s.caseMappingFor(font.locale()), features: features, featureRanges: ranges}
+	}
+	return rc
+}
+
+// caseMappingFor returns the text's caseMappingBufferFiller for locale. The
+// shaper keeps it, as layout shapes one text in many ranges.
+func (s *HarfBuzzShaper) caseMappingFor(locale string) *caseMappingBufferFiller {
+	caseMap := wtf.NewCaseMap(wtf.NewCaseMapLocale(locale))
+	if s.caseMapping == nil || s.caseMapping.caseMap != caseMap {
+		s.caseMapping = &caseMappingBufferFiller{text: s.text, caseMap: caseMap}
+	}
+	return s.caseMapping
+}
+
+// shapeRangeOf returns the shapeRangeFunc of text at size, with features for the
+// whole of it and ranges for parts of it.
+func (rc *rangeContext) shapeRangeOf(text string, size float64, features []textshape.FontFeature, ranges []FontFeatureRange) shapeRangeFunc {
 	var upright glyphShaper
-	if description.Orientation != css.FontOrientationHorizontal {
-		upright = uprightVerticalGlyphShaper(description.Size, features)
+	if rc.description.Orientation != css.FontOrientationHorizontal {
+		upright = uprightVerticalGlyphShaper(size, features)
 	}
-	horizontal := horizontalGlyphShaper(description.Size, features)
-	return &rangeContext{
-		font: font, description: description,
-		shapeRange: shapeRangeWith(s.text, getLanguageFromFontDescription(font), font.fontFallbackList.fc.Registry, horizontal, upright, ranges),
-	}
+	return shapeRangeWith(text, getLanguageFromFontDescription(rc.font), rc.font.fontFallbackList.fc.Registry, horizontalGlyphShaper(size, features), upright, ranges)
+}
+
+// shapeRangeWithCaps is shapeRange for text of the case behavior in a
+// font-variant-caps other than normal, with font at the path and size of
+// adjustedFont, which supports the property as support says (HarfBuzzShaper::ShapeSegment, :1035-1064 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): the text is put in the case, and the
+// features of the property go before the others.
+func (rc *rangeContext) shapeRangeWithCaps(support openTypeCapsSupport, behavior SmallCapsBehavior, font FontDataForRangeSet, adjustedFont fontPlatformData, start, end int, direction textshape.Direction, script language.Script, mode variationSelectorMode, hanKerning []FontFeatureRange) []ShapeResultGlyph {
+	mapped := rc.caps.caseMapping.fill(support.needsCaseChange(behavior), start, end)
+	features := append(support.fontFeatureToUse(behavior).features(), rc.caps.features...)
+	shapeRange := rc.shapeRangeOf(mapped.text, adjustedFont.size, features, mapped.mappedFeatures(rc.caps.featureRanges))
+	font.fontPath = adjustedFont.fontPath
+	glyphs := shapeRange(font, mapped.mappedOffset(start), mapped.mappedOffset(end), direction, script, mode, mapped.mappedFeatures(hanKerning))
+	mapped.setSourceClusters(glyphs, isBackward(direction))
+	return glyphs
 }
 
 // shapeSegments shapes the part of each segment inside the context's range
@@ -378,8 +427,7 @@ func (s *HarfBuzzShaper) shapeSegments(rc *rangeContext, segments []RunSegmenter
 // first pass has it, a second pass starts at the first font again and ignores
 // the selectors and font-variant-emoji.
 //
-// Not ported: small capitals, for which only splitUntilNextCaseChange is
-// there, and incremental font transfer.
+// Not ported: incremental font transfer.
 func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRange, result *ShapeResult) {
 	fallbackIterator := rc.font.CreateFontFallbackIterator(applyFontVariantEmojiOnFallbackPriority(segment.FontFallbackPriority, rc.font.variantEmoji))
 	rc.reshapeQueue = append(rc.reshapeQueue[:0],
@@ -394,6 +442,10 @@ func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRang
 	var currentFontDataForRangeSet FontDataForRangeSet
 	stage := kIntermediate
 	mode := getVariationSelectorModeFromFontVariantEmoji(rc.font.variantEmoji)
+	needsCapsHandling := rc.caps != nil
+	// Of the current font.
+	var capsSupport openTypeCapsSupport
+	var smallCapsFont simpleFontData
 	// The items before next are taken from the queue.
 	for next := 0; next < len(rc.reshapeQueue); {
 		currentQueueItem := rc.reshapeQueue[next]
@@ -413,6 +465,11 @@ func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRang
 			if !currentFontDataForRangeSet.HasFontData() {
 				break
 			}
+			if needsCapsHandling {
+				capsSupport = newOpenTypeCapsSupport(currentFontDataForRangeSet.fontPath, rc.description.Size,
+					rc.description.VariantCaps, !rc.description.NoSynthesisSmallCaps, segment.Script)
+				smallCapsFont = rc.font.smallCapsFontData(currentFontDataForRangeSet.fontPath, rc.description)
+			}
 			fontCycleQueued = false
 			continue
 		}
@@ -420,12 +477,26 @@ func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRang
 		if !fallbackIterator.HasNext() {
 			stage = changeStageToLast(stage)
 		}
+		smallCapsBehavior := SmallCapsSameCase
+		if capsSupport.needsRunCaseSplitting() {
+			// The rest of the item goes where the item was: the queue before
+			// next is free, and nothing after it has to move.
+			front := rc.reshapeQueue[next-1 : next-1 : next]
+			smallCapsBehavior = splitUntilNextCaseChange(s.text, &front, &currentQueueItem)
+			next -= len(front)
+			if rc.start >= currentQueueItem.startIndex+currentQueueItem.numCharacters || rc.end <= currentQueueItem.startIndex {
+				continue
+			}
+		}
 		// The queue item may reach outside the range to shape.
 		shapeStart := max(rc.start, currentQueueItem.startIndex)
 		shapeEnd := min(rc.end, currentQueueItem.startIndex+currentQueueItem.numCharacters)
 		var hanKerningFeatures []FontFeatureRange
 		isHanKerned := false
 		font := simpleFontData{platformData: fontPlatformData{fontPath: currentFontDataForRangeSet.fontPath, size: rc.description.Size}}
+		if capsSupport.needsSyntheticFont(smallCapsBehavior) {
+			font = smallCapsFont
+		}
 		if hanKerning.MayApply() {
 			hanKerningFeatures, isHanKerned = hanKerning.AppendFontFeatures(shapeStart, shapeEnd, font, rc.font.locale(), HanKerningOptions{
 				IsHorizontal: !canvasRotation.isUpright(),
@@ -434,12 +505,17 @@ func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRang
 				ApplyEnd:     rc.options.HanKerningEnd && rc.end == shapeEnd,
 			}, rc.description.Features)
 		}
-		glyphs := rc.shapeRange(currentFontDataForRangeSet, shapeStart, shapeEnd, direction, segment.Script, mode, hanKerningFeatures)
+		var glyphs []ShapeResultGlyph
+		if needsCapsHandling {
+			glyphs = rc.shapeRangeWithCaps(capsSupport, smallCapsBehavior, currentFontDataForRangeSet, font.platformData, shapeStart, shapeEnd, direction, segment.Script, mode, hanKerningFeatures)
+		} else {
+			glyphs = rc.shapeRange(currentFontDataForRangeSet, shapeStart, shapeEnd, direction, segment.Script, mode, hanKerningFeatures)
+		}
 		markHanKerned(glyphs, hanKerningFeatures)
 		if isHanKerned && hanKerning.lastFontData.hasContextualSpacing {
 			font.markContextuallySpaced(glyphs, !canvasRotation.isUpright())
 		}
-		s.extractShapeResults(rc, &fontCycleQueued, shapeEnd, currentFontDataForRangeSet, glyphs, segment.Script, canvasRotation, &stage, result)
+		s.extractShapeResults(rc, &fontCycleQueued, shapeEnd, font.platformData, glyphs, segment.Script, canvasRotation, &stage, result)
 		if isHanKerned {
 			if unsafeToBreakBefore := hanKerning.UnsafeToBreakBefore(); len(unsafeToBreakBefore) > 0 {
 				result.AddUnsafeToBreak(unsafeToBreakBefore)
@@ -483,8 +559,7 @@ func applyFontVariantEmojiOnFallbackPriority(curr FontFallbackPriority, fontVari
 // splitUntilNextCaseChange cuts item, which was taken from the front of
 // queue, where the case of its characters changes, puts the rest back and
 // returns the behavior of what is left in item (SplitUntilNextCaseChange,
-// :770 @ feb46ee808abee961e9321277b70b55697d3f8ad). Nothing calls it before
-// the shaper synthesizes small capitals.
+// :770 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func splitUntilNextCaseChange(text string, queue *[]reshapeQueueItem, item *reshapeQueueItem) SmallCapsBehavior {
 	limit, behavior, _ := NewSmallCapsIterator(text[item.startIndex : item.startIndex+item.numCharacters]).Consume()
 	if limit > 0 && limit < item.numCharacters {
@@ -545,7 +620,7 @@ func queueCharacters(reshapeQueue *[]reshapeQueueItem, fontCycleQueued *bool, st
 //
 // Not ported: the fast path for 64 glyphs and more without .notdef
 // (:650-658), which commits the same run.
-func (s *HarfBuzzShaper) extractShapeResults(rc *rangeContext, fontCycleQueued *bool, shapeEnd int, currentFont FontDataForRangeSet, glyphs []ShapeResultGlyph, script language.Script, canvasRotation canvasRotationInVertical, stage *fallbackFontStage, result *ShapeResult) {
+func (s *HarfBuzzShaper) extractShapeResults(rc *rangeContext, fontCycleQueued *bool, shapeEnd int, currentFont fontPlatformData, glyphs []ShapeResultGlyph, script language.Script, canvasRotation canvasRotationInVertical, stage *fallbackFontStage, result *ShapeResult) {
 	numGlyphs := len(glyphs)
 	if numGlyphs == 0 {
 		return
@@ -571,7 +646,7 @@ func (s *HarfBuzzShaper) extractShapeResults(rc *rangeContext, fontCycleQueued *
 	commit := func(oldGlyphIndex, newGlyphIndex int) {
 		start, end := slice(oldGlyphIndex, newGlyphIndex)
 		result.insertRun(ShapeResultRun{
-			FontPath: currentFont.fontPath, StartIndex: start, NumCharacters: end - start, RTL: backward,
+			FontPath: currentFont.fontPath, FontSize: currentFont.size, StartIndex: start, NumCharacters: end - start, RTL: backward,
 			script: script, canvasRotation: canvasRotation,
 			// The slices committed from one stretch do not overlap.
 			Glyphs: glyphs[oldGlyphIndex:newGlyphIndex:newGlyphIndex],
@@ -599,7 +674,7 @@ func (s *HarfBuzzShaper) extractShapeResults(rc *rangeContext, fontCycleQueued *
 		if glyph.Glyph == 0 {
 			glyphResult = kNotDef
 		} else if !isLast() && strings.HasPrefix(s.text[currentCluster:], string(kIdeographicSpace)) &&
-			glyph.Glyph == uint32(GlyphForCharacter(currentFont.fontPath, rc.description.Size, kSpace)) {
+			glyph.Glyph == uint32(GlyphForCharacter(currentFont.fontPath, currentFont.size, kSpace)) {
 			glyphResult = kNotDef
 		} else if glyph.Glyph == kUnmatchedVsGlyphId {
 			*stage = changeStageToVs(*stage)
