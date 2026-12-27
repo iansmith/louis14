@@ -2883,9 +2883,10 @@ func (ctx *domContext) scrollWithSnap(node *html.Node, target func(html.ScrollOf
 // scrollingElementDocument returns the Document node of the document the
 // element is the scrolling element of — its own document, which is a
 // frame's for an element reached through contentDocument — or nil for any
-// other element. The scrolling element is the document element, louis14
-// having no quirks mode (Document::ScrollingElementNoLayout,
-// dom/document.cc:2051-2066 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// other element. The scrolling element is the document element
+// (Document::ScrollingElementNoLayout, dom/document.cc:2051-2066 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); not ported: quirks mode's, the
+// body.
 func (e *elementAccessor) scrollingElementDocument() *html.Node {
 	if document := e.node.Parent; document != nil && document.TagName == "document" && documentElement(document) == e.node {
 		return document

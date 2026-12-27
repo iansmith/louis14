@@ -579,12 +579,9 @@ func (data *InlineItemsData) shouldBreakShapingAtBoxEdge(item *InlineItem, isSta
 	if style == nil {
 		return false
 	}
-	// https://drafts.csswg.org/css-text-3/#boundary-shaping. Blink asks
-	// whether the lengths are zero, so a percentage is not, whatever it is
-	// of: percentageBase is so large that only a tiny one rounds to zero.
-	const percentageBase = 1 << 20
+	// https://drafts.csswg.org/css-text-3/#boundary-shaping
 	return style.GetVerticalAlign() != css.VerticalAlignBaseline ||
-		!isInlineBoxEdgeEmpty(style, NewWritingDirectionMode(data.ContainerStyle).WM, percentageBase, isStart)
+		!isInlineBoxEdgeEmpty(style, NewWritingDirectionMode(data.ContainerStyle).WM, unknownPercentageBase, isStart)
 }
 
 // shapeTextForFirstLineIfNeeded makes firstLineItems, the items with the

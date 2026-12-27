@@ -164,6 +164,13 @@ type InlineItem struct {
 	bidiControlOnLine bool
 	bidiControlLevel  int
 
+	// startsWithBidiControl is set on a text that starts with a bidi control
+	// character of its own, after any spaces, which is not in the text louis14 lays
+	// out.
+	// StripBidiControls sets it: strippedControls does not tell the control from
+	// one of the builder's, or of an empty text, at the same offset.
+	startsWithBidiControl bool
+
 	// rubyLinePlaceholderLevel is set on an InlineItemOpenRubyColumn with an
 	// annotation: the bidi level of the InlineItemRubyLinePlaceholder between
 	// the base and the annotation, which ends the base on Blink's line

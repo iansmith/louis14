@@ -1005,6 +1005,10 @@ func StripBidiControls(itemsData *InlineItemsData) {
 
 	for i, item := range itemsData.Items {
 		item.bidiControlAfter = itemsData.hasBidiControlAfter(i)
+		if item.Type == InlineItemText {
+			first, _ := utf8.DecodeRuneInString(strings.TrimLeft(text[item.StartOffset:item.EndOffset], " "))
+			item.startsWithBidiControl = isBidiControlChar(first)
+		}
 	}
 	setBidiControlLevels(itemsData)
 	setBidiControlNext(itemsData)
@@ -1238,6 +1242,7 @@ func splitTextItem(item *InlineItem, start, end, level int) *InlineItem {
 	piece.StartOffset = start
 	piece.EndOffset = end
 	piece.BidiLevel = level
+	piece.startsWithBidiControl = item.startsWithBidiControl && start == item.StartOffset
 	piece.bidiControlAfter = item.bidiControlAfter && end == item.EndOffset
 	piece.bidiControlOnLine = item.bidiControlOnLine && end == item.EndOffset
 	piece.bidiControlNext = item.bidiControlNext && end == item.EndOffset
@@ -1305,6 +1310,32 @@ func (r *InlineItemResult) isRTLInlineBox() bool {
 // characters all collapsed.
 func (r *InlineItemResult) isEmptyText() bool {
 	return r.Item.Type == InlineItemText && r.TextEnd <= r.TextStart
+}
+
+// hasOnlyBidiControls reports whether r is a text that is empty here, but has
+// bidi control characters in Blink.
+func (r *InlineItemResult) hasOnlyBidiControls() bool {
+	return r.isEmptyText() && r.Item.startsWithBidiControl && r.TextStart == r.Item.StartOffset
+}
+
+// hasOnlyBidiControls is InlineItemResult.hasOnlyBidiControls for an item that
+// the line breaker made no result for.
+func (data *InlineItemsData) hasOnlyBidiControls(item *InlineItem) bool {
+	return item.startsWithBidiControl && data.isCollapsedText(item)
+}
+
+// isCollapsedText reports whether item is a text of nothing but collapsible
+// spaces, or without characters. There are several spaces where bidi control
+// characters were between them.
+func (data *InlineItemsData) isCollapsedText(item *InlineItem) bool {
+	content := data.TextContent[item.StartOffset:item.EndOffset]
+	return item.Type == InlineItemText && (content == "" || isCSSWhitespaceOnly(content) && !cssPreservesWhitespace(item.Style))
+}
+
+// isBeforeBidiControl reports whether bidi controls that the builder wrote come
+// right after r on Blink's line.
+func (r *InlineItemResult) isBeforeBidiControl() bool {
+	return r.Item.bidiControlOnLine && (!r.Item.hasTextFragment() || r.TextEnd == r.Item.EndOffset)
 }
 
 // reorderRubyBases reorders the base lines of the line's ruby columns to visual
@@ -1471,7 +1502,7 @@ func bidiLineItems(results []InlineItemResult, entering, paragraphLevel, endLeve
 		default:
 			add(i, r.Item.BidiLevel)
 		}
-		if r.Item.bidiControlOnLine && (!r.Item.hasTextFragment() || r.TextEnd == r.Item.EndOffset) {
+		if r.isBeforeBidiControl() {
 			add(noLineResult, r.Item.bidiControlLevel)
 		}
 	}

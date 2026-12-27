@@ -17,10 +17,9 @@ import (
 // The file lives in pkg/css (not pkg/html, where Blink's helper lives)
 // because pkg/html cannot import pkg/css.
 //
-// Standards mode only: louis14 tracks no document quirks mode (the parser
-// drops the DOCTYPE), so the InQuirksMode branches — TreatImageAsReplaced's
-// quirks term, AdjustHostStyle's symmetric dimensions (:254-264) and the
-// container's AlignToBaseline (:80-83) — have no louis14 analog.
+// Not ported: the InQuirksMode branches — TreatImageAsReplaced's quirks term,
+// AdjustHostStyle's symmetric dimensions (:254-264) and the container's
+// AlignToBaseline (:80-83).
 // ShowBrokenImageIcon's IsInInlinifyingDisplay (ruby) branch (:194-198) is
 // not ported.
 

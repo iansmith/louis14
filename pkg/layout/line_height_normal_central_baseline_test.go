@@ -52,7 +52,7 @@ func TestLineBaselineIsTheContainers(t *testing.T) {
 		{"Mongolian", "vertical-rl", "", "\u182D", 30},
 		{"sideways container", "vertical-rl;text-orientation:sideways", "", "x", 24},
 	} {
-		root := layoutRootTestHTML(t, `<body style="margin:0"><div style="position:absolute;left:0;top:0;`+container+c.container+
+		root := layoutRootTestHTML(t, `<!DOCTYPE html><body style="margin:0"><div style="position:absolute;left:0;top:0;`+container+c.container+
 			`"><span style="font-size:20px;line-height:20px;`+c.span+`">`+c.text+`</span></div>`)
 		box := findTextBox(root, c.text)
 		if box == nil {

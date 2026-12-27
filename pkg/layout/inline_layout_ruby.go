@@ -360,7 +360,7 @@ type subLineEmitter struct {
 
 // subLineAtomicInlines is the line's context for placing the atomic inlines
 // of a ruby column's base and annotation lines: the line box a base's are
-// aligned in, the percentage basis of their relative offsets, the inline
+// aligned in (rubyBaseAtomicInlineBlockOffset), the percentage basis of their relative offsets, the inline
 // containers of their out-of-flow descendants (BuildPositionedInlineMap),
 // and the line's list of propagated out-of-flow candidates. no Blink analog:
 // Blink's LogicalLineBuilder holds these as its box states, constraint space
@@ -486,8 +486,8 @@ func (e subLineEmitter) emitSubLineTextFragments(subLine *LineInfo, inlineOrigin
 // for a base line from PlaceRubyColumn's HandleItemResults (:598-600) and
 // for an annotation line from PlaceRubyAnnotation's CreateLine (:665-666).
 //
-// A base line's items are items of the line, so the box is aligned in the
-// line box as createLineBoxEx aligns one (rubyBaseAtomicInlineBlockOffset);
+// A base line's items are items of the line, so the box is where the
+// line aligned it (rubyBaseAtomicInlineBlockOffset);
 // the line box is the one before annotations grew the line, which then moves
 // as a whole (blink::InlineLayoutAlgorithm::SetAnnotationOverflow,
 // inline_layout_algorithm.cc:434-435). An annotation line is its own line in

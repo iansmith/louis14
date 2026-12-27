@@ -572,29 +572,33 @@ var quirksCaptionRows = []quirksRow{
 		`html=0,0 800x50 body=8,8 784x34 a=8,8 100x10 t=8,8 5x10`},
 }
 
+// quirksRowElements are the elements whose rects a quirksRow gives.
+var quirksRowElements = []string{"html", "body", "a", "t"}
+
 // quirksPageRects lays src out in an 800x600 viewport and returns the border
-// boxes of <html>, <body>, #a (where a page has one) and #t in the form of a
-// quirksRow.
-func quirksPageRects(t *testing.T, src string) string {
+// boxes of those of elements that have one, in the form of a quirksRow. "html"
+// and "body" are tag names, the others ids.
+func quirksPageRects(t *testing.T, src string, elements []string) string {
 	t.Helper()
 	root := layoutRootTestHTML(t, src)
 	var out []string
-	for _, e := range []struct {
-		name string
-		pred func(*html.Node) bool
-	}{{"html", byTag("html")}, {"body", byTag("body")}, {"a", byID("a")}, {"t", byID("t")}} {
-		if b := findBox(root, e.pred); b != nil {
-			out = append(out, e.name+"="+boxRect(b))
+	for _, name := range elements {
+		pred := byID(name)
+		if name == "html" || name == "body" {
+			pred = byTag(name)
+		}
+		if b := findBox(root, pred); b != nil {
+			out = append(out, name+"="+boxRect(b))
 		}
 	}
 	return strings.Join(out, " ")
 }
 
 // checkQuirksPage lays out doctype+page, which puts the document in mode,
-// and compares its rects with want.
-func checkQuirksPage(t *testing.T, mode, doctype, page, want string) {
+// and compares the rects of elements with want.
+func checkQuirksPage(t *testing.T, mode, doctype, page string, elements []string, want string) {
 	t.Helper()
-	if got := quirksPageRects(t, doctype+page); got != want {
+	if got := quirksPageRects(t, doctype+page, elements); got != want {
 		t.Errorf("%s mode: %s\n got %s\nwant %s", mode, page, got, want)
 	}
 }
@@ -602,8 +606,8 @@ func checkQuirksPage(t *testing.T, mode, doctype, page, want string) {
 func testQuirksRows(t *testing.T, rows []quirksRow) {
 	t.Helper()
 	for _, row := range rows {
-		checkQuirksPage(t, "quirks", "", row.page, row.quirks)
-		checkQuirksPage(t, "no-quirks", "<!DOCTYPE html>", row.page, row.noQuirks)
+		checkQuirksPage(t, "quirks", "", row.page, quirksRowElements, row.quirks)
+		checkQuirksPage(t, "no-quirks", "<!DOCTYPE html>", row.page, quirksRowElements, row.noQuirks)
 	}
 }
 
@@ -635,13 +639,33 @@ func TestQuirksModeCaptionPercentageBlockSize(t *testing.T) {
 	testQuirksRows(t, quirksCaptionRows)
 }
 
+// limitedQuirksDoctype puts a document in limited-quirks mode.
+const limitedQuirksDoctype = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">`
+
+// limitedQuirksLineRects is what Chrome 159 gives, in limited-quirks mode, for
+// the pages of quirksLinePercentageRows whose only line has nothing but an
+// atomic inline shorter than the strut, in a block of auto height: the line
+// has no strut.
+var limitedQuirksLineRects = map[string]string{
+	`<body><span id=t style="display:inline-block;height:50%;width:5px;vertical-align:top"></span>`:                       `html=0,0 800x16 body=8,8 784x0 t=8,8 5x0`,
+	`<body style="padding:50px"><span id=t style="display:inline-block;height:100%;width:5px;vertical-align:top"></span>`: `html=0,0 800x116 body=8,8 784x100 t=58,58 5x0`,
+	`<body><div><span id=t style="display:inline-block;height:50%;width:5px;vertical-align:top"></span></div>`:            `html=0,0 800x16 body=8,8 784x0 t=8,8 5x0`,
+	`<body><div><canvas id=t width=10 height=10 style="min-height:50%;vertical-align:top"></canvas></div>`:                `html=0,0 800x26 body=8,8 784x10 t=8,8 10x10`,
+}
+
 // Limited-quirks mode has only the line-height quirk: percentages and the
 // viewport fill are those of no-quirks mode (both ask Document::InQuirksMode).
+// So a page of these rows lays out as in no-quirks mode, except one whose line
+// the line-height quirk changes: those are in limitedQuirksLineRects. The rest
+// of that quirk is in testLineHeightQuirkRows.
 func TestLimitedQuirksModeLaysOutAsNoQuirks(t *testing.T) {
-	const doctype = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">`
 	for _, rows := range [][]quirksRow{quirksViewportFillRows, quirksListItemMarginRows, quirksPercentageRows, quirksLinePercentageRows, quirksGridRowRows, quirksEmptyTableRows, quirksCaptionRows} {
 		for _, row := range rows {
-			checkQuirksPage(t, "limited-quirks", doctype, row.page, row.noQuirks)
+			want, ok := limitedQuirksLineRects[row.page]
+			if !ok {
+				want = row.noQuirks
+			}
+			checkQuirksPage(t, "limited-quirks", limitedQuirksDoctype, row.page, quirksRowElements, want)
 		}
 	}
 }

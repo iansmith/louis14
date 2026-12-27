@@ -1735,8 +1735,8 @@ func cellHasSpecifiedBlockSize(style *css.Style, wdm WritingDirectionMode) bool 
 // cell_css_block_size in ComputeMinimumRowBlockSize (table/
 // table_layout_utils.cc:265-292 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
 // with the cell's border and padding as the measured fragment resolved
-// them (collapsed borders included). louis14 has no quirks mode, so the
-// table-cell-height box-sizing quirk does not apply.
+// them (collapsed borders included). Not ported: the table-cell-height
+// box-sizing quirk of quirks mode.
 func cellCSSBlockSize(style *css.Style, wdm WritingDirectionMode, frag *PhysicalFragment) (float64, bool) {
 	if style == nil || frag == nil {
 		return 0, false

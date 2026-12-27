@@ -30,8 +30,8 @@ var fontSizeKeywords = [...]string{"xx-small", "x-small", "small", "medium", "la
 
 // strictFontSizeTable is kStrictFontSizeTable (font_size_functions.cc:71-80):
 // the px size of each keyword, one row per medium size from fontSizeTableMin
-// to 16. louis14 tracks no document quirks mode (the parser drops the
-// DOCTYPE), so kQuirksFontSizeTable (:55-64) is not ported.
+// to 16. kQuirksFontSizeTable (:55-64), for a document in quirks mode, is not
+// ported.
 var strictFontSizeTable = [...][len(fontSizeKeywords)]float64{
 	{9, 9, 9, 9, 11, 14, 18, 27},
 	{9, 9, 9, 10, 12, 15, 20, 30},

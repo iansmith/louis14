@@ -1,6 +1,7 @@
 package render_test
 
 import (
+	"image"
 	"image/color"
 	"testing"
 
@@ -101,6 +102,56 @@ func TestTextFitPaintsHyphenUnscaled(t *testing.T) {
 					want = color.RGBA{0, 0, 0, 255}
 				}
 				assertPixel(t, img, c.x, y, want, "the last column of the hyphen")
+			}
+		})
+	}
+}
+
+// Under the line-height quirk a <wbr> or a tag gives the box it is in the
+// metrics of its font without the scale of the text after it, and the text is
+// placed by those (blink::InlineBoxState::text_top, LogicalLineBuilder::
+// HandleItemResults, core/layout/inline/logical_line_builder.cc:232-270 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The rectangles are of what
+// Chrome 159 paints.
+func TestTextFitPaintsTextAfterControl(t *testing.T) {
+	const (
+		grow   = "width:100px;text-fit:grow"
+		shrink = "width:60px;font-size:40px;text-fit:shrink"
+	)
+	for _, c := range []struct {
+		name, style, inner string
+		quirks, noQuirks   image.Rectangle
+	}{
+		{"grow, <wbr>", grow, `<wbr>x`,
+			image.Rect(20, 160, 120, 260), image.Rect(20, 120, 120, 220)},
+		{"grow, <wbr> in a small box", grow, `<span style="font-size:10px;line-height:10px"><wbr>x</span>`,
+			image.Rect(20, 150, 120, 250), image.Rect(20, 150, 120, 250)},
+		{"grow, <wbr>, line-height of a number", grow, `<span style="line-height:3"><wbr>x</span>`,
+			image.Rect(20, 170, 120, 270), image.Rect(20, 250, 120, 350)},
+		{"grow, <wbr> after a <br>", grow, `<span style="font-size:10px;line-height:10px">x<br><wbr>y</span>`,
+			image.Rect(20, 105, 120, 260), image.Rect(20, 150, 120, 305)},
+		{"grow, <br>", grow, `<span style="font-size:10px;line-height:10px"><br>x</span>`,
+			image.Rect(20, 115, 120, 215), image.Rect(20, 232, 120, 332)},
+		{"grow, vertical-rl", "width:200px;height:100px;writing-mode:vertical-rl;text-fit:grow", `<span style="font-size:10px;line-height:10px"><wbr>x</span>`,
+			image.Rect(120, 150, 220, 250), image.Rect(150, 150, 250, 250)},
+		{"grow, sideways-lr", "height:100px;writing-mode:sideways-lr;text-fit:grow", `<span style="font-size:10px;line-height:10px"><wbr>x</span>`,
+			image.Rect(20, 150, 120, 250), image.Rect(20, 150, 120, 250)},
+		{"shrink, <wbr>", shrink, `<wbr>x<br>xxx`,
+			image.Rect(20, 150, 80, 220), image.Rect(20, 160, 80, 220)},
+		{"shrink, <wbr> after a <br>", shrink, `<span style="line-height:10px">xxx<br><wbr>x</span>`,
+			image.Rect(20, 145, 80, 165), image.Rect(20, 160, 80, 220)},
+		{"shrink, <br>", shrink, `<span style="line-height:10px"><br>xxx</span>`,
+			image.Rect(20, 155, 80, 175), image.Rect(20, 200, 80, 220)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			page := `<body style="margin:0"><div style="position:absolute;left:20px;top:150px;font:20px/40px Ahem;` + c.style + `">` + c.inner + `</div></body>`
+			for _, mode := range []struct {
+				name, doctype string
+				want          image.Rectangle
+			}{{"quirks", "", c.quirks}, {"no-quirks", "<!DOCTYPE html>", c.noQuirks}} {
+				if got := pixelBounds(render.RenderPage(t, mode.doctype+page, 300, 400), isBlack); got != mode.want {
+					t.Errorf("%s: painted at %v, want %v", mode.name, got, mode.want)
+				}
 			}
 		})
 	}

@@ -42,7 +42,7 @@ func TestTextSpacingUsedValue(t *testing.T) {
 		{"var", "--s: 10%; letter-spacing: var(--s); word-spacing: var(--s)", 2, 2, 1, 1},
 		{"normal", "letter-spacing: NORMAL; word-spacing: normal", 0, 0, 0, 0},
 		{"invalid keeps the earlier", "letter-spacing: 2px; letter-spacing: wide; word-spacing: 3px; word-spacing: 1px 2px", 2, 3, 2, 3},
-		// The unitless quirk is for quirks mode, which louis14 does not track.
+		// The document is in quirks mode, whose unitless lengths are not ported.
 		{"unitless", "letter-spacing: 2px; letter-spacing: 5; word-spacing: 3px; word-spacing: 5", 2, 3, 2, 3},
 		// Not a percentage of the viewport.
 		{"zero font size", "font-size: 0; letter-spacing: calc(100% + 3px); word-spacing: 100%", 3, 0, 3, 0},
