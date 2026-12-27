@@ -1,7 +1,6 @@
 package render
 
 import (
-	"errors"
 	"image"
 	"os"
 	"testing"
@@ -13,41 +12,10 @@ import (
 	"mazarin/textshape"
 )
 
-// fullContext is a draw context with a text layout whose provider has no free
-// font slot until a font is closed.
-type fullContext struct {
-	textshape.DrawContext
-	layout fullLayout
-}
-
-func (c *fullContext) TextLayout() textshape.TextLayout { return &c.layout }
-
-func (c *fullContext) OpenTemporaryFont(family string, variant, size int32) (textshape.FontMetrics, error) {
-	return c.layout.OpenTemporaryFont(textshape.OpenFontRequest{Family: family, Variant: variant, Size: size})
-}
-
-type fullLayout struct {
-	textshape.TextLayout
-	closed bool
-}
-
-func (l *fullLayout) OpenTemporaryFont(request textshape.OpenFontRequest) (textshape.FontMetrics, error) {
-	if !l.closed {
-		return textshape.FontMetrics{}, errors.New("no free font slots") // text.fontSlotsExhaustedMessage
-	}
-	return l.TextLayout.OpenTemporaryFont(request)
-}
-
-func (l *fullLayout) CloseTemporaryFont(fontID int32) error {
-	l.closed = true
-	return l.TextLayout.CloseTemporaryFont(fontID)
-}
-
-// A font that is no instance of a variable font takes the slot of the oldest
-// instance when the provider has no free one, and is painted.
-func TestOpenFontTakesSlotOfInstance(t *testing.T) {
-	registry := text.NewFontRegistry()
-	const family = "LOU1024-RenderInstances"
+// registerVariedFace registers a variable font for family in registry and
+// returns its path at no position and at weight 700.
+func registerVariedFace(t *testing.T, registry *text.FontRegistry, family string) (plain, bold string) {
+	t.Helper()
 	plain, err := registry.RegisterFontFace(css.FontFaceRule{Family: family},
 		"../visualtest/testdata/wpt-css3/css-fonts/variations/resources/Inter.var.subset.ttf", os.ReadFile)
 	if err != nil {
@@ -55,18 +23,62 @@ func TestOpenFontTakesSlotOfInstance(t *testing.T) {
 	}
 	request := fontselection.NormalRequest
 	request.Weight = fontselection.BoldWeightValue
-	bold := text.FontConfig{Registry: registry}.FontPathForFamily(family, request, false, false)
+	bold = text.FontConfig{Registry: registry}.FontPathForFamily(family, request, false, false)
 	if bold == plain {
 		t.Fatal("test premise: weight 700 has the path of the font at no position")
 	}
+	return plain, bold
+}
 
+// A font that is no instance of a variable font takes the slot of the oldest
+// instance when the provider has no free one, and is painted.
+func TestOpenFontTakesSlotOfInstance(t *testing.T) {
+	plain, bold := registerVariedFace(t, text.NewFontRegistry(), "LOU1024-RenderInstances")
 	r := NewRendererForImage(image.NewRGBA(image.Rect(0, 0, 10, 10)))
 	if r.openFont(bold, 20) < 0 {
 		t.Fatal("test premise: the instance does not open")
 	}
-	r.dc = &fullContext{DrawContext: r.dc, layout: fullLayout{TextLayout: r.dc.TextLayout()}}
-	if id := r.openFont(plain, 321); id < 0 {
+	// Take the free slots.
+	defer r.closeTempFonts()
+	family, variant := text.FontPathToFamilyVariant(plain)
+	size := int32(1)
+	for ; ; size++ {
+		metrics, err := r.dc.TextLayout().OpenTemporaryFont(textshape.OpenFontRequest{Family: family, Variant: variant, Size: size})
+		if err != nil {
+			break
+		}
+		r.tempFontIDs = append(r.tempFontIDs, metrics.FontID)
+	}
+	if id := r.openFont(plain, float64(size)); id < 0 {
 		t.Errorf("the font has ID %d while an instance holds a slot", id)
+	}
+}
+
+// An instance opened in a host's own provider is closed there after the
+// render, as the other fonts are.
+func TestInstanceInOtherProviderIsClosed(t *testing.T) {
+	registry := text.NewFontRegistry()
+	plain, bold := registerVariedFace(t, registry, "LOU1024-HostProvider")
+	defer text.SetTextLayout(text.SharedTextLayout())
+	provider := textshape.NewDirectGlyphProvider(os.DevNull)
+	r := NewRendererForImageWithProvider(image.NewRGBA(image.Rect(0, 0, 10, 10)), provider)
+	if err := registry.ApplyTo(r.dc.TextLayout()); err != nil {
+		t.Fatal(err)
+	}
+	// The providers do not give the instance the same ID.
+	family, variant := text.FontPathToFamilyVariant(plain)
+	for size := int32(1); size < textshape.MaxFonts; size++ {
+		if _, err := provider.OpenFont(textshape.OpenFontRequest{Family: family, Variant: variant, Size: size}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := r.openFont(bold, 20)
+	if id != textshape.MaxFonts-1 {
+		t.Fatalf("test premise: the instance has font ID %d", id)
+	}
+	r.closeTempFonts()
+	if provider.Face(id) != nil {
+		t.Error("the instance is open after the render")
 	}
 }
 
