@@ -355,3 +355,12 @@ func TestSVGText_ClipPathContentIgnoresPaint(t *testing.T) {
 		}
 	}
 }
+
+// A stroked character that is an invalid byte of UTF-8 is one byte long, though
+// it decodes to a character of three: the text before it is stroked.
+func TestSVGText_StrokesInvalidUTF8(t *testing.T) {
+	img := render.RenderPage(t, "<!DOCTYPE html><style>body { margin: 0 } text { font: 20px Ahem; fill: none; stroke: red; stroke-width: 2px }</style><svg width='100' height='60'><text x='10' y='40'>a\xff</text></svg>", 100, 60)
+	if got := colorSpans(img, canvasRed, false, 0, 60); len(got) == 0 {
+		t.Error("nothing is stroked")
+	}
+}

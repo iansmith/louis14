@@ -108,3 +108,71 @@ func TestVerticalText_StartsAtAWholePixel(t *testing.T) {
 		}
 	}
 }
+
+// Vertical text in an inline box that has a box fragment starts at the whole
+// pixel that the top of that box rounds to, not the line's; an inline box with
+// none, as one without a background, leaves the text where the line puts it. The
+// spans are Chrome 159's.
+func TestVerticalText_StartsAtAWholePixelOfItsInlineBox(t *testing.T) {
+	const background, relative, plain = "background: lime", "position: relative", "color: red"
+	for _, tt := range []struct {
+		top, before, span string
+		start             int // of the 40px of glyphs
+	}{
+		{"0", "10.2px", background, 10},
+		{"0", "10.6px", background, 11},
+		{"0.4px", "10.2px", background, 11},
+		{"0.4px", "10.6px", background, 11},
+		{"0.4px", "10.2px", relative, 11},
+		// The line moves the text up by 0.4, to 10.
+		{"0.4px", "10px", plain, 10},
+		// The inline box around the text's own one has the background.
+		{"0.4px", "10.2px", background + `"><span style="` + plain, 11},
+	} {
+		for _, orientation := range []string{"upright", "sideways"} {
+			t.Run(tt.top+"/"+tt.before+"/"+tt.span+"/"+orientation, func(t *testing.T) {
+				img := render.RenderPage(t, `<!DOCTYPE html><meta charset="utf-8"><style>
+	body { margin: 0 }
+	div { position: absolute; top: `+tt.top+`; left: 20px; writing-mode: vertical-rl; text-orientation: `+orientation+`; font: 20px/60px Ahem; color: red }
+	b { display: inline-block; width: 5px; height: `+tt.before+` }
+</style><div><b></b><span style="`+tt.span+`">ab</span></div>`, 100, 120)
+				want := [][2]int{{tt.start, tt.start + 40}}
+				if got := colorSpans(img, canvasRed, true, 0, 100); !slices.Equal(got, want) {
+					t.Errorf("glyphs at %v, want %v", got, want)
+				}
+			})
+		}
+	}
+}
+
+// The two colors of a ligature that a highlight ends in meet where the moved
+// text has the end, as the glyphs do. The spans are Chrome 159's.
+func TestVerticalText_HighlightPartsMoveWithTheText(t *testing.T) {
+	for _, tt := range []struct {
+		style              string
+		highlighted, plain [2]int // at top: 0
+	}{
+		{"text-orientation: sideways", [2]int{0, 36}, [2]int{36, 104}},
+		{"writing-mode: sideways-lr", [2]int{68, 104}, [2]int{0, 68}},
+	} {
+		for top, moved := range map[string]int{"0": 0, "0.4px": 0, "0.6px": 1} {
+			t.Run(tt.style+"/"+top, func(t *testing.T) {
+				doc := render.ParsePage(t, spacedFacesPage+`<style>
+	div { top: `+top+`; left: 20px; writing-mode: vertical-rl; `+tt.style+`; font: 40px/60px Serif; font-feature-settings: 'liga' 1; color: red; text-decoration: underline 6px; text-decoration-skip-ink: none }
+	div::highlight(h) { color: blue }
+</style><div id="d">office</div>`)
+				highlightRange(doc, "highlight", doc.Root.ElementByID("d").Children[0], 0, 2)
+				img, _ := render.RenderDocument(t, doc, 120, 140, render.WithEditingState())
+				for _, painted := range []struct {
+					c    color.RGBA
+					want [2]int
+				}{{color.RGBA{0, 0, 255, 255}, tt.highlighted}, {canvasRed, tt.plain}} {
+					want := [][2]int{{painted.want[0] + moved, painted.want[1] + moved}}
+					if got := colorSpans(img, painted.c, true, 0, 120); !slices.Equal(got, want) {
+						t.Errorf("%v at %v, want %v", painted.c, got, want)
+					}
+				}
+			})
+		}
+	}
+}
