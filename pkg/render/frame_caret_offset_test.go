@@ -140,6 +140,25 @@ func TestFrameCaret_BlockInsideGrapheme(t *testing.T) {
 	})
 }
 
+// A block or underscore caret paints nothing when negative letter spacing gives
+// the next character a negative width, here 20px - 25px, as in Chrome 159.
+func TestFrameCaret_NextCharacterOfNegativeWidth(t *testing.T) {
+	const (
+		box    = "margin:40px 100px;width:80px;height:40px;"
+		spaced = "letter-spacing:-25px;"
+		block  = box + spaced + "caret-shape:block;"
+	)
+	runCaretCases(t, []caretCase{
+		{name: "block", css: block, body: "abcd", offsets: []int{1}, none: true},
+		{name: "underscore", css: box + spaced + "caret-shape:underscore", body: "abcd", offsets: []int{1}, none: true},
+		{name: "in the next text", css: box + "caret-shape:block", body: `a<b style="font-weight:400;` + spaced + `">bcd</b>`, offsets: []int{1}, none: true},
+		{name: "right to left", css: block, body: "<bdo dir=rtl>abcd</bdo>", offsets: []int{1}, none: true},
+		{name: "vertical", css: block + "writing-mode:vertical-rl", body: "abcd", offsets: []int{1}, none: true},
+		{name: "sideways-lr", css: block + "writing-mode:sideways-lr", body: "abcd", offsets: []int{1}, none: true},
+		{name: "still a positive width", css: box + "letter-spacing:-15px;caret-shape:block", body: "abcd", offsets: []int{1}, want: image.Pt(105, 40)},
+	})
+}
+
 // The caret inside a text is where the glyphs of the text as it is drawn put
 // it: joined and kerned, at an even share of a glyph that several graphemes
 // share, and at the end of the grapheme it is inside of

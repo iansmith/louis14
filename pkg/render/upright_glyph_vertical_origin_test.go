@@ -58,7 +58,8 @@ func TestUprightGlyphDrawnAtItsFontsVerticalOrigin(t *testing.T) {
 }
 
 // Vertical text, its decorations and its emphasis marks all start at the whole
-// pixel that the top of the line rounds to. The spans are Chrome 159's.
+// pixel that the top of the line rounds to. Halves round up, at negative
+// positions too. The spans are Chrome 159's.
 func TestVerticalText_StartsAtAWholePixel(t *testing.T) {
 	const (
 		underline   = "text-decoration: underline 4px blue; text-decoration-skip-ink: none; text-underline-offset: 6px; "
@@ -81,7 +82,7 @@ func TestVerticalText_StartsAtAWholePixel(t *testing.T) {
 		// Sideways and upright runs: the underline has no gap between them.
 		{underline, "ab一cd", nil, [][2]int{{0, 100}}},
 	} {
-		for top, moved := range map[string]int{"0": 0, "0.4px": 0, "0.6px": 1} {
+		for top, moved := range map[string]int{"0": 0, "0.4px": 0, "0.6px": 1, "-10.5px": -10} {
 			t.Run(tt.style+tt.text+"/"+top, func(t *testing.T) {
 				img := render.RenderPage(t, `<!DOCTYPE html><meta charset="utf-8"><style>
 	body { margin: 0 }
@@ -97,7 +98,7 @@ func TestVerticalText_StartsAtAWholePixel(t *testing.T) {
 					}
 					want := slices.Clone(painted.want)
 					for i := range want {
-						want[i][0] += moved
+						want[i][0] = max(want[i][0]+moved, 0) // cut off at the top of the page
 						want[i][1] += moved
 					}
 					if got := colorSpans(img, painted.c, true, 0, 100); !slices.Equal(got, want) {
@@ -106,6 +107,24 @@ func TestVerticalText_StartsAtAWholePixel(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The baseline of horizontal text rounds halves up at negative positions too.
+// Only the lower part of the glyphs' 20px descent is on the page. The rows are
+// Chrome 159's.
+func TestHorizontalText_NegativeBaselineRoundsHalvesUp(t *testing.T) {
+	for top, bottom := range map[string]int{"-90.5px": 10, "-90.6px": 9} {
+		t.Run(top, func(t *testing.T) {
+			img := render.RenderPage(t, `<!DOCTYPE html><style>
+	body { margin: 0 }
+	div { position: absolute; top: `+top+`; left: 0; font: 100px/1 Ahem; color: red }
+</style><div>pp</div>`, 220, 40)
+			want := [][2]int{{0, bottom}}
+			if got := colorSpans(img, canvasRed, true, 0, 200); !slices.Equal(got, want) {
+				t.Errorf("glyphs in rows %v, want %v", got, want)
+			}
+		})
 	}
 }
 
