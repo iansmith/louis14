@@ -45,6 +45,14 @@ func TestChildFrame_TransitionOnResize(t *testing.T) {
 	}
 }
 
+// A frame the page resizes starts transitions of lengths in viewport units for
+// the same properties as any other change of their values.
+func TestChildFrame_ViewportUnitTransitions(t *testing.T) {
+	if err := runChrome159Page(t, "frame_transition_viewport_units"); err != nil {
+		t.Error(err)
+	}
+}
+
 // Transitions run in the frame of a frame and in the frame of an <object>.
 func TestChildFrame_NestedFrameTransitions(t *testing.T) {
 	if err := runChrome159Page(t, "frame_transition_nested"); err != nil {

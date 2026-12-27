@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<div id="stage"></div>
+<script>
+// Two animations of each property: the second has no value at its start and
+// runs from the first one's, when that converts to an interpolation type of
+// the property's own. #log has the values at a quarter and three quarters.
+const lengths = ["5px", "10px", "30px"];
+const properties = {
+  "shape-margin": lengths, "offset-distance": lengths, "shape-image-threshold": ["0.1", "0.2", "0.4"],
+  "baseline-shift": lengths, "row-rule-width": lengths, "column-rule-inset-cap-start": lengths,
+  "scroll-margin-top": lengths, "overflow-clip-margin": lengths,
+};
+const style = document.createElement("style"), log = [];
+document.head.append(style);
+Object.entries(properties).forEach(([property, [own, first, second]], i) => {
+  style.append(`@keyframes a${i} { from, to { ${property}: ${first} } } @keyframes b${i} { to { ${property}: ${second} } }`);
+  log.push(property + ": " + [25, 75].map(delay => {
+    const t = document.createElement("div");
+    t.style.setProperty(property, own);
+    t.style.animation = `a${i} 100s paused linear, b${i} 100s -${delay}s paused linear`;
+    document.getElementById("stage").append(t);
+    return getComputedStyle(t).getPropertyValue(property);
+  }).join(" | "));
+});
+document.getElementById("log").textContent = log.join(";");
+document.documentElement.classList.remove("reftest-wait");
+</script>

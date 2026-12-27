@@ -609,3 +609,13 @@ func TestTransition_RelativeLengths(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// `transition: all` starts a transition of a property that Blink interpolates,
+// also one declared under a logical, alias or shorthand name. Another property
+// needs transition-behavior: allow-discrete, and one that affects animations
+// never starts any.
+func TestTransition_InterpolableProperties(t *testing.T) {
+	if err := runChrome159Page(t, "transition_interpolable_properties"); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe id="frame" style="width: 400px; height: 200px; border: 0" srcdoc='<!DOCTYPE html>
+<script>
+innerWidth; // Lays the page out: Chrome may else style a loading frame before it has a size.
+</script>
+<style>
+div { transition: all 200ms linear }
+.discrete { transition-behavior: allow-discrete }
+</style>
+<body>
+<script>
+for (const className of ["", "discrete"])
+  for (const property of ["width", "stroke-width", "shape-margin", "overflow-clip-margin", "view-timeline-inset",
+      "grid-auto-rows", "grid-auto-columns", "scroll-margin-top", "scroll-padding-top", "-webkit-text-stroke-width"])
+    for (const value of ["10vw", "10vh"]) {
+      const div = document.createElement("div");
+      div.className = className;
+      div.id = (className + " " + property + " " + value).trim();
+      div.style.setProperty(property, value);
+      document.body.append(div);
+    }
+document.addEventListener("transitionrun", e => e.target.setAttribute("data-started", (e.target.getAttribute("data-started") || "") + " " + e.propertyName));
+</script>'></iframe>
+<script>
+var frame = document.getElementById("frame");
+frame.onload = () => setTimeout(() => {
+  frame.contentDocument.body.offsetWidth;
+  frame.style.width = "300px";
+  frame.style.height = "300px";
+  setTimeout(() => {
+    document.getElementById("log").textContent = Array.from(frame.contentDocument.querySelectorAll("div"),
+      div => div.id + ":" + (div.getAttribute("data-started") || " none")).join(";");
+    document.documentElement.classList.remove("reftest-wait");
+  }, 150);
+}, 100);
+</script>

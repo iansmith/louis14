@@ -1,0 +1,1 @@
+shape-margin: 15px | 25px;offset-distance: 15px | 25px;shape-image-threshold: 0.25 | 0.35;baseline-shift: 15px | 25px;row-rule-width: 15px | 25px;column-rule-inset-cap-start: 15px | 25px;scroll-margin-top: 5px | 30px;overflow-clip-margin: 5px | 30px

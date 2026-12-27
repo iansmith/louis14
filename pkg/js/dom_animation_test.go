@@ -420,3 +420,11 @@ func TestFrameLifecycleUpdatesStyleOnlyForAnimatingDocuments(t *testing.T) {
 		t.Error("no style update for a document with animation rules")
 	}
 }
+
+// An animation without a value at its start runs from the value an earlier
+// animation gives the property, when Blink interpolates that property.
+func TestKeyframes_StackedInterpolableProperties(t *testing.T) {
+	if err := runChrome159Page(t, "keyframes_stacked_interpolable"); err != nil {
+		t.Fatal(err)
+	}
+}
