@@ -97,6 +97,21 @@ func TestLineClampInNestedBlocks(t *testing.T) {
 	})
 }
 
+// TestLineClampListItems checks that the line of an outside list marker counts,
+// also where nothing else is on it, and also of a list item with no height
+// (line_breaker.cc:1153-1155 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestLineClampListItems(t *testing.T) {
+	const marker = `<ul style="margin:0;padding-left:20px"><li></li></ul>`
+	const rest = `<div class=q>aaa bbb ccc</div>`
+	checkLinePositions(t, []linePositionCase{
+		{"100px", clampBox + "1", marker + rest, "100x10 |0:@7• |10:@0aaa@40bbb |20:@0ccc [0,10,100,10]"},
+		{"100px", clampBox + "2", `<div>zz</div>` + marker + rest, "100x20 |0:@0zz |10:@7• |20:@0aaa@40bbb |30:@0ccc [0,20,100,10]"},
+		{"100px", clampBox + "2", marker + rest, "100x20 |0:@7• |10:@0aaa@40bbb… |20:@0ccc [0,10,100,10]"},
+		{"100px", clampBox + "1", strings.Replace(marker, "<li>", `<li style="height:0">`, 1) + rest, "100x0 |0:@0a@7•@10aa@40bbb |10:@0ccc [0,0,100,10]"},
+		{"100px", clampBox + "1", strings.Replace(marker, "<li>", `<li style="list-style:none">`, 1) + rest, "100x10 |0:@0aaa@40bbb… |10:@0ccc [0,0,100,10]"},
+	})
+}
+
 // TestLineClampBlockInInline checks the lines of a block in an inline box: they
 // are counted, and not the line that holds the block.
 func TestLineClampBlockInInline(t *testing.T) {
@@ -145,6 +160,19 @@ func TestLineClampBoxSizes(t *testing.T) {
 			"160x20 |0:@0aaa@40bbb |10:@0ccc@40ddd… |20:@0eee@40fff |30:@0ggg [0,0,100,20]"},
 		{"100px", "display:grid", `<div class=q style="` + clampBox + `2">` + clampedText + `</div>`,
 			"100x20 |0:@0aaa@40bbb |10:@0ccc@40ddd… |20:@0eee@40fff |30:@0ggg [0,0,100,20]"},
+	})
+}
+
+// TestLineClampTextFit checks a clamped box that also fits its text to its
+// width. The block is laid out first to measure the lines, and again without
+// the clamp if it ends with the last line: the two must not call each other for
+// ever.
+func TestLineClampTextFit(t *testing.T) {
+	const fit = ";line-height:10px;text-fit:grow consistent"
+	checkLinePositions(t, []linePositionCase{
+		{"100px", clampBox + "2" + fit, "aaa<br>bb", "100x20 |-12:@0aaa |-2:@0bb"},
+		{"100px", clampBox + "2" + fit, "aaa<br>bb<br>c", "100x20 |-12:@0aaa |-2:@0bb |8:@0c |17:@67…"},
+		{"100px", clampBox + "2" + fit, "<div class=q>aaa<br>bb</div>", "100x20 |-12:@0aaa |-2:@0bb [0,0,100,20]"},
 	})
 }
 
