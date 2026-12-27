@@ -608,9 +608,10 @@ func (s *lineBreakStrategy) setUpLineBreaker() {
 	}
 }
 
-// isUnindented reports whether the next line has no text-indent even if only
-// floats are before it: it was not the first one of the breaker that made it.
-func (s *lineBreakStrategy) isUnindented() bool {
+// isPastFirstLine reports whether the next line is not the first formatted one
+// even if only floats are before it: it was not the first one of the breaker
+// that made it.
+func (s *lineBreakStrategy) isPastFirstLine() bool {
 	return !s.isUndecided && s.isLineGreedy()
 }
 
@@ -787,6 +788,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		} else {
 			lb.currentTextOffset = itemsData.Items[startItemIndex].StartOffset
 		}
+		lb.isForcedBreak = lb.followsForcedBreak()
 	}
 
 	// Get text-align from the container's style.
@@ -810,9 +812,6 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		}
 	}
 
-	// CSS 2.1 §16.1: text-indent offsets the first line of a block container.
-	// CSS Values §10.2: calc() with percent is resolved against the containing
-	// block's inline-size, same as bare-percent text-indent.
 	// Whether overflowing lines are truncated for 'text-overflow' is fixed
 	// for the block (LayoutBlockFlow::ShouldTruncateOverflowingText).
 	shouldTruncateOverflowingText := bla.node.ShouldTruncateOverflowingText()
@@ -822,9 +821,9 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	// 1330-1336 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a nowrap line
 	// stays beside the floats and overflows.
 	containerWraps := shouldAutoWrap(bla.style)
-	if bla.style != nil {
-		lb.textIndent = bla.style.ResolveTextIndent(contentInlineSize)
-	}
+	// CSS Text §8.1: a percentage of text-indent is of the block's inline-size,
+	// in a calc() too.
+	lb.textIndent = textIndentOf(bla.node, contentInlineSize, false)
 
 	// Phase 3: Break into lines and create line box fragments.
 	// blockOffset starts at initialLetterAdjust so the paragraph text is shifted
@@ -1033,7 +1032,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			strategy.prepare(besideLeadingFloats(exclusionSpace), opportunity)
 		}
 		strategy.setUpLineBreaker()
-		lb.setLineOpportunity(strategy.opportunityOf(opportunity, wdm).inlineSize(), isFirstLine && !strategy.isUnindented())
+		lb.setLineOpportunity(strategy.opportunityOf(opportunity, wdm).inlineSize(), isFirstLine && !strategy.isPastFirstLine())
 		// Each line breaks against the exclusion space current at it, as
 		// Blink constructs each line's LineBreaker with it
 		// (inline/line_breaker.cc:492 @ a9f50e522efa).
@@ -1128,6 +1127,57 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			return lineInlineOffset + offsetForTextAlign
 		}
 
+		empty := lineHasOnlyOutOfFlow(&line, itemsData, wdm, lineSpace.PercentageResolutionInlineSize)
+		// An overflowing empty line is broken again as well, where something
+		// comes after it to put on a line. Unlike Blink, one with an
+		// out-of-flow box ahead of its floats stays, or the box would be on no
+		// line.
+		emptyAgain := empty && line.HasOverflow &&
+			!slices.ContainsFunc(line.Results[:leading], func(r InlineItemResult) bool { return r.Item.Type == InlineItemOutOfFlow }) &&
+			lb.hasContentAhead()
+
+		// CSS 2.1 §9.5: a line that overflows beside floats is broken again
+		// at the next opportunity, where it may have more room
+		// (InlineLayoutAlgorithm::Layout, inline/inline_layout_algorithm.cc:
+		// 1330-1361 @ a9f50e52, :1343-1374 @ feb46ee8). The opportunities
+		// are those beside the floats that start the line, which Blink
+		// positions first (PositionLeadingFloats); the line overflows the
+		// room left by all the floats on it, as LineBreaker.
+		// availableWidthToFit measures it. A float that starts the line and
+		// did not fit at its top may reach into it: the line moves on from
+		// an opportunity it is taller than, too (:1470-1477 @ feb46ee8).
+		current := passOpportunity
+		next := func() (lineOpportunity, bool) {
+			return opportunities.next(leadingSpace, current)
+		}
+		if emptyAgain || !empty && len(line.Results) > 0 {
+			if current.blockEnd == current.blockStart {
+				current, _ = next()
+				if current.blockStart != passOpportunity.blockStart ||
+					// A line of a decided end stays in an opportunity too narrow
+					// for it, whose edge can be that of a float further down.
+					len(strategy.points) > 0 && current.inlineStart != finalOpportunity.inlineStart {
+					// Blink breaks the line only now, in its first opportunity.
+					strategy.isFirstUsed = false
+					retry(current)
+					continue
+				}
+			}
+			if containerWraps && line.HasOverflow && current.inlineSize() < contentInlineSize {
+				if o, ok := next(); ok {
+					if lb.afterLeadingFloats {
+						// In Blink the line is all of the floats before it, which
+						// it can break after, and so the first one is created.
+						strategy.didCreateLine()
+					}
+					retry(o)
+					continue
+				}
+				// The last opportunity: "Just let the line to overflow in
+				// that case."
+			}
+		}
+
 		// CSS 2.1 §9.4.2: a line that holds no in-flow content is an empty
 		// line. Its line box has the box fragments of the inline boxes on
 		// it and nothing else, and it takes no space: it is no first line,
@@ -1136,7 +1186,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// after CreateBoxFragments, inline/inline_layout_algorithm.cc:567-572
 		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :576-581 @
 		// feb46ee808abee961e9321277b70b55697d3f8ad).
-		if lineHasOnlyOutOfFlow(&line, itemsData, wdm, lineSpace.PercentageResolutionInlineSize) {
+		if empty {
 			// Also where the line was broken again further down
 			// (BlockLayoutAlgorithm::ComputeInflowPosition,
 			// block_layout_algorithm.cc:2895-2898 @ a9f50e52, :2942-2945 @
@@ -1181,6 +1231,14 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 			bla.containerBuilder.AddChild(lineFragment, lineOffset)
 			strategy.didCreateLine()
+			// An overflowing line that is not broken again takes no space:
+			// the next line must still see how the line before it ended
+			// (text-indent's each-line and hanging). One that was broken again
+			// and is still here is at the last opportunity, and counts as the
+			// line before the next one.
+			if line.HasOverflow && !emptyAgain {
+				lb.keepPreviousForcedBreak()
+			}
 			continue
 		}
 
@@ -1200,46 +1258,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			applyFirstLineStyles(&line, bla.node.FirstLineStyle, bla.style, openInlineStack, fonts)
 		}
 
-		// CSS 2.1 §9.5: a line that overflows beside floats is broken again
-		// at the next opportunity, where it may have more room
-		// (InlineLayoutAlgorithm::Layout, inline/inline_layout_algorithm.cc:
-		// 1330-1361 @ a9f50e52, :1343-1374 @ feb46ee8). The opportunities
-		// are those beside the floats that start the line, which Blink
-		// positions first (PositionLeadingFloats); the line overflows the
-		// room left by all the floats on it, as LineBreaker.
-		// availableWidthToFit measures it. A float that starts the line and
-		// did not fit at its top may reach into it: the line moves on from
-		// an opportunity it is taller than, too (:1470-1477 @ feb46ee8).
 		if len(line.Results) > 0 {
-			current := passOpportunity
-			next := func() (lineOpportunity, bool) {
-				return opportunities.next(leadingSpace, current)
-			}
-			if current.blockEnd == current.blockStart {
-				current, _ = next()
-				if current.blockStart != passOpportunity.blockStart ||
-					// A line of a decided end stays in an opportunity too narrow
-					// for it, whose edge can be that of a float further down.
-					len(strategy.points) > 0 && current.inlineStart != finalOpportunity.inlineStart {
-					// Blink breaks the line only now, in its first opportunity.
-					strategy.isFirstUsed = false
-					retry(current)
-					continue
-				}
-			}
-			if containerWraps && line.HasOverflow && current.inlineSize() < contentInlineSize {
-				if o, ok := next(); ok {
-					if lb.afterLeadingFloats {
-						// In Blink the line is all of the floats before it, which
-						// it can break after, and so the first one is created.
-						strategy.didCreateLine()
-					}
-					retry(o)
-					continue
-				}
-				// The last opportunity: "Just let the line to overflow in
-				// that case."
-			}
 			if applyTextFit && !bla.isMeasuringTextFit {
 				LineFitter{bla.style.GetTextFit(), itemsData, &line, alignOpportunity.inlineSize(), lb.appliedTextIndent}.Fit(perBlockScale)
 			}

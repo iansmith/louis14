@@ -8281,38 +8281,14 @@ func (s *Style) GetTextIndent() (float64, bool) {
 	return 0, false
 }
 
-// ResolveTextIndent resolves the first formatted line's text-indent against
-// the containing block's inline-size. Handles length (`5em`), percentage
-// (`50%`), and math functions with percent (`calc(50% - 3px)`, `min(10%,
-// 2ch)`). Returns 0 for unset/auto/invalid values, and with `hanging`, which
-// leaves that line alone (LayoutBlock::TextIndentOffset,
-// core/layout/layout_block.cc:365-377 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-// Mirrors Blink's resolution at use time
-// (third_party/blink/renderer/core/css/properties/longhands/text_indent.cc).
-func (s *Style) ResolveTextIndent(containingWidth float64) float64 {
-	if s.GetTextIndentFlags()&TextIndentHanging != 0 {
-		return 0
-	}
-	return s.ResolveTextIndentLength(containingWidth, false)
-}
-
-// ResolveTextIndentIntrinsic is ResolveTextIndent for intrinsic-sizing
-// (min/max-content) contexts. Percent terms (bare or in a math function) resolve
-// to 0 since the containing block's inline-size is unknown, and the rest of a
-// math function still counts (LineBreaker's HasPercent() check,
+// ResolveTextIndentLength resolves text-indent's length, whatever the keywords,
+// which say what lines take it (GetTextIndentFlags). It handles a length, a
+// percentage of percentBase, the containing block's inline-size, and math
+// functions with both, and returns 0 for unset or invalid values. With
+// percentResolvesToZero, for intrinsic sizing, percentages count as 0 and the
+// rest of a math function still counts (LineBreaker's HasPercent() check,
 // core/layout/inline/line_breaker.cc:849-856 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (s *Style) ResolveTextIndentIntrinsic() float64 {
-	if s.GetTextIndentFlags()&TextIndentHanging != 0 {
-		return 0
-	}
-	return s.ResolveTextIndentLength(0, true)
-}
-
-// ResolveTextIndentLength resolves text-indent's length whatever the keywords,
-// for the lines GetTextIndentFlags says take it. percentResolvesToZero is for
-// intrinsic sizing.
 func (s *Style) ResolveTextIndentLength(percentBase float64, percentResolvesToZero bool) float64 {
 	length, _ := s.textIndent()
 	if length == "" {
