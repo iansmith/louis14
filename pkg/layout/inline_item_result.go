@@ -48,6 +48,10 @@ type InlineItemResult struct {
 	shapeResult *text.ShapeResultView
 	// InlineSize is the measured inline size of this result.
 	InlineSize float64
+	// textFitScale is how text-fit scales the text; InlineSize does not have it
+	// (InlineItemResult::text_fit_scale, core/layout/inline/
+	// inline_item_result.h @ a9f50e52 and @ feb46ee8).
+	textFitScale TextFitScale
 	// LayoutResult is set for atomic inlines (inline-block, replaced).
 	LayoutResult *LayoutResult
 	// Margins holds the margins for open/close tags.

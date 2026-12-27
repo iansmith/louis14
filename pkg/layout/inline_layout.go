@@ -750,6 +750,10 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	if len(itemsData.Items) == 0 {
 		return segment.blockStart, exclusionSpace, 0, 0, false, nil
 	}
+	applyTextFit, perBlockScale := shouldApplyTextFit(bla.style, itemsData), 1.0
+	if applyTextFit && !bla.isMeasuringTextFit {
+		perBlockScale = bla.measurePerBlockScale()
+	}
 
 	// Phase 1d: Map each OOF item to its innermost positioned-inline
 	// ancestor (DOM node), so the OOF candidate can carry the inline CB
@@ -1270,6 +1274,9 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 				// The last opportunity: "Just let the line to overflow in
 				// that case."
 			}
+			if applyTextFit && !bla.isMeasuringTextFit {
+				LineFitter{bla.style.GetTextFit(), itemsData, &line, lineAvailableInline}.Fit(perBlockScale)
+			}
 			if !math.IsInf(current.blockEnd, 1) {
 				lineStyle := bla.style
 				if isFirstLine && bla.node.FirstLineStyle != nil {
@@ -1417,7 +1424,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 				// tag counts only as inflowTags says (empirical).
 				hasInflowOnLine = true
 			}
-			inlinePos += r.InlineSize
+			inlinePos += r.textFitScale.apply(r.InlineSize)
 		}
 		// Determine if the line uses central baseline. This depends on the
 		// container's writing mode and text-orientation. text-orientation:
@@ -1598,6 +1605,9 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 
 		// text-align moves the line box.
 		lineBoxInlineSize := ToLogicalSize(geomSizeToOld(lineFragment.Size), wdm.WM).InlineSize
+		if applyTextFit && bla.isMeasuringTextFit {
+			bla.textFitMeasure.addLine(itemsData, &line, lineBoxInlineSize, contentInlineSize)
+		}
 		lineOffset := LogicalOffset{
 			InlineOffset: lineBoxInlineOffset(lineOffsetForTextAlign, lineBoxInlineSize),
 			BlockOffset:  blockOffset,
@@ -2794,12 +2804,13 @@ func createLineBoxEx(
 		}
 		return flGroup
 	}
+	lineScale, boxScales := TextFitScale{Scale: line.textFitScale}, line.boxTextFitScales()
 	if firstLineStyle != nil && hasVisibleInlinePaint(firstLineStyle) {
 		// Same band geometry as an inline span background (see the Step 3a
 		// pre-pass below): max(font box, line box), font box baseline-anchored.
-		flAscent, flTextHeight := textFragmentMetrics(firstLineStyle, fonts, wdm, centralBaseline)
+		flAscent, flTextHeight := scaledTextFragmentMetrics(firstLineStyle, fonts, wdm, centralBaseline, lineScale)
 		flBlockSize, flBlockOffset := lineHeight, 0.0
-		if flTextHeight >= lineHeight {
+		if flTextHeight >= lineHeight || boxScales != nil {
 			flBlockSize, flBlockOffset = flTextHeight, maxAscent-flAscent
 		}
 		bgFrag := &PhysicalFragment{
@@ -2880,6 +2891,8 @@ func createLineBoxEx(
 			// baselineShift is how far vertical-align moves the span's box
 			// fragment from the baseline (lineBaselineShifts).
 			baselineShift float64
+			// textFitScale is the text-fit scale of the span's font box.
+			textFitScale TextFitScale
 			// openSeq is the span's place in lineInlineBoxes: ancestors
 			// before descendants, earlier siblings first.
 			openSeq int
@@ -2947,9 +2960,10 @@ func createLineBoxEx(
 			// inline_box_state.cc:503-544 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a band the height of
 			// the line has no baseline to be aligned by. That holds when the
-			// shift comes out as zero too.
-			spanAscent, spanTextHeight := textFragmentMetrics(span.style, fonts, wdm, centralBaseline)
-			spanFontBox := spanTextHeight >= lineHeight || span.baselineShift != 0 ||
+			// shift comes out as zero too, and on a line that text-fit scales,
+			// where the boxes on the line can differ in scale.
+			spanAscent, spanTextHeight := scaledTextFragmentMetrics(span.style, fonts, wdm, centralBaseline, span.textFitScale)
+			spanFontBox := spanTextHeight >= lineHeight || span.baselineShift != 0 || boxScales != nil ||
 				span.style.GetVerticalAlign() != css.VerticalAlignBaseline
 			spanContentBlock := lineHeight
 			if spanFontBox {
@@ -3034,7 +3048,7 @@ func createLineBoxEx(
 		positions[0] = alignOffset
 		for i := range line.Results {
 			r := &line.Results[i]
-			positions[i+1] = positions[i] + r.advance()
+			positions[i+1] = positions[i] + r.scaledAdvance()
 		}
 		boxes := lineInlineBoxes(line.Results, order, len(enteringSpanStack))
 		var spans []spanEntry
@@ -3051,9 +3065,11 @@ func createLineBoxEx(
 				// inline spans (and their backgrounds) on the first line.
 				span.style = line.Results[i].EffectiveStyle()
 				span.baselineShift = baselineShifts.result(i)
+				span.textFitScale = boxTextFitScale(boxScales, i)
 			} else if item := enteringSpanStack[k]; item != nil {
 				span.item, span.style = item, item.Style
 				span.baselineShift = baselineShifts.enteringBox(k)
+				span.textFitScale = lineScale
 			}
 			if len(open) > 0 {
 				span.cumulativeRelativeOffset = spans[open[len(open)-1]].cumulativeRelativeOffset
@@ -3145,8 +3161,9 @@ func createLineBoxEx(
 		rStyle := r.EffectiveStyle()
 		switch r.Item.fragmentItemType() {
 		case InlineItemText:
+			scale := r.textFitScale
 			if r.TextStart == r.TextEnd || isEmptyLine {
-				inlinePos += r.InlineSize
+				inlinePos += scale.apply(r.InlineSize)
 				continue
 			}
 
@@ -3159,7 +3176,7 @@ func createLineBoxEx(
 			// the native font ascent is used for positioning, matching Blink's
 			// text_fragment_painter.cc paint path which reads metrics.Ascent from
 			// the underlying font data directly.
-			ascent, textHeight := textFragmentMetrics(rStyle, fonts, wdm, centralBaseline)
+			ascent, textHeight := scaledTextFragmentMetrics(rStyle, fonts, wdm, centralBaseline, boxTextFitScale(boxScales, i))
 
 			// The text fragment's baseline sits at the line's maxAscent
 			// (LogicalLineBuilder places it at its box's text_top,
@@ -3181,14 +3198,16 @@ func createLineBoxEx(
 			annotationMetrics := textEmphasisAnnotationMetrics(r, wdm, fonts, nil)
 			tabInterval := tabStopInterval(r, itemsData.ContainerStyle, fonts)
 			emitSegment := func(segment orientationSegment, bidiLevel int, tds []css.AppliedTextDecoration, pieceInline, pieceOffset float64) *PhysicalFragment {
+				inlineSize := scale.apply(segment.size)
 				frag := &PhysicalFragment{
 					Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
-						InlineSize: segment.size,
+						InlineSize: inlineSize,
 						BlockSize:  textHeight,
 					}, wdm.WM)),
 					Type:              FragmentText,
 					TextContent:       segment.text,
 					TextShapeResult:   segment.shapeResult,
+					TextFitScale:      scale,
 					TextNode:          r.Item.Node,
 					BidiLevel:         bidiLevel,
 					Node:              parentNode,
@@ -3208,9 +3227,9 @@ func createLineBoxEx(
 				lineBox.AddChild(LogicalLineItem{
 					Fragment:       frag,
 					InlineItem:     r.Item,
-					Offset:         LogicalOffset{InlineOffset: pieceOffset + segment.offset, BlockOffset: blockPos},
+					Offset:         LogicalOffset{InlineOffset: pieceOffset + scale.apply(segment.offset), BlockOffset: blockPos},
 					RelativeOffset: textRelativeOffset,
-					InlineSize:     segment.size,
+					InlineSize:     inlineSize,
 				})
 				return frag
 			}
@@ -3234,14 +3253,14 @@ func createLineBoxEx(
 				level := r.hyphenBidiLevel(rStyle)
 				offset, size := r.hyphenOffset(), r.hyphen.inlineSize
 				if r.hyphen.text == "" {
-					addUnshown(PhysicalFragment{HyphenOf: r.Item.Node}, inlinePos+offset)
+					addUnshown(PhysicalFragment{HyphenOf: r.Item.Node}, inlinePos+scale.apply(offset))
 					return
 				}
 				tds := r.partDecorations(decorations, rStyle, offset, size)
 				hyphenStyle := unspacedStyle(rStyle)
 				shapeResult := textShapeResult(r.hyphen.text, hyphenStyle, level, fonts)
 				for _, segment := range segmentFontOrientation(r.hyphen.text, size, hyphenStyle, shapeResult, level, fonts) {
-					frag := emitSegment(segment, level, tds, size, inlinePos+offset)
+					frag := emitSegment(segment, level, tds, size, inlinePos+scale.apply(offset))
 					frag.TextNode, frag.HyphenOf, frag.HyphenIsLineLeft = nil, r.Item.Node, r.hyphenLeft()
 				}
 			}
@@ -3257,14 +3276,14 @@ func createLineBoxEx(
 				content := shownText(laid)
 				if content == "" {
 					if laid != "" {
-						addUnshown(PhysicalFragment{TextNode: r.Item.Node, TextOffset: offsets}, inlinePos+piece.inlineOffset)
+						addUnshown(PhysicalFragment{TextNode: r.Item.Node, TextOffset: offsets}, inlinePos+scale.apply(piece.inlineOffset))
 					}
 					continue
 				}
 				tds := r.partDecorations(decorations, rStyle, piece.inlineOffset, piece.inlineSize)
 				shapeResult := r.fragmentShapeResult(itemsData.TextContent, piece.start, piece.end, fonts)
 				for _, segment := range segmentFontOrientation(content, piece.inlineSize, rStyle, shapeResult, r.Item.BidiLevel, fonts) {
-					frag := emitSegment(segment, r.Item.BidiLevel, tds, piece.inlineSize, inlinePos+piece.inlineOffset)
+					frag := emitSegment(segment, r.Item.BidiLevel, tds, piece.inlineSize, inlinePos+scale.apply(piece.inlineOffset))
 					frag.setTextRange(offsets, laid, segment.start, segment.start+len(segment.text))
 				}
 			}
@@ -3392,7 +3411,7 @@ func createLineBoxEx(
 			// feb46ee808abee961e9321277b70b55697d3f8ad); that of a <br>
 			// has no text node.
 			if item := r.Item; item.TextType == TextItemForcedLineBreak && item.Node != nil && item.Node.Type == html.TextNode {
-				ascent, textHeight := textFragmentMetrics(rStyle, fonts, wdm, centralBaseline)
+				ascent, textHeight := scaledTextFragmentMetrics(rStyle, fonts, wdm, centralBaseline, boxTextFitScale(boxScales, i))
 				lineBox = append(lineBox, unshownTextItem(PhysicalFragment{
 					TextNode:    item.Node,
 					TextOffset:  textOffsets.of(item, item.StartOffset, item.EndOffset),
@@ -3402,7 +3421,7 @@ func createLineBoxEx(
 			continue
 		}
 
-		inlinePos += r.InlineSize
+		inlinePos += r.textFitScale.apply(r.InlineSize)
 	}
 	flushInlineBoxFragments(len(line.Results))
 
@@ -3619,9 +3638,7 @@ func (s *InlineLayoutStateStack) textMetricsWithUsedFonts(style *css.Style, used
 		if font == primaryPath {
 			continue
 		}
-		ascent, descent := lineRelativeAscentDescent(fontSize, font, s.fonts.Registry, s.centralBaseline)
-		over, under := calculateLeadingSpace(text.FontHeightFromFont(fontSize, font, s.fonts.Registry), ascent+descent)
-		metrics.Unite(text.FontHeight{Ascent: ascent + over, Descent: descent + under})
+		metrics.Unite(s.usedFontMetrics(fontSize, font))
 	}
 	return metrics
 }
@@ -3802,7 +3819,8 @@ func (s lineBaselineShifts) enteringBox(i int) float64 {
 // fonts its text is set in.
 func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, lineStyle *css.Style, enteringSpanStack []*InlineItem, percentageBase float64) (maxAscent, maxDescent float64, shifts lineBaselineShifts) {
 	states := InlineLayoutStateStack{wdm: wdm, fonts: fonts, centralBaseline: centralBaseline, percentageBase: percentageBase}
-	enteringPlaceholders := states.OnBeginPlaceItems(lineStyle, enteringSpanStack)
+	enteringPlaceholders := states.OnBeginPlaceItems(lineStyle, enteringSpanStack, TextFitScale{Scale: line.textFitScale})
+	boxScales := line.boxTextFitScales()
 	// resultItems[i] is the index in the line's items of line.Results[i],
 	// or -1 for a result that adds none.
 	resultItems := make([]int, len(line.Results))
@@ -3931,7 +3949,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			box := states.OnOpenTag(rStyle, r.Item.Node)
 			resultItems[i] = box.fragmentStart
 			if rStyle != nil {
-				states.ComputeTextMetrics(box, rStyle)
+				states.ComputeTextMetrics(box, rStyle, boxTextFitScale(boxScales, i))
 				states.ShouldCreateBoxFragmentForChild(box)
 			}
 
@@ -3942,7 +3960,11 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			if r.TextEnd <= r.TextStart {
 				continue
 			}
-			states.current().metrics.Unite(states.textMetricsWithUsedFonts(rStyle, r.usedFonts()))
+			if r.textFitScale.scales() {
+				states.AccumulateUsedFonts(rStyle, r.usedFonts(), r.textFitScale)
+			} else {
+				states.current().metrics.Unite(states.textMetricsWithUsedFonts(rStyle, r.usedFonts()))
+			}
 			resultItems[i] = states.AddItem()
 
 		case InlineItemControl:

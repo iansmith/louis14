@@ -695,6 +695,13 @@ type PhysicalFragment struct {
 	// offsets of TextContent (InlineItemResult.fragmentShapeResult).
 	TextShapeResult *text.ShapeResult
 
+	// TextFitScale is how text-fit scales a text fragment: TextShapeResult is
+	// of the text before it. Mirrors FragmentItem::GetTextFitScale
+	// (core/layout/inline/fragment_item.cc:842 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :886 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	TextFitScale TextFitScale
+
 	// BidiLevel is the resolved UAX#9 bidi embedding level for text fragments.
 	// 0 = LTR, 1 = RTL. Used by the renderer to draw RTL text in visual order.
 	BidiLevel int
