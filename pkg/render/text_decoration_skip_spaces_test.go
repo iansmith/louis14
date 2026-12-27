@@ -62,7 +62,10 @@ func colorSpans(img *image.RGBA, c color.RGBA, vertical bool, lo, hi int) [][2]i
 func underlineRows(line int) (lo, hi int) { return 40*line + 31, 40*line + 40 }
 
 func TestTextDecorationSkipSpaces_Horizontal(t *testing.T) {
-	const pre = `white-space: pre`
+	const (
+		pre      = `white-space: pre`
+		rtlInset = pre + "; direction: rtl; width: 300px; text-decoration-skip-spaces: none; text-decoration-inset: "
+	)
 	tests := []struct {
 		name  string
 		style string // the div's
@@ -171,12 +174,19 @@ func TestTextDecorationSkipSpaces_Horizontal(t *testing.T) {
 		{"wbr at a wrap", pre + "; width: 100px",
 			`XXX   <wbr>XXXXX`, [][][2]int{{{0, 120}}, {{0, 100}}}},
 		{"wbr at the line's end", pre, `XXX   <wbr>`, [][][2]int{{{0, 120}}}},
-		// The edge clamp that keeps an rtl line's skipped spaces bare is for
-		// pages that skip them: without, a negative inset still extends.
-		// Chrome 159 paints [160, 300]: it has no text-decoration-inset.
-		{"negative inset on an rtl line", pre + "; direction: rtl; width: 300px" +
-			"; text-decoration-inset: -10px; text-decoration-skip-spaces: none",
-			`<span>XXX</span> <span>XXX</span>`, [][][2]int{{{150, 310}}}},
+		// On an rtl line of one fragment an inset moves the outer ends. On one
+		// of several they stay, as in Chrome 159 (CSSTextDecorationInset is
+		// stable: platform/runtime_enabled_features.json5:2257-2258 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad). Chrome moves the inner ends
+		// instead, so it paints 220 to 240 twice; louis14 does not do that yet.
+		{"negative inset on an rtl line of several fragments", rtlInset + "-10px",
+			`<span>XXX</span> <span>XXX</span>`, [][][2]int{{{160, 300}}}},
+		{"negative inset on an rtl line of one fragment", rtlInset + "-10px",
+			`XXX XXX`, [][][2]int{{{150, 310}}}},
+		{"positive inset on an rtl line of one fragment", rtlInset + "10px",
+			`XXX XXX`, [][][2]int{{{170, 290}}}},
+		{"negative inset on two rtl lines", rtlInset + "-10px",
+			"XXX XXX\nXXX", [][][2]int{{{160, 310}}, {{230, 300}}}},
 		{"skip-spaces unset", pre + "; text-decoration-skip-spaces: none",
 			`<span>   </span>XXX`, [][][2]int{{{0, 120}}}},
 	}
