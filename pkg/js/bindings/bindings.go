@@ -66,12 +66,12 @@ func dOMTokenListInterface(ctx *rt.Ctx, i *rt.Interface) {
 		return ctx.VM().ToValue(impl.Supports(rt.ToDOMString[string](ctx, call.Argument(0))))
 	})
 	rt.Attribute(i, "value", func(impl DOMTokenList) goja.Value { // [CEReactions] recognized, not implemented (CATH-65)
-		return ctx.VM().ToValue(impl.ValueAttr())
+		return ctx.WrapString(impl.ValueAttr())
 	}, func(impl DOMTokenList, val goja.Value) {
 		impl.SetValueAttr(rt.ToDOMString[string](ctx, val))
 	})
 	rt.Operation(i, "toString", 0, func(impl DOMTokenList, call goja.FunctionCall) goja.Value {
-		return ctx.VM().ToValue(impl.String())
+		return ctx.WrapString(impl.String())
 	})
 	i.ArrayIteration("values", "keys", "entries", "forEach")
 	rt.Instances(i, func(impl DOMTokenList, own *rt.OwnProperties) goja.DynamicObject {
@@ -133,7 +133,7 @@ func (b *DOMTokenListBinding) Keys() []string {
 
 func eventInterface(ctx *rt.Ctx, i *rt.Interface) {
 	rt.Attribute(i, "type", func(impl Event) goja.Value {
-		return ctx.VM().ToValue(impl.TypeAttr())
+		return ctx.WrapString(impl.TypeAttr())
 	}, nil)
 	rt.Attribute(i, "target", func(impl Event) goja.Value {
 		return rt.WrapAs[EventTarget](ctx, impl.TargetAttr())
@@ -220,10 +220,10 @@ func messageEventInterface(ctx *rt.Ctx, i *rt.Interface) {
 		return ctx.WrapAny(impl.DataAttr())
 	}, nil)
 	rt.Attribute(i, "origin", func(impl MessageEvent) goja.Value {
-		return ctx.VM().ToValue(impl.OriginAttr())
+		return ctx.WrapString(impl.OriginAttr())
 	}, nil)
 	rt.Attribute(i, "lastEventId", func(impl MessageEvent) goja.Value {
-		return ctx.VM().ToValue(impl.LastEventIdAttr())
+		return ctx.WrapString(impl.LastEventIdAttr())
 	}, nil)
 	rt.Attribute(i, "source", func(impl MessageEvent) goja.Value {
 		return rt.WrapAs[EventTarget](ctx, impl.SourceAttr())
@@ -236,7 +236,7 @@ func messageEventInterface(ctx *rt.Ctx, i *rt.Interface) {
 	}, nil)
 	rt.Operation(i, "initMessageEvent", 1, func(impl MessageEvent, call goja.FunctionCall) goja.Value {
 		ctx.RequireArgs(len(call.Arguments), 1, "MessageEvent.initMessageEvent")
-		impl.InitMessageEvent(rt.ToDOMString[string](ctx, call.Argument(0)), rt.OptionalOr(ctx, call.Argument(1), rt.Coerce[bool], false), rt.OptionalOr(ctx, call.Argument(2), rt.Coerce[bool], false), rt.OptionalOr(ctx, call.Argument(3), rt.ToAny, any(goja.Null())), rt.OptionalOr(ctx, call.Argument(4), rt.ToDOMString[string], ""), rt.OptionalOr(ctx, call.Argument(5), rt.ToDOMString[string], ""), rt.Optional(ctx, call.Argument(6), rt.Nilable(rt.ToObject)), rt.Optional(ctx, call.Argument(7), rt.Sequence(rt.ToObject)))
+		impl.InitMessageEvent(rt.ToDOMString[string](ctx, call.Argument(0)), rt.OptionalOr(ctx, call.Argument(1), rt.Coerce[bool], false), rt.OptionalOr(ctx, call.Argument(2), rt.Coerce[bool], false), rt.OptionalOr(ctx, call.Argument(3), rt.ToAny, any(goja.Null())), rt.OptionalOr(ctx, call.Argument(4), rt.ToUSVString[string], ""), rt.OptionalOr(ctx, call.Argument(5), rt.ToDOMString[string], ""), rt.Optional(ctx, call.Argument(6), rt.Nilable(rt.ToObject)), rt.Optional(ctx, call.Argument(7), rt.Sequence(rt.ToObject)))
 		return goja.Undefined()
 	})
 	i.Constructor(1, func(call goja.FunctionCall) any {

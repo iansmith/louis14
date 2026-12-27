@@ -3,6 +3,7 @@ package js
 import (
 	"runtime"
 	"testing"
+	"unicode/utf8"
 	"weak"
 
 	"louis14/pkg/html"
@@ -315,4 +316,30 @@ func TestClassListDoesNotKeepDocument(t *testing.T) {
 		t.Errorf("%d of %d documents are alive, want at most 2", alive, documents)
 	}
 	runtime.KeepAlive(engine)
+}
+
+// A DOMTokenList gives the DOM, whose strings are UTF-8, the tokens of script
+// with U+FFFD for a surrogate that is not half of a pair, and compares them so.
+func TestDOMTokenListSurrogates(t *testing.T) {
+	doc := parseHTML(t, `<div id="log"></div><p id="p"></p>`)
+	got := runLoggingScript(t, New(), doc, `
+		var p = document.querySelector("p"), list = p.classList;
+		list.add("a\ud800", "b\udc00");
+		log(list.contains("a\ud800") + "," + list.length + "," + (p.className === "a\ufffd b\ufffd"));
+		list.add("a\ufffd");
+		log(list.length);
+		log(list.replace("a\ud800", "c\ud800") + "," + (p.className === "c\ufffd b\ufffd"));
+		list.remove("b\udc00");
+		log(p.className === "c\ufffd");
+		log(list.toggle("c\ud800") + "," + list.toggle("d\ud800") + "," + (p.className === "d\ufffd"));
+		list.value = "e\ud800";
+		log(p.className === "e\ufffd");
+		try { list.add("x \ud800"); } catch (e) { log(e.message.includes("'x \ud800'")); }
+	`)
+	if want := "true,2,true;2;true,true;true;false,true,true;true;true;"; got != want {
+		t.Errorf("log = %q, want %q", got, want)
+	}
+	if class, _ := doc.Root.ElementByID("p").GetAttribute("class"); !utf8.ValidString(class) {
+		t.Errorf("class = %q, not UTF-8", class)
+	}
 }
