@@ -37,6 +37,11 @@ values("scroll-margin", "1px ENV(nope, 2px)");
 values("scroll-margin-top", "env(nope)", "env(nope, red)", "env()");
 values("scroll-snap-type", "env(nope, x) mandatory");
 values("width", "env(nope, 3px)", "env(nope, red)", "env()");
+// A CSS-wide keyword is a whole value, not a part of one.
+values("scroll-snap-type", "Unset", "x inherit");
+values("scroll-margin-top", "INHERIT");
+values("scroll-margin", "Inherit", "1px inherit", "inherit inherit", "initial 1px");
+values("scroll-padding-block", "1px unset", "revert");
 
 // The computed values under a style.
 function computed(cssText, ...properties) {
@@ -58,6 +63,7 @@ computed("scroll-margin-left:5px;scroll-margin-inline-start:10px", ...margins);
 computed("scroll-margin-inline-start:10px;scroll-margin-left:5px", ...margins);
 computed("scroll-margin-inline-start:10px;scroll-margin:5px", ...margins);
 computed("scroll-snap-align:start;scroll-snap-align:left", "scroll-snap-align");
+computed("scroll-margin:3px;scroll-margin:1px inherit", ...margins);
 computed("scroll-margin:3px;scroll-margin:3%", "scroll-margin");
 
 // None is inherited.

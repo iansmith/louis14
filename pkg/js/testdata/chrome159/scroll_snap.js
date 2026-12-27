@@ -542,3 +542,16 @@ test("scrollTo rounds before it snaps",
 			c.scrollTo(v,0); at();
 		}
 	});
+
+// A scroller that leaves the document starts again.
+test("removed and back",
+	"#c{scroll-snap-type:y mandatory} #c>*{height:80px;scroll-snap-align:start}",
+	"<div id=o><div id=c><div id=p></div><div></div><div></div><div></div></div></div>",
+	({ c, o, p }) => {
+		for (const n of [c,o]) {
+			const parent = n.parentNode;
+			p.style.height=''; c.scrollTop=80; at();
+			n.remove(); parent.append(n); at();
+			p.style.height='200px'; at();
+		}
+	});
