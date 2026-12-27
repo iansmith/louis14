@@ -1,0 +1,5 @@
+- [A note about accounts was removed here.]
+- [No nested git repo in ~/louis14](no-nested-git-repo-in-louis14.md) — T3 worktree lanes copy nested repos and clone all their submodules
+- [Chrome-failing tests and fonts](chrome-failing-tests-and-fonts.md) — a test Chrome fails need not pass; fonts may be downloaded (gitignored dirs only)
+- [A note about accounts was removed here.]
+- [Letter widths: test-runner setting](letter-widths-test-runner-setting.md) — fractional by default, whole pixels only in the reftest runner (LOU-662, Ian 2026-12-27)

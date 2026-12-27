@@ -1,0 +1,11 @@
+# LOU-1634 RESUME
+- Worktree: /home/ubuntu/.t3/worktrees/louis14/t3-7cb94a6e-6c0ac553177a333f, branch fix/LOU-1634-ruby-tab-endless-layout, merge-base 2d1ce13741f69a6f3d935dcfbf606a362457d904
+- Scratch: ~/lane-scratch/lou1634 (render-master = merge-base, render-final = e93d42be7, cmp/run.sh = comparison with Chrome 159)
+- Commits: a0b691ecc RED (pkg/layout/ruby_hanging_spaces_test.go, 24 cases, Chrome 159 numbers), e93d42be7 fix (line_breaker.go handleText). pkg/layout unit tests pass.
+- Cause: preserved spaces that do not fit are rewound so that handleTrailingSpaces hangs them. rewind goes to what follows the last result; the open/placeholder items of a ruby without rt have no result here (Blink adds one each), so it went to the OpenRubyColumn, which is not trailable: line ends empty, same start forever.
+- Decision: moveTo back to the item itself in handleText. Not inside rewind (rewindOverflow must stop at the open, as Blink). Full port of the results (~150 consumers in 14 files, some held by others) is a follow-up.
+- Follow-ups for the PR: results for ruby column items; <br> in a ruby is dropped here, a space in Blink (inline_items_builder.cc:57-61 @ feb46ee8); rubies with rt that break/overhang (LOU-1198/1356/1619); semi-transparent text colour may be painted differently (not verified).
+- PR #871 (https://github.com/iansmith/louis14/pull/871), head d3308533697d2b9ffab55db61d57937f59d6c8b0 (e93d42be7 + a comment). Gate PASS at e93d42be7 (css-ruby 10=10, css-text 236=236, css-inline 0, css-writing-modes 2=2, css2 5=5); re-run on the head: ~/lane-scratch/lou1634/gate.txt.
+- Comparison with Chrome 159, 1400 pages: 868 right on both, 136 hang->right, 30 wrong->right, 24 hang->wrong, 342 wrong on both; 0 hang, 0 regress.
+- /code-review high round 1: no bugs, one citation nit, fixed in d33085336.
+- Gate PASS on the head d33085336 too, PR body updated. Nothing left but the merge (orchestrator).

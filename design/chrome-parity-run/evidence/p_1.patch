@@ -1,0 +1,54 @@
+diff --git a/pkg/layout/inline_layout.go b/pkg/layout/inline_layout.go
+index 04f4a8c3..d91fcd45 100644
+--- a/pkg/layout/inline_layout.go
++++ b/pkg/layout/inline_layout.go
+@@ -2775,8 +2775,7 @@ func createLineBoxEx(
+ 			// the line has no baseline to be aligned by. That holds when the
+ 			// shift comes out as zero too.
+ 			_, spanAscent, spanTextHeight := textFragmentMetrics(span.style, fonts, wdm, centralBaseline)
+-			spanFontBox := spanTextHeight >= lineHeight || span.baselineShift != 0 ||
+-				span.style.GetVerticalAlign() != css.VerticalAlignBaseline
++			spanFontBox := true
+ 			spanContentBlock := lineHeight
+ 			if spanFontBox {
+ 				spanContentBlock = spanTextHeight
+diff --git a/pkg/layout/inline_layout_ruby.go b/pkg/layout/inline_layout_ruby.go
+index f430aba0..a917135c 100644
+--- a/pkg/layout/inline_layout_ruby.go
++++ b/pkg/layout/inline_layout_ruby.go
+@@ -234,6 +234,7 @@ func (c rubyColumnEmitter) emitRubyColumnFragments(
+ // ruby sub-line so its matching close tag can emit a box fragment spanning the
+ // content between them.
+ type openSubLineBox struct {
++	item *InlineItem
+ 	node        *html.Node
+ 	style       *css.Style
+ 	startInline float64
+@@ -336,7 +337,7 @@ func (e subLineEmitter) emitSubLineTextFragments(subLine *LineInfo, inlineOrigin
+ 			// wide as (LineBreaker.handleOpenTag); the close tag spans to
+ 			// its own margin.
+ 			style := r.EffectiveStyle()
+-			boxStack = append(boxStack, openSubLineBox{
++			boxStack = append(boxStack, openSubLineBox{item: r.Item,
+ 				node: r.Item.Node, style: style, startInline: inlinePos + r.Margins.InlineStart,
+ 				outerRelativeOffset: e.relativeOffset,
+ 			})
+@@ -491,6 +492,7 @@ func (e subLineEmitter) addText(r InlineItemResult, content string, size, textHe
+ 			Style:             segment.style,
+ 			WritingDirection:  e.wdm,
+ 			AnnotationMetrics: annotationMetrics,
++			PaintGroup: r.Item.EnclosingPaintGroup,
+ 		}, LogicalOffset{InlineOffset: offset.InlineOffset + segment.offset, BlockOffset: offset.BlockOffset}, r.Item, segment.size)
+ 	}
+ }
+@@ -578,7 +580,9 @@ func (e subLineEmitter) emitInlineBox(boxStack []openSubLineBox, inlinePos float
+ 	if e.boxBandHeight > 0 && boxTextHeight < e.boxBandHeight {
+ 		boxTop, boxBlockSize = e.boxBandTop, e.boxBandHeight
+ 	}
+-	e.add(&PhysicalFragment{
++	pg := ob.item.EnclosingPaintGroup
++	if IsInlinePaintGroup(ob.item.Style, ob.node) { pg = ob.item }
++	e.add(&PhysicalFragment{PaintGroup: pg,
+ 		Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
+ 			InlineSize: inlinePos - ob.startInline,
+ 			BlockSize:  boxBlockSize,
