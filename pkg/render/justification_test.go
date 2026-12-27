@@ -17,7 +17,6 @@ type justificationPaintCase struct {
 	name, style, content string
 	firstLine            bool // its first line is in capitals
 	selected             [2]int
-	tabs                 bool // tabs are selected, over which a custom highlight paints nothing
 	red, lime            [][2]int
 }
 
@@ -45,7 +44,9 @@ func checkJustificationPaint(t *testing.T, cases []justificationPaintCase) {
 				img, _ := render.RenderDocument(t, doc, 260, 60, render.WithEditingState())
 				assertSpans(t, colorSpans(img, canvasRed, false, 0, 60), c.red)
 				lime := c.lime
-				if c.tabs && kind == "highlight" {
+				if kind == "highlight" && strings.Contains(c.content, "&#9;") {
+					// The tabs are what is selected, and a custom highlight
+					// paints nothing over them.
 					lime = nil
 				}
 				assertSpans(t, colorSpans(img, inlineLayerLime, false, 0, 60), lime)
@@ -96,9 +97,22 @@ func TestJustification_Highlights(t *testing.T) {
 			red: [][2]int{{40, 50}, {130, 140}, {185, 195}}, lime: [][2]int{{90, 180}}},
 		{name: "right to left", style: `direction:rtl`, content: "<bdo dir=rtl>XX X X</bdo>", selected: [2]int{1, 3}, lime: [][2]int{{100, 180}}},
 		{name: "small capitals", style: interCharacter + `;font-variant-caps:small-caps`, content: "XXXX", selected: [2]int{1, 3}, lime: [][2]int{{60, 180}}},
-		{name: "tab, no space left", style: `white-space:pre;tab-size:3`, content: "X&#9;&#9;&#9;X", selected: [2]int{2, 3}, tabs: true, lime: [][2]int{{60, 120}}},
-		{name: "last tab", style: `white-space:pre;tab-size:1`, content: "X&#9;&#9;&#9;", selected: [2]int{2, 3}, tabs: true, lime: [][2]int{{100, 180}}},
-		{name: "first tab", style: `white-space:pre;tab-size:1`, content: "X&#9;&#9;&#9;", selected: [2]int{1, 2}, tabs: true, lime: [][2]int{{20, 100}}},
+		{name: "tab, no space left", style: `white-space:pre;tab-size:3`, content: "X&#9;&#9;&#9;X", selected: [2]int{2, 3}, lime: [][2]int{{60, 120}}},
+		{name: "last tab", style: `white-space:pre;tab-size:1`, content: "X&#9;&#9;&#9;", selected: [2]int{2, 3}, lime: [][2]int{{100, 180}}},
+		{name: "first tab", style: `white-space:pre;tab-size:1`, content: "X&#9;&#9;&#9;", selected: [2]int{1, 2}, lime: [][2]int{{20, 100}}},
+	})
+}
+
+// TestJustification_TextFitTabs checks which part of the tabs of a text that
+// text-fit made larger a selection covers.
+func TestJustification_TextFitTabs(t *testing.T) {
+	const grow = textFitGrow + `white-space:pre;tab-size:2;text-align-last:auto`
+	checkJustificationPaint(t, []justificationPaintCase{
+		{name: "last tab", style: grow, content: "X&#9;&#9;X", selected: [2]int{2, 3}, lime: [][2]int{{60, 100}}},
+		{name: "first tab", style: grow, content: "X&#9;&#9;X", selected: [2]int{1, 2}, lime: [][2]int{{40, 60}}},
+		{name: "tab at the start", style: grow, content: "&#9;&#9;X", selected: [2]int{0, 1}, lime: [][2]int{{0, 40}}},
+		{name: "right to left", style: grow + `;direction:rtl`, content: "X&#9;&#9;X", selected: [2]int{1, 2}, lime: [][2]int{{120, 160}}},
+		{name: "justified", style: grow + `;text-align-last:justify`, content: "X&#9;&#9;X", selected: [2]int{2, 3}, lime: [][2]int{{90, 180}}},
 	})
 }
 

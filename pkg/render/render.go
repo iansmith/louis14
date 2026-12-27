@@ -5876,7 +5876,7 @@ func (r *Renderer) measureSegmentAdvance(str string, fontID int32, layer *PaintL
 // measureTextPart is measureSegmentAdvance of the text of part (textPart). Tabs
 // are as wide as layout made them.
 func (r *Renderer) measureTextPart(part PaintLayer, fontID int32) float64 {
-	if box := part.Box; isFlowControl(box) && box.TextShapeResult != nil {
+	if box := part.Box; isFlowControl(box) {
 		var width float64
 		tabs, _ := clustersBetween(box.TextShapeResult, part.textStart, part.textStart+len(box.Text))
 		for _, c := range tabs {
