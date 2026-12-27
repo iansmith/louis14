@@ -14,8 +14,8 @@ github.com/google/pprof v0.0.0-20230207041349-798e818bf904 h1:4/hN5RUoecvl+RmJRE
 github.com/google/pprof v0.0.0-20230207041349-798e818bf904/go.mod h1:uglQLonpP8qtYCYyzA+8c/9qtqgA3qsXGYqCPKARAFg=
 github.com/iansmith/catherine v0.0.0-20261227094309-ef4e9c01ea08 h1:BsmavMq+fB5FS97h91y23oujA/ExGOV88CIpRKNoPxU=
 github.com/iansmith/catherine v0.0.0-20261227094309-ef4e9c01ea08/go.mod h1:0YwmfizfdyM0PMvUryFHcSvCciD1ya3AJoQrtxEOkZw=
-github.com/iansmith/goja v0.0.0-20261227150806-78199fa0207e h1:AvK7Yk8DwlHAMQ/rBmQcQg0VCKa8vcN7ItBBUHgRJYk=
-github.com/iansmith/goja v0.0.0-20261227150806-78199fa0207e/go.mod h1:+PIj8dk1BsKknvn0Uy/0wk6cWYgIYTAr31KnwR5N190=
+github.com/iansmith/goja v0.0.0-20261227153459-c913f2194109 h1:m0cQMG9xsvbvukXVBKaUMIGIb9yVq0/x6RFla5g0Lno=
+github.com/iansmith/goja v0.0.0-20261227153459-c913f2194109/go.mod h1:+PIj8dk1BsKknvn0Uy/0wk6cWYgIYTAr31KnwR5N190=
 github.com/srwiley/oksvg v0.0.0-20221011165216-be6e8873101c h1:km8GpoQut05eY3GiYWEedbTT0qnSxrCjsVbb7yKY1KE=
 github.com/srwiley/oksvg v0.0.0-20221011165216-be6e8873101c/go.mod h1:cNQ3dwVJtS5Hmnjxy6AgTPd0Inb3pW05ftPSX7NZO7Q=
 github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef h1:Ch6Q+AZUxDBCVqdkI8FSpFyZDtCVBc2VmejdNrm5rRQ=
