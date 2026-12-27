@@ -448,19 +448,20 @@ func (e *Engine) runInScript(fn func()) {
 func (l *eventLoop) updateAllLifecyclePhases() {
 	if l.needsLayoutTreeUpdate {
 		mayChange := false
-		l.forEachEngine(func(e *Engine) {
-			e.doc.UpdateActiveStyleSheets()
-			mayChange = mayChange || e.mayReadStyleImages || css.DocumentMayAnimate(e.doc)
+		l.forEachEngine(func(e *Engine) { mayChange = mayChange || e.mayReadStyleImages })
+		l.forEachDocument(func(doc *html.Document) {
+			doc.UpdateActiveStyleSheets()
+			mayChange = mayChange || css.DocumentMayAnimate(doc)
 		})
 		if mayChange {
 			l.page.ctx.updateStyleAndLayoutTree()
 		} else {
-			l.forEachEngine(func(e *Engine) { e.doc.ForgetComputedStyles() })
+			l.forEachDocument((*html.Document).ForgetComputedStyles)
 		}
 	}
 	l.needsLayoutTreeUpdate = false
-	l.forEachEngine((*Engine).finishStyleImageLoads)
-	l.forEachEngine((*Engine).updateAnimations)
+	l.finishStyleImageLoads()
+	l.forEachDocument(l.updateAnimations)
 }
 
 // updateStyleAndLayout lays the page out again, for a binding that reads
@@ -474,14 +475,14 @@ func (l *eventLoop) updateAllLifecyclePhases() {
 // StyleEngine::UpdateActiveStyleSheets (core/css/style_engine.cc:674 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (l *eventLoop) updateStyleAndLayout() map[*html.Node]*layout.Box {
-	l.forEachEngine(func(e *Engine) { e.doc.UpdateActiveStyleSheets() })
+	l.forEachDocument((*html.Document).UpdateActiveStyleSheets)
 	boxes := l.page.updateLayout()
-	l.noteFrames(l.page.doc)
+	l.noteDocuments(l.page.doc)
 	l.forEachEngine(func(e *Engine) {
 		e.ctx.layoutStyles, e.ctx.layoutBoxes = l.page.layoutStyles, boxes
 		e.ctx.navigateWindowProxies()
 	})
-	l.page.loadPendingStyleImages(l.page.ctx)
+	l.loadPendingStyleImages()
 	return boxes
 }
 
@@ -571,18 +572,18 @@ func (l *eventLoop) runAnimationFrame() {
 			if !finished {
 				e.frameCallbacks = nil
 			}
-			e.doc.AnimationClock.SetAllowedToDynamicallyUpdateTime(true)
 		})
+		l.forEachDocument(func(doc *html.Document) { doc.AnimationClock.SetAllowedToDynamicallyUpdateTime(true) })
 	}()
 	l.lastFrameTime = l.now
 	l.notifyTaskStart()
-	l.forEachEngine(func(e *Engine) {
-		clock := &e.doc.AnimationClock
+	l.forEachDocument(func(doc *html.Document) {
+		clock := &doc.AnimationClock
 		clock.SetAllowedToDynamicallyUpdateTime(false)
 		clock.UpdateTime(l.now)
 	})
-	l.forEachEngine((*Engine).serviceAnimations)
-	l.forEachEngine((*Engine).dispatchAnimationFrameEvents)
+	l.forEachDocument(l.serviceAnimations)
+	l.forEachDocument(l.dispatchAnimationFrameEvents)
 	l.forEachEngine(func(e *Engine) { e.executeFrameCallbacks(frameTimeMs(l.now)) })
 	l.updateAllLifecyclePhases()
 	finished = true
@@ -613,7 +614,7 @@ func (e *Engine) executeFrameCallbacks(frameTime float64) {
 	e.callbacksToInvoke = nil
 }
 
-// dispatchAnimationFrameEvents dispatches the events queued for this
+// dispatchAnimationFrameEvents dispatches the events queued in doc for this
 // animation frame, the transition and animation events, in queue order; an
 // event queued while they are dispatched waits for the next frame. Mirrors
 // ScriptedAnimationController::DispatchEvents
@@ -625,8 +626,9 @@ func (e *Engine) executeFrameCallbacks(frameTime float64) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Both can be canceled
 // (core/events/transition_event.cc:42, core/events/animation_event.cc:50 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func (e *Engine) dispatchAnimationFrameEvents() {
-	for _, event := range e.doc.TakeAnimationFrameEvents() {
+func (l *eventLoop) dispatchAnimationFrameEvents(doc *html.Document) {
+	e := l.engineOf(doc)
+	for _, event := range doc.TakeAnimationFrameEvents() {
 		e.needsLayoutTreeUpdate = true
 		e.runInScript(func() {
 			e.ctx.dispatchEventWithInit(event.EventTarget(), event.EventType(), true, true, func(obj *goja.Object) {
@@ -646,27 +648,27 @@ func (e *Engine) dispatchAnimationFrameEvents() {
 	}
 }
 
-// updateAnimations makes the document's pending animations ready at the
+// updateAnimations makes doc's pending animations ready at the
 // timeline's current time. Mirrors DocumentAnimations::UpdateAnimations →
 // PendingAnimations::Update (core/animation/document_animations.cc:224-234 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
 // core/animation/pending_animations.cc:62 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Execute runs it alone for frame
 // 0, whose style and layout the caller's first layout pass computed.
-func (e *Engine) updateAnimations() {
-	e.runInScript(e.doc.Timeline().GetPendingAnimations().Update)
+func (l *eventLoop) updateAnimations(doc *html.Document) {
+	l.engineOf(doc).runInScript(doc.Timeline().GetPendingAnimations().Update)
 }
 
-// serviceAnimations is the start of an animation frame: every animation's
-// finished state is brought up to the new timeline time. Mirrors
+// serviceAnimations is the start of an animation frame: the finished state of
+// doc's animations is brought up to the new timeline time. Mirrors
 // DocumentAnimations::UpdateAnimationTimingForAnimationFrame →
 // AnimationTimeline::ServiceAnimations(kTimingUpdateForAnimationFrame)
 // (core/animation/document_animations.cc @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
 // core/animation/animation_timeline.cc:118 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (e *Engine) serviceAnimations() {
-	e.runInScript(func() {
-		e.doc.Timeline().ServiceAnimations(html.TimingUpdateForAnimationFrame)
+func (l *eventLoop) serviceAnimations(doc *html.Document) {
+	l.engineOf(doc).runInScript(func() {
+		doc.Timeline().ServiceAnimations(html.TimingUpdateForAnimationFrame)
 	})
 }

@@ -64,8 +64,6 @@ import (
 //     longer applies, as in Blink, but script that seeks it back does not
 //     bring its value back: only the element's transitions are sampled, not
 //     an effect stack.
-//   - Only the top-level document runs transitions
-//     (ApplyStylesAndTransitionsToDocument), not a nested one.
 
 // resolvedTransition is one entry of a style's transition list: a property
 // name (a longhand, `all` or `none`) with its timing. Mirrors one index of
@@ -920,13 +918,36 @@ func calculateBeforeChangeValue(state *transitionUpdateState, property string) s
 // transitionValue is style's value of property for a transition. For
 // letter-spacing and word-spacing, `normal`, which a Style may also hold by
 // holding nothing, is the zero pixels it is to a transition (spacingPixels);
-// the computed value stays `normal`.
+// the computed value stays `normal`. Relative lengths, which a Style keeps as
+// written, are px of style's own font and viewport, as in a ComputedStyle: the
+// styles of a frame before and after a new size differ in a `50vw`. A custom
+// property keeps its text.
 func transitionValue(style *Style, property string) string {
 	value := strings.TrimSpace(style.Properties[property])
+	if isCustomProperty(property) {
+		return value
+	}
 	if value == "" && isSpacingProperty(property) {
 		value = absentPropertyInitialValues[property]
 	}
+	if mayHaveRelativeLength(value) {
+		value = absolutizeLengths(style, value, func(unit string) bool { return relativeLengthUnits[unit] })
+	}
 	return spacingPixels(property, value)
+}
+
+// mayHaveRelativeLength reports whether value can hold a relative length: a
+// digit with a unit other than `px` after it. It saves tokenizing the
+// keywords, numbers and pixels that most values are. The unit may start with an
+// escape.
+func mayHaveRelativeLength(value string) bool {
+	for i := 1; i < len(value); i++ {
+		if isASCIIDigit(value[i-1]) && (isASCIILetter(value[i]) || value[i] == '\\') &&
+			!strings.HasPrefix(value[i:], "px") {
+			return true
+		}
+	}
+	return false
 }
 
 // maybeApplyPendingTransitionUpdate applies update to animatingElement's

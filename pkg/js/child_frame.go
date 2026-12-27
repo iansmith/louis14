@@ -3,6 +3,7 @@ package js
 import (
 	"fmt"
 	"slices"
+	"time"
 
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
@@ -30,7 +31,12 @@ import (
 //     scripts registered (domContext.eventListeners), so an event the page
 //     dispatches at a node of the frame's document does not reach the
 //     frame's listeners, nor the other way round. Blink keeps listeners on
-//     the node.
+//     the node. A frame without script has no engine: the page's dispatches
+//     the events of its animations.
+//   - The computed style of an element in a frame that is not displayed:
+//     getComputedStyle has none, where Element::EnsureComputedStyle
+//     (core/dom/element.cc:10094 @
+//     a9f50e522efa9005e6ec765a9a785c74f5c2c86b) computes one.
 //   - Loading a frame on insertion (HTMLFrameElementBase::
 //     DidNotifySubtreeInsertionsToDocument, core/html/
 //     html_frame_element_base.cc:185-196 @
@@ -59,7 +65,7 @@ type childFrame struct {
 // owner that was never laid out has none.
 func childFrames(doc *html.Document) []childFrame {
 	var frames []childFrame
-	walkFrameOwners(doc.Root, func(owner *html.Node) {
+	doc.ForEachFrameOwner(func(owner *html.Node) {
 		if child := layout.CurrentContentDocument(owner, doc.BaseDir); child != nil {
 			frames = append(frames, childFrame{owner: owner, doc: child})
 		}
@@ -67,31 +73,63 @@ func childFrames(doc *html.Document) []childFrame {
 	return frames
 }
 
-// walkFrameOwners calls visit for n and the nodes under it, shadow trees
-// included, that a layout pass loaded a content document into, in tree
-// order.
-func walkFrameOwners(n *html.Node, visit func(owner *html.Node)) {
-	if n.NestedDocument != nil {
-		visit(n)
+// noteDocuments records the documents of the page whose top-level document
+// is doc (documents), and the owner of the frame of each (frameOwners). A
+// layout pass is what loads a document into a frame, so this follows each
+// (updateStyleAndLayout), and Execute's caller made the first.
+func (l *eventLoop) noteDocuments(doc *html.Document) {
+	// A new slice: the loop may be going over the old one.
+	l.documents = nil
+	var note func(doc *html.Document)
+	note = func(doc *html.Document) {
+		l.documents = append(l.documents, doc)
+		doc.ForEachFrameOwner(func(owner *html.Node) {
+			if _, known := l.frameOwners[owner.NestedDocument]; !known {
+				l.startDocument(owner.NestedDocument)
+			}
+			l.frameOwners[owner.NestedDocument] = owner
+			note(owner.NestedDocument)
+		})
 	}
-	n.ForEachShadowIncludingChild(func(child *html.Node) { walkFrameOwners(child, visit) })
+	note(doc)
 }
 
-// noteFrames records the owner of each frame in doc and in the frames under
-// it (frameOwners). A layout pass is what loads a document into a frame, so
-// this follows each (updateStyleAndLayout), and Execute's caller made the
-// first.
-func (l *eventLoop) noteFrames(doc *html.Document) {
-	walkFrameOwners(doc.Root, func(owner *html.Node) {
-		l.frameOwners[owner.NestedDocument] = owner
-		l.noteFrames(owner.NestedDocument)
-	})
+// startDocument puts doc, a document new to the page, on the event loop: its
+// animation clock follows the loop's time between frames, its animations
+// notify a finished state in a microtask, and its transitions and animations
+// queue an event only when a listener for it exists. A frame's document needs
+// these with no script of its own: the page's script can reach its animations
+// and add listeners in it. They are the page's engine's then (engineOf).
+func (l *eventLoop) startDocument(doc *html.Document) {
+	doc.AnimationClock.SetTickClock(func() time.Duration { return l.now })
+	doc.AnimationClock.SetAllowedToDynamicallyUpdateTime(true)
+	doc.EnqueueMicrotask = func(fn func()) { l.engineOf(doc).enqueueMicrotask(fn) }
+	doc.HasListenerType = func(eventType string) bool { return l.engineOf(doc).ctx.hasListenerType(eventType) }
 }
 
-// hasScriptsInFrameTree reports whether doc or a document in a frame under
-// it has script to run (hasScripts).
-func hasScriptsInFrameTree(doc *html.Document) bool {
-	return hasScripts(doc) || slices.ContainsFunc(childFrames(doc), func(frame childFrame) bool { return hasScriptsInFrameTree(frame.doc) })
+// stopDocument takes doc off the event loop and so ends its script context:
+// Execute has returned, or the document's frame is gone. Mirrors
+// ExecutionContext::NotifyContextDestroyed (core/execution_context/
+// execution_context.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), after
+// which no task, timer or callback of the context runs.
+func (l *eventLoop) stopDocument(doc *html.Document) {
+	doc.AnimationClock.SetAllowedToDynamicallyUpdateTime(false)
+	doc.HasListenerType = nil
+	doc.EnqueueMicrotask = nil
+	// For the caller's post-script layout (updateStyleAndLayout), on every
+	// path, including a script error.
+	doc.UpdateActiveStyleSheets()
+}
+
+// engineOf returns the engine of doc, a document of the page, or the page's
+// when doc has none: it has no script, or has not begun to load.
+func (l *eventLoop) engineOf(doc *html.Document) *Engine {
+	for _, e := range l.engines {
+		if e.doc == doc {
+			return e
+		}
+	}
+	return l.page
 }
 
 // loadChildFrames loads the child frames of doc, a document of this
@@ -130,8 +168,7 @@ func (e *Engine) loadChildFrames(doc *html.Document) {
 // file), up to and including its window's load event. Its style and layout
 // reads and writes go through the page's layout passes, which lay the frame
 // out in the page: the frame's view is the box of doc's Document node
-// (window.scrollTo, innerWidth). getComputedStyle has no styles there: a
-// layout pass hands over the top-level document's only.
+// (window.scrollTo, innerWidth).
 func (e *Engine) loadChildFrame(doc *html.Document) {
 	child := New()
 	child.isChildFrame = true
@@ -213,7 +250,7 @@ func (l *eventLoop) isCurrent(doc *html.Document) bool {
 // isContextDestroyed reports whether the engine's document is a frame's that
 // is gone, or about to be (isCurrent): removed from its page, pointed at
 // another source, or in a frame that is. The first call to find that ends the
-// script context (contextDestroyed) and takes the engine from the event loop,
+// script context (stopDocument) and takes the engine from the event loop,
 // for good. Mirrors ContextLifecycleNotifier::IsContextDestroyed
 // (platform/context_lifecycle_notifier.h:26), which is true from
 // LocalDOMWindow::FrameDestroyed on (core/frame/local_dom_window.cc:1116-1148
@@ -234,6 +271,6 @@ func (e *Engine) isContextDestroyed() bool {
 	e.destroyed = true
 	// A new slice: the loop may be going over the old one.
 	e.engines = slices.DeleteFunc(slices.Clone(e.engines), func(engine *Engine) bool { return engine == e })
-	e.contextDestroyed()
+	e.stopDocument(e.doc)
 	return true
 }

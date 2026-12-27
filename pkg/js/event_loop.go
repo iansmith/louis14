@@ -42,6 +42,11 @@ type eventLoop struct {
 	// until the frame is gone (Engine.isContextDestroyed).
 	page    *Engine
 	engines []*Engine
+	// documents are the documents of the page, its own first, in tree
+	// order, as the last layout pass left them (noteDocuments): those of the
+	// engines, and those of the frames that have no script or have yet to
+	// load.
+	documents []*html.Document
 
 	// now is the loop's time, lastFrameTime the time of its latest
 	// animation frame, and deadline the time it gives up at
@@ -78,9 +83,15 @@ type eventLoop struct {
 	firstErr   error
 
 	// frameOwners has the element that embeds each document a layout pass
-	// loaded into a frame of the page (noteFrames), or did until another
+	// loaded into a frame of the page (noteDocuments), or did until another
 	// document replaced it (currentDocument) or the frame was removed.
 	frameOwners map[*html.Document]*html.Node
+
+	// styleImages holds the images the styles of each document requested, by
+	// styleImageKey (element_style_resources.go), and loadingStyleImages
+	// those whose request has not ended.
+	styleImages        map[*html.Document]map[string]*styleImage
+	loadingStyleImages []*styleImage
 }
 
 // eventLoopTimeout is the time after which the event loop gives up on a
@@ -102,14 +113,16 @@ func newEventLoop(page *Engine, documentTime time.Duration, timeOrigin int64) *e
 		deadline:      documentTime + eventLoopTimeout,
 		timeOrigin:    timeOrigin,
 		frameOwners:   make(map[*html.Document]*html.Node),
+		styleImages:   make(map[*html.Document]map[string]*styleImage),
 	}
 }
 
 // shutdown ends the script contexts of the page and lets go of all but the
 // page's own engine, which its caller may keep.
 func (l *eventLoop) shutdown() {
-	for _, e := range l.engines {
-		e.contextDestroyed()
+	l.stopDocument(l.page.doc)
+	for doc := range l.frameOwners {
+		l.stopDocument(doc)
 	}
 	for len(l.delayedTasks) > 0 {
 		l.unschedule(l.delayedTasks[0])
@@ -127,6 +140,19 @@ func (l *eventLoop) forEachEngine(step func(e *Engine)) {
 	for _, e := range l.engines {
 		if !e.isContextDestroyed() {
 			step(e)
+		}
+	}
+}
+
+// forEachDocument calls step for each of the page's documents, in tree
+// order, less those whose frame is gone, an earlier step's doing included.
+// Mirrors a loop over GetAllDocuments (core/page/page_animator.cc:43 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :42 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (l *eventLoop) forEachDocument(step func(doc *html.Document)) {
+	for _, doc := range l.documents {
+		if l.isCurrent(doc) {
+			step(doc)
 		}
 	}
 }
@@ -241,15 +267,15 @@ func (l *eventLoop) runReadyTask() bool {
 	return true
 }
 
-// notifyTaskStart tells the animation clocks of all the page's documents with
-// an engine that a new task begins: the task may read the time of any of
+// notifyTaskStart tells the animation clocks of all the page's documents
+// that a new task begins: the task may read the time of any of
 // them, and the count of tasks is one for all clocks in Blink
 // (AnimationClock::NotifyTaskStart and the static currently_running_task_,
 // core/animation/animation_clock.h:86, :101 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (l *eventLoop) notifyTaskStart() {
-	for _, e := range l.engines {
-		e.doc.AnimationClock.NotifyTaskStart()
+	for _, doc := range l.documents {
+		doc.AnimationClock.NotifyTaskStart()
 	}
 }
 
@@ -334,8 +360,10 @@ func (l *eventLoop) runEventLoop() {
 func (l *eventLoop) frameNeeded() bool {
 	needed := l.needsLayoutTreeUpdate
 	l.forEachEngine(func(e *Engine) {
-		needed = needed || len(e.frameCallbacks) > 0 ||
-			e.doc.HasAnimationFrameEvents() || e.doc.Timeline().AnimationsNeedingUpdateCount() > 0
+		needed = needed || len(e.frameCallbacks) > 0
+	})
+	l.forEachDocument(func(doc *html.Document) {
+		needed = needed || doc.HasAnimationFrameEvents() || doc.Timeline().AnimationsNeedingUpdateCount() > 0
 	})
 	return needed
 }

@@ -737,7 +737,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// but very visible once <text> support landed (LOU-345): the text
 	// rendered twice, once correctly via svgTextPainter (fill=lightgreen)
 	// and once as plain black CSS text via this exact fallthrough.
-	// Mirrors how tryLayoutNestedDocument below intercepts iframe/object
+	// Mirrors how openFrameOwnerURL below intercepts iframe/object
 	// before the generic children-layout branches — <svg> needs the same
 	// kind of interception since it establishes its own foreign content
 	// model, not an HTML one. Blink's LayoutSVGRoot never generates
@@ -757,12 +757,11 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	hasBlockLevelChild := false
 	isInlineSVGRoot := bla.node.DOMNode != nil && bla.node.DOMNode.TagName == "svg" && IsInlineSVG(bla.node)
 
-	// Iframe/object with a document source: lay out the nested document
-	// instead of this element's DOM children.
-	if isInlineSVGRoot {
-		// No children added — see doc comment above.
-	} else if nested := bla.tryLayoutNestedDocument(contentInlineSize, wdm, geom); nested != nil {
-		bla.containerBuilder.AddChild(nested.fragment, nested.rootOffset)
+	// Iframe/object with a document source: the frame's document takes the
+	// place of this element's DOM children, and is laid out when this
+	// document's layout is finished (updateStyleAndLayoutOfChildFrames).
+	if isInlineSVGRoot || bla.node.DOMNode != nil && openFrameOwnerURL(bla.ctx, bla.node.DOMNode) != nil {
+		// No children added: see above.
 	} else if isInlineFormattingContext && !hasBlockInInline {
 		// Inline formatting context: text nodes and inline-level children.
 		// Resuming after a line break, the line breaker starts at the
@@ -2768,45 +2767,6 @@ func (bla *BlockLayoutAlgorithm) commitPositionedFloat(node *LayoutInputNode, po
 	}
 	bla.containerBuilder.PropagateBreakInfo(node, result, offset)
 	return result.BreakToken
-}
-
-// nestedDocFragment wraps the result of laying out an embedded document.
-type nestedDocFragment struct {
-	fragment *PhysicalFragment
-	// rootOffset is where the nested view places the root
-	// (placeRootInView), in the frame's content box, in the frame's logical
-	// coordinates.
-	rootOffset LogicalOffset
-}
-
-// tryLayoutNestedDocument checks if this element is an iframe/object with a
-// content document (openFrameOwnerURL loads it once and re-uses it on later
-// passes). If so, lays out that document in the frame's content box and
-// returns the root fragment and its offset within the frame viewport.
-// Returns nil if not applicable.
-func (bla *BlockLayoutAlgorithm) tryLayoutNestedDocument(contentInlineSize float64, wdm WritingDirectionMode, geom FragmentGeometry) *nestedDocFragment {
-	if bla.node.DOMNode == nil {
-		return nil
-	}
-	doc := openFrameOwnerURL(bla.ctx, bla.node.DOMNode)
-	if doc == nil {
-		return nil
-	}
-
-	// Compute the content-box physical size for the nested viewport.
-	physSize := ToPhysicalSize(LogicalSize{
-		InlineSize: contentInlineSize,
-		BlockSize:  max(0, geom.BorderBoxSize.BlockSize-geom.BlockBorderPadding()),
-	}, wdm.WM)
-
-	nested := layoutNestedDocument(bla.ctx, bla.node.DOMNode, doc, physSize.Width, physSize.Height)
-	if nested == nil {
-		return nil
-	}
-	return &nestedDocFragment{
-		fragment:   nested.Result.Fragment,
-		rootOffset: NewConverter(wdm, physSize).ToLogicalOffset(nested.RootOffset, geomSizeToOld(nested.Result.Fragment.Size)),
-	}
 }
 
 // layoutElement lays node out in space with the layout algorithm for its

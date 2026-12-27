@@ -11,7 +11,7 @@ import (
 // requested and that has loaded, the ids of the elements that did, by URL.
 func loadedStyleImages(e *Engine) map[string]string {
 	images := make(map[string]string)
-	for url, image := range e.styleImages {
+	for url, image := range e.styleImages[e.doc] {
 		if !image.loaded {
 			continue
 		}
@@ -96,7 +96,7 @@ func TestChildFrame_LoadsItsOwnStyleImages(t *testing.T) {
 		testOrigin + "/shared.png":       "shared",
 		testOrigin + "/sub/late.png":     "late",
 	})
-	if key := testOrigin + "/shared.png"; page.styleImages[key] == frame.styleImages[key] {
+	if key := testOrigin + "/shared.png"; page.styleImages[page.doc][key] == frame.styleImages[frame.doc][key] {
 		t.Error("the page and the frame share one entry for the image both have")
 	}
 }

@@ -3,7 +3,6 @@ package layout
 import (
 	"testing"
 
-	"louis14/pkg/css"
 	"louis14/pkg/html"
 )
 
@@ -30,7 +29,7 @@ func TestStylePhaseMakesScheduledShadowTreesFirst(t *testing.T) {
 		}
 	})
 
-	styles := computeDocumentStyles(doc, 800, 600, nil, nil, css.ApplyStylesToDocumentWithFontSelector)
+	styles := computeDocumentStyles(doc, 800, 600, nil, nil)
 
 	if root == nil {
 		t.Fatal("the style phase did not make the scheduled shadow tree")

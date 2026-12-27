@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"louis14/pkg/css"
 	"louis14/pkg/html"
 	"louis14/pkg/text"
 )
@@ -58,13 +59,13 @@ func TestLayout_LineHeightFontMetricUnitsUseCascadeFont(t *testing.T) {
 // 5992657f556bcd9d207a4aca187488462f027cab). Guards engine.go's
 // layoutNestedDocument selector: passing nil there gives 10 / 10.
 func TestLayoutNestedDocument_LineHeightFontMetricUnitsUseCascadeFont(t *testing.T) {
-	ctx := &LayoutContext{ViewportWidth: 800, ViewportHeight: 600, FontConfig: text.DefaultFontConfig()}
+	ctx := &LayoutContext{ViewportWidth: 800, ViewportHeight: 600, FontConfig: text.DefaultFontConfig(), ComputedStyles: map[*html.Node]*css.Style{}}
 	doc, err := html.Parse(`<style>html, body { margin: 0; } div { font: 10px Ahem; line-height: 2ex; }</style><div>x</div>`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	res := layoutNestedDocument(ctx, nil, doc, 300, 150)
-	if res == nil || res.Result == nil || res.Result.Fragment == nil {
+	root, _ := layoutNestedDocument(ctx, nil, doc, 300, 150)
+	if root == nil {
 		t.Fatal("layoutNestedDocument returned no fragment")
 	}
 	var div *PhysicalFragment
@@ -77,7 +78,7 @@ func TestLayoutNestedDocument_LineHeightFontMetricUnitsUseCascadeFont(t *testing
 			find(c.Fragment)
 		}
 	}
-	find(res.Result.Fragment)
+	find(root)
 	if div == nil || div.Style == nil {
 		t.Fatal("nested document has no styled div fragment")
 	}
