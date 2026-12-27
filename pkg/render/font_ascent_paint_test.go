@@ -95,3 +95,41 @@ div{position:absolute;top:60px;left:0;font:20px/60px Over}</style><div style="`+
 		})
 	}
 }
+
+// Overrides move the baseline of a text and size its box, and leave its glyphs
+// as they are: their ink reaches out of the box where the overrides are less
+// than the font's own ascent and descent. Blink takes the ink from the glyphs
+// (InkOverflow::ComputeTextInkOverflow, core/layout/ink_overflow.cc:438-452;
+// TextPainter::ClipDecorationLine, core/paint/text_painter.cc:574-622, both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The rectangles are Chrome 159's.
+func TestOverriddenAscentKeepsGlyphInk(t *testing.T) {
+	const (
+		filter    = "line-height:0;filter:brightness(1);"
+		underline = "color:transparent;text-decoration:underline 2px black;text-underline-offset:"
+	)
+	for _, c := range []struct {
+		name, ascent, descent, style, body string
+		want                               image.Rectangle
+	}{
+		{"filter", "40%", "10%", filter, "A", image.Rect(30, 27, 50, 47)},
+		{"filter, vertical-rl", "40%", "10%", filter + "writing-mode:vertical-rl", "A", image.Rect(23, 40, 43, 60)},
+		{"filter, sideways-lr", "40%", "10%", filter + "writing-mode:sideways-lr", "A", image.Rect(17, 40, 37, 60)},
+		{"filter, upright", "40%", "10%", filter + "writing-mode:vertical-rl;text-orientation:upright", "A", image.Rect(20, 40, 40, 60)},
+		{"no height, vertical-rl", "0%", "0%", "line-height:0;writing-mode:vertical-rl", "A", image.Rect(26, 40, 46, 60)},
+		{"no height, sideways-lr", "0%", "0%", "line-height:0;writing-mode:sideways-lr", "A", image.Rect(14, 40, 34, 60)},
+		// The glyphs fill their own 16px over and 4px under the baseline.
+		// The line skips them there, and nowhere else.
+		{"underline in the ink", "80%", "0%", underline + "0", "A A", image.Rect(52, 58, 68, 60)},
+		{"underline under the ink", "80%", "100%", underline + "8px", "A A", image.Rect(30, 56, 90, 58)},
+		{"underline in the ink, vertical-rl", "80%", "0%", "writing-mode:vertical-rl;" + underline + "0", "A A", image.Rect(27, 62, 29, 78)},
+		{"underline under the ink, vertical-rl", "80%", "100%", "writing-mode:vertical-rl;" + underline + "0", "A A", image.Rect(27, 40, 29, 100)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			img := render.RenderPage(t, `<!DOCTYPE html><style>@font-face{font-family:Ahem;src:url(Ahem.ttf);ascent-override:`+c.ascent+`;descent-override:`+c.descent+`}
+div{position:absolute;top:40px;left:30px;font:20px/1 Ahem}</style><div style="`+c.style+`">`+c.body+`</div>`, 120, 120)
+			if got := inkBounds(img); got != c.want {
+				t.Errorf("painted %v, want %v", got, c.want)
+			}
+		})
+	}
+}
