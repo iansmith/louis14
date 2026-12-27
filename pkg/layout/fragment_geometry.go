@@ -646,12 +646,10 @@ func ResolveMaxInlineSize(style *css.Style, wdm WritingDirectionMode, space Cons
 	// containing block's inline-size as the percent base. Mirrors
 	// ResolveMinInlineSize above.
 	//
-	// Skip flex items: their max-* values are resolved against an
-	// intermediate (possibly cyclic) parent size that doesn't match the
-	// final flex container content size, and engaging the math-with-%
-	// path here causes spurious truncation (css-values/calc-rounding-002).
-	// Flex layout has its own multi-pass max-width resolution that
-	// computes the right values once the container size is determined.
+	// Not in the space a flex item is laid out in (IsInsideFlexibleBox): the
+	// flex algorithm resolves the item's main lengths, and the cross lengths of
+	// a stretched item, in spaces of its own (FlexLayoutAlgorithm.collectItems
+	// and stretchFlexItems).
 	if css.IsMathFunctionWithPercent(val) && !space.IsInsideFlexibleBox &&
 		space.PercentageResolutionSize.InlineSize.Float64() > 0 {
 		if result, calcOK := style.EvalMathWithBase(val,

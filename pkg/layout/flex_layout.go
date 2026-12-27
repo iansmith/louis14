@@ -1669,28 +1669,41 @@ func (fla *FlexLayoutAlgorithm) collectItems(
 			SetAvailableSize(LogicalSize{InlineSize: contentInlineSize, BlockSize: Indefinite}).
 			SetPercentageResolutionSize(fla.childPercentageSize).
 			SetPercentageResolutionInlineSize(contentInlineSize).
-			SetIsInsideFlexibleBox(true).
 			Build()
+		itemMainIsInline := computeMainIsItemInline(wdm, childWDM, isRow)
 
 		// Compute flex-basis and hypothetical main size.
 		flexBasis := fla.resolveFlexBasis(child, childStyle, childWDM, childGeom, wdm,
 			contentInlineSize, containerMainSize, hasDefiniteMain, containerCrossSize, hasDefiniteCross, isRow)
 
+		// The min and max main lengths resolve in itemSizingSpace, except below,
+		// also with a percentage in a math function, which IsInsideFlexibleBox
+		// would skip (ComputeMinMaxInlineSizes and ComputeMinMaxBlockSizes,
+		// flex/flex_layout_algorithm.cc:1149-1157 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		//
+		// TODO(LOU-1568, flex and grid part): the min of an orthogonal item in a
+		// column of automatic height differs from Blink. Blink resolves its
+		// percentage against the viewport's height, the orthogonal fallback
+		// inline size (flex/flex_layout_algorithm.cc:690-695,
+		// constraint_space_builder.h:84-92 and :113-126 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). itemSizingSpace has no
+		// fallback and would resolve it against 0. Until it has one, such a min
+		// skips the percentage in a math function, which leaves min() and
+		// clamp() right where another argument decides.
+		minSizeSpace := itemSizingSpace
+		if itemMainIsInline && itemSizingSpace.PercentageResolutionSize.InlineSize.IsIndefinite() {
+			minSizeSpace.IsInsideFlexibleBox = true
+		}
+
 		// Compute §4.5 effective minimum main size (content-based; used for final clamp).
 		minMainSize := fla.flexItemMinMain(child, childStyle, childWDM, childGeom,
-			itemSizingSpace, flexBasis, isRow, containerCrossSize, hasDefiniteCross, contentInlineSize,
+			minSizeSpace, flexBasis, isRow, containerCrossSize, hasDefiniteCross, contentInlineSize,
 			containerMainSize, hasDefiniteMain)
 
 		// Compute CSS max main size for §9.7 freeze loop.
-		// Blink resolves a max with a percentage in a math function like any
-		// other length (ComputeMinMaxInlineSizes, flex/
-		// flex_layout_algorithm.cc:1149-1157 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); ResolveMaxInlineSize
-		// skips it for a space inside a flexible box (LOU-820).
-		maxSizeSpace := itemSizingSpace
-		maxSizeSpace.IsInsideFlexibleBox = false
 		maxMainSize := fla.itemMaxMainSize(child, childStyle, childWDM, childGeom,
-			maxSizeSpace, isRow, contentInlineSize, containerCrossSize, hasDefiniteCross)
+			itemSizingSpace, isRow, contentInlineSize, containerCrossSize, hasDefiniteCross)
 
 		// Per CSS Flexbox §9.2 step 4: "The hypothetical main size is the item's
 		// flex base size clamped according to its used min and max main sizes
@@ -1703,7 +1716,6 @@ func (fla *FlexLayoutAlgorithm) collectItems(
 		hyp := clampMainSizeToMinAndMax(flexBasis, minMainSize, maxMainSize)
 
 		// Detect auto margins for §8.1 alignment.
-		itemMainIsInline := computeMainIsItemInline(wdm, childWDM, isRow)
 		// Auto margins are resolved in the container's WDM (same as margins above).
 		mainAS, mainAE, crossAS, crossAE := getItemAutoMargins(childStyle, wdm, isRow)
 
@@ -3832,9 +3844,7 @@ func (fla *FlexLayoutAlgorithm) stretchFlexItems(
 			// item's lengths resolve against childPercentageSize, not the
 			// container's own percentage size (BuildSpaceForLayout,
 			// flex/flex_layout_algorithm.cc:720, :802 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not collectItems'
-			// itemSizingSpace: its IsInsideFlexibleBox would skip calc()
-			// min/max lengths (LOU-820).
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 			availCross := LogicalSize{InlineSize: line.crossSize, BlockSize: Indefinite}
 			if isRow {
 				availCross = LogicalSize{InlineSize: Indefinite, BlockSize: line.crossSize}
