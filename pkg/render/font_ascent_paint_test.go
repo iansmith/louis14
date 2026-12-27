@@ -63,6 +63,8 @@ func TestOverriddenAscentPlacesUprightTextMarksAndAnnotations(t *testing.T) {
 	const (
 		tall  = "ascent-override:200%;descent-override:0%"
 		short = "ascent-override:50%;descent-override:50%"
+		over  = `<span style="text-emphasis:'X'">A</span>`
+		under = `<span style="text-emphasis:'X';text-emphasis-position:under right">A</span>`
 		ruby  = `<ruby>A<rt>B</rt></ruby>`
 	)
 	for _, c := range []struct {
@@ -76,6 +78,11 @@ func TestOverriddenAscentPlacesUprightTextMarksAndAnnotations(t *testing.T) {
 		{"mark over, tall", tall, "text-emphasis:'X'", "A", image.Rect(0, 84, 20, 114)},
 		{"mark over, short", short, "text-emphasis:'X'", "A", image.Rect(0, 70, 20, 94)},
 		{"mark under, short", short, "text-emphasis:'X';text-emphasis-position:under right", "A", image.Rect(0, 74, 20, 104)},
+		// On a line too low for the mark, which grows by the overridden
+		// ascent or descent less the same em height.
+		{"mark over on a low line, short", short, "line-height:20px", over + `<br>A`, image.Rect(0, 60, 20, 104)},
+		{"mark under on a low line, tall", tall, "line-height:20px", under + `<br>A`, image.Rect(0, 74, 20, 134)},
+		{"mark over an annotation, short", short, "text-emphasis:'X'", ruby, image.Rect(0, 63, 20, 94)},
 		{"annotation over, short", short, "", ruby, image.Rect(0, 70, 20, 94)},
 		{"annotation under, tall", tall, "ruby-position:under", ruby, image.Rect(0, 94, 20, 120)},
 	} {
