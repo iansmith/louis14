@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"errors"
 	"maps"
 	"math"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"louis14/pkg/images"
 	"louis14/pkg/text"
 	urlpkg "louis14/pkg/url"
+	"louis14/pkg/weborigin"
 )
 
 // LayoutEngine performs CSS layout, producing a tree of positioned Box fragments.
@@ -231,7 +233,10 @@ func buildNodeBoxIndex(boxes []*Box) map[*html.Node]*Box {
 
 // frameOwnerSource selects the document an <iframe> or <object> embeds.
 //
-//   - <iframe srcdoc>: the srcdoc text (srcdoc takes
+//   - the document script navigated the frame to (NavigateFrame): no
+//     attribute names it, and it stays until one that names a document is set.
+//   - <iframe srcdoc>: the srcdoc text, though it be empty, under the URL
+//     about:srcdoc (srcdoc takes
 //     priority over src, HTMLFrameElementBase::ParseAttribute,
 //     core/html/html_frame_element_base.cc:107-133 @
 //     feb46ee808abee961e9321277b70b55697d3f8ad, :90-116 @
@@ -248,11 +253,15 @@ func buildNodeBoxIndex(boxes []*Box) map[*html.Node]*Box {
 //
 // ok is false when owner embeds no HTML document.
 func frameOwnerSource(baseDir string, owner *html.Node) (src html.FrameSource, ok bool) {
+	navigated := navigatedContentDocument(owner)
 	var raw string
 	switch owner.TagName {
 	case "iframe":
-		if srcdoc, has := owner.GetAttribute("srcdoc"); has && srcdoc != "" {
-			return html.FrameSource{Srcdoc: srcdoc}, true
+		if navigated != nil {
+			return navigated.Source, true
+		}
+		if srcdoc, has := owner.GetAttribute("srcdoc"); has {
+			return html.FrameSource{Location: urlpkg.AboutSrcdocURL, URL: urlpkg.AboutSrcdocURL, Srcdoc: srcdoc}, true
 		}
 		raw = owner.FrameURL()
 	case "object":
@@ -261,6 +270,9 @@ func frameOwnerSource(baseDir string, owner *html.Node) (src html.FrameSource, o
 		// 643-670 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); an image-typed
 		// one is a LayoutImage.
 		if owner.GetObjectContentType() == html.ObjectContentTypeFrame {
+			if navigated != nil {
+				return navigated.Source, true
+			}
 			raw = owner.PlugInURL()
 		}
 	default:
@@ -271,6 +283,19 @@ func frameOwnerSource(baseDir string, owner *html.Node) (src html.FrameSource, o
 		return html.FrameSource{}, false
 	}
 	return html.FrameSource{Location: raw, URL: uri}, true
+}
+
+// navigatedContentDocument returns owner's content document if NavigateFrame
+// loaded it, for the document owner is in, and no attribute has named another
+// since (FrameOwnerAttributeSet); else nil. Its source has no location: that
+// is the element's.
+func navigatedContentDocument(owner *html.Node) *html.Document {
+	doc := owner.NestedDocument
+	if doc != nil && doc.Source.Location == "" &&
+		doc.Source.Container != nil && doc.Source.Container == owner.GetDocument() {
+		return doc
+	}
+	return nil
 }
 
 // frameOwnerScrollbarsOff reports whether owner, a frame owner element,
@@ -336,8 +361,9 @@ func loadedContentDocument(owner *html.Node, src html.FrameSource) *html.Documen
 }
 
 // FrameOwnerAttributeSet is told that owner's attribute name was set or
-// removed, and acts when that sets its location (frameOwnerSource): an
-// <iframe>'s src or srcdoc, an <object>'s data. Blink navigates the frame to
+// removed, and acts when that sets its location (frameOwnerSource), which it
+// reports: an <iframe>'s srcdoc, its src with no srcdoc there, an <object>'s
+// data. Blink navigates the frame to
 // what the location completes to then (HTMLFrameElementBase::SetLocation,
 // core/html/html_frame_element_base.cc:220-224 @
 // feb46ee808abee961e9321277b70b55697d3f8ad, :205-209 @
@@ -347,20 +373,42 @@ func loadedContentDocument(owner *html.Node, src html.FrameSource) *html.Documen
 // completes to another URL. louis14 loads a source once: the loaded document
 // stays owner's while the location names it still, whatever a later <base>
 // makes of it, and else the next layout loads the other URL.
-func FrameOwnerAttributeSet(owner *html.Node, name string) {
+func FrameOwnerAttributeSet(owner *html.Node, name string) (setsLocation bool) {
 	switch {
-	case owner.TagName == "iframe" && (name == "src" || name == "srcdoc"):
+	case owner.TagName == "iframe" && name == "srcdoc":
+	case owner.TagName == "iframe" && name == "src":
+		if _, has := owner.GetAttribute("srcdoc"); has {
+			return false
+		}
 	case owner.TagName == "object" && name == "data":
 	default:
-		return
+		return false
 	}
 	doc := owner.NestedDocument
 	if doc == nil {
-		return
+		return true
 	}
 	doc.Source.Container = nil
 	if container := owner.GetDocument(); container != nil && CurrentContentDocument(owner, container.BaseDir) == doc {
 		doc.Source.Container = container
+	}
+	return true
+}
+
+// ReloadFrameOwnerURL has the next layout pass that reaches owner load what it
+// names, also when the document its frame shows came from there; that document
+// is shown until then. Blink does so whenever the location is set, to the same
+// URL too (HTMLFrameElementBase::SetLocation and OpenURL,
+// core/html/html_frame_element_base.cc:220-225 and :78 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). FrameOwnerAttributeSet leaves
+// such a document, so this is for the caller that knows that its load was
+// ended, or that another was to replace it. What owner names is its srcdoc if
+// it has one, so a src that is set then is no reason to call this: it sets no
+// location (ParseAttribute, :130-132), and FrameOwnerAttributeSet reports
+// false.
+func ReloadFrameOwnerURL(owner *html.Node) {
+	if doc := owner.NestedDocument; doc != nil {
+		doc.Source.Location, doc.Source.Container = "", nil
 	}
 }
 
@@ -376,33 +424,148 @@ func FrameOwnerAttributeSet(owner *html.Node, name string) {
 // hook, so the first layout reaching owner loads it and every later pass —
 // on any LayoutEngine — re-styles and re-lays-out that same document, which
 // keeps mutations made through contentDocument. An <iframe> with no box is
-// loaded too (updateStyleAndLayoutOfChildFrames).
-//
-// The document's fallback base URL is the fetched URL's directory, so each
-// nesting level composes onto its parent's base; a srcdoc document's is its
-// container document's base, as Document::FallbackBaseURL returns
-// same_origin_parent->BaseURL() (core/dom/document.cc:5157 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). Its <base> overrides either.
-// Its style sheets are fetched as the container's are. Returns nil when owner embeds
-// no HTML document or the fetch fails.
+// loaded too (updateStyleAndLayoutOfChildFrames). Returns nil when owner
+// embeds no HTML document, may not load it (mayLoadFrame) or the fetch fails.
 func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 	src, ok := frameOwnerSource(ctx.BaseDir, owner)
 	if !ok {
 		return nil
 	}
 	if doc := loadedContentDocument(owner, src); doc != nil {
+		if doc.Source.Container != nil {
+			// The owner may have been moved to another document.
+			doc.Source.Container = owner.GetDocument()
+		}
 		return doc
 	}
-	// A srcdoc document is HTML.
-	htmlContent, mimeType, baseDir := src.Srcdoc, "text/html", ctx.BaseDir
-	if src.URL != "" {
-		if ctx.DocumentFetcher == nil || isSelfReferentialURL(src.URL, ctx.FrameAncestorURLs) {
-			return nil
-		}
-		var err error
-		if htmlContent, mimeType, err = ctx.DocumentFetcher(src.URL); err != nil {
-			return nil
-		}
+	if !mayLoadFrame(owner, src.URL) {
+		return nil
+	}
+	content, mimeType, err := fetchContentDocument(ctx, src)
+	if err != nil {
+		return nil
+	}
+	// What an attribute names is loaded for the owner's document.
+	request := FrameLoadRequest{URL: src.URL, RequestorBaseURL: ctx.BaseDir, RequestorOrigin: owner.GetDocument().SecurityOrigin()}
+	if request.RequestorOrigin.IsZero() && ctx.ImageFetcher != nil {
+		// Only the image fetcher knows a top-level document's origin.
+		request.RequestorOrigin = ctx.ImageFetcher.CreateRequest("").RequestorOrigin
+	}
+	return commitContentDocument(ctx, owner, src, request, content, mimeType)
+}
+
+// FrameLoadRequest is what a navigation of a frame asks for, and what the new
+// document takes from the one that asked, its requestor, as that was when it
+// did: what becomes of the requestor later is of no account. Mirrors
+// FrameLoadRequest, whose constructor captures both (core/loader/
+// frame_load_request.cc:101 and :111-115 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+type FrameLoadRequest struct {
+	// URL is an absolute URL, or one a document fetcher completes.
+	URL string
+	// RequestorBaseURL is the requestor's base URL
+	// (FrameLoadRequest::requestor_base_url_), the fallback one of the new
+	// document. It is read for an about: URL only; Blink sets it for no other
+	// (:111-113).
+	RequestorBaseURL string
+	// RequestorOrigin is the requestor's origin
+	// (ResourceRequestHead::RequestorOrigin), which is an about: document's too
+	// (html.Document.CommitSecurityOrigin). The zero value is one not known.
+	RequestorOrigin weborigin.SecurityOrigin
+}
+
+// NavigateFrame gives the frame of owner, a frame owner in a document this
+// engine lays out, the document request asks for, and reports whether it did.
+// The document stays when later passes lay the frame out, until the owner's
+// own source is set again (FrameOwnerAttributeSet). It is what
+// LocalFrame::Navigate
+// (core/frame/local_frame.cc:589 @ feb46ee808abee961e9321277b70b55697d3f8ad)
+// leads to for a script that sets the location of the frame's window; when it
+// happens is the caller's. The frame keeps its document when it may not
+// navigate to the URL (mayLoadFrame). One that cannot be fetched is empty, as
+// that of an error response with no body: Blink commits an error page.
+func (le *LayoutEngine) NavigateFrame(owner *html.Node, request FrameLoadRequest) bool {
+	container := owner.GetDocument()
+	if container == nil || !mayLoadFrame(owner, request.URL) {
+		return false
+	}
+	ctx := frameLayoutContext(&LayoutContext{ImageFetcher: le.imageFetcher, DocumentFetcher: le.documentFetcher}, container)
+	src := html.FrameSource{URL: request.URL}
+	content, mimeType, err := fetchContentDocument(ctx, src)
+	if err != nil {
+		content, mimeType = "", "text/html"
+	}
+	return commitContentDocument(ctx, owner, src, request, content, mimeType) != nil
+}
+
+// maxNumberOfFrames is the number of frames a page may have, its own not
+// counted. Mirrors kMaxNumberOfFrames (core/page/page.cc:117, "mutually
+// recursive frameset pages can quickly bring the program to its knees with
+// exponential growth in the number of frames") @
+// feb46ee808abee961e9321277b70b55697d3f8ad.
+const maxNumberOfFrames = 1000
+
+// mayLoadFrame reports whether owner's frame may load the document at url: not
+// one that is self-referential (isSelfReferentialURL), nor any in a new frame
+// when the page has as many as it may have (HTMLFrameOwnerElement::LoadOrRedirectSubframe,
+// core/html/html_frame_owner_element.cc:760-763 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func mayLoadFrame(owner *html.Node, url string) bool {
+	if isSelfReferentialURL(owner, url) {
+		return false
+	}
+	return owner.NestedDocument != nil || subframeCount(owner) < maxNumberOfFrames
+}
+
+// subframeCount returns the number of frames in the page owner is in. Mirrors
+// Page::SubframeCount (core/page/page.cc:935 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func subframeCount(owner *html.Node) int {
+	page := owner.GetDocument()
+	for page != nil && page.Source.Container != nil {
+		page = page.Source.Container
+	}
+	count := 0
+	var add func(doc *html.Document)
+	add = func(doc *html.Document) {
+		doc.ForEachFrameOwner(func(owner *html.Node) {
+			count++
+			add(owner.NestedDocument)
+		})
+	}
+	if page != nil {
+		add(page)
+	}
+	return count
+}
+
+// fetchContentDocument returns the text and MIME type of the document src
+// names. That of an about: URL is not fetched: it is the srcdoc text, or empty.
+func fetchContentDocument(ctx *LayoutContext, src html.FrameSource) (content, mimeType string, err error) {
+	switch {
+	case urlpkg.ProtocolIs(src.URL, "about"):
+		return src.Srcdoc, "text/html", nil
+	case ctx.DocumentFetcher == nil:
+		return "", "", errors.New("no document fetcher")
+	}
+	return ctx.DocumentFetcher(src.URL)
+}
+
+// commitContentDocument makes a document of content, the response for request,
+// and gives it to owner in place of the one it has. src is the source the
+// document keeps, with the request's URL. nil is the answer for a content that
+// is no document.
+//
+// The document's fallback base URL is the fetched URL's directory, so each
+// nesting level composes onto its parent's base. That of an about: document is
+// its requestor's base URL: for about:blank, the initiator's
+// (Document::FallbackBaseURL, core/dom/document.cc:5196-5203 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and for a srcdoc the container's
+// (same_origin_parent->BaseURL(), :5190), which asks for it. Its <base>
+// overrides either. Its style sheets are fetched as the container's are.
+func commitContentDocument(ctx *LayoutContext, owner *html.Node, src html.FrameSource, request FrameLoadRequest, content, mimeType string) *html.Document {
+	baseDir := request.RequestorBaseURL
+	if !urlpkg.ProtocolIs(src.URL, "about") {
 		baseDir = urlpkg.ResolveBaseDir(src.URL, "")
 	}
 	// The document's external scripts are fetched as the document was (the
@@ -417,9 +580,10 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 			return script, err
 		}
 	}
+	src.Container = owner.GetDocument()
 	var cssFetcher html.CSSFetcher
-	if container := owner.GetDocument(); container != nil {
-		cssFetcher = container.CSSResourceFetcher
+	if src.Container != nil {
+		cssFetcher = src.Container.CSSResourceFetcher
 	}
 	// An image response makes an image document instead of being parsed
 	// (DocumentInit::ComputeDocumentType, core/dom/document_init.cc @
@@ -431,23 +595,17 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 		doc.CSSResourceFetcher = cssFetcher
 	} else {
 		var err error
-		if doc, err = html.ParseDocumentWithBaseURL(htmlContent, mimeType, baseDir, cssFetcher, scriptFetcher); err != nil {
+		if doc, err = html.ParseDocumentWithBaseURL(content, mimeType, baseDir, cssFetcher, scriptFetcher); err != nil {
 			return nil
 		}
 	}
-	src.Container = owner.GetDocument()
 	doc.Source = src
-	container := src.Container.SecurityOrigin()
-	if container.IsZero() && ctx.ImageFetcher != nil {
-		// Only the image fetcher knows a top-level document's origin.
-		container = ctx.ImageFetcher.CreateRequest("").RequestorOrigin
-	}
-	doc.CommitSecurityOrigin(container)
+	doc.CommitSecurityOrigin(request.RequestorOrigin)
 	// A response without bytes leaves the image document empty
 	// (ImageDocumentParser::AppendBytes, core/html/image_document.cc:140-143
 	// @ feb46ee8).
-	if isImage && htmlContent != "" {
-		loadImageDocument(ctx, doc, src.URL, []byte(htmlContent))
+	if isImage && content != "" {
+		loadImageDocument(ctx, doc, src.URL, []byte(content))
 	}
 	owner.DisconnectContentFrame()
 	owner.NestedDocument = doc
@@ -492,21 +650,32 @@ func (f responseImageFetcher) Fetch(images.ImageRequest) (images.ImageResponse, 
 	return images.ImageResponse{Data: f.data}, nil
 }
 
-// isSelfReferentialURL reports whether a frame must not be loaded from uri
-// because two of the frames around it, ancestorURLs, were already loaded
-// from it: one level of self-reference is allowed, a second is not, which
-// ends the recursion of a document that embeds itself. Mirrors
+// isSelfReferentialURL reports whether the frame of owner must not be loaded
+// from url because two of the documents around it have that URL already: one
+// level of self-reference is allowed, a second is not, which ends the
+// recursion of a document that embeds itself. The document in the frame does
+// not count, and about: URLs, a srcdoc document's among them, are exempt. It
+// holds for whatever makes the frame navigate: an attribute of its
+// owner or script (NavigationRequest::WillStartRequest). Mirrors
 // NavigationRequest::IsSelfReferentialURL
-// (content/browser/renderer_host/navigation_request.cc:9029-9057 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the caller exempts srcdoc
-// documents as Blink does about: URLs. Divergences: URLs are compared
-// whole, not ignoring the fragment (EqualsIgnoringRef), and the top-level
-// document's URL is not known to layout, so a page that embeds itself is
-// loaded one level deeper than in Chrome.
-func isSelfReferentialURL(uri string, ancestorURLs []string) bool {
+// (content/browser/renderer_host/navigation_request.cc:9793-9826, called at
+// :9664, @ feb46ee808abee961e9321277b70b55697d3f8ad).
+//
+// Divergence: a caller of layout need not give the top-level document a URL
+// (Document.Source), and most do not. A page that embeds itself is loaded one
+// level deeper then than in Chrome. So is a document that has a relative URL
+// here (html.Document.BaseDir) and is embedded in itself by its absolute one.
+func isSelfReferentialURL(owner *html.Node, url string) bool {
+	if urlpkg.ProtocolIs(url, "about") {
+		return false
+	}
+	withoutFragment := func(url string) string {
+		url, _, _ = strings.Cut(url, "#")
+		return url
+	}
 	foundSelfReference := false
-	for _, ancestor := range ancestorURLs {
-		if ancestor == uri {
+	for doc := owner.GetDocument(); doc != nil; doc = doc.Source.Container {
+		if doc.Source.URL != "" && withoutFragment(doc.Source.URL) == withoutFragment(url) {
 			if foundSelfReference {
 				return true
 			}
@@ -635,22 +804,16 @@ func frameOwnerFragments(root *PhysicalFragment) map[*html.Node][]*PhysicalFragm
 // ctx's document: what loading the frames in it needs, and what laying it out
 // inherits. The frame's viewport is left to the caller.
 func frameLayoutContext(ctx *LayoutContext, doc *html.Document) *LayoutContext {
-	frameCtx := &LayoutContext{
+	return &LayoutContext{
 		// Relative URLs reach the fetchers already completed against this.
 		BaseDir: doc.BaseDir,
 		// The document's images are requested from its own origin.
-		ImageFetcher:      images.FetcherForDocument(ctx.ImageFetcher, doc),
-		DocumentFetcher:   ctx.DocumentFetcher,
-		FontConfig:        ctx.FontConfig,
-		ComputedStyles:    ctx.ComputedStyles,
-		HideScrollbars:    ctx.HideScrollbars,
-		FrameAncestorURLs: ctx.FrameAncestorURLs,
+		ImageFetcher:    images.FetcherForDocument(ctx.ImageFetcher, doc),
+		DocumentFetcher: ctx.DocumentFetcher,
+		FontConfig:      ctx.FontConfig,
+		ComputedStyles:  ctx.ComputedStyles,
+		HideScrollbars:  ctx.HideScrollbars,
 	}
-	if doc.Source.URL != "" {
-		// Clipped, so that sibling frames do not share the appended slot.
-		frameCtx.FrameAncestorURLs = append(slices.Clip(ctx.FrameAncestorURLs), doc.Source.URL)
-	}
-	return frameCtx
 }
 
 // layoutNestedDocument styles and lays out a nested (iframe/object)

@@ -70,6 +70,10 @@ type Engine struct {
 	// before Execute; nil leaves those bindings without layout (the
 	// requested offset is stored and read back unclamped).
 	updateLayout func() map[*html.Node]*layout.Box
+	// navigateFrame gives a frame of the page another document
+	// (layout.LayoutEngine.NavigateFrame): the page's engine has it, or nil
+	// when its frames do not navigate. See setLayoutPasses.
+	navigateFrame func(owner *html.Node, request layout.FrameLoadRequest) bool
 
 	// ctx is the DOM context of the document most recently passed to
 	// Execute: the frame lifecycle updates style and layout through it.
@@ -396,11 +400,14 @@ func (e *Engine) SetLayoutUpdater(update func() map[*html.Node]*layout.Box) {
 // setLayoutPasses backs script's style and layout reads with first, the pass
 // already run, and from then on with the pass layoutPass runs each time
 // script forces one: its node→box index and, for getComputedStyle, its
-// styles.
+// styles. The last of these passes gives the page's frames the documents
+// script navigates them to.
 func (e *Engine) setLayoutPasses(first *layout.LayoutEngine, layoutPass func() *layout.LayoutEngine) {
+	e.navigateFrame = first.NavigateFrame
 	e.SetLayoutSnapshot(first.ComputedStyles(), first.NodeBoxes())
 	e.SetLayoutUpdater(func() map[*html.Node]*layout.Box {
 		le := layoutPass()
+		e.navigateFrame = le.NavigateFrame
 		e.SetLayoutSnapshot(le.ComputedStyles(), le.NodeBoxes())
 		return e.layoutBoxes
 	})
@@ -487,7 +494,9 @@ func (e *Engine) Execute(doc *html.Document) error {
 	defer e.shutdown()
 	e.startDocument(doc)
 	e.noteDocuments(doc)
+	e.loadProgress[doc] = loadStarted
 	e.load(doc)
+	e.loadProgress[doc] = loadEventCompleted
 	// The page has loaded: the wait for the screenshot begins, and the
 	// event loop runs the page's timers and animation frames until it ends.
 	e.waitLoad()
@@ -502,7 +511,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 // in order, loads its child frames and dispatches its load event: any onload
 // handler registered on the global scope (window.onload = ... or just
 // onload = ...) is called, then the <body onload="..."> attribute, and
-// finally any element-level onload callbacks (e.g. iframe.onload). What the
+// finally any element-level onload callbacks (e.g. a <link> element's). What the
 // scripts left waiting is the event loop's.
 func (e *Engine) load(doc *html.Document) {
 	e.doc = doc
@@ -532,9 +541,10 @@ func (e *Engine) load(doc *html.Document) {
 	// Give the DOM context a reference to the engine so element proxies
 	// can set event handlers and start image requests.
 	ctx.engine = e
+	ctx.documentURLs = e.documentURLs
 	e.ctx = ctx
 	if e.isChildFrame {
-		e.engines = append(e.engines, e)
+		e.setEngines(append(e.engines, e))
 	}
 	ctx.layoutStyles = e.layoutStyles
 	ctx.layoutBoxes = e.layoutBoxes
@@ -575,9 +585,10 @@ func (e *Engine) load(doc *html.Document) {
 	// the frame the first layout pass was: each ends with the rendering
 	// update (updateAllLifecyclePhases). An uncaught exception is reported
 	// and the page goes on (reportException). A script that removes the
-	// frame it runs in ends the load.
+	// frame it runs in, or navigates it, ends the load.
+	loadGoesOn := func() bool { return e.canEnterScript() && e.loadProgress[doc] != loadCancelled }
 	runLoadTask := func(step func() error) {
-		if !e.canEnterScript() {
+		if !loadGoesOn() {
 			return
 		}
 		e.reportException(e.runTask(step))
@@ -610,7 +621,7 @@ func (e *Engine) load(doc *html.Document) {
 	}
 	if ctx.hasListenerType(eventTypeDOMContentLoaded) || ctx.hasListenerType(eventTypeReadystatechange) {
 		runLoadTask(parserDone)
-	} else {
+	} else if loadGoesOn() {
 		e.reportException(e.runTask(parserDone))
 	}
 	// The timers the page's scripts set with no delay were queued before the
@@ -638,13 +649,15 @@ func (e *Engine) load(doc *html.Document) {
 	// running.
 	runLoadTask(func() error {
 		ctx.setReadyState(readyStateComplete)
+		if !loadGoesOn() {
+			return nil
+		}
+		e.loadProgress[doc] = loadEventInProgress
 		var err error
 		// Reading window.onload runs a getter the page may have defined.
-		if e.canEnterScript() {
-			if fn, ok := goja.AssertFunction(e.vm.Get("onload")); ok {
-				if _, onloadErr := e.callFunction(fn, goja.Undefined()); onloadErr != nil {
-					err = fmt.Errorf("onload: %w", onloadErr)
-				}
+		if fn, ok := goja.AssertFunction(e.vm.Get("onload")); ok {
+			if _, onloadErr := e.callFunction(fn, goja.Undefined()); onloadErr != nil {
+				err = fmt.Errorf("onload: %w", onloadErr)
 			}
 		}
 		if onloadAttr := bodyOnloadHandler(doc); onloadAttr != "" {
@@ -656,18 +669,16 @@ func (e *Engine) load(doc *html.Document) {
 		return err
 	})
 
-	// Dispatch the other elements' load events (an iframe's: it has
-	// already loaded, the first layout pass fetched the content) to their
-	// onload handlers and load listeners, in the order the elements first
-	// got one (HTMLFrameOwnerElement::DispatchLoad → DispatchScopedEvent,
-	// core/html/html_frame_owner_element.cc:606-608 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), at the elements that
-	// dispatch one (dispatchesLoadEvent). An image element is not one of
-	// them, an SVG <image> included: its image loader posts load or error
-	// when its request ends (updateImageFromElement).
+	// Dispatch the other elements' load events to their onload handlers and
+	// load listeners, in the order the elements first got one, at the
+	// elements that dispatch one (dispatchesLoadEvent). A frame owner had
+	// the one of its document when that had loaded (loadFrame). An image
+	// element is not one of them either, an SVG <image> included: its image
+	// loader posts load or error when its request ends
+	// (updateImageFromElement).
 	runLoadTask(func() error {
 		for _, node := range append([]*html.Node(nil), ctx.listenerTargets...) {
-			if node != doc.Root && node != ctx.window && dispatchesLoadEvent(node) && !isImageElement(node) && ctx.hasEventListeners(node, eventTypeLoad) {
+			if node != doc.Root && node != ctx.window && node.NestedDocument == nil && dispatchesLoadEvent(node) && !isImageElement(node) && ctx.hasEventListeners(node, eventTypeLoad) {
 				ctx.dispatchEvent(node, eventTypeLoad, false)
 			}
 		}

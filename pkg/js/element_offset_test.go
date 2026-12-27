@@ -8,9 +8,8 @@ import "testing"
 func runWithLayout(t *testing.T, page, script string) {
 	t.Helper()
 	doc := parseHTML(t, page)
-	first, newEngine := firstLayout(doc, nil)
 	doc.Scripts = append(doc.Scripts, script)
-	if _, err := New().ExecuteWithLayout(doc, first, newEngine); err != nil {
+	if err := executeWithFrames(New(), doc, nil); err != nil {
 		t.Fatal(err)
 	}
 }

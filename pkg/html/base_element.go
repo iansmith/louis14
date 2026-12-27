@@ -208,10 +208,9 @@ func (n *Node) BaseHref(document *Document) string {
 	if href != "" && href[0] != '#' {
 		return urlpkg.CompleteURL(href, fallback)
 	}
-	// A relative fallback base URL is a directory, kept without its slash
-	// unless its last segment is empty ("a//").
-	if fallback != "" && !urlpkg.IsAbsoluteURL(fallback) && !strings.HasSuffix(fallback, "/") {
-		fallback += "/"
+	if fallback != "" && !urlpkg.IsAbsoluteURL(fallback) {
+		// A directory, kept without its slash (urlpkg.ResolveBaseDir).
+		fallback = urlpkg.CompleteURL(".", fallback)
 	}
 	return fallback + href
 }

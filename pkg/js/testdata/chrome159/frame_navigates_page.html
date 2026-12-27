@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<script>
+// A frame of http://b.test, another origin than the page's, sends the page to
+// the URL that the page's own URL has as its query.
+addEventListener("message", e => {
+  if (e.data.startsWith("loaded ")) {
+    frames[0].postMessage(`top.location = "${location.search.slice(1)}"`, "*");
+    return;
+  }
+  document.getElementById("log").textContent = e.data;
+  document.documentElement.classList.remove("reftest-wait");
+});
+</script>
+<iframe src="http://b.test/frame_can_navigate/actor.html"></iframe>

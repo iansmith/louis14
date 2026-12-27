@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<script>
+// Runs the code the page sends it and answers with what came of that.
+var page = top;
+addEventListener("message", e => {
+  var result = "no exception";
+  try {
+    new Function(e.data)();
+  } catch (error) {
+    result = error.name + (error instanceof DOMException ? "" : " (of another kind)") + ": " + error.message;
+  }
+  page.postMessage(result, "*");
+});
+onload = () => page.postMessage("loaded " + location.href, "*");
+</script>

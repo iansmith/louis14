@@ -180,3 +180,36 @@ func TestImageCache_KeyedByRequest(t *testing.T) {
 		}
 	}
 }
+
+// A document of opaque origin loads an image once, however often it is asked
+// for, and shares it with the documents that have its origin, not with one
+// that has another (Resource::CanReuse, platform/loader/fetch/resource.cc:1016 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestImageCache_OpaqueOrigin(t *testing.T) {
+	fetches := 0
+	data := exifJPEG(t, 6, 4)
+	fetcher := BytesFetcher(func(string) ([]byte, error) {
+		fetches++
+		return data, nil
+	})
+	document := documentAt("data:text/html,x")
+	child := &html.Document{Source: html.FrameSource{URL: "about:blank"}}
+	child.CommitSecurityOrigin(document.SecurityOrigin())
+	for _, step := range []struct {
+		name string
+		doc  *html.Document
+		want int
+	}{
+		{"first use", document, 1},
+		{"second use", document, 1},
+		{"in a child of the same origin", child, 1},
+		{"in another document of the same URL", documentAt("data:text/html,x"), 2},
+	} {
+		if _, err := LoadImageWithFetcher("opaque-origin.jpg", FetcherForDocument(fetcher, step.doc)); err != nil {
+			t.Fatal(err)
+		}
+		if fetches != step.want {
+			t.Errorf("%s: %d fetches, want %d", step.name, fetches, step.want)
+		}
+	}
+}

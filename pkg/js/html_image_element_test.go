@@ -362,6 +362,33 @@ func TestImageIsRequestedByItsOwnDocument(t *testing.T) {
 	}
 }
 
+// The images of a frame's document are available by the URL img.src gives, also
+// in a page with a URL but no base URL, whose frames are fetched by relative
+// ones.
+func TestImageAvailableInAFrameOfAPageWithoutBaseURL(t *testing.T) {
+	page := parseHTMLAt(t, testPageURL, `<iframe id="frame" src="sub/child.html"></iframe>`)
+	page.BaseDir = ""
+	engine := New()
+	engine.SetImageFetcher(images.BytesFetcher(func(uri string) ([]byte, error) {
+		if strings.TrimPrefix(uri, testOrigin+"/dir/") != "sub/x.png" {
+			return nil, fmt.Errorf("404: %s", uri)
+		}
+		return pngBytes(t, 4, 4), nil
+	}))
+	if err := executeWithFrames(engine, page, map[string]string{"sub/child.html": framePrologue + `<script>
+		const first = new Image();
+		first.onload = () => {
+			const again = new Image();
+			again.src = first.src;
+			note(again.src + " " + again.complete);
+		};
+		first.src = "x.png";
+	</script>`}); err != nil {
+		t.Fatal(err)
+	}
+	expectBodyAttr(t, frameDocument(t, page, "frame"), "data-log", testOrigin+"/dir/sub/x.png true;")
+}
+
 // crossOrigin reflects the crossorigin attribute, limited to known values
 // (HTMLImageElement.crossOrigin, core/html/html_image_element.idl:35 @
 // feb46ee808abee961e9321277b70b55697d3f8ad and

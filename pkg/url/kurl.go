@@ -466,5 +466,22 @@ func EqualIgnoringFragmentIdentifier(a, b KURL) bool {
 	return a.spec == b.spec
 }
 
+// IsAboutBlankURL reports whether u is about:blank, with or without a query
+// and a fragment. Mirrors KURL::IsAboutBlankUrl (kurl.cc:210 @ feb46ee8) with
+// IsAboutUrl (:193) and GURL::IsAboutPath (url/gurl.cc:524), which allow a
+// "/" at the end.
+//
+// Divergence: the case of "blank" does not count here. In Blink it does, but
+// the empty document Chrome 159 loads for about:Blank has the origin of the
+// document around its frame too.
+func (u KURL) IsAboutBlankURL() bool {
+	return u.ProtocolIs("about") && strings.EqualFold(strings.TrimSuffix(u.GetPath(), "/"), "blank")
+}
+
+// AboutSrcdocURL is the URL of the document of an <iframe srcdoc>. Mirrors
+// url::kAboutSrcdocURL, of which Blink makes SrcdocUrl (kurl.cc:187 @
+// feb46ee8).
+const AboutSrcdocURL = "about:srcdoc"
+
 // BlankURL is about:blank. Mirrors BlankUrl (kurl.cc:181 @ feb46ee8).
 func BlankURL() KURL { return NewKURL("about:blank") }

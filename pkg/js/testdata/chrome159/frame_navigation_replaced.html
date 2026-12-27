@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe id="a" src="frame_navigation_replaced/plain.html"></iframe>
+<iframe id="b" src="frame_navigation_replaced/plain.html"></iframe>
+<iframe id="c" src="frame_navigation_replaced/plain.html"></iframe>
+<iframe id="d" src="frame_navigation_replaced/plain.html"></iframe>
+<script>
+// A frame has one navigation at a time: the later one replaces the one that
+// waits, and a frame that is removed has none.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+function title(doc) { return doc.querySelector("title") ? doc.querySelector("title").textContent : ""; }
+var byId = id => document.getElementById(id);
+onload = function () {
+  log("page load");
+  for (const id of ["a", "b", "c", "d"]) {
+    const frame = byId(id), w = frame.contentWindow;
+    frame.onload = () => log(id + " owner load " + title(frame.contentDocument) + w.location.search);
+  }
+  byId("a").contentWindow.location = "frame_navigation_replaced/scripts.html?a-location";
+  byId("a").src = "frame_navigation_replaced/plain.html?a-src";
+  setTimeout(function () {
+    byId("b").src = "frame_navigation_replaced/scripts.html?b-src";
+    byId("b").contentWindow.location = "frame_navigation_replaced/plain.html?b-location";
+    setTimeout(function () {
+      byId("c").contentWindow.location = "frame_navigation_replaced/scripts.html?c-location";
+      byId("c").remove();
+      setTimeout(function () {
+        // An attribute that names no document of the frame replaces nothing.
+        byId("d").contentWindow.location = "frame_navigation_replaced/plain.html?d-location";
+        byId("d").name = "d";
+        setTimeout(function () {
+          log("end");
+          document.documentElement.classList.remove("reftest-wait");
+        }, 100);
+      }, 100);
+    }, 100);
+  }, 100);
+};
+</script>

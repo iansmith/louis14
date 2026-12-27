@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe id="kept" src="frame_blank_base_url/plain.html"></iframe>
+<iframe id="changed" src="frame_blank_base_url/plain.html"></iframe>
+<iframe id="removed" src="frame_blank_base_url/plain.html"></iframe>
+<iframe id="left" src="frame_blank_base_url/plain.html"></iframe>
+<iframe class="kept" src="frame_blank_base_url/sub/initiator.html"></iframe>
+<iframe class="changed" src="frame_blank_base_url/sub/initiator.html"></iframe>
+<iframe class="removed" src="frame_blank_base_url/sub/initiator.html"></iframe>
+<iframe class="left" src="frame_blank_base_url/sub/initiator.html"></iframe>
+<script>
+// The fallback base URL of an about:blank document is the base URL of the
+// document whose script navigated the frame there. It is that of the time when
+// the script did so, whatever becomes of the document before the frame gets
+// its own, and stays so when a <base> comes and goes.
+var results = {}, ids = ["kept", "changed", "removed", "left"];
+for (const id of ids) {
+  const frame = document.getElementById(id);
+  frame.onload = function () {
+    if (frame.contentWindow.location.href !== "about:blank") return;
+    const doc = frame.contentDocument, img = doc.createElement("img"), base = doc.createElement("base");
+    const src = () => img.src.replace(/^.*\/frame_blank_base_url\//, "");
+    img.setAttribute("src", "x.png");
+    doc.body.append(img);
+    results[id] = id + " " + src();
+    base.setAttribute("href", "other/");
+    doc.head.append(base);
+    results[id] += " " + src();
+    base.remove();
+    results[id] += " " + src() + ";";
+    if (Object.keys(results).length < ids.length) return;
+    document.getElementById("log").textContent = ids.map(id => results[id]).join("");
+    document.documentElement.classList.remove("reftest-wait");
+  };
+}
+</script>

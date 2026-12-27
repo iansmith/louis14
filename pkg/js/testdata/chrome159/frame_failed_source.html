@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe id="frame" src="found.html"></iframe>
+<script>
+// A frame whose URL led to nothing loads when it is inserted again and a <base>
+// has made it another.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+onload = function () {
+  const frame = document.getElementById("frame"), base = document.createElement("base");
+  log("page load");
+  setTimeout(function () {
+    base.setAttribute("href", "frame_failed_source/sub/");
+    document.head.append(base);
+    frame.remove();
+    frame.onload = () => log("owner load");
+    document.body.append(frame);
+    setTimeout(function () {
+      log("end");
+      document.documentElement.classList.remove("reftest-wait");
+    }, 100);
+  }, 100);
+};
+</script>

@@ -1,0 +1,6 @@
+<!DOCTYPE html>
+<script>
+function log(s) { parent.document.getElementById("log").textContent += s + ";"; }
+log("next script");
+onload = () => log("next load");
+</script>

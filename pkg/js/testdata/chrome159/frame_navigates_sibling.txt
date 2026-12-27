@@ -1,0 +1,1 @@
+target load 1;no exception;target load 2;end;

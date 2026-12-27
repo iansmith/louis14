@@ -10,6 +10,7 @@ import (
 	"unicode/utf16"
 
 	"louis14/pkg/cc/input"
+	urlpkg "louis14/pkg/url"
 	"louis14/pkg/weborigin"
 )
 
@@ -487,8 +488,10 @@ type StylesheetSource struct {
 
 // FrameSource identifies the document a frame owner loads: its src / data
 // URL, as the element keeps it, without the HTML spaces around it (Location:
-// FrameURL, PlugInURL), and completed (URL), or (both empty) its srcdoc
-// text. Blink keeps the location as HTMLFrameElementBase::url_
+// FrameURL, PlugInURL), and completed (URL). Both are url.AboutSrcdocURL for
+// an <iframe> with a srcdoc attribute, and Srcdoc is its text, which may be
+// empty. A document script navigated the frame to has no Location
+// (layout.LayoutEngine.NavigateFrame). Blink keeps the location as HTMLFrameElementBase::url_
 // (SetLocation, core/html/html_frame_element_base.cc:220-224 @
 // feb46ee808abee961e9321277b70b55697d3f8ad, :205-209 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and navigates when src or
@@ -502,7 +505,10 @@ type FrameSource struct {
 	// Container is the owner's document while Location completes there to
 	// what was loaded, or did when it was last set: a <base> that changes
 	// what it completes to loads nothing. It is nil once the attribute is
-	// set to what completes to another URL (layout.FrameOwnerAttributeSet).
+	// set to what completes to another URL, or, with no Location here, set at
+	// all (layout.FrameOwnerAttributeSet). With no Location and no Container,
+	// the next layout pass replaces the document, whatever the owner names
+	// (layout.ReloadFrameOwnerURL).
 	Container *Document
 }
 
@@ -930,11 +936,11 @@ func (d *Document) SetCompatibilityMode(mode CompatibilityMode) {
 // IsSrcdocDocument reports whether d is the document of an <iframe srcdoc>
 // (Document::IsSrcdocDocument, core/dom/document.h:677 @
 // feb46ee808abee961e9321277b70b55697d3f8ad, :651 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An <iframe> whose srcdoc is the
-// empty string loads its src instead (frameOwnerSource in pkg/layout), so a
-// srcdoc document always has text.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), one loaded from about:srcdoc
+// (DocumentLoader::loading_srcdoc_, core/loader/document_loader.cc:616 @
+// feb46ee8).
 func (d *Document) IsSrcdocDocument() bool {
-	return d.Source.Srcdoc != ""
+	return d.Source.URL == urlpkg.AboutSrcdocURL
 }
 
 // GetCompatibilityMode is Document::GetCompatibilityMode (core/dom/

@@ -1,6 +1,8 @@
 package js
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,8 +17,18 @@ import (
 // its base URL are pageURL, and its origin that URL's.
 func parseHTMLAt(t *testing.T, pageURL, markup string) *html.Document {
 	t.Helper()
-	doc := parseHTML(t, markup)
-	doc.Source, doc.BaseDir = html.FrameSource{URL: pageURL}, pageURL
+	return parseHTMLWithBaseURL(t, pageURL, pageURL, markup)
+}
+
+// parseHTMLWithBaseURL is parseHTMLAt for a document whose fallback base URL
+// is baseURL: "" is that of a page whose loader gives it only a URL.
+func parseHTMLWithBaseURL(t *testing.T, pageURL, baseURL, markup string) *html.Document {
+	t.Helper()
+	doc, err := html.ParseDocumentWithBaseURL(markup, "", baseURL, nil, nil)
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+	doc.Source = html.FrameSource{URL: pageURL}
 	doc.CommitSecurityOrigin(weborigin.SecurityOrigin{})
 	return doc
 }
@@ -91,22 +103,44 @@ func compareWithChrome159(t *testing.T, engine *Engine, doc *html.Document, name
 // runChrome159Page runs testdata/chrome159/<name>.html, a page whose scripts
 // and frames log into its #log, with layout, compares that log with Chrome
 // 159's (compareLogs) and returns Execute's error. The documents its frames
-// load by URL are the files of testdata/chrome159/<name>/. missing is
-// runChrome159Scenario's.
+// load by URL are the files under testdata/chrome159/<name>/, if there are any.
+// missing is runChrome159Scenario's.
 func runChrome159Page(t *testing.T, name string, missing ...string) error {
 	t.Helper()
-	doc := parseHTMLAt(t, scenarioDocumentURL, readChrome159File(t, name+".html"))
-	files, err := filepath.Glob(filepath.Join("testdata", "chrome159", name, "*"))
-	if err != nil {
+	return runChrome159PageAt(t, name, scenarioDocumentURL, missing...)
+}
+
+// runChrome159PageAt is runChrome159Page with baseURL for the page's base URL.
+// "" is what the WPT runner gives a page, which has a URL all the same: the src
+// of a frame is then fetched as the relative URL it is.
+func runChrome159PageAt(t *testing.T, name, baseURL string, missing ...string) error {
+	t.Helper()
+	frameBaseURLs := []string{scenarioBaseURL}
+	if baseURL == "" {
+		frameBaseURLs = append(frameBaseURLs, "")
+	}
+	return runChrome159PageWithFrames(t, name, scenarioDocumentURL, baseURL, frameBaseURLs, missing...)
+}
+
+// runChrome159PageWithFrames is runChrome159PageAt for a page loaded from
+// pageURL, whose frames find testdata/chrome159/ at each of frameBaseURLs.
+func runChrome159PageWithFrames(t *testing.T, name, pageURL, baseURL string, frameBaseURLs []string, missing ...string) error {
+	t.Helper()
+	doc := parseHTMLWithBaseURL(t, pageURL, baseURL, readChrome159File(t, name+".html"))
+	frames := make(map[string]string)
+	files := os.DirFS(filepath.Join("testdata", "chrome159"))
+	if err := fs.WalkDir(files, name, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			content := readChrome159File(t, path)
+			for _, frameBaseURL := range frameBaseURLs {
+				frames[frameBaseURL+path] = content
+			}
+		}
+		return err
+	}); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
-	frames := make(map[string]string)
-	for _, file := range files {
-		path := name + "/" + filepath.Base(file)
-		frames[scenarioBaseURL+path] = readChrome159File(t, path)
-	}
-	first, newEngine := firstLayout(doc, frames)
-	_, err = New().ExecuteWithLayout(doc, first, newEngine)
+	err := executeWithFrames(New(), doc, frames)
 	compareLogs(t, getTextContent(doc.Root.ElementByID("log")), name, missing...)
 	return err
 }

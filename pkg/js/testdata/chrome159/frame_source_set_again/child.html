@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<p>child</p>
+<script>
+function log(s) { parent.document.getElementById("log").textContent += s + ";"; }
+var body = parent.document.body;
+log("script 1");
+if (!body.hasAttribute("data-navigated")) {
+  body.setAttribute("data-navigated", "");
+  location = "plain.html";
+  frameElement.src = "frame_source_set_again/child.html";
+}
+</script>
+<script>log("script 2"); onload = () => log("load");</script>

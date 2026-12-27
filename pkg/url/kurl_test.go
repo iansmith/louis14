@@ -122,6 +122,27 @@ func TestKURLFragmentAndHrefHelpers(t *testing.T) {
 	}
 }
 
+// In Chrome 159 the document of an <iframe> with a src that is about:blank here
+// is empty and has the origin of the page.
+func TestIsAboutBlankURL(t *testing.T) {
+	for url, want := range map[string]bool{
+		"about:blank":          true,
+		"about:Blank":          true,
+		"ABOUT:blank?q#x":      true,
+		"about:blank/":         true,
+		"about:blankx":         false,
+		AboutSrcdocURL:         false,
+		"http://a.test/blank":  false,
+		"data:text/html,about": false,
+		"blank":                false,
+		"":                     false,
+	} {
+		if got := NewKURL(url).IsAboutBlankURL(); got != want {
+			t.Errorf("NewKURL(%q).IsAboutBlankURL() = %v, want %v", url, got, want)
+		}
+	}
+}
+
 // TestProtocolIs: the function ProtocolIs (platform/weborigin/kurl.cc:880 @
 // feb46ee808abee961e9321277b70b55697d3f8ad and
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) answers as the scheme of the

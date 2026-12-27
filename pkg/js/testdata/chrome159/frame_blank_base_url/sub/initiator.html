@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<script>
+onload = () => {
+  const id = frameElement.getAttribute("class");
+  parent.document.getElementById(id).contentWindow.location = "about:blank";
+  if (id === "changed") {
+    const base = document.createElement("base");
+    base.setAttribute("href", "changed/");
+    document.head.append(base);
+  } else if (id === "removed") {
+    frameElement.remove();
+  } else if (id === "left") {
+    location = "../plain.html";
+  }
+};
+</script>

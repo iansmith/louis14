@@ -125,9 +125,15 @@ type domContext struct {
 	// the Highlight constructor recorded.
 	highlights []highlightEntry
 
-	// url is the document's URL, Blink's Document::url_ (see documentURL):
-	// what location shows, and what a fragment navigation changes.
-	url urlpkg.KURL
+	// documentURLs has the URL of each document that was asked for its own
+	// (documentURL): the page's one map (eventLoop.documentURLs) in a context
+	// with an Engine.
+	documentURLs map[*html.Document]urlpkg.KURL
+
+	// locationType is the Location interface, and locations the Location of
+	// the window of each document that script has asked for (locationOf).
+	locationType *wrapperTypeInfo[location]
+	locations    map[*html.Document]*scriptWrappable[location]
 }
 
 // rangeEntry pairs a Range JS proxy with its backing *html.Range.
@@ -157,35 +163,67 @@ func newDOMContext(vm *goja.Runtime, doc *html.Document) *domContext {
 
 		popoverOperations: make(map[string]*goja.Object),
 
-		url:    documentURL(doc),
-		window: &html.Node{TagName: "#window"},
+		documentURLs: make(map[*html.Document]urlpkg.KURL),
+		locations:    make(map[*html.Document]*scriptWrappable[location]),
+		window:       &html.Node{TagName: "#window"},
 
 		documentProxies: make(map[*html.Document]goja.Value),
 		windowProxies:   make(map[*html.Document]goja.Value),
 	}
 }
 
-// documentURL returns the URL doc starts with: the URL it was loaded from,
-// and about:blank for a document that has none, such as one made from a
-// string (Document::SetURL, core/dom/document.cc:5068 @
+// documentURL returns the URL of doc, Blink's Document::url_: the one a
+// fragment navigation gave it, or the one it starts with (initialDocumentURL).
+func (ctx *domContext) documentURL(doc *html.Document) urlpkg.KURL {
+	if url, ok := ctx.documentURLs[doc]; ok {
+		return url
+	}
+	url := ctx.initialDocumentURL(doc)
+	ctx.documentURLs[doc] = url
+	return url
+}
+
+// initialDocumentURL returns the URL doc starts with: the URL it was loaded
+// from (completeAgainstPage), and about:blank for a document that has none,
+// such as one made from a string (Document::SetURL, core/dom/document.cc:5068 @
 // feb46ee808abee961e9321277b70b55697d3f8ad, :4946 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; a document Blink makes with no
 // URL has the blank URL).
-func documentURL(doc *html.Document) urlpkg.KURL {
+func (ctx *domContext) initialDocumentURL(doc *html.Document) urlpkg.KURL {
 	if doc != nil {
-		if url := urlpkg.NewKURL(doc.Source.URL); url.IsValid() {
+		if url := ctx.completeAgainstPage(doc.Source.URL); url.IsValid() {
 			return url
 		}
 	}
 	return urlpkg.BlankURL()
 }
 
+// completeAgainstPage returns url, one that a document of the page was loaded
+// from or completed against its base URL, as an absolute URL. The result is
+// invalid when url is empty, or is relative and the page has no URL. No Blink
+// analog: a document there has no relative URL. Here a frame's has one when the
+// page has a URL but no base URL (html.Document.BaseDir): a fetcher completes
+// that, against the directory of the page.
+func (ctx *domContext) completeAgainstPage(url string) urlpkg.KURL {
+	if url == "" {
+		return urlpkg.KURL{}
+	}
+	var page urlpkg.KURL
+	if ctx.engine != nil && ctx.engine.page.doc != nil {
+		page = urlpkg.NewKURL(ctx.engine.page.doc.Source.URL)
+	}
+	return urlpkg.NewKURLWithBase(page, url)
+}
+
 // baseURL mirrors Document::BaseURL (core/dom/document.cc:5210 @ feb46ee8,
 // :5088 @ a9f50e52): the URL a relative URL of script is completed against.
 // html.Document.BaseDir holds it when the document was loaded from a URL or
-// has a <base>; a document loaded from a directory of the file system has
-// none there, and then the document's URL is the fallback base URL
-// (Document::FallbackBaseURL, :5157, :5035).
+// has a <base>, relative to the page's directory for a frame in a page that
+// has none (completeAgainstPage); a document loaded from a directory of the
+// file system has none there, and then the document's URL is the fallback base
+// URL (Document::FallbackBaseURL, :5157, :5035). For an about: document in a
+// frame, which has the base URL of the document that asked for it, that is the
+// page's URL.
 func (ctx *domContext) baseURL() urlpkg.KURL { return ctx.documentBaseURL(ctx.doc) }
 
 // documentBaseURL is baseURL for doc, another document the script reaches
@@ -195,14 +233,19 @@ func (ctx *domContext) documentBaseURL(doc *html.Document) urlpkg.KURL {
 		doc = ctx.doc
 	}
 	if doc != nil {
-		if base := urlpkg.NewKURL(doc.BaseDir); base.IsValid() {
-			return base
+		base := doc.BaseDir
+		if base != "" && !urlpkg.IsAbsoluteURL(base) {
+			// A directory, kept without its slash (urlpkg.ResolveBaseDir).
+			base = urlpkg.CompleteURL(".", base)
+		}
+		if url := ctx.completeAgainstPage(base); url.IsValid() {
+			return url
+		}
+		if urlpkg.ProtocolIs(doc.Source.URL, "about") && ctx.engine != nil {
+			return ctx.documentURL(ctx.engine.page.doc)
 		}
 	}
-	if doc == ctx.doc {
-		return ctx.url
-	}
-	return documentURL(doc)
+	return ctx.documentURL(doc)
 }
 
 // htmlSpaces are the HTML space characters (IsHTMLSpace,
@@ -546,6 +589,7 @@ func (ctx *domContext) documentProxy(doc *html.Document) goja.Value {
 	registerQuerySelectors(ctx, docObj, doc.Root)
 	// body, head, documentElement properties
 	registerDocumentProperties(ctx, docObj, doc)
+	registerDocumentLocation(ctx, docObj, doc)
 	ctx.documentProxies[doc] = docObj
 	return docObj
 }
@@ -554,7 +598,7 @@ func (ctx *domContext) documentProxy(doc *html.Document) goja.Value {
 // script runs in, and for any other of the page (a frame's contentWindow,
 // parent, top) a window-like object (registerWindowProxy). That is an object
 // of this script context over the other document: the globals of the other
-// document's own scripts (Engine.loadChildFrame) are not on it. A frame has
+// document's own scripts (eventLoop.loadChildFrame) are not on it. A frame has
 // one window, whichever document it shows: that of a document another has
 // replaced is the window of the other.
 func (ctx *domContext) windowProxy(doc *html.Document) goja.Value {
@@ -938,7 +982,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		if e.hasInterfaceMember(key) {
 			return e.ctx.popoverOperations[key]
 		}
-	case "name", "content", "srcset", "sizes", "href", "width", "height", "align", "frameBorder":
+	case "name", "content", "srcset", "sizes", "href", "width", "height", "align", "frameBorder", "srcdoc":
 		// HTMLTemplateElement::content (html_template_element.idl).
 		if key == "content" && e.isHTMLElement("template") {
 			return e.ctx.elementProxy(e.node.TemplateContent())
@@ -1368,7 +1412,7 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 			e.setAttribute(name, val.String())
 		}
 		return true
-	case "name", "content", "srcset", "sizes", "href", "width", "height", "align", "frameBorder":
+	case "name", "content", "srcset", "sizes", "href", "width", "height", "align", "frameBorder", "srcdoc":
 		// Reflected attributes of the interfaces that have them
 		// (interfaceMember); HTMLTemplateElement's content is read only.
 		if e.isHTMLElement("template") {
@@ -1731,7 +1775,7 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 		// The other interfaces with a width and height (embed, input,
 		// object, source, video and the table parts) are not ported.
 		return true, e.isHTMLElement("img", "canvas", "iframe")
-	case "align", "frameBorder":
+	case "align", "frameBorder", "srcdoc":
 		// HTMLIFrameElement's (core/html/html_iframe_element.idl @
 		// feb46ee808abee961e9321277b70b55697d3f8ad); the other interfaces
 		// with an align are not ported.
@@ -2010,7 +2054,9 @@ func (e *elementAccessor) attributeChanged(name string, added bool) {
 			e.node.BaseHrefChanged()
 		}
 	case "iframe", "object":
-		layout.FrameOwnerAttributeSet(e.node, name)
+		if layout.FrameOwnerAttributeSet(e.node, name) && e.ctx.engine != nil {
+			e.ctx.engine.frameOwnerLocationSet(e.node)
+		}
 	case "input":
 		switch name {
 		case "checked":
@@ -2085,7 +2131,7 @@ func (e *elementAccessor) Keys() []string {
 	for _, key := range []string{"data", "src", "type", "value", "checked", "defaultChecked", "indeterminate", "length", "splitText", "substringData", "appendData", "insertData", "deleteData", "replaceData", "content", "contentDocument", "contentWindow", "name",
 		"clientLeft", "clientTop", "clientWidth", "clientHeight",
 		"onload", "onerror", "onbeforetoggle", "ontoggle", "tabIndex", "contentEditable", "hidden", "inert", "popover", "showPopover", "hidePopover", "togglePopover", "controls", "href", "disabled", "open",
-		"currentSrc", "crossOrigin", "naturalWidth", "naturalHeight", "complete", "width", "height", "align", "frameBorder"} {
+		"currentSrc", "crossOrigin", "naturalWidth", "naturalHeight", "complete", "width", "height", "align", "frameBorder", "srcdoc"} {
 		if e.hasInterfaceMember(key) {
 			keys = append(keys, key)
 		}

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<script>
+// A srcdoc that is empty is a document all the same: src is not loaded while
+// the attribute is there, and is again once it is removed.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+function shown(frame) {
+  var doc = frame.contentDocument, title = doc.querySelector("title");
+  return frame.contentWindow.location.href.replace(/.*\//, "") + " " + (title ? title.textContent : "-") +
+    " " + doc.documentElement.outerHTML.length;
+}
+function loaded(frame) { log("load " + frame.id + ": " + shown(frame)); }
+</script>
+<iframe id="alone" srcdoc onload="loaded(this)"></iframe>
+<iframe id="frame" srcdoc="" src="frame_srcdoc_empty/plain.html" onload="loaded(this)"></iframe>
+<script>
+var frame = document.getElementById("frame"), src = "frame_srcdoc_empty/plain.html";
+var steps = {
+  "remove srcdoc": () => frame.removeAttribute("srcdoc"),
+  "srcdoc empty": () => { frame.srcdoc = ""; },
+  "set src": () => { frame.src = src + "?2"; },
+  "remove srcdoc again": () => frame.removeAttribute("srcdoc"),
+  "srcdoc": () => { frame.srcdoc = "<title>srcdoc</title>"; },
+  "srcdoc to empty": () => { frame.srcdoc = ""; },
+  "srcdoc back": () => { frame.srcdoc = "<title>srcdoc</title>"; },
+  "remove srcdoc last": () => frame.removeAttribute("srcdoc"),
+};
+onload = function () {
+  log("page load");
+  var names = Object.keys(steps);
+  (function next() {
+    if (!names.length) {
+      log("end");
+      document.documentElement.classList.remove("reftest-wait");
+      return;
+    }
+    var name = names.shift();
+    log(name);
+    steps[name]();
+    setTimeout(() => { log("now " + shown(frame)); next(); }, 100);
+  })();
+};
+</script>

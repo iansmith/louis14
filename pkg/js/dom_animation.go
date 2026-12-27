@@ -453,18 +453,15 @@ func (e *Engine) runInScript(fn func()) {
 //     what computedStyleMap() returns can tell: no update is skipped when
 //     the text of a script or of an event handler attribute names it, or
 //     script has called it (mayReadStyleImages).
-//   - A frame that script navigated has no document until a layout pass
-//     loads one, and one it inserted again is not among the page's
-//     documents, so no update is skipped until then (frameAwaitsLayout).
+//   - A frame that script inserted, or whose source it set, does not have its
+//     new document until a layout pass loads it, and one that script inserted
+//     again is not among the page's documents, so no update is skipped until
+//     then (frameAwaitsLayout).
 //
-// Two differences remain:
-//
-//   - After a skipped frame, the frame that first makes the document able to
-//     animate starts no transition for a value that same frame also changed;
-//     Blink starts one from the value the skipped frame committed.
-//   - A skipped update loads no document into a frame that script inserted
-//     (see child_frame.go), so an animation that only that document declares
-//     waits for the next layout.
+// One difference remains: after a skipped frame, the frame that first makes
+// the document able to animate starts no transition for a value that same
+// frame also changed; Blink starts one from the value the skipped frame
+// committed.
 func (l *eventLoop) updateAllLifecyclePhases() {
 	if l.needsLayoutTreeUpdate {
 		mayChange := l.frameAwaitsLayout()

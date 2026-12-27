@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<script>
+onload = () => {
+  var result = "no exception";
+  try {
+    parent.frames.target.location = "plain.html?from-sibling";
+  } catch (error) {
+    result = error.name + ": " + error.message;
+  }
+  parent.postMessage(result, "*");
+};
+</script>

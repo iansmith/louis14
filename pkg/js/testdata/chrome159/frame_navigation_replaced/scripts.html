@@ -1,0 +1,7 @@
+<!DOCTYPE html><title>scripts</title>
+<script>
+function log(s) { top.document.getElementById("log").textContent += "scripts" + location.search + " " + s + ";"; }
+log("script");
+addEventListener("load", () => log("load"));
+document.addEventListener("DOMContentLoaded", () => log("DOMContentLoaded"));
+</script>

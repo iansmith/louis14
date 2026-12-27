@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe id="frame" srcdoc='<title>start</title>'></iframe>
+<iframe id="outer" srcdoc='<title>outer</title><p>no script'></iframe>
+<script>
+// A frame that gets its document after the page has loaded runs its scripts,
+// and its owner gets the load event of each document.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+function title(doc) { return doc.querySelector("title") ? doc.querySelector("title").textContent : ""; }
+var frame = document.getElementById("frame"), outer = document.getElementById("outer");
+var child = name => '<!DOCTYPE html><title>' + name + '</title><script>' +
+  'function log(s) { top.document.getElementById("log").textContent += "' + name + ' " + s + ";"; }' +
+  'log("script 1");' +
+  'Promise.resolve().then(() => log("microtask"));' +
+  'setTimeout(() => log("timeout"), 0);' +
+  'addEventListener("load", () => log("load, " + document.readyState));' +
+  'document.addEventListener("DOMContentLoaded", () => log("DOMContentLoaded"));' +
+  '<\/script><script>log("script 2");<\/script>';
+onload = function () {
+  log("page load");
+  log("srcdoc " + JSON.stringify(frame.srcdoc) + " " + ("srcdoc" in frame) + " " + ("srcdoc" in document.body));
+  frame.onload = () => log("owner load " + title(frame.contentDocument));
+  frame.srcdoc = child("first");
+  log("set " + (frame.srcdoc === frame.getAttribute("srcdoc")) + ", still " + title(frame.contentDocument));
+  Promise.resolve().then(() => log("page microtask"));
+  setTimeout(() => log("page timeout"), 0);
+  setTimeout(second, 100);
+};
+// Another document in the same frame, and one with no script.
+function second() {
+  frame.srcdoc = child("second");
+  setTimeout(function () {
+    frame.srcdoc = "<title>third</title>";
+    setTimeout(nested, 100);
+  }, 100);
+}
+// A frame script inserts, and one in the document of another frame.
+function nested() {
+  var inserted = document.createElement("iframe");
+  inserted.srcdoc = child("inserted");
+  inserted.onload = () => log("owner load " + title(inserted.contentDocument));
+  document.body.appendChild(inserted);
+  setTimeout(function () {
+    outer.onload = () => log("owner load " + title(outer.contentDocument));
+    outer.srcdoc = "<title>outer</title><iframe srcdoc='" + child("inner").replace(/'/g, "&#39;") + "'></iframe>";
+    setTimeout(function () {
+      log("end");
+      document.documentElement.classList.remove("reftest-wait");
+    }, 100);
+  }, 100);
+}
+</script>

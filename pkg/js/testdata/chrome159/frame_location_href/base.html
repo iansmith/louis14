@@ -1,0 +1,7 @@
+<!DOCTYPE html>
+<base href="other/">
+<script>
+function log(s) { parent.document.getElementById("log").textContent += s + ";"; }
+log("base script");
+onload = () => { log("base load"); location = "next.html"; };
+</script>
