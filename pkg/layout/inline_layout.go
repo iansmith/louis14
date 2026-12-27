@@ -941,7 +941,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// quirk is the line's line-height quirk, nil without it.
 		var quirk *lineHeightQuirk
 		if inLineHeightQuirksMode {
-			quirk = bla.newLineHeightQuirk(isFirstLine)
+			quirk = bla.newLineHeightQuirk(wdm, isFirstLine)
 		}
 		// Floats positioned in the previous iteration are kept: the floats
 		// of a kept line, and leading floats that pushed the line being
@@ -1889,6 +1889,9 @@ type inlineItems struct {
 	blockInInline map[*LayoutInputNode]int
 	// textOffsets gives where each item of a text node starts in its text.
 	textOffsets nodeTextOffsets
+	// boxFragmentItems are the open tags of the boxes that create a box
+	// fragment, found on first use (newLineHeightQuirk).
+	boxFragmentItems map[*InlineItem]bool
 
 	// floats are the measured floats (inlineFloats, built on first use).
 	floats              map[*InlineItem]*pendingFloat
@@ -3924,10 +3927,6 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			switch r.Item.fragmentItemType() {
 			case InlineItemOpenTag:
 				box := newInlineBoxState(rStyle)
-				box.itemStyle = r.Item.Style
-				if quirk != nil && len(boxes) == 1 {
-					states.shouldCreateBoxFragmentForChildOf(len(states.stack)-1, &box)
-				}
 				boxes = append(boxes, &box)
 				if isTopOrBottomAligned(rStyle) {
 					topBottomDepth++
@@ -3958,9 +3957,6 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 					unite(states.textMetricsWithUsedFonts(rStyle, r.usedFonts()))
 				}
 			case InlineItemAtomicInline:
-				if quirk != nil && len(boxes) == 1 {
-					states.shouldCreateBoxFragmentForAtomicInline()
-				}
 				metrics, ok := atomicInlineMetrics(r)
 				switch {
 				case !ok:
@@ -3987,7 +3983,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 		if quirk != nil && boxScales != nil {
 			boxScales[i] = states.current().textMetricsScale
 		}
-		resultItems[i] = states.AddNonEmptyItem()
+		resultItems[i] = states.AddItem()
 	}
 
 	for _, i := range logicalOrder(line.Results) {
@@ -4005,14 +4001,13 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			if quirk != nil && boxScales != nil {
 				// LogicalLineBuilder::HandleItemResults (logical_line_builder.cc:281-283
 				// @ feb46ee8).
-				boxScales[i] = quirk.findTextScale(line, r.ItemIndex+1, 0)
+				boxScales[i] = quirk.findTextScale(line, r.ItemIndex, -1)
 			}
 			scale := boxTextFitScale(boxScales, i)
 			box.textFitScale, box.placeholderScale = scale, scale
 			if rStyle != nil {
 				if tagHasTextMetrics(r.Item) {
 					states.ComputeTextMetrics(box, rStyle, rStyle, scale)
-					box.hasNonEmptyItem = true
 				}
 				states.ShouldCreateBoxFragmentForChild(box)
 			}
@@ -4022,7 +4017,6 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 				if i := states.openBoxIndex(r.Item.Node); i > 0 {
 					box := &states.stack[i]
 					states.EnsureTextMetrics(box, rStyle, box.style, nil)
-					box.hasNonEmptyItem = true
 				}
 			}
 			states.OnCloseTagOf(r.Item.Node)
@@ -4075,7 +4069,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			box := states.OnOpenAtomicInline(r.Item.Style)
 			box.isTextCombine = r.Item.LayoutNode.IsTextCombine()
 			box.metrics.Unite(metrics)
-			resultItems[i] = states.AddNonEmptyItem()
+			resultItems[i] = states.AddItem()
 			states.OnCloseTag()
 
 		case InlineItemFloat, InlineItemOutOfFlow:
@@ -4089,15 +4083,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 		case InlineItemOpenRubyColumn:
 			// The column is one item of the line: the box it is in moves
 			// its base and annotation together.
-			resultItems[i] = states.AddNonEmptyItem()
-			if quirk != nil && r.RubyColumn != nil {
-				// The `<rt>` is a child of the `<ruby>` too.
-				for _, annotation := range r.RubyColumn.AnnotationLines {
-					rt := newInlineBoxState(annotation.LineStyle)
-					rt.itemStyle = annotation.LineStyle
-					states.shouldCreateBoxFragmentForChildOf(len(states.stack)-1, &rt)
-				}
-			}
+			resultItems[i] = states.AddItem()
 			if r.RubyColumn != nil && r.RubyColumn.BaseLine != nil {
 				handleRubyBase(r.RubyColumn.BaseLine.Results, []*InlineBoxState{states.current()})
 			}

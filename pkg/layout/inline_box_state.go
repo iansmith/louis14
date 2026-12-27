@@ -56,6 +56,9 @@ type InlineBoxState struct {
 	// needsBoxFragment: the box creates a box fragment (:98), so it has a
 	// BoxData entry. See InlineLayoutStateStack.shouldCreateBoxFragment.
 	needsBoxFragment bool
+	// extraPlaceholders is the stack's extraPlaceholders before the box's own
+	// placeholder. See itemCount.
+	extraPlaceholders int
 
 	// isAtomicInline marks the state LogicalLineBuilder::PlaceAtomicInline
 	// opens around an atomic inline: it has no placeholder and no BoxData.
@@ -63,16 +66,10 @@ type InlineBoxState struct {
 	// isTextCombine marks an atomic inline's state whose box holds combined
 	// text (LayoutInputNode.IsTextCombine).
 	isTextCombine bool
-	// itemStyle is the style of the box's item, where style may have the
-	// line's ::first-line style.
-	itemStyle *css.Style
 	// includeUsedFonts: the line-height textMetrics have is normal, so each
 	// font a text in the box is set in counts (include_used_fonts). Set only
 	// under the line-height quirk.
 	includeUsedFonts bool
-	// hasNonEmptyItem: the box holds more than empty inline boxes, floats and
-	// out-of-flow boxes. Read only under the line-height quirk.
-	hasNonEmptyItem bool
 	// textFitScale is the text-fit scale by which vertical-align moves the box
 	// and what is in it (InlineBoxState::text_fit_scale).
 	textFitScale *TextFitScale
@@ -116,6 +113,9 @@ type InlineLayoutStateStack struct {
 	// louis14 builds the line's items after this pass, in visual order
 	// (createLineBoxEx), so the offsets are kept here until then.
 	lineBox []float64
+	// extraPlaceholders counts the placeholders in lineBox that Blink does not
+	// add (OnOpenTag). It is 0 without the line-height quirk.
+	extraPlaceholders int
 
 	wdm             WritingDirectionMode
 	fonts           text.FontConfig
@@ -154,13 +154,26 @@ type lineHeightQuirk struct {
 	// would not be needed.
 	itemsData          *InlineItemsData
 	startItem, endItem int
+	// boxFragmentItems are the open tags of the block's inline boxes that
+	// create a box fragment (InlineLayoutStateStack.boxFragmentItems).
+	boxFragmentItems map[*InlineItem]bool
 }
 
 // newLineHeightQuirk is the line-height quirk of the next line of the block, in
 // a document that has it (Document::InLineHeightQuirksMode,
 // core/dom/document.h:1128 @ feb46ee808abee961e9321277b70b55697d3f8ad).
-func (bla *BlockLayoutAlgorithm) newLineHeightQuirk(isFirstLine bool) *lineHeightQuirk {
-	quirk := &lineHeightQuirk{}
+//
+// prepareInlineItems must have run.
+func (bla *BlockLayoutAlgorithm) newLineHeightQuirk(wdm WritingDirectionMode, isFirstLine bool) *lineHeightQuirk {
+	c := bla.inlineItemsCache
+	if c.boxFragmentItems == nil {
+		states := InlineLayoutStateStack{
+			wdm: wdm, fonts: bla.ctx.FontConfig,
+			centralBaseline: wdm.UsesCentralBaselineWithStyle(bla.style),
+		}
+		c.boxFragmentItems = states.boxFragmentItems(c.data)
+	}
+	quirk := &lineHeightQuirk{boxFragmentItems: c.boxFragmentItems}
 	if isFirstLine {
 		quirk.useFirstLineStyle = bla.node.FirstLineStyle != nil
 		if marker := bla.node.ListMarkerBlockNodeIfListItem(); marker != nil {
@@ -180,7 +193,8 @@ func (quirk *lineHeightQuirk) setLineItems(lb *LineBreaker) {
 
 // findTextScale is the text-fit scale of the first text from startItem on that
 // is directly in an inline box, and none without one: in the innermost box open
-// at startItem for nesting level 0, in its parent for 1, and so on. Mirrors
+// at startItem for nesting level 0, in its parent for 1, and so on, and in the box
+// that startItem opens for -1. Mirrors
 // blink::FindTextScale (core/layout/inline/inline_item_result.cc:116-142 @
 // feb46ee808abee961e9321277b70b55697d3f8ad), in whose results a ruby column is
 // one item. All text of a line has the same scale.
@@ -253,13 +267,6 @@ func (line *LineInfo) textScale() *TextFitScale {
 func (s *InlineLayoutStateStack) AddItem() int {
 	s.lineBox = append(s.lineBox, 0)
 	return len(s.lineBox) - 1
-}
-
-// AddNonEmptyItem is AddItem for an item that is content of the innermost open
-// box: not a placeholder, a float or an out-of-flow box.
-func (s *InlineLayoutStateStack) AddNonEmptyItem() int {
-	s.current().hasNonEmptyItem = true
-	return s.AddItem()
 }
 
 // MoveInBlockDirection moves the items [start, end) by delta. Mirrors
@@ -449,13 +456,10 @@ func (s *InlineLayoutStateStack) OnBeginPlaceItems(lineStyle *css.Style, enterin
 		}
 		box := s.OnOpenTag(style, item)
 		box.textFitScale, box.placeholderScale = lineScale, lineScale
-		if style != nil {
-			if s.quirk == nil {
-				s.ComputeTextMetrics(box, style, style, lineScale)
-			}
+		if style != nil && s.quirk == nil {
+			s.ComputeTextMetrics(box, style, style, lineScale)
 			s.ShouldCreateBoxFragmentForChild(box)
 		}
-		box.hasNonEmptyItem = true // what is on the lines before
 		placeholders[i] = box.fragmentStart
 	}
 	return placeholders
@@ -479,18 +483,22 @@ func (s *InlineLayoutStateStack) rebuildTextFitScales(line *LineInfo) {
 // fragment as its first item. Mirrors
 // blink::InlineLayoutStateStack::OnOpenTag (inline_box_state.cc:375-419 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink adds the placeholder only
-// for a box that creates a box fragment; louis14 finds that out as the box's
-// items are placed (shouldCreateBoxFragment), so every box has one. It makes
-// no difference to ApplyBaselineShift: a box with no box fragment has an
-// item of its content (an empty one creates a box fragment,
-// InlineItemsBuilder::ExitInline, core/layout/inline/inline_items_builder.cc:
-// 1676-1696), so its range of items is never empty either way.
+// for a box that creates a box fragment. Without the line-height quirk louis14
+// finds that out as the box's items are placed, so every box has one. Under the
+// quirk extraPlaceholders counts those Blink does not add.
 func (s *InlineLayoutStateStack) OnOpenTag(style *css.Style, item *InlineItem) *InlineBoxState {
 	box := s.openBox(style)
 	if item != nil {
-		box.node, box.itemStyle = item.Node, item.Style
+		box.node = item.Node
 	}
-	box.needsBoxFragment = s.initialShouldCreateBoxFragment(style, box.node)
+	if s.quirk != nil {
+		box.needsBoxFragment = s.quirk.boxFragmentItems[item]
+		if !box.needsBoxFragment {
+			s.extraPlaceholders++
+		}
+	} else {
+		box.needsBoxFragment = s.initialShouldCreateBoxFragment(style, box.node)
+	}
 	s.AddBoxFragmentPlaceholder(box)
 	return box
 }
@@ -502,7 +510,11 @@ func (s *InlineLayoutStateStack) OnOpenTag(style *css.Style, item *InlineItem) *
 // 391-419, core/layout/inline/logical_line_builder.cc:466-504 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *InlineLayoutStateStack) OnOpenAtomicInline(style *css.Style) *InlineBoxState {
-	s.shouldCreateBoxFragmentForAtomicInline()
+	// AppendAtomicInline, inline_items_builder.cc:1296-1303 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+	if s.quirk == nil && len(s.stack) > 1 {
+		s.current().needsBoxFragment = true
+	}
 	parentScale := s.current().textFitScale
 	box := s.openBox(style)
 	box.isAtomicInline = true
@@ -510,20 +522,11 @@ func (s *InlineLayoutStateStack) OnOpenAtomicInline(style *css.Style) *InlineBox
 	return box
 }
 
-// shouldCreateBoxFragmentForAtomicInline makes the innermost open box create a
-// box fragment, since it holds an atomic inline (InlineItemsBuilder::
-// AppendAtomicInline, inline_items_builder.cc:1296-1303 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (s *InlineLayoutStateStack) shouldCreateBoxFragmentForAtomicInline() {
-	if len(s.stack) > 1 {
-		s.current().needsBoxFragment = true
-	}
-}
-
 func (s *InlineLayoutStateStack) openBox(style *css.Style) *InlineBoxState {
 	s.stack = append(s.stack, newInlineBoxState(style))
 	box := s.current()
 	box.fragmentStart = len(s.lineBox)
+	box.extraPlaceholders = s.extraPlaceholders
 	return box
 }
 
@@ -572,17 +575,14 @@ func isTopOrBottomAligned(style *css.Style) bool {
 // metrics. Mirrors blink::InlineItemsBuilder::BoxInfo::
 // ShouldCreateBoxFragmentForChild (inline_items_builder.cc:253-277 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which Blink applies when the
-// inline items are collected (:1606-1618); louis14 has no per-item flag and
-// applies it to the boxes of the line being placed.
+// inline items are collected (:1606-1618). louis14 does so under the
+// line-height quirk alone (boxFragmentItems); without it, this is applied to the
+// boxes of the line being placed, and compares the text metrics with their
+// leading.
 func (s *InlineLayoutStateStack) ShouldCreateBoxFragmentForChild(child *InlineBoxState) {
-	s.shouldCreateBoxFragmentForChildOf(len(s.stack)-2, child)
-}
-
-// shouldCreateBoxFragmentForChildOf is ShouldCreateBoxFragmentForChild for a
-// child of the open box at parentIndex.
-func (s *InlineLayoutStateStack) shouldCreateBoxFragmentForChildOf(parentIndex int, child *InlineBoxState) {
-	if parentIndex < 1 || child.style == nil {
-		return // The parent is the line box.
+	parentIndex := len(s.stack) - 2
+	if s.quirk != nil || parentIndex < 1 || child.style == nil {
+		return // The parent is the line box, or has its flag.
 	}
 	parent := &s.stack[parentIndex]
 	if parent.needsBoxFragment {
@@ -590,21 +590,147 @@ func (s *InlineLayoutStateStack) shouldCreateBoxFragmentForChildOf(parentIndex i
 	}
 	if hasBoxEdge(child.style.GetMargin()) ||
 		child.style.GetVerticalAlign() != css.VerticalAlignBaseline ||
-		s.hasOtherTextMetrics(child, parent) {
+		child.textMetrics != parent.textMetrics {
 		parent.needsBoxFragment = true
 	}
 }
 
-// hasOtherTextMetrics reports whether two boxes differ in text metrics. Blink
-// compares the heights of the fonts, as the items have them: with no
+// boxFragmentItems returns the open tags of the inline boxes in data that create
+// a box fragment, with their items for ::first-line. That is for their style, for
+// what is directly in them on any line, or since they hold nothing but empty
+// items and collapsible spaces. Mirrors blink::InlineItemsBuilder's
+// BoxInfo::ShouldCreateBoxFragmentForChild, AppendAtomicInline,
+// AppendBlockInInline, EnterInline and ExitInline (core/layout/inline/
+// inline_items_builder.cc:249-283, :1302-1309, :1324-1331, :1605-1615 and
+// :1672-1700 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (s *InlineLayoutStateStack) boxFragmentItems(data *InlineItemsData) map[*InlineItem]bool {
+	// Whether a tag is empty depends on its style alone, so a percentage counts
+	// whatever it is of.
+	const percentageBase = 1 << 20
+	type inlineBox struct {
+		openTag *InlineItem
+		// nonEmptyBefore is nonEmpty where the box starts: the box is empty when
+		// it is the same where the box ends.
+		nonEmptyBefore int
+	}
+	var open []inlineBox
+	nonEmpty := 0 // the number of items so far that are not empty
+	items := map[*InlineItem]bool{}
+	addInnermost := func() {
+		if len(open) == 0 {
+			return
+		}
+		item := open[len(open)-1].openTag
+		items[item] = true
+		if item.firstLineItem != nil {
+			items[item.firstLineItem] = true
+		}
+	}
+	closeBoxes := func(from int) {
+		for len(open) > from {
+			if nonEmpty == open[len(open)-1].nonEmptyBefore {
+				addInnermost()
+			}
+			open = open[:len(open)-1]
+		}
+	}
+	for _, item := range data.Items {
+		switch item.Type {
+		case InlineItemOpenTag:
+			if item.Style == nil {
+				continue
+			}
+			if len(open) > 0 {
+				if parent := open[len(open)-1].openTag; !items[parent] && s.shouldCreateBoxFragmentForChildItem(parent, item) {
+					addInnermost()
+				}
+			}
+			if !isEmptyTagItem(item, s.wdm.WM, percentageBase) {
+				nonEmpty++
+			}
+			open = append(open, inlineBox{openTag: item, nonEmptyBefore: nonEmpty})
+			if computeInitialShouldCreateBoxFragment(item) {
+				addInnermost()
+			}
+		case InlineItemCloseTag:
+			// Matched by node for the reason OnCloseTagOf gives.
+			for i := len(open) - 1; i >= 0; i-- {
+				if open[i].openTag.Node == item.Node {
+					closeBoxes(i)
+					if !isEmptyTagItem(item, s.wdm.WM, percentageBase) {
+						nonEmpty++
+					}
+					break
+				}
+			}
+		case InlineItemAtomicInline, InlineItemBlockInInline:
+			addInnermost()
+			nonEmpty++
+		case InlineItemControl:
+			nonEmpty++
+		case InlineItemText:
+			if item.StartOffset < item.EndOffset && !data.isCollapsibleSpaceOnly(item) {
+				nonEmpty++
+			}
+		}
+	}
+	closeBoxes(0)
+	return items
+}
+
+// computeInitialShouldCreateBoxFragment reports that the inline box that item
+// opens creates a box fragment whatever it holds. Mirrors
+// blink::LayoutInline::ComputeInitialShouldCreateBoxFragment
+// (core/layout/layout_inline.cc:185-236 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Read under the line-height quirk
+// alone; without it louis14 has initialShouldCreateBoxFragment, which knows fewer
+// of the conditions.
+func computeInitialShouldCreateBoxFragment(item *InlineItem) bool {
+	return inlineBoxPaintsOrContains(item.Style, item.Node) || hasMargin(item.Style) || hasPadding(item.Style) ||
+		hasTextBoxTrim(item.Style) || hasAnchorName(item.Style) || canBeHitTestTargetPseudoNode(item.Node)
+}
+
+// shouldCreateBoxFragmentForChildItem is ShouldCreateBoxFragmentForChild for the
+// open tags of two boxes. The font heights are the items' own, with no
 // ::first-line style and no text-fit scale (BoxInfo::text_metrics,
 // inline_items_builder.cc:244 @ feb46ee808abee961e9321277b70b55697d3f8ad).
-// Without the line-height quirk louis14 compares them with their leading.
-func (s *InlineLayoutStateStack) hasOtherTextMetrics(a, b *InlineBoxState) bool {
-	if s.quirk == nil {
-		return a.textMetrics != b.textMetrics
+func (s *InlineLayoutStateStack) shouldCreateBoxFragmentForChildItem(parent, child *InlineItem) bool {
+	return hasMargin(child.Style) ||
+		child.Style.GetVerticalAlign() != css.VerticalAlignBaseline ||
+		s.fontHeight(child.Style) != s.fontHeight(parent.Style) ||
+		hasTextBoxTrim(child.Style)
+}
+
+// canBeHitTestTargetPseudoNode reports that node is a pseudo-element whose
+// inline box always creates a box fragment. Mirrors
+// CanBeHitTestTargetPseudoNodeStyle (core/layout/layout_inline.cc:63-76 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func canBeHitTestTargetPseudoNode(node *html.Node) bool {
+	if node == nil {
+		return false
 	}
-	return s.fontHeight(a.itemStyle) != s.fontHeight(b.itemStyle)
+	switch node.TagName {
+	case "::before", "::checkmark", "::after", "::expand-icon", "::picker-icon", "::interest-button", "::first-letter":
+		return true
+	}
+	return false
+}
+
+// hasTextBoxTrim reports a text-box-trim other than none, from the property
+// itself or its shorthand text-box, which louis14 does not expand. It trims
+// nothing.
+func hasTextBoxTrim(style *css.Style) bool {
+	trim, _ := style.Get("text-box-trim")
+	textBox, _ := style.Get("text-box")
+	return trim != "" && trim != "none" ||
+		textBox != "" && textBox != "normal" && !strings.Contains(textBox, "none")
+}
+
+// isCollapsibleSpaceOnly reports whether a text item is one collapsible space.
+// Mirrors InlineItem::IsCollapsibleSpaceOnly (core/layout/inline/
+// inline_item.h:221-224 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (data *InlineItemsData) isCollapsibleSpaceOnly(item *InlineItem) bool {
+	return data.TextContent[item.StartOffset:item.EndOffset] == " " && !item.endNotCollapsible && !cssPreservesWhitespace(item.Style)
 }
 
 // AddBoxFragmentPlaceholder adds the placeholder for the box's box
@@ -641,16 +767,17 @@ func (s *InlineLayoutStateStack) boxFragmentPlaceholder(style *css.Style, scale 
 // feb46ee808abee961e9321277b70b55697d3f8ad); louis14 does so under the
 // line-height quirk alone.
 func (s *InlineLayoutStateStack) AddBoxData(box *InlineBoxState) {
-	if s.quirk != nil && s.holdsOnlyPlaceholder(box) {
+	if s.quirk != nil && s.itemCount(box) == 1 {
 		return
 	}
 	s.boxDataList = append(s.boxDataList, inlineBoxData{fragmentStart: box.fragmentStart, style: box.style, textFitScale: box.placeholderScale})
 }
 
-// holdsOnlyPlaceholder reports whether the innermost open box has no item on
-// the line but its placeholder.
-func (s *InlineLayoutStateStack) holdsOnlyPlaceholder(box *InlineBoxState) bool {
-	return len(s.lineBox) == box.fragmentStart+1
+// itemCount is how many items the innermost open box has on the line in Blink,
+// its placeholder included. Under the line-height quirk a box without a box
+// fragment can have none: its text on the line may have collapsed away.
+func (s *InlineLayoutStateStack) itemCount(box *InlineBoxState) int {
+	return len(s.lineBox) - box.fragmentStart - (s.extraPlaceholders - box.extraPlaceholders)
 }
 
 // OnCloseTag closes the innermost open box. Mirrors
@@ -712,9 +839,6 @@ func (s *InlineLayoutStateStack) EndBoxState(stackIndex int) {
 	if stackIndex == 0 {
 		return
 	}
-	if box.hasNonEmptyItem {
-		s.stack[stackIndex-1].hasNonEmptyItem = true
-	}
 	// Unite the metrics to the parent box.
 	if !positionPending {
 		s.stack[stackIndex-1].metrics.Unite(box.metrics)
@@ -728,17 +852,15 @@ func (s *InlineLayoutStateStack) EndBoxState(stackIndex int) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The line box and an atomic
 // inline's state never do.
 //
-// Without the line-height quirk louis14 takes a box as empty only when it holds
-// nothing at all.
+// Under the line-height quirk needsBoxFragment has it all (boxFragmentItems).
+// Without the quirk louis14 takes a box as empty only when it holds nothing at
+// all.
 func (s *InlineLayoutStateStack) shouldCreateBoxFragment(stackIndex int) bool {
 	box := &s.stack[stackIndex]
 	if stackIndex == 0 || box.isAtomicInline || box.style == nil {
 		return false
 	}
-	if s.quirk == nil {
-		return box.needsBoxFragment || s.holdsOnlyPlaceholder(box)
-	}
-	return box.needsBoxFragment || !box.hasNonEmptyItem
+	return box.needsBoxFragment || s.quirk == nil && s.itemCount(box) == 1
 }
 
 // ApplyBaselineShift applies the vertical-align of the box at stackIndex:
@@ -822,7 +944,7 @@ func (s *InlineLayoutStateStack) ApplyBaselineShift(stackIndex int) (positionPen
 
 	// Check if there are any fragments to move.
 	fragmentEnd := len(s.lineBox)
-	if box.fragmentStart == fragmentEnd {
+	if s.itemCount(box) == 0 {
 		return false
 	}
 
