@@ -4275,7 +4275,8 @@ var fontResetOnlyLonghands = slices.DeleteFunc(slices.Clone(shorthandLonghands["
 })
 
 // expandFontProperty expands the font shorthand.
-// Format: [style] [variant] [weight] size[/line-height] family[, family...]
+// Format: [style || variant || weight || stretch]? size[/line-height]
+// family[, family...]
 //
 // It reads the value as CSS Syntax tokens, as ConsumeFont does
 // (core/css/properties/shorthands/shorthands_custom.cc:3094 @
@@ -4285,11 +4286,6 @@ var fontResetOnlyLonghands = slices.DeleteFunc(slices.Clone(shorthandLonghands["
 func expandFontProperty(style *Style, value string) {
 	stream := NewCSSParserTokenStream(value)
 	stream.ConsumeWhitespace()
-	// peek is the next token as written, "" at the end.
-	peek := func() string {
-		token := stream.Peek()
-		return stream.StringRangeAt(token.start, token.end-token.start)
-	}
 	// font resets the longhands its value cannot set, and every font-variant
 	// longhand, of which the value can set font-variant-caps alone, to
 	// small-caps (ConsumeFont, core/css/properties/shorthands/
@@ -4307,8 +4303,7 @@ func expandFontProperty(style *Style, value string) {
 		}
 	}
 	state := stream.Save()
-	first := peek()
-	consumeComponentText(stream)
+	first := consumeComponentText(stream)
 	if stream.AtEnd() {
 		// A system font: every longhand takes a pending system font value
 		// (ConsumeSystemFont, shorthands_custom.cc:3081-3092 @
@@ -4328,42 +4323,48 @@ func expandFontProperty(style *Style, value string) {
 	}
 	stream.Restore(state)
 
-	// ConsumeFont sets the style and weight a value does not name to
-	// `normal` (shorthands_custom.cc:3157-3161, :3229-3234 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3277-3281, :3349-3354 @
-	// feb46ee808abee961e9321277b70b55697d3f8ad).
-	fontStyle, fontWeight := "normal", "normal"
-	// Skip optional font-style
-	if t := peek(); t == "italic" || t == "oblique" || t == "normal" {
-		fontStyle = consumeComponentText(stream)
+	// Up to four of style, variant, weight and stretch, in any order, each at
+	// most once and any of them `normal` (ConsumeFont,
+	// shorthands_custom.cc:3225-3271 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad, :3105-3151 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Stretch is a keyword only.
+	var fontStyle, fontWeight, fontStretch string
+	smallCaps := false
+	for i := 0; i < 4 && !stream.AtEnd(); i++ {
+		var ident string
+		if token := stream.Peek(); token.GetType() == IdentToken {
+			ident = asciiToLower(token.Value())
+		}
+		switch {
+		case ident == "normal":
+			stream.ConsumeIncludingWhitespace()
+			continue
+		case fontStyle == "" && (ident == "italic" || ident == "oblique"):
+			if fontStyle = consumeFontStyle(stream); fontStyle == "" {
+				return
+			}
+			continue
+		case !smallCaps && ident == "small-caps":
+			stream.ConsumeIncludingWhitespace()
+			smallCaps = true
+			continue
+		}
+		if fontWeight == "" {
+			if fontWeight = consumeFontWeight(stream); fontWeight != "" {
+				continue
+			}
+		}
+		if fontStretch != "" || !IsFontStretchKeyword(ident) {
+			break
+		}
+		stream.ConsumeIncludingWhitespace()
+		fontStretch = ident
 	}
-	// Optional font-variant: font-variant-caps
-	smallCaps := peek() == "small-caps"
-	if smallCaps {
-		consumeComponentText(stream)
-	}
-	// Skip optional font-weight
-	switch peek() {
-	case "bold", "bolder", "lighter", "100", "200", "300", "400", "500", "600", "700", "800", "900":
-		fontWeight = consumeComponentText(stream)
-	}
-	// Optional font-stretch, keywords only: ConsumeFont takes it with
-	// css_parsing_utils::ConsumeFontStretchKeywordOnly and sets the
-	// longhand to `normal` when the value has none
-	// (core/css/properties/shorthands/shorthands_custom.cc:3146-3148,
-	// :3235-3238 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	fontStretch := "normal"
-	if t := peek(); IsFontStretchKeyword(t) && t != "normal" {
-		fontStretch = consumeComponentText(stream)
-	}
-	// Next should be size[/line-height]. The size is one component value of a
-	// kind that can be a size.
-	switch stream.Peek().GetType() {
-	case IdentToken, NumberToken, PercentageToken, DimensionToken, FunctionToken:
-	default:
+	// Next should be size[/line-height].
+	size := consumeFontSize(stream)
+	if size == "" {
 		return
 	}
-	size := consumeComponentText(stream)
 	// CSS spec: font shorthand resets line-height to normal when not
 	// explicitly specified (CSS Fonts 4 §4).
 	lineHeight := "normal"
@@ -4387,9 +4388,10 @@ func expandFontProperty(style *Style, value string) {
 	stream.SkipUntilPeekedTypeIs()
 	family := stream.StringRangeAt(familyStart, stream.LookAheadOffset()-familyStart)
 
-	style.Set("font-style", fontStyle)
-	style.Set("font-weight", fontWeight)
-	style.Set("font-stretch", fontStretch)
+	// What the value does not name is `normal`.
+	style.Set("font-style", cmp.Or(fontStyle, "normal"))
+	style.Set("font-weight", cmp.Or(fontWeight, "normal"))
+	style.Set("font-stretch", cmp.Or(fontStretch, "normal"))
 	style.Set("font-size", size)
 	style.Set("line-height", lineHeight)
 	style.Set("font-family", strings.TrimRight(family, cssWhitespace))
@@ -4417,6 +4419,35 @@ func consumeComponentText(stream *CSSParserTokenStream) string {
 	return text
 }
 
+// consumeComponentTextIf returns the next component value as written if
+// consume takes it, or "" with the stream unmoved.
+func consumeComponentTextIf(stream *CSSParserTokenStream, consume func() bool) string {
+	state := stream.Save()
+	ok := consume()
+	stream.Restore(state)
+	if !ok {
+		return ""
+	}
+	return consumeComponentText(stream)
+}
+
+// consumeFontSize mirrors blink::css_parsing_utils::ConsumeFontSize
+// (core/css/properties/css_parsing_utils.cc:6179-6194 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :6217-6232 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): an absolute or relative size
+// keyword, `math`, or a non-negative <length-percentage>. It returns the size
+// as written, or "" with the stream unmoved.
+func consumeFontSize(stream *CSSParserTokenStream) string {
+	if token := stream.Peek(); token.GetType() == IdentToken {
+		ident := asciiToLower(token.Value())
+		if _, ok := keywordSize(ident); !ok && ident != "smaller" && ident != "larger" && ident != "math" {
+			return ""
+		}
+		return consumeComponentText(stream)
+	}
+	return consumeLengthOrPercentText(stream)
+}
+
 // consumeLineHeight mirrors blink::css_parsing_utils::ConsumeLineHeight
 // (core/css/properties/css_parsing_utils.cc:6234-6248 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :6196-6211 @
@@ -4424,26 +4455,27 @@ func consumeComponentText(stream *CSSParserTokenStream) string {
 // <number> or a non-negative <length-percentage>. It returns the line-height
 // as written, or "" with the stream unmoved.
 func consumeLineHeight(stream *CSSParserTokenStream) string {
+	if token := stream.Peek(); AtIdent(token, "normal") || token.GetType() == NumberToken && token.NumericValue() >= 0 {
+		return consumeComponentText(stream)
+	}
+	return consumeLengthOrPercentText(stream)
+}
+
+// consumeLengthOrPercentText consumes a non-negative <length-percentage> and
+// returns it as written, or "" with the stream unmoved.
+func consumeLengthOrPercentText(stream *CSSParserTokenStream) string {
 	// Not Blink's rule: louis14 types fewer units and functions than Blink, so
 	// a non-negative dimension whose unit it does not type (rex, ric, ...) is
-	// also taken, and so is any function, as the line-height longhand takes it:
+	// also taken, and so is any function, as the longhands take it:
 	// sibling-index() is resolved in the cascade, and no list names it, if() or
 	// a custom function.
 	token := stream.Peek()
 	asWritten := token.GetType() == FunctionToken ||
 		token.GetType() == DimensionToken && token.NumericValue() >= 0 &&
-			unitTypeToUnitCategory(token.Unit()) == UnitCategoryOther
-
-	state := stream.Save()
-	ok := asWritten || ConsumeIfIdent(stream, "normal") ||
-		ConsumeNumber(stream, ValueRangeNonNegative) != nil ||
-		ConsumeLength(stream, ValueRangeNonNegative) != nil ||
-		ConsumePercent(stream, ValueRangeNonNegative) != nil
-	stream.Restore(state)
-	if !ok {
-		return ""
-	}
-	return consumeComponentText(stream)
+			numericTokenCategory(token) == CalcOther
+	return consumeComponentTextIf(stream, func() bool {
+		return asWritten || ConsumeLengthOrPercent(stream, ValueRangeNonNegative) != nil
+	})
 }
 
 // Phase 19: Enhanced color with alpha channel

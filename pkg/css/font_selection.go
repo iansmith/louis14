@@ -119,6 +119,47 @@ func consumeFontWeightNumber(stream *CSSParserTokenStream) (float64, bool) {
 	return primitiveValueIfKnown(ConsumeNumber(stream, ValueRangeNonNegative))
 }
 
+// consumeFontWeight is ConsumeFontWeight for the property
+// (css_parsing_utils.cc:6533-6589 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :6579-6635 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): `normal`, `bold`,
+// `bolder`, `lighter` or a number in [1, 1000]. It returns the value as the
+// longhand holds it, or "" with the stream unmoved.
+func consumeFontWeight(stream *CSSParserTokenStream) string {
+	if token := stream.Peek(); token.GetType() == IdentToken {
+		switch ident := asciiToLower(token.Value()); ident {
+		case "normal", "bold", "bolder", "lighter":
+			stream.ConsumeIncludingWhitespace()
+			return ident
+		}
+		return ""
+	}
+	return consumeComponentTextIf(stream, func() bool {
+		_, ok := consumeFontWeightNumber(stream)
+		return ok
+	})
+}
+
+// consumeFontStyle is ConsumeFontStyle for the property
+// (css_parsing_utils.cc:6427-6484 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :6473-6530 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), at an `italic` or
+// `oblique` identifier: it returns the value as the longhand holds it, or ""
+// for `oblique` with an angle beyond its limits, which makes the declaration
+// invalid. An angle in a math function is not ported, as in convertFontStyle.
+func consumeFontStyle(stream *CSSParserTokenStream) string {
+	style, _ := ConsumeIdent(stream)
+	if token := stream.Peek(); style == "oblique" && token.GetType() == DimensionToken {
+		angle := asciiToLower(stream.StringRangeAt(token.start, token.end-token.start))
+		if degrees, isAngle := parseAngleValue(angle); isAngle {
+			if !isAngleWithinLimits(degrees) {
+				return ""
+			}
+			stream.ConsumeIncludingWhitespace()
+			return style + " " + angle
+		}
+	}
+	return style
+}
+
 // consumeFontStretchPercent is the percentage of ConsumeFontStretch
 // (css_parsing_utils.cc:6557-6559): a <percentage [0,∞]>.
 func consumeFontStretchPercent(stream *CSSParserTokenStream) (float64, bool) {
@@ -202,13 +243,18 @@ func convertFontStretch(value string) fontselection.FontSelectionValue {
 	return fontselection.NormalWidthValue
 }
 
-// obliqueAngles parses the angles after `oblique`, each within ±90deg
-// (css_parsing_utils::IsAngleWithinLimits, css_parsing_utils.cc:6452-6461).
+// isAngleWithinLimits is css_parsing_utils::IsAngleWithinLimits
+// (css_parsing_utils.cc:6452-6461): an oblique angle is within ±90deg.
+func isAngleWithinLimits(degrees float64) bool {
+	return degrees >= -90 && degrees <= 90
+}
+
+// obliqueAngles parses the angles after `oblique`, each within the limits.
 // ok is false when a field is not such an angle.
 func obliqueAngles(fields []string) (degrees []float64, ok bool) {
 	for _, f := range fields {
 		d, isAngle := parseAngleValue(f)
-		if !isAngle || d < -90 || d > 90 {
+		if !isAngle || !isAngleWithinLimits(d) {
 			return nil, false
 		}
 		degrees = append(degrees, d)
