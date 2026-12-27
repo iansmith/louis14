@@ -268,6 +268,49 @@ func TestShapeResult_AppendHanKerningFeatures(t *testing.T) {
 	}
 }
 
+// The features are for the characters of the whole string, wherever the shaper
+// cuts it: at another script, font or unicode-range, with the few characters
+// beside the part that it is given (withContext).
+func TestShapeResult_AppendHanKerningFeaturesFarFromTheStart(t *testing.T) {
+	fonts := []simpleFontData{notoCJKData(t, "halt", testFontSize)}
+	for _, orientation := range []css.FontOrientation{css.FontOrientationHorizontal, css.FontOrientationVerticalUpright} {
+		shape := hanKernedShape{text: "abcdefgh国）（国", fonts: fonts, description: FontDescription{Orientation: orientation}}
+		want := shape.halved(t)
+		if !strings.HasSuffix(want, "国）（*国") {
+			t.Fatalf("orientation %v: %s", orientation, want)
+		}
+		result, _ := shape.shape()
+		shape.description.Features = result.AppendHanKerningFeatures(nil, shape.text, 0, false, orientation == css.FontOrientationHorizontal)
+		shape.trim = css.TextSpacingTrimSpaceAll
+		shape.check(t, want)
+	}
+}
+
+// A hidden character has no advance, which is not one that the font halved; the
+// character it belongs to is halved on whichever side of it the hidden one is.
+func TestShapeResult_AppendHanKerningFeaturesHiddenCharacter(t *testing.T) {
+	font := contextualSpacingData(t, "palt", "chws")
+	const text = "国）\u200d（国"
+	for _, direction := range []geometry.Direction{geometry.DirectionLTR, geometry.DirectionRTL} {
+		shape := hanKernedShape{text: text, fonts: []simpleFontData{font}, direction: direction}
+		result, _ := shape.shape()
+		if len(result.AppendHanKerningFeatures(nil, "）", strings.Index(text, "）"), false, true)) == 0 {
+			t.Errorf("direction %v: the bracket is not halved: %s", direction, shape.halved(t))
+		}
+
+		shape.trim = css.TextSpacingTrimSpaceAll
+		result, _ = shape.shape()
+		for _, run := range result.Runs {
+			font.markContextuallySpaced(run.Glyphs, true)
+			for _, g := range run.Glyphs {
+				if g.isHanKerned {
+					t.Errorf("direction %v: full-width text has a halved glyph %+v", direction, g)
+				}
+			}
+		}
+	}
+}
+
 // A halved opening bracket loses the half before its ink, so its glyph moves
 // back by half an em; a closing one loses the half after it.
 func TestHarfBuzzShaper_HanKerningGlyphOffsets(t *testing.T) {

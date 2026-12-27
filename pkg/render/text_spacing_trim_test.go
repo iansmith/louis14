@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math"
 	"testing"
+	"unicode/utf8"
 
 	"mazarin/textshape"
 
@@ -49,6 +50,7 @@ func TestTextSpacingTrim_StringsAreWhereTheyAreLaidOut(t *testing.T) {
 		{name: "word-spacing", style: map[string]string{"word-spacing": "4px"}, text: "国）（国 ）（国", alternates: true},
 		{name: "two fonts", style: map[string]string{"font-family": "serif"}, text: "ab）（国ab）（", alternates: true},
 		{name: "small caps", style: map[string]string{"font-family": "serif", "font-variant-caps": "small-caps"}, text: "国）（国）"},
+		{name: "a line separator", text: "国\u2028国）（国", alternates: true},
 		{name: "right to left, letter-spacing", style: map[string]string{"letter-spacing": "4px"}, text: pairs, rtl: true, alternates: true},
 		{name: "right to left, emphasis marks", style: map[string]string{"text-emphasis-style": "dot"}, text: pairs, rtl: true},
 		{name: "the font's chws", text: pairs, alternates: true, contextual: true},
@@ -100,7 +102,10 @@ func TestTextSpacingTrim_StringsAreWhereTheyAreLaidOut(t *testing.T) {
 				if got := rec.origins[i].X; math.Abs(got-want) > 0.01 {
 					t.Errorf("%q is drawn at %v, want %v", drawn[i], got, want)
 				}
-				offset += len(drawn[i])
+				for range drawn[i] { // a line separator, 3 bytes, is drawn as a space; right-to-left texts have none
+					_, size := utf8.DecodeRuneInString(tt.text[offset:])
+					offset += size
+				}
 			}
 		})
 	}

@@ -47,6 +47,7 @@ func TestTextSpacingTrim_StringsAreAsTheShapeResult(t *testing.T) {
 		{name: "a first-line text-transform", body: pairs, stringed: `<div class=upper>国）（国国`},
 		{name: "a first-line text-transform, another element beside it", body: `<div>` + besideSpan, stringed: `<div class=upper>` + besideTransformedSpan},
 		{name: "a face with feature settings", property: "font-family: settings", body: pairs},
+		{name: "a line separator before it", property: alternates, body: `<div>国&#x2028;国）（国`},
 		{name: "small caps", style: "font-family: serif", body: pairs, stringed: `<div class=caps>国）（国国`},
 		// The marks are white, and below the text. A string of right-to-left
 		// text has no full-width brackets mirrored (layout.ReverseAndMirrorRunes),
@@ -65,6 +66,7 @@ func TestTextSpacingTrim_StringsAreAsTheShapeResult(t *testing.T) {
 		{name: "upright, another element beside it", property: alternates, body: `<div class=up>` + spans},
 		{name: "upright, right to left", property: alternates, body: `<div class=up><bdo dir=rtl>国、。国国`},
 		{name: "upright, a first-line text-transform, another element beside it", body: `<div class=up>` + besideSpan, stringed: `<div class="up upper">` + besideTransformedSpan},
+		{name: "upright, a first-line text-transform, more characters before it than the shaper is given", style: "font-size: 20px", body: `<div class=up>ABCDEFG国）（国`, stringed: `<div class="up upper">abcdefg国）（国`},
 		{name: "upright, letter-spacing", property: alternates, style: "letter-spacing: 4px", body: uprightPairs},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
