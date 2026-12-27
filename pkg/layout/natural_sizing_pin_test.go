@@ -32,7 +32,9 @@ func TestNaturalSizingPinned_LOU623(t *testing.T) {
 		{"canvas in flex", `<div style="display:flex;height:50px"><canvas id="t" width="30" height="10"></canvas></div>`, 150, 50},
 		{"video width only", `<video id="t" style="width:100px"></video>`, 100, 150},
 		{"video in flex", `<div style="display:flex"><video id="t"></video></div>`, 300, 150},
-		{"iframe", `<iframe id="t" style="height:40px"></iframe>`, 300, 40},
+		// Chrome 159: an iframe has a 2px border (html.css:1764-1766 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; LOU-1316, master had 300x40).
+		{"iframe", `<iframe id="t" style="height:40px"></iframe>`, 304, 44},
 		{"svg viewBox only", `<div style="width:200px"><svg id="t" viewBox="0 0 16 8" style="display:block"></svg></div>`, 200, 100},
 		{"svg width + viewBox", `<svg id="t" width="40" viewBox="0 0 16 8"></svg>`, 40, 20},
 		{"svg height only", `<svg id="t" height="40"></svg>`, 300, 40},

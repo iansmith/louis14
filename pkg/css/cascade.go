@@ -4720,8 +4720,11 @@ func applyPresentationalAttributes(node *html.Node, style *Style) {
 			style.Set("margin-left", "auto")
 			style.Set("margin-right", "auto")
 		}
-		// HTMLImageElement, HTMLIFrameElement and HTMLPlugInElement
-		// (<embed>, <object>)::CollectStyleForPresentationAttribute.
+		// CollectStyleForPresentationAttribute of HTMLImageElement
+		// (core/html/html_image_element.cc:183), HTMLIFrameElement
+		// (html_iframe_element.cc:146) and HTMLPlugInElement, for <embed> and
+		// <object> (html_plugin_element.cc:532), all @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 		switch node.TagName {
 		case "img", "iframe", "embed", "object":
 			applyAlignmentAttributeToStyle(style, val)
