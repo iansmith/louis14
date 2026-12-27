@@ -14,6 +14,7 @@ import (
 	"louis14/pkg/images"
 	"louis14/pkg/text"
 	urlpkg "louis14/pkg/url"
+	"louis14/pkg/weborigin"
 )
 
 // LayoutEngine performs CSS layout, producing a tree of positioned Box fragments.
@@ -394,6 +395,23 @@ func FrameOwnerAttributeSet(owner *html.Node, name string) (setsLocation bool) {
 	return true
 }
 
+// ReloadFrameOwnerURL has the next layout pass that reaches owner load what it
+// names, also when the document its frame shows came from there; that document
+// is shown until then. Blink does so whenever the location is set, to the same
+// URL too (HTMLFrameElementBase::SetLocation and OpenURL,
+// core/html/html_frame_element_base.cc:220-225 and :78 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). FrameOwnerAttributeSet leaves
+// such a document, so this is for the caller that knows that its load was
+// ended, or that another was to replace it. What owner names is its srcdoc if
+// it has one, so a src that is set then is no reason to call this: it sets no
+// location (ParseAttribute, :130-132), and FrameOwnerAttributeSet reports
+// false.
+func ReloadFrameOwnerURL(owner *html.Node) {
+	if doc := owner.NestedDocument; doc != nil {
+		doc.Source.Location, doc.Source.Container = "", nil
+	}
+}
+
 // openFrameOwnerURL returns owner's content document, loading it only when
 // owner has none yet or its source (frameOwnerSource) changed since the
 // load. Blink loads the content frame when the owner is inserted into the
@@ -427,31 +445,57 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 	if err != nil {
 		return nil
 	}
-	return commitContentDocument(ctx, owner, src, content, mimeType)
+	// What an attribute names is loaded for the owner's document.
+	request := FrameLoadRequest{URL: src.URL, RequestorBaseURL: ctx.BaseDir, RequestorOrigin: owner.GetDocument().SecurityOrigin()}
+	if request.RequestorOrigin.IsZero() && ctx.ImageFetcher != nil {
+		// Only the image fetcher knows a top-level document's origin.
+		request.RequestorOrigin = ctx.ImageFetcher.CreateRequest("").RequestorOrigin
+	}
+	return commitContentDocument(ctx, owner, src, request, content, mimeType)
+}
+
+// FrameLoadRequest is what a navigation of a frame asks for, and what the new
+// document takes from the one that asked, its requestor, as that was when it
+// did: what becomes of the requestor later is of no account. Mirrors
+// FrameLoadRequest, whose constructor captures both (core/loader/
+// frame_load_request.cc:101 and :111-115 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+type FrameLoadRequest struct {
+	// URL is an absolute URL, or one a document fetcher completes.
+	URL string
+	// RequestorBaseURL is the requestor's base URL
+	// (FrameLoadRequest::requestor_base_url_), the fallback one of the new
+	// document. It is read for an about: URL only; Blink sets it for no other
+	// (:111-113).
+	RequestorBaseURL string
+	// RequestorOrigin is the requestor's origin
+	// (ResourceRequestHead::RequestorOrigin), which is an about: document's too
+	// (html.Document.CommitSecurityOrigin). The zero value is one not known.
+	RequestorOrigin weborigin.SecurityOrigin
 }
 
 // NavigateFrame gives the frame of owner, a frame owner in a document this
-// engine lays out, the document at url, an absolute URL or one a document
-// fetcher completes, and reports whether it did. The document stays when later
-// passes lay the frame out, until the owner's own source is set again
-// (FrameOwnerAttributeSet). It is what LocalFrame::Navigate
+// engine lays out, the document request asks for, and reports whether it did.
+// The document stays when later passes lay the frame out, until the owner's
+// own source is set again (FrameOwnerAttributeSet). It is what
+// LocalFrame::Navigate
 // (core/frame/local_frame.cc:589 @ feb46ee808abee961e9321277b70b55697d3f8ad)
 // leads to for a script that sets the location of the frame's window; when it
 // happens is the caller's. The frame keeps its document when it may not
-// navigate to url (mayLoadFrame). One that cannot be fetched is empty, as
+// navigate to the URL (mayLoadFrame). One that cannot be fetched is empty, as
 // that of an error response with no body: Blink commits an error page.
-func (le *LayoutEngine) NavigateFrame(owner *html.Node, url string) bool {
+func (le *LayoutEngine) NavigateFrame(owner *html.Node, request FrameLoadRequest) bool {
 	container := owner.GetDocument()
-	if container == nil || !mayLoadFrame(owner, url) {
+	if container == nil || !mayLoadFrame(owner, request.URL) {
 		return false
 	}
 	ctx := frameLayoutContext(&LayoutContext{ImageFetcher: le.imageFetcher, DocumentFetcher: le.documentFetcher}, container)
-	src := html.FrameSource{URL: url}
+	src := html.FrameSource{URL: request.URL}
 	content, mimeType, err := fetchContentDocument(ctx, src)
 	if err != nil {
 		content, mimeType = "", "text/html"
 	}
-	return commitContentDocument(ctx, owner, src, content, mimeType) != nil
+	return commitContentDocument(ctx, owner, src, request, content, mimeType) != nil
 }
 
 // maxNumberOfFrames is the number of frames a page may have, its own not
@@ -507,19 +551,20 @@ func fetchContentDocument(ctx *LayoutContext, src html.FrameSource) (content, mi
 	return ctx.DocumentFetcher(src.URL)
 }
 
-// commitContentDocument makes a document of content, the response for src,
-// and gives it to owner in place of the one it has. nil is the answer for a
-// content that is no document.
+// commitContentDocument makes a document of content, the response for request,
+// and gives it to owner in place of the one it has. src is the source the
+// document keeps, with the request's URL. nil is the answer for a content that
+// is no document.
 //
 // The document's fallback base URL is the fetched URL's directory, so each
-// nesting level composes onto its parent's base; a srcdoc document's is its
-// container document's base, as Document::FallbackBaseURL returns
-// same_origin_parent->BaseURL() (core/dom/document.cc:5190 @
-// feb46ee808abee961e9321277b70b55697d3f8ad), and so is an about:blank one's,
-// whose own is its initiator's base URL (:5196-5203). Its <base> overrides
-// either. Its style sheets are fetched as the container's are.
-func commitContentDocument(ctx *LayoutContext, owner *html.Node, src html.FrameSource, content, mimeType string) *html.Document {
-	baseDir := ctx.BaseDir
+// nesting level composes onto its parent's base. That of an about: document is
+// its requestor's base URL: for about:blank, the initiator's
+// (Document::FallbackBaseURL, core/dom/document.cc:5196-5203 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and for a srcdoc the container's
+// (same_origin_parent->BaseURL(), :5190), which asks for it. Its <base>
+// overrides either. Its style sheets are fetched as the container's are.
+func commitContentDocument(ctx *LayoutContext, owner *html.Node, src html.FrameSource, request FrameLoadRequest, content, mimeType string) *html.Document {
+	baseDir := request.RequestorBaseURL
 	if !urlpkg.ProtocolIs(src.URL, "about") {
 		baseDir = urlpkg.ResolveBaseDir(src.URL, "")
 	}
@@ -555,12 +600,7 @@ func commitContentDocument(ctx *LayoutContext, owner *html.Node, src html.FrameS
 		}
 	}
 	doc.Source = src
-	container := src.Container.SecurityOrigin()
-	if container.IsZero() && ctx.ImageFetcher != nil {
-		// Only the image fetcher knows a top-level document's origin.
-		container = ctx.ImageFetcher.CreateRequest("").RequestorOrigin
-	}
-	doc.CommitSecurityOrigin(container)
+	doc.CommitSecurityOrigin(request.RequestorOrigin)
 	// A response without bytes leaves the image document empty
 	// (ImageDocumentParser::AppendBytes, core/html/image_document.cc:140-143
 	// @ feb46ee8).
@@ -623,7 +663,8 @@ func (f responseImageFetcher) Fetch(images.ImageRequest) (images.ImageResponse, 
 //
 // Divergence: a caller of layout need not give the top-level document a URL
 // (Document.Source), and most do not. A page that embeds itself is loaded one
-// level deeper then than in Chrome.
+// level deeper then than in Chrome. So is a document that has a relative URL
+// here (html.Document.BaseDir) and is embedded in itself by its absolute one.
 func isSelfReferentialURL(owner *html.Node, url string) bool {
 	if urlpkg.ProtocolIs(url, "about") {
 		return false

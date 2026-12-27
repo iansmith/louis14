@@ -506,7 +506,9 @@ type FrameSource struct {
 	// what was loaded, or did when it was last set: a <base> that changes
 	// what it completes to loads nothing. It is nil once the attribute is
 	// set to what completes to another URL, or, with no Location here, set at
-	// all (layout.FrameOwnerAttributeSet).
+	// all (layout.FrameOwnerAttributeSet). With no Location and no Container,
+	// the next layout pass replaces the document, whatever the owner names
+	// (layout.ReloadFrameOwnerURL).
 	Container *Document
 }
 

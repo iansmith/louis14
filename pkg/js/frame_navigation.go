@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"louis14/pkg/html"
+	"louis14/pkg/layout"
 	urlpkg "louis14/pkg/url"
 )
 
@@ -64,10 +65,9 @@ type frameLoader struct {
 
 // frameNavigation is a navigation of a frame that has not committed.
 type frameNavigation struct {
-	url string
-	// initiator is the document whose script started it, and doc the one the
-	// frame showed then, in executionContext.
-	initiator        *html.Document
+	request layout.FrameLoadRequest
+	// doc is the document the frame showed when script started it, in
+	// executionContext.
 	doc              *html.Document
 	executionContext *html.ExecutionContext
 	// task is the next step of the navigation.
@@ -137,7 +137,11 @@ func (l *eventLoop) navigate(doc *html.Document, url string, initiator *html.Doc
 	if progress := l.loadProgress[doc]; progress >= loadStarted && progress < loadEventInProgress {
 		l.loadProgress[doc] = loadCancelled
 	}
-	navigation := &frameNavigation{url: url, initiator: initiator, doc: doc, executionContext: doc.GetExecutionContext()}
+	navigation := &frameNavigation{
+		request:          layout.FrameLoadRequest{URL: url, RequestorBaseURL: initiator.BaseDir, RequestorOrigin: l.securityOrigin(initiator)},
+		doc:              doc,
+		executionContext: doc.GetExecutionContext(),
+	}
 	loader.navigation = navigation
 	navigation.task = newLoopTask(func() { l.beginNavigation(owner, navigation) })
 	l.schedule(&navigation.task, l.now)
@@ -202,18 +206,10 @@ func (l *eventLoop) commitNavigation(owner *html.Node, navigation *frameNavigati
 	// A frame that was removed and inserted again is another in Blink.
 	insertedAgain := owner.NestedDocument == navigation.doc && navigation.executionContext.IsContextDestroyed()
 	if !l.isInCurrentDocument(owner) || insertedAgain ||
-		!l.page.navigateFrame(owner, navigation.url) {
+		!l.page.navigateFrame(owner, navigation.request) {
 		// The document it has may have waited for this.
 		l.scheduleFrameLoads()
 		return
-	}
-	if doc := owner.NestedDocument; urlpkg.ProtocolIs(doc.Source.URL, "about") {
-		// An about:blank document has the base URL of its initiator
-		// (Document::FallbackBaseURL, core/dom/document.cc:5196-5203) and its
-		// origin (DocumentLoader::CalculateOrigin,
-		// core/loader/document_loader.cc:2516-2533).
-		doc.BaseDir = navigation.initiator.BaseDir
-		doc.CommitSecurityOrigin(l.securityOrigin(navigation.initiator))
 	}
 	l.updateStyleAndLayout()
 }
@@ -222,12 +218,14 @@ func (l *eventLoop) commitNavigation(owner *html.Node, navigation *frameNavigati
 // document was set (layout.FrameOwnerAttributeSet): the frame navigates there,
 // not to where script sent it before, at the next layout pass
 // (HTMLFrameElementBase::SetLocation,
-// core/html/html_frame_element_base.cc:220).
+// core/html/html_frame_element_base.cc:220). The document the frame shows,
+// whose load that navigation may have ended, is loaded again if it is the one
+// named.
 func (l *eventLoop) frameOwnerLocationSet(owner *html.Node) {
 	delete(l.failedFrameOwners, owner)
 	if l.pendingNavigation(owner) != nil {
 		l.cancelNavigation(owner)
-		l.scheduleFrameLoads()
+		layout.ReloadFrameOwnerURL(owner)
 	}
 }
 

@@ -178,33 +178,50 @@ func (ctx *domContext) documentURL(doc *html.Document) urlpkg.KURL {
 	if url, ok := ctx.documentURLs[doc]; ok {
 		return url
 	}
-	url := initialDocumentURL(doc)
+	url := ctx.initialDocumentURL(doc)
 	ctx.documentURLs[doc] = url
 	return url
 }
 
 // initialDocumentURL returns the URL doc starts with: the URL it was loaded
-// from, and
-// about:blank for a document that has none, such as one made from a
-// string (Document::SetURL, core/dom/document.cc:5068 @
+// from (completeAgainstPage), and about:blank for a document that has none,
+// such as one made from a string (Document::SetURL, core/dom/document.cc:5068 @
 // feb46ee808abee961e9321277b70b55697d3f8ad, :4946 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; a document Blink makes with no
 // URL has the blank URL).
-func initialDocumentURL(doc *html.Document) urlpkg.KURL {
+func (ctx *domContext) initialDocumentURL(doc *html.Document) urlpkg.KURL {
 	if doc != nil {
-		if url := urlpkg.NewKURL(doc.Source.URL); url.IsValid() {
+		if url := ctx.completeAgainstPage(doc.Source.URL); url.IsValid() {
 			return url
 		}
 	}
 	return urlpkg.BlankURL()
 }
 
+// completeAgainstPage returns url, one that a document of the page was loaded
+// from or completed against its base URL, as an absolute URL. The result is
+// invalid when url is empty, or is relative and the page has no URL. No Blink
+// analog: a document there has no relative URL. Here a frame's has one when the
+// page has a URL but no base URL (html.Document.BaseDir): a fetcher completes
+// that, against the directory of the page.
+func (ctx *domContext) completeAgainstPage(url string) urlpkg.KURL {
+	if url == "" {
+		return urlpkg.KURL{}
+	}
+	var page urlpkg.KURL
+	if ctx.engine != nil && ctx.engine.page.doc != nil {
+		page = urlpkg.NewKURL(ctx.engine.page.doc.Source.URL)
+	}
+	return urlpkg.NewKURLWithBase(page, url)
+}
+
 // baseURL mirrors Document::BaseURL (core/dom/document.cc:5210 @ feb46ee8,
 // :5088 @ a9f50e52): the URL a relative URL of script is completed against.
 // html.Document.BaseDir holds it when the document was loaded from a URL or
-// has a <base>; a document loaded from a directory of the file system has
-// none there, and then the document's URL is the fallback base URL
-// (Document::FallbackBaseURL, :5157, :5035).
+// has a <base>, relative to the page's directory for a frame in a page that
+// has none (completeAgainstPage); a document loaded from a directory of the
+// file system has none there, and then the document's URL is the fallback base
+// URL (Document::FallbackBaseURL, :5157, :5035).
 func (ctx *domContext) baseURL() urlpkg.KURL { return ctx.documentBaseURL(ctx.doc) }
 
 // documentBaseURL is baseURL for doc, another document the script reaches
@@ -214,8 +231,13 @@ func (ctx *domContext) documentBaseURL(doc *html.Document) urlpkg.KURL {
 		doc = ctx.doc
 	}
 	if doc != nil {
-		if base := urlpkg.NewKURL(doc.BaseDir); base.IsValid() {
-			return base
+		base := doc.BaseDir
+		if base != "" && !urlpkg.IsAbsoluteURL(base) {
+			// A directory, kept without its slash (urlpkg.ResolveBaseDir).
+			base = urlpkg.CompleteURL(".", base)
+		}
+		if url := ctx.completeAgainstPage(base); url.IsValid() {
+			return url
 		}
 	}
 	return ctx.documentURL(doc)

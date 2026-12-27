@@ -221,8 +221,8 @@ func canReuseFromListOfAvailableImages(request images.ImageRequest, crossOrigin 
 }
 
 // availableImageRequest is the entry of the list of available images for the
-// image node requests at url, as elementImageRequest completed it, through
-// fetcher: the request, with the absolute URL the memory cache keys a
+// image an element requests at url, as elementImageRequest completed it,
+// through fetcher: the request, with the absolute URL the memory cache keys a
 // resource by in place of its own (MemoryCache::
 // RemoveFragmentIdentifierIfNeeded, memory_cache.cc:217 @ feb46ee8, :238 @
 // a9f50e52). The request keeps the URL as the document completed it, which
@@ -230,10 +230,9 @@ func canReuseFromListOfAvailableImages(request images.ImageRequest, crossOrigin 
 // keyed by that; the list must hold the URL script reads back from img.src,
 // so that an element given that URL finds the image another loaded from
 // the relative one.
-func (e *Engine) availableImageRequest(ctx *domContext, node *html.Node, url string, fetcher images.ImageFetcher) images.ImageRequest {
+func (e *Engine) availableImageRequest(ctx *domContext, url string, fetcher images.ImageFetcher) images.ImageRequest {
 	request := imageRequest(url, fetcher)
-	doc := ctx.documentOf(node)
-	if absolute := urlpkg.NewKURLWithBase(ctx.documentBaseURL(doc), url); absolute.IsValid() {
+	if absolute := ctx.completeAgainstPage(url); absolute.IsValid() {
 		url = absolute.GetString()
 	}
 	request.URL = images.RemoveFragmentIdentifierIfNeeded(url)
@@ -341,7 +340,7 @@ func (e *Engine) updateImageFromElement(ctx *domContext, node *html.Node) {
 		})
 		return
 	}
-	available := e.availableImageRequest(ctx, node, src, fetcher)
+	available := e.availableImageRequest(ctx, src, fetcher)
 	imageNotifyFinished := func() {
 		loader.imageComplete, loader.content = true, content
 		if e.availableImages == nil {

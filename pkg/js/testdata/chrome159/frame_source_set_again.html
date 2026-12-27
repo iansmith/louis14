@@ -5,7 +5,7 @@
 <script>
 // The src that takes the place of a navigation script started loads, though it
 // is the one the frame shows: while that document loads, which its script does
-// here, and after.
+// here, and after. While srcdoc is there, src takes the place of nothing.
 function log(s) { document.getElementById("log").textContent += s + ";"; }
 var frame = document.getElementById("frame");
 onload = function () {
@@ -16,10 +16,25 @@ onload = function () {
     log("after its load");
     frame.contentWindow.location = "frame_source_set_again/plain.html";
     frame.src = "frame_source_set_again/child.html";
-    setTimeout(function () {
-      log("end");
-      document.documentElement.classList.remove("reftest-wait");
-    }, 200);
+    setTimeout(withSrcdoc, 200);
   }, 200);
 };
+function withSrcdoc() {
+  log("srcdoc");
+  frame.srcdoc = "<p>srcdoc</p>";
+  setTimeout(function () {
+    frame.src = "frame_source_set_again/child.html";
+    log("src set");
+    frame.contentWindow.location = "frame_source_set_again/plain.html";
+    frame.src = "frame_source_set_again/child.html";
+    setTimeout(function () {
+      frame.contentWindow.location = "frame_source_set_again/child.html";
+      frame.srcdoc = "<p>srcdoc</p>";
+      setTimeout(function () {
+        log("end");
+        document.documentElement.classList.remove("reftest-wait");
+      }, 200);
+    }, 200);
+  }, 200);
+}
 </script>

@@ -58,7 +58,7 @@ func newNavigateFrameTest(t *testing.T, docs map[string]string) *navigateFrameTe
 // navigate navigates the frame to url.
 func (test *navigateFrameTest) navigate(t *testing.T, url string) {
 	t.Helper()
-	if !test.engine.NavigateFrame(test.owner, url) {
+	if !test.engine.NavigateFrame(test.owner, FrameLoadRequest{URL: url}) {
 		t.Fatalf("the frame did not navigate to %s", url)
 	}
 }
@@ -123,11 +123,25 @@ func TestNavigateFrame_FailedFetchLeavesEmptyDocument(t *testing.T) {
 	}
 }
 
-// about:blank is an empty document that is not fetched.
+// about:blank is an empty document that is not fetched. Its origin and its
+// fallback base URL are its requestor's, not those of the document around it
+// (DocumentLoader::CalculateOrigin, core/loader/document_loader.cc:2503,
+// Document::FallbackBaseURL, core/dom/document.cc:5196-5203 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestNavigateFrame_AboutBlank(t *testing.T) {
+	const requestor = "http://b.test/dir/requestor.html"
 	test := newNavigateFrameTest(t, nil)
-	test.navigate(t, "about:blank")
+	if !test.engine.NavigateFrame(test.owner, FrameLoadRequest{URL: "about:blank", RequestorBaseURL: requestor, RequestorOrigin: weborigin.Create(requestor)}) {
+		t.Fatal("the frame did not navigate to about:blank")
+	}
 	test.expectShown(t, "about:blank", "", navigateSrcURL)
+	shown := test.owner.NestedDocument
+	if got := shown.CompleteURL("x"); got != "http://b.test/dir/x" {
+		t.Errorf("the base URL completes x to %q", got)
+	}
+	if got, want := shown.SecurityOrigin(), weborigin.Create(requestor); got != want {
+		t.Errorf("the origin is %+v, want %+v", got, want)
+	}
 }
 
 // An image is shown in an image document, as one that a src names is.
@@ -160,7 +174,7 @@ func TestNavigateFrame_SelfReferentialURL(t *testing.T) {
 	if before == nil {
 		t.Fatal("the inner frame has no document")
 	}
-	if test.engine.NavigateFrame(inner, page) || inner.NestedDocument != before {
+	if test.engine.NavigateFrame(inner, FrameLoadRequest{URL: page}) || inner.NestedDocument != before {
 		t.Error("the inner frame navigated to the URL of both documents around it")
 	}
 }

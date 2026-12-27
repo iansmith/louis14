@@ -73,7 +73,7 @@ type Engine struct {
 	// navigateFrame gives a frame of the page another document
 	// (layout.LayoutEngine.NavigateFrame): the page's engine has it, or nil
 	// when its frames do not navigate. See setLayoutPasses.
-	navigateFrame func(owner *html.Node, url string) bool
+	navigateFrame func(owner *html.Node, request layout.FrameLoadRequest) bool
 
 	// ctx is the DOM context of the document most recently passed to
 	// Execute: the frame lifecycle updates style and layout through it.

@@ -97,7 +97,7 @@ func (l *eventLoop) loadStyleImage(node *html.Node, url string) {
 	if image == nil {
 		e := l.engineOf(doc)
 		fetcher := images.FetcherForDocument(e.fetcherForURL(url), doc)
-		request := e.availableImageRequest(e.ctx, node, url, fetcher)
+		request := e.availableImageRequest(e.ctx, url, fetcher)
 		available, isAvailable := e.availableImages[request.URL]
 		image = &styleImage{
 			url:        url,
