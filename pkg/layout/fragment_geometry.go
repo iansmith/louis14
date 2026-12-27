@@ -241,14 +241,16 @@ func isAutoSizeValue(style *css.Style, prop string) bool {
 		return false
 	}
 	v, _ := style.Get(prop)
-	return !isKeywordOrPercentMath(v)
+	v = strings.ToLower(strings.TrimSpace(v))
+	return !IsIntrinsicKeyword(v) && !css.IsMathFunctionWithPercent(v)
 }
 
-// isKeywordOrPercentMath reports whether the sizing value v is an intrinsic
-// keyword or a math function holding a percentage.
-func isKeywordOrPercentMath(v string) bool {
-	v = strings.ToLower(strings.TrimSpace(v))
-	return IsIntrinsicKeyword(v) || css.IsMathFunctionWithPercent(v)
+// hasKeywordBlockLimit reports whether the min- or max-block-size is an
+// intrinsic sizing keyword.
+func hasKeywordBlockLimit(style *css.Style, wdm WritingDirectionMode) bool {
+	minBlock, _ := style.Get(minBlockProperty(wdm))
+	maxBlock, _ := style.Get(maxBlockProperty(wdm))
+	return IsIntrinsicKeyword(minBlock) || IsIntrinsicKeyword(maxBlock)
 }
 
 // ResolveIntrinsicInlineSize resolves an intrinsic sizing keyword for inline-size
@@ -604,8 +606,8 @@ func ResolveMinInlineSize(style *css.Style, wdm WritingDirectionMode, space Cons
 	// against 0 when it is indefinite (minLengthPercentageBase). CSS Values
 	// 4 §10: a math function with a % term (calc(50% - 3px), max(50%,
 	// 100px), clamp(0px, 50%, 200px), ...) resolves through
-	// ResolveLengthPercentage, which GetLength cannot do. Flex item branch
-	// is skipped — see ResolveMaxInlineSize.
+	// ResolveLengthPercentage, which GetLength cannot do. Spaces inside a
+	// flexible box are skipped — see ResolveMaxInlineSize.
 	base := minLengthPercentageBase(space.PercentageResolutionSize.InlineSize)
 	if val, ok := style.Get(prop); ok && css.IsMathFunctionWithPercent(val) &&
 		!space.IsInsideFlexibleBox {
@@ -646,12 +648,12 @@ func ResolveMaxInlineSize(style *css.Style, wdm WritingDirectionMode, space Cons
 	// containing block's inline-size as the percent base. Mirrors
 	// ResolveMinInlineSize above.
 	//
-	// Skip flex items: their max-* values are resolved against an
-	// intermediate (possibly cyclic) parent size that doesn't match the
-	// final flex container content size, and engaging the math-with-%
-	// path here causes spurious truncation (css-values/calc-rounding-002).
-	// Flex layout has its own multi-pass max-width resolution that
-	// computes the right values once the container size is determined.
+	// Skip the spaces that lay out a flex item (IsInsideFlexibleBox): their
+	// sizes come from an intermediate, possibly cyclic container size, and
+	// limiting them here truncates the item (css-values/calc-rounding-002).
+	// The spaces the flex algorithm resolves an item's limits in
+	// (collectItems, stretchFlexItems) leave the flag unset, so those
+	// percentages do count.
 	if css.IsMathFunctionWithPercent(val) && !space.IsInsideFlexibleBox &&
 		space.PercentageResolutionSize.InlineSize.Float64() > 0 {
 		if result, calcOK := style.EvalMathWithBase(val,
@@ -684,8 +686,8 @@ func ResolveMinBlockSize(style *css.Style, wdm WritingDirectionMode, space Const
 	}
 	// Percentages resolve against the containing block's block-size (not
 	// inline-size), or against 0 when it is indefinite
-	// (minLengthPercentageBase). Flex item branch is skipped — see
-	// ResolveMaxInlineSize.
+	// (minLengthPercentageBase). Spaces inside a flexible box are skipped —
+	// see ResolveMaxInlineSize.
 	base := minLengthPercentageBase(space.PercentageResolutionSize.BlockSize)
 	if val, ok := style.Get(prop); ok && css.IsMathFunctionWithPercent(val) &&
 		!space.IsInsideFlexibleBox {
@@ -721,7 +723,7 @@ func ResolveMaxBlockSize(style *css.Style, wdm WritingDirectionMode, space Const
 	}
 	// CSS Values 4 §10: math functions with a % term resolve against
 	// the containing block's block-size for max-height. Mirrors
-	// ResolveMinBlockSize. Flex item branch is skipped — see
+	// ResolveMinBlockSize. Spaces inside a flexible box are skipped — see
 	// ResolveMaxInlineSize.
 	if css.IsMathFunctionWithPercent(val) && !space.IsBlockSizeIndefinite() &&
 		!space.IsInsideFlexibleBox {

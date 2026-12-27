@@ -131,6 +131,8 @@ type flexItem struct {
 	lastBaseline    float64
 	hasLastBaseline bool // true if the layout produced a real last baseline
 
+	alignment string // resolvedAlignSelf
+
 	// propagatedOOF holds OOF candidates that the item's layout couldn't resolve
 	// because the item is not a positioned container.
 	propagatedOOF []OutOfFlowCandidate
@@ -231,6 +233,18 @@ func (fi *flexItem) applyLayoutResult(r *LayoutResult) {
 	fi.baseline, fi.hasBaseline = r.Baseline, r.HasBaseline
 	fi.lastBaseline, fi.hasLastBaseline = r.LastBaseline, r.HasLastBaseline
 	fi.propagatedOOF = r.PropagatedOOFCandidates
+}
+
+// laidOutContentBlockSize is the block size of the item's content in r, a
+// layout whose block size was given: what size containment makes of it, else
+// down to the end of its floats, which such a layout leaves out of its
+// intrinsic block size.
+func (fi *flexItem) laidOutContentBlockSize(r *LayoutResult) float64 {
+	if size, _, contained := overrideIntrinsicContentBlockSize(fi.style, fi.wdm); contained {
+		return size
+	}
+	return r.ExclusionSpace.ClearanceOffset(css.ClearBoth,
+		layoutunit.FromFloat64Round(r.IntrinsicBlockSize), fi.wdm).Float64()
 }
 
 // outerHypotheticalMainSize returns the margin-box hypothetical size.
@@ -602,11 +616,12 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 		hasDefiniteCross = true
 	}
 	// The block-size of a box whose content may still grow what its
-	// aspect-ratio gives it does not fix a single line's cross size, though
-	// items stretch to it (definite_line_cross_size,
+	// aspect-ratio gives it, or is its limit, does not fix a single line's
+	// cross size, though items stretch to it (definite_line_cross_size,
 	// flex/flex_layout_algorithm.cc:1417-1449 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	hasDefiniteLineCross := hasDefiniteCross && !(isRow && geom.hasAutomaticMinBlockSize)
+	hasDefiniteLineCross := hasDefiniteCross &&
+		!(isRow && (geom.hasAutomaticMinBlockSize || hasKeywordBlockLimit(fla.style, wdm)))
 	fla.containerCrossSize = containerCrossSize
 	fla.hasDefiniteCross = hasDefiniteCross
 	fla.childPercentageSize = CalculateChildAvailableSize(fla.space, fla.node, geom)
@@ -688,7 +703,6 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 
 	// §9.4 — Determine cross-size of items and lines.
 	// Do a layout pass for each item at its resolved main size to get intrinsic cross size.
-	// alignItems is needed here to determine crossIsFixed per item for column flex.
 	alignItems := fla.getAlignItems()
 	for _, line := range lines {
 		lineCrossMax := 0.0
@@ -755,13 +769,13 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 			// §9.4: line cross-size computation.
 			// §12: Collapsed items contribute their strut cross-size (from the
 			// pre-collapse pass) rather than their own outer cross-size.
-			selfAlign := fla.getAlignSelf(item.style, alignItems)
+			item.alignment = fla.resolvedAlignSelf(item, alignItems, reverseCross)
 			outerCross := item.crossSize + item.crossMarginSum()
 			if item.collapsed && item.strutCrossSize > 0 {
 				outerCross = item.strutCrossSize
 			}
-			if selfAlign == "baseline" || selfAlign == "last baseline" {
-				ascent, isMajor := itemBaselineAscent(item, selfAlign == "last baseline")
+			if item.alignment == "baseline" || item.alignment == "last baseline" {
+				ascent, isMajor := itemBaselineAscent(item, item.alignment == "last baseline")
 				descent := outerCross - ascent
 				if isMajor {
 					maxMajorAscent = math.Max(maxMajorAscent, ascent)
@@ -792,7 +806,7 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 
 	// §9.4 step 8: If single-line and container has definite cross size,
 	// the flex line cross-size equals the container cross-size.
-	if wrapMode == "nowrap" && len(lines) == 1 && hasDefiniteLineCross {
+	if wrapMode == "nowrap" && hasDefiniteLineCross {
 		lines[0].crossSize = containerCrossSize
 	}
 
@@ -809,7 +823,7 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 	// the items get their final positions (FlexLayoutAlgorithm::PlaceFlexItems,
 	// core/layout/flex/flex_layout_algorithm.cc:1589-1591 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	containedBlockSize, hasContainedLength, contained := overrideIntrinsicContentBlockSize(fla.style, wdm)
+	containedBlockSize, _, contained := overrideIntrinsicContentBlockSize(fla.style, wdm)
 
 	// §9.6 — Determine container cross-size.
 	if !hasDefiniteLineCross {
@@ -831,16 +845,21 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 	}
 	// else: cross = inline, already constrained via contentInlineSize.
 
-	// §9.4 step 8: the line of a nowrap container always has the container's
-	// (clamped) cross size, and the one line of a wrapping container with
-	// align-content:stretch (the default) grows to it. totalLinesCross keeps the
-	// unstretched size, which is the intrinsic one. Mirrors FlexLayoutAlgorithm::
-	// GiveItemsFinalPositionAndSize (core/layout/flex/flex_layout_algorithm.cc:
-	// 1724-1752 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	alignContent := fla.getAlignContent()
-	if len(lines) == 1 && (wrapMode == "nowrap" ||
-		alignContent == "stretch" && containerCrossSize > lines[0].crossSize) {
+	// §9.4 step 8, §9.6: the lines get their final cross sizes and offsets
+	// before any item gets its final layout, so that its size, its limits, its
+	// auto margins and its alignment all see the same line. The line of a nowrap
+	// container has the container's (clamped) cross size. totalLinesCross keeps
+	// the size from before, which is the intrinsic one. Mirrors
+	// FlexLayoutAlgorithm::GiveItemsFinalPositionAndSize (core/layout/flex/
+	// flex_layout_algorithm.cc:1724-1775 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	lineOffsets := []float64{0}
+	if wrapMode == "nowrap" {
 		lines[0].crossSize = containerCrossSize
+	} else {
+		rawAlignContent, _ := fla.style.Get("align-content")
+		lineOffsets = computeAlignContent(lines, containerCrossSize, totalLinesCross, fla.getAlignContent(),
+			hasOverflowSafe(rawAlignContent), reverseCross, crossGap)
 	}
 
 	// §9.8 — Two-pass layout: now that line cross-sizes are known, re-layout
@@ -851,61 +870,16 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 	// pctBlockSize too when the container's cross-size is indefinite).
 	// Stretch items are handled separately in stretchFlexItems below.
 	for _, line := range lines {
-		lineCrossMax := 0.0
 		for _, item := range line.items {
 			if fla.doesItemStretch(item.style, isRow) {
-				// Stretched items are handled in the stretch pass below.
-				if item.crossSize > lineCrossMax {
-					lineCrossMax = item.crossSize
-				}
-				continue
+				continue // stretchFlexItems lays it out
 			}
-			// Re-layout with the definite line cross-size for percentage resolution.
-			var crossBP2 float64
-			if item.mainIsItemInline {
-				crossBP2 = item.geom.BlockBorderPadding()
-			} else {
-				crossBP2 = item.geom.InlineBorderPadding()
-			}
-			crossContent2 := line.crossSize - item.crossMarginSum() - crossBP2
-			if crossContent2 < 0 {
-				crossContent2 = 0
-			}
-			cs := fla.buildItemConstraintSpace(item, wdm, contentInlineSize, isRow,
-				item.resolvedMain, crossContent2, false)
-			result := layoutElement(fla.ctx, item.node, cs)
-			item.applyLayoutResult(result)
-			lf := NewLogicalFragment(wdm, item.fragment)
-			if isRow {
-				item.crossSize = lf.BlockSize()
-			} else {
-				item.crossSize = lf.InlineSize()
-			}
-			if item.crossSize > lineCrossMax {
-				lineCrossMax = item.crossSize
-			}
-		}
-		// Don't shrink the line below its first-pass size — UNLESS this is
-		// a single-line container, in which case the line cross-size was
-		// already fixed to the container's cross-size in §9.4 step 8 and must
-		// not grow.
-		isSingleLine := wrapMode == "nowrap" && len(lines) == 1
-		if !isSingleLine && lineCrossMax > line.crossSize {
-			line.crossSize = lineCrossMax
+			crossContent := max(0, line.crossSize-item.crossMarginSum()-item.crossBorderPadding())
+			fla.layoutItem(item, wdm, contentInlineSize, isRow, crossContent, false)
 		}
 	}
 
-	// §9.6 — align-content: distribute lines within container cross-size.
-	// The one line of a nowrap container has its cross size: no space is left.
-	lineOffsets := []float64{0}
-	if wrapMode != "nowrap" {
-		rawAlignContent, _ := fla.style.Get("align-content")
-		lineOffsets = computeAlignContent(lines, containerCrossSize, totalLinesCross, alignContent,
-			hasOverflowSafe(rawAlignContent), reverseCross, crossGap)
-	}
 	// §9.4 — Stretch items to line cross-size (align-self: stretch).
-	// Must happen AFTER align-content so multi-line containers use the final
-	// (possibly grown by align-content:stretch) line cross-sizes.
 	fla.stretchFlexItems(lines, wdm, contentInlineSize, isRow)
 
 	// When the main axis is indefinite (auto-sized), compute the actual
@@ -947,17 +921,7 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 			// Re-layout items at the new resolved main sizes.
 			for _, line := range lines {
 				for _, item := range line.items {
-					crossIsFixed := false
-					cs := fla.buildItemConstraintSpace(item, wdm, contentInlineSize, isRow,
-						item.resolvedMain, Indefinite, crossIsFixed)
-					result := layoutElement(fla.ctx, item.node, cs)
-					item.applyLayoutResult(result)
-					lf := NewLogicalFragment(wdm, item.fragment)
-					if isRow {
-						item.crossSize = lf.BlockSize()
-					} else {
-						item.crossSize = lf.InlineSize()
-					}
+					fla.layoutItem(item, wdm, contentInlineSize, isRow, Indefinite, false)
 				}
 			}
 			// Re-apply stretch after re-layout: the re-layout above uses
@@ -1056,106 +1020,66 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 
 		// Align items in this line.
 		for _, item := range line.items {
-			selfAlign := fla.getAlignSelf(item.style, alignItems)
+			// The cross-axis auto margins and offset of an item, as in
+			// FlexLayoutAlgorithm::GiveItemsFinalPositionAndSize
+			// (core/layout/flex/flex_layout_algorithm.cc:1888-1963 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			crossSpace := line.crossSize - item.crossSize - item.crossMarginSum()
 
-			// §8.1: Auto margins in the cross axis override align-self.
-			// crossFreeSpace = line cross-size minus item's outer cross-size (border-box + margins).
-			// Resolved auto margins are written back into item.margins so they
-			// surface on the fragment's BoxData.Margin (for CSSOM resolved values)
-			// and so positioning can re-use item.crossMarginStart() uniformly.
-			crossFreeSpace := line.crossSize - item.crossSize - item.crossMarginSum()
-			if item.crossAutoStart && item.crossAutoEnd {
-				// Both auto margins: each absorbs half of free space, centering
-				// the item. Matches Blink: when the item overflows the line
-				// (negative free space), the item is centered with equal
-				// overflow on both sides — equivalent to align-self:center.
-				half := crossFreeSpace / 2
+			// Auto margins share the space left, none where the item overflows
+			// the line. They are written back into item.margins so they surface
+			// on the fragment's BoxData.Margin (for CSSOM resolved values).
+			if item.crossAutoStart || item.crossAutoEnd {
+				start, end := 0.0, max(0, crossSpace)
+				if item.crossAutoStart && item.crossAutoEnd {
+					start, end = end/2, end/2
+				} else if item.crossAutoStart {
+					start, end = end, 0
+				}
 				if item.isRow {
-					item.margins.BlockStart += half
-					item.margins.BlockEnd += half
+					item.margins.BlockStart += start
+					item.margins.BlockEnd += end
 				} else {
-					item.margins.InlineStart += half
-					item.margins.InlineEnd += half
+					item.margins.InlineStart += start
+					item.margins.InlineEnd += end
 				}
-				item.crossOffset = crossStart
-				continue
-			}
-			if crossFreeSpace > 0 && (item.crossAutoStart || item.crossAutoEnd) {
-				if item.crossAutoStart {
-					// Auto start only: absorbs all free space at the start.
-					if item.isRow {
-						item.margins.BlockStart += crossFreeSpace
-					} else {
-						item.margins.InlineStart += crossFreeSpace
-					}
-				} else {
-					// Auto end only: absorbs all free space at the end.
-					if item.isRow {
-						item.margins.BlockEnd += crossFreeSpace
-					} else {
-						item.margins.InlineEnd += crossFreeSpace
-					}
-				}
-				item.crossOffset = crossStart
-				continue
 			}
 
-			// crossFreeSpace = remaining space after item's outer cross-size.
-			// This may be negative when the item is larger than the line (e.g. due to
-			// overflow). Do NOT clamp to 0: flex-end and center use the raw value to
-			// position items partially outside the line (overflow:hidden clips them).
-			crossFreeForAlign := line.crossSize - item.crossSize - item.crossMarginSum()
-			// crossOffset stores the position BEFORE crossMarginStart is added by the builder.
-			var itemCrossOffset float64
-			switch selfAlign {
-			case "flex-end":
-				itemCrossOffset = crossStart + crossFreeForAlign
-			case "end":
-				// Per Blink's ResolvedAlignSelf (flex_layout_algorithm.cc:308-310),
-				// `end` resolves to FlexEnd with an EARLY RETURN — the wrap-reverse
-				// flip (applied later to FlexStart/FlexEnd) does not affect `end`.
-				// So `end` always aligns to cross-end regardless of wrap-reverse.
-				itemCrossOffset = crossStart + crossFreeForAlign
-			case "start":
-				// Per Blink's ResolvedAlignSelf (flex_layout_algorithm.cc:305-307),
-				// `start` resolves to FlexStart with an EARLY RETURN — wrap-reverse
-				// does not flip `start`. Always aligns to cross-start.
-				itemCrossOffset = crossStart
-			case "self-start", "self-end":
-				if selfAxisEdge(!isRow, selfAlign == "self-end", item.wdm, wdm) == AxisEdgeStart {
-					itemCrossOffset = crossStart
-				} else {
-					itemCrossOffset = crossStart + crossFreeForAlign
-				}
+			// An item larger than its line overflows it at the edge opposite to
+			// its alignment, at both when centered, with `safe` at the end.
+			if crossSpace < 0 && fla.isAlignSelfSafe(item.style) {
+				crossSpace = 0
+			}
+			offset := 0.0
+			switch item.alignment {
 			case "center":
-				itemCrossOffset = crossStart + crossFreeForAlign/2
+				offset = crossSpace / 2
+			case "flex-end":
+				offset = crossSpace
+			case "stretch":
+				if reverseCross {
+					offset = crossSpace
+				}
 			case "baseline", "last baseline":
 				// The major group aligns from the line's cross-start, the
-				// minor group from its cross-end (flex_layout_algorithm.cc:
-				// 1947-1956 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), against
-				// the non-collapsed items' baselines; with none in its group
-				// an item sits at the group's edge.
-				ascent, isMajor := itemBaselineAscent(item, selfAlign == "last baseline")
-				switch {
-				case isMajor && line.alignMajorBaseline != unsetBaseline:
-					itemCrossOffset = crossStart + line.alignMajorBaseline - ascent
-				case isMajor:
-					itemCrossOffset = crossStart
-				case line.alignMinorBaseline != unsetBaseline:
-					itemCrossOffset = crossStart + crossFreeForAlign - (line.alignMinorBaseline - ascent)
-				default:
-					itemCrossOffset = crossStart + crossFreeForAlign
+				// minor group from its cross-end, against the non-collapsed
+				// items' baselines; with none in its group an item sits at the
+				// group's edge.
+				ascent, isMajor := itemBaselineAscent(item, item.alignment == "last baseline")
+				maxAscent := line.alignMinorBaseline
+				if isMajor {
+					maxAscent = line.alignMajorBaseline
 				}
-			default: // flex-start, stretch
-				itemCrossOffset = crossStart
+				if maxAscent != unsetBaseline {
+					offset = maxAscent - ascent
+				}
+				if !isMajor {
+					offset = crossSpace - offset
+				}
 			}
-			// Per CSS Box Alignment §5.3: when "safe" overflow alignment is
-			// specified and the item overflows the line (negative free space),
-			// fall back to start alignment to prevent start-edge overflow.
-			if itemCrossOffset < crossStart && fla.isAlignSelfSafe(item.style) {
-				itemCrossOffset = crossStart
-			}
-			item.crossOffset = itemCrossOffset
+			// crossOffset is the position before the cross-start margin, which
+			// the builder adds.
+			item.crossOffset = crossStart + offset
 		}
 
 		// Reset justify-content for next line (may have been overridden by auto margins).
@@ -1251,10 +1175,10 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 	}
 
 	// CSS Contain 1 §4.2: under size containment the intrinsic block-size is
-	// the contain-intrinsic one, or 0 when no explicit block-size is set
+	// the contain-intrinsic one, or 0 without one
 	// (CalculateIntrinsicBlockSizeIgnoringChildren, core/layout/
 	// length_utils.cc:1943-1947 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if contained && (hasContainedLength || !hasExplicitBlock) {
+	if contained {
 		intrinsicBlockSize = containedBlockSize
 	}
 
@@ -2587,13 +2511,9 @@ func (fla *FlexLayoutAlgorithm) buildItemConstraintSpace(
 		// block-size: for an orthogonal item that is its main size, and an
 		// indefinite cross size must reach the builder so it falls back to
 		// the orthogonal fallback inline-size. Percentages resolve against
-		// the container's definite cross size, else the line's; with
-		// neither the base stays indefinite (not a definite 0) so percent
-		// (max-)heights are ignored in the measure pass. The line's size is
-		// no base for an item whose own cross size is a sizing keyword or a
-		// percentage, which does not stretch to it: its cross percentages
-		// stay unresolved. 100% keeps the line: the parser stores `stretch`
-		// as that, and `stretch` fills the line.
+		// the container's cross size. Where that is indefinite so is the base
+		// (not a definite 0), and percent (max-)heights are ignored, whether
+		// or not the item is stretched; lineIsPercentageBase is the exception.
 		// Mirrors Blink's BuildSpaceForLayout
 		// (flex/flex_layout_algorithm.cc:697-805 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :718-826 @
@@ -2604,7 +2524,7 @@ func (fla *FlexLayoutAlgorithm) buildItemConstraintSpace(
 		}
 		if crossSize != Indefinite {
 			availCross = crossSize
-			if !fla.hasDefiniteCross && (crossIsFixed || fla.lineIsPercentageBase(item.style, parentWDM, isRow)) {
+			if !fla.hasDefiniteCross && fla.lineIsPercentageBase(item.style, parentWDM) {
 				pctBlockSize = crossSize
 			}
 		}
@@ -2734,8 +2654,7 @@ func computeAlignContent(
 	crossGap float64,
 ) []float64 {
 	freeSpace := containerCrossSize - totalLinesCross
-	if alignContent == "stretch" && freeSpace > 0 && len(lines) > 1 {
-		// Layout has already grown the one line of a wrapping container.
+	if alignContent == "stretch" && freeSpace > 0 {
 		extra := freeSpace / float64(len(lines))
 		for _, line := range lines {
 			line.crossSize += extra
@@ -3243,6 +3162,37 @@ func (fla *FlexLayoutAlgorithm) getAlignSelf(style *css.Style, alignItems string
 	return alignItems
 }
 
+// resolvedAlignSelf is the alignment of an item in its line: one of flex-start
+// and flex-end, which stand for the line's cross-start and cross-end edges here,
+// center, stretch, baseline and last baseline. An auto margin in the cross axis
+// makes it flex-start, and wrap-reverse swaps the edges only of an item that is
+// flex-start or flex-end in its style. alignItems is the container's align-items.
+// Mirrors FlexLayoutAlgorithm::ResolvedAlignSelf (core/layout/flex/
+// flex_layout_algorithm.cc:265-337 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (fla *FlexLayoutAlgorithm) resolvedAlignSelf(item *flexItem, alignItems string, isWrapReverse bool) string {
+	if item.crossAutoStart || item.crossAutoEnd {
+		return "flex-start"
+	}
+	atEnd := false
+	switch align := fla.getAlignSelf(item.style, alignItems); align {
+	case "start":
+	case "end":
+		atEnd = true
+	case "self-start", "self-end":
+		atEnd = selfAxisEdge(!item.isRow, align == "self-end", item.wdm, fla.space.WritingDirection) == AxisEdgeEnd
+	case "flex-start":
+		atEnd = isWrapReverse
+	case "flex-end":
+		atEnd = !isWrapReverse
+	default:
+		return align
+	}
+	if atEnd {
+		return "flex-end"
+	}
+	return "flex-start"
+}
+
 // isAlignSelfSafe returns true if the effective align-self for an item has the
 // "safe" overflow keyword. Per CSS Box Alignment §5.3, "safe" means if the
 // aligned subject overflows the alignment container, it is aligned as if the
@@ -3631,15 +3581,21 @@ func flexMainSizeProperty(wdm WritingDirectionMode, isRow bool) string {
 	return logicalBlockSizeProperty(wdm)
 }
 
-// lineIsPercentageBase reports whether the line's cross size is the
-// percentage base of an item that does not stretch to it.
-func (fla *FlexLayoutAlgorithm) lineIsPercentageBase(style *css.Style, wdm WritingDirectionMode, isRow bool) bool {
-	prop := flexCrossSizeProperty(wdm, isRow)
-	if pct, ok := style.GetPercentage(prop); ok {
-		return pct == 100
+// lineIsPercentageBase reports whether the line's cross size is the percentage
+// base of an item of a row container with an indefinite cross size. In Blink it
+// never is: it is the available size, which `stretch` fills (BuildSpaceForLayout,
+// flex/flex_layout_algorithm.cc:720, :748-758, :802 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The parser stores `stretch` as
+// 100%, so a 100% is taken for `stretch` where the line has the size of the
+// items: in a nowrap container without size containment.
+func (fla *FlexLayoutAlgorithm) lineIsPercentageBase(style *css.Style, wdm WritingDirectionMode) bool {
+	for _, p := range []string{logicalBlockSizeProperty(wdm), minBlockProperty(wdm), maxBlockProperty(wdm)} {
+		if pct, ok := style.GetPercentage(p); ok && pct == 100 {
+			_, _, contained := overrideIntrinsicContentBlockSize(fla.style, wdm)
+			return !contained && fla.getFlexWrap() == "nowrap"
+		}
 	}
-	v, _ := style.Get(prop)
-	return !isKeywordOrPercentMath(v)
+	return false
 }
 
 // hasExplicitPercentCrossSize reports whether the item's cross-axis size
@@ -3656,6 +3612,23 @@ func (fla *FlexLayoutAlgorithm) hasExplicitPercentCrossSize(style *css.Style, wd
 	}
 	v, _ := style.Get(prop)
 	return css.IsMathFunctionWithPercent(v)
+}
+
+// layoutItem lays the item out at its flexed main size, with crossSize (content
+// box) as its cross size if crossIsFixed, else as the size available there, and
+// records the result.
+func (fla *FlexLayoutAlgorithm) layoutItem(item *flexItem, wdm WritingDirectionMode,
+	contentInlineSize float64, isRow bool, crossSize float64, crossIsFixed bool) *LayoutResult {
+	result := layoutElement(fla.ctx, item.node, fla.buildItemConstraintSpace(
+		item, wdm, contentInlineSize, isRow, item.resolvedMain, crossSize, crossIsFixed))
+	item.applyLayoutResult(result)
+	lf := NewLogicalFragment(wdm, item.fragment)
+	if isRow {
+		item.crossSize = lf.BlockSize()
+	} else {
+		item.crossSize = lf.InlineSize()
+	}
+	return result
 }
 
 // stretchFlexItems performs align-self: stretch for all items across all lines.
@@ -3704,37 +3677,44 @@ func (fla *FlexLayoutAlgorithm) stretchFlexItems(
 				SetPercentageResolutionSize(fla.childPercentageSize).
 				SetPercentageResolutionInlineSize(contentInlineSize).
 				Build()
-			if item.mainIsItemInline {
-				minBlock := ResolveMinBlockSize(item.style, item.wdm, itemSpace, item.geom).Float64()
-				if stretchContent < minBlock {
-					stretchContent = minBlock
-				}
-				if maxBlockLU, hasMax := ResolveMaxBlockSize(item.style, item.wdm, itemSpace, item.geom); hasMax {
-					maxBlock := maxBlockLU.Float64()
-					if stretchContent > maxBlock {
-						stretchContent = maxBlock
-					}
-				}
-			} else {
-				stretchContent = fla.itemMinMaxInlineSizes(item.node, item.style, item.wdm, item.geom, itemSpace).
-					ClampSizeToMinAndMax(stretchContent)
-			}
 			// The layout space fixes the flexed main size and stretches the
 			// cross axis, an aspect-ratio item's included (BuildSpaceForLayout,
 			// flex/flex_layout_algorithm.cc:699-797 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :720-818 @
-			// feb46ee808abee961e9321277b70b55697d3f8ad). Always relayout: even
-			// at an unchanged border-box size, the percentage resolution block
-			// size is now definite.
-			cs := fla.buildItemConstraintSpace(item, wdm, contentInlineSize, isRow,
-				item.resolvedMain, stretchContent, true)
-			result := layoutElement(fla.ctx, item.node, cs)
-			item.applyLayoutResult(result)
-			lf := NewLogicalFragment(wdm, item.fragment)
-			if isRow {
-				item.crossSize = lf.BlockSize()
-			} else {
-				item.crossSize = lf.InlineSize()
+			// feb46ee808abee961e9321277b70b55697d3f8ad). Always relayout: the
+			// line, which may be the item's percentage base, is final only now.
+			if !item.mainIsItemInline {
+				inlineSize := fla.itemMinMaxInlineSizes(item.node, item.style, item.wdm, item.geom, itemSpace).
+					ClampSizeToMinAndMax(stretchContent)
+				fla.layoutItem(item, wdm, contentInlineSize, isRow, inlineSize, true)
+				continue
+			}
+			geom := item.geom
+			geom.BorderBoxSize.InlineSize = mainBorderBox
+			clamp := func(maxContent, minContent float64) float64 {
+				size := stretchContent
+				if maxBlock, ok := ResolveMaxBlockSizeWithIntrinsic(item.style, item.wdm, itemSpace, geom, maxContent); ok {
+					size = min(size, maxBlock)
+				}
+				return max(size, ResolveMinBlockSizeWithIntrinsic(item.style, item.wdm, itemSpace, geom, minContent))
+			}
+			// A keyword limit does not hold until the content is laid out,
+			// then it names the size the content has in the stretched item,
+			// whose rows a grid stretches (ComputeInitialBlockSizeForFragment
+			// and ComputeBlockSizeForFragment, length_utils.cc:929-950 and
+			// :900-927 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A table
+			// asks for its block size before it knows its content's, so
+			// there the limit never holds (TableLayoutAlgorithm::ComputeRows,
+			// table/table_layout_algorithm.cc:786-808, same SHA).
+			blockSize := clamp(math.Inf(1), 0)
+			result := fla.layoutItem(item, wdm, contentInlineSize, isRow, blockSize, true)
+			if !hasKeywordBlockLimit(item.style, item.wdm) || item.node.IsTable() {
+				continue
+			}
+			content := item.laidOutContentBlockSize(result)
+			// Flexboxes and grids have limited themselves already.
+			if size := clamp(content, content); size != blockSize && size+item.crossBorderPadding() != item.crossSize {
+				fla.layoutItem(item, wdm, contentInlineSize, isRow, size, true)
 			}
 		}
 	}
