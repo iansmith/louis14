@@ -1462,8 +1462,14 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) {
 	if r.hasOnlyPreWrapTrailingSpaces {
 		lb.state = lineBreakTrailing
 		if last, _ := utf8.DecodeLastRuneInString(content[:r.TextEnd]); cssPreservesWhitespace(item.Style) && text.IsBreakableSpace(last) && (lb.parent == nil || i > 0) {
-			// The spaces hang: handleTrailingSpaces puts them on the line.
+			// The spaces hang: handleTrailingSpaces puts them on the line
+			// (:1481-1493 @ feb46ee808abee961e9321277b70b55697d3f8ad). rewind
+			// alone may go back to the open of a ruby column without ruby-text,
+			// which has a result in Blink (:1130-1147) and none here: the line
+			// would end there, and the next one start there again.
+			itemIndex := r.ItemIndex
 			lb.rewind(line, i)
+			lb.moveTo(itemIndex, start)
 		}
 		return
 	}
