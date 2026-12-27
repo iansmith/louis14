@@ -153,6 +153,7 @@ func TestApplySpacingToCluster(t *testing.T) {
 		result.insertRun(ShapeResultRun{NumCharacters: len(text), RTL: tc.direction == geometry.DirectionRTL, Glyphs: tc.glyphs})
 		want := slices.Clone(result.Runs[0].Glyphs)
 		want[1].Advance += testLetterSpacing
+		want[1].spacing = testLetterSpacing
 
 		result.ApplySpacing(testSpacing(t, text, false), 0)
 

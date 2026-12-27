@@ -41,6 +41,9 @@ type ShapeResultGlyph struct {
 	// first character, the offset of its glyphs along the line is that spacing
 	// instead, which mazarin does not know, and the other one is 0.
 	OffsetX, OffsetY float64
+	// spacing is how much of Advance is letter-spacing and word-spacing
+	// (ApplySpacing). No Blink analog: nothing there needs the two apart.
+	spacing float64
 }
 
 // ShapeResultRun is a stretch of text shaped with one font: Blink's
@@ -190,7 +193,8 @@ func (r *ShapeResult) ApplySpacing(spacing *ShapeResultSpacing, textStartOffset 
 			if j+1 < len(run.Glyphs) && run.Glyphs[j+1].CharacterIndex == g.CharacterIndex {
 				continue
 			}
-			g.Advance += spacing.ComputeSpacing(g.CharacterIndex+textStartOffset, cursive)
+			g.spacing = spacing.ComputeSpacing(g.CharacterIndex+textStartOffset, cursive)
+			g.Advance += g.spacing
 		}
 		run.Width = sumAdvances(run.Glyphs)
 		total += run.Width
@@ -274,11 +278,13 @@ var emphasisMarkFontPaths sync.Map
 // ShapeResultCluster is a cluster of a shape result: the smallest group of
 // characters and glyphs that shaping does not break down further. Start and
 // End are byte offsets of the shaped text, Advance the sum of the glyphs'
-// advances, OffsetY the first glyph's (ShapeResultGlyph.OffsetY), FontPath
-// the font of the run the cluster is in.
+// advances, Spacing how much of that is letter-spacing and word-spacing
+// (ShapeResult.ApplySpacing), OffsetY the first glyph's
+// (ShapeResultGlyph.OffsetY), FontPath the font of the run the cluster is in.
 type ShapeResultCluster struct {
 	Start, End int
 	Advance    float64
+	Spacing    float64
 	OffsetY    float64
 	FontPath   string
 }
@@ -309,11 +315,12 @@ func (r *ShapeResultRun) appendClusters(clusters []ShapeResultCluster) []ShapeRe
 		if n := len(clusters); n > first {
 			if clusters[n-1].Start == g.CharacterIndex {
 				clusters[n-1].Advance += g.Advance
+				clusters[n-1].Spacing += g.spacing
 				continue
 			}
 			clusters[n-1].End = g.CharacterIndex
 		}
-		clusters = append(clusters, ShapeResultCluster{Start: g.CharacterIndex, End: r.EndIndex(), Advance: g.Advance, OffsetY: g.OffsetY, FontPath: r.FontPath})
+		clusters = append(clusters, ShapeResultCluster{Start: g.CharacterIndex, End: r.EndIndex(), Advance: g.Advance, Spacing: g.spacing, OffsetY: g.OffsetY, FontPath: r.FontPath})
 	}
 	return clusters
 }
@@ -330,30 +337,37 @@ func (r *ShapeResultRun) appendClusters(clusters []ShapeResultCluster) []ShapeRe
 // :816-853, :262-413 @ feb46ee808abee961e9321277b70b55697d3f8ad), with
 // AdjustMidCluster::kToStart.
 func (r *ShapeResult) CaretPositionForOffset(offset int, graphemeEnds []int) float64 {
-	// The advance of the characters before offset.
-	x := 0.0
-	for _, c := range r.Clusters() {
-		if c.End > offset {
-			if c.Start < offset {
-				graphemes, before := 1, 0
-				for _, end := range graphemeEnds {
-					if end > c.Start && end < c.End {
-						graphemes++
-						if end <= offset {
-							before++
-						}
-					}
-				}
-				x += c.Advance * float64(before) / float64(graphemes)
-			}
-			break
+	return r.CaretPositionsForOffsets([]int{offset}, graphemeEnds)[0]
+}
+
+// CaretPositionsForOffsets returns the CaretPositionForOffset of each of
+// offsets, which ascend, in one walk over the glyphs.
+func (r *ShapeResult) CaretPositionsForOffsets(offsets, graphemeEnds []int) []float64 {
+	positions := make([]float64, len(offsets))
+	clusters := r.Clusters()
+	// The advance of the clusters before those left in clusters.
+	before := 0.0
+	for i, offset := range offsets {
+		for len(clusters) > 0 && clusters[0].End <= offset {
+			before += clusters[0].Advance
+			clusters = clusters[1:]
 		}
-		x += c.Advance
+		x := before
+		if len(clusters) > 0 && clusters[0].Start < offset {
+			// The graphemes that end inside the cluster are first to last,
+			// those up to offset first to passed.
+			c := clusters[0]
+			first, _ := slices.BinarySearch(graphemeEnds, c.Start+1)
+			passed, _ := slices.BinarySearch(graphemeEnds, offset+1)
+			last, _ := slices.BinarySearch(graphemeEnds, c.End)
+			x += c.Advance * float64(passed-first) / float64(last-first+1)
+		}
+		if r.isRTL() {
+			x = r.Width - x
+		}
+		positions[i] = x
 	}
-	if r.isRTL() {
-		return r.Width - x
-	}
-	return x
+	return positions
 }
 
 // positionsForOffsets returns, for each byte offset of a text of textLen

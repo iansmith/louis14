@@ -19,6 +19,7 @@ func rightToLeftTextLayer(r *Renderer, props map[string]string, s string) *Paint
 	layer := shapedTextLayer(r, props, s)
 	layer.Box.BidiLevel = 1
 	layer.Box.TextShapeResult = r.fontOfLayer(layer).Shape(s, []text.DirectionRun{{End: len(s), RTL: true}}, layer.FontSize, layer.FontFeatures)
+	applyLayerSpacing(layer)
 	return layer
 }
 
@@ -34,13 +35,16 @@ const (
 // again (ShapeResultView::ForEachGlyph, platform/fonts/shaping/
 // shape_result_view.cc:521-541 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestDrawTextSegment_RightToLeftFragmentDrawsItsShapeResult(t *testing.T) {
-	for _, tt := range []struct{ name, text string }{
-		{"two fonts", hebrewAndHan},
-		{"joined letters", "ععع"},
+	for _, tt := range []struct{ name, letterSpacing, text string }{
+		{"two fonts", "0", hebrewAndHan},
+		{"joined letters", "0", "ععع"},
+		{"letter-spacing", "2px", hebrewAndHan},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r, rec, _ := recordingRenderer(t)
-			layer := rightToLeftTextLayer(r, serif20, tt.text)
+			style := maps.Clone(serif20)
+			style["letter-spacing"] = tt.letterSpacing
+			layer := rightToLeftTextLayer(r, style, tt.text)
 			r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
 			// At the baseline: the box's top and the font's ascent.
 			if want := wantGlyphRuns(r, layer, layer.Box.X, 26); !reflect.DeepEqual(rec.glyphRuns, want) {
@@ -84,6 +88,7 @@ func TestDrawTextSegment_RightToLeftBracketsAreMirroredOnce(t *testing.T) {
 // marks of text-emphasis go over the characters as that path draws them, so
 // the text under them is on it too.
 func TestDrawTextSegment_RightToLeftStringPath(t *testing.T) {
+	firstLineTransform := func(layer *PaintLayer) { layer.HasFirstLineTextTransform = true }
 	for _, tt := range []struct {
 		name  string
 		style map[string]string
@@ -91,11 +96,12 @@ func TestDrawTextSegment_RightToLeftStringPath(t *testing.T) {
 		want  string // the strings drawn, joined
 	}{
 		{"no shape result", nil, func(layer *PaintLayer) { layer.Box.TextShapeResult = nil }, hebrewAndHanVisual},
-		{"letter-spacing and a shadow", map[string]string{"letter-spacing": "2px", "text-shadow": "2px 2px blue"}, nil, hebrewAndHanVisual + hebrewAndHanVisual},
-		{"letter-spacing", map[string]string{"letter-spacing": "2px"}, nil, hebrewAndHanVisual},
 		{"emphasis marks", map[string]string{"text-emphasis-style": "dot"}, nil, hebrewAndHanVisual + "•••"}, // none over a bracket,
-		{"a first-line text-transform", nil, func(layer *PaintLayer) { layer.HasFirstLineTextTransform = true }, hebrewAndHanVisual},
+		{"a first-line text-transform", nil, firstLineTransform, hebrewAndHanVisual},
+		{"letter-spacing", map[string]string{"letter-spacing": "2px"}, firstLineTransform, hebrewAndHanVisual},
+		{"letter-spacing and a shadow", map[string]string{"letter-spacing": "2px", "text-shadow": "2px 2px blue"}, firstLineTransform, hebrewAndHanVisual + hebrewAndHanVisual},
 		{"a selected part with letter-spacing", map[string]string{"letter-spacing": "2px"}, func(layer *PaintLayer) {
+			firstLineTransform(layer)
 			layer.segmentInlineSize, layer.hasSegmentInlineSize = layer.Box.Width, true
 		}, hebrewAndHanVisual},
 	} {
@@ -254,7 +260,7 @@ func TestHighlightPainter_RightToLeftParts(t *testing.T) {
 				if i > 0 && !same(right.x, x) {
 					t.Errorf("%q: the right edge is at %v, want %v", parts[i], right.x, x)
 				}
-				if got := p.rangeBox(left, right).Text; got != parts[i] {
+				if got := p.rangeLayer(left, right).Box.Text; got != parts[i] {
 					t.Errorf("part [%d, %d) has the text %q, want %q", seg.start, seg.end, got, parts[i])
 				}
 				if atLeft, atRight := i == len(parts)-1, i == 0; p.atLineLeft(left) != atLeft || p.atLineRight(right) != atRight {

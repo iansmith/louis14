@@ -349,9 +349,9 @@ var fallbackFonts = []scriptFontFamilies{
 	//     shaped, across inline boxes too (LOU-1292), highlights in visual
 	//     order (LOU-853), and the bidi order of digits in a ruby base.
 	//   - Tibetan, "Noto Serif Tibetan", for bo and dz: letter-spacing per
-	//     cluster (LOU-1293).
-	//   - Khmer, "Noto Sans Khmer", for km: letter-spacing per cluster
-	//     (LOU-1293) and text-justify (LOU-1291).
+	//     cluster was the reason (LOU-1293), and is there now; the row was not
+	//     tried since.
+	//   - Khmer, "Noto Sans Khmer", for km: text-justify (LOU-1291).
 	{
 		scripts:   []string{"Devanagari"},
 		languages: []string{"bh", "bho", "hi", "kok", "mr", "ne", "sa", "hne", "mai", "brx", "sat", "doi", "anp", "bhb", "hif", "mag", "raj", "the"},
@@ -361,6 +361,7 @@ var fallbackFonts = []scriptFontFamilies{
 	{scripts: []string{"Lao"}, languages: []string{"lo"}, standard: "Noto Sans Lao"},
 	{scripts: []string{"Myanmar"}, languages: []string{"my", "mnw", "shn"}, standard: "Noto Sans Myanmar"},
 	{scripts: []string{"Tai_Le"}, standard: "Noto Sans Tai Le"},
+	{scripts: []string{"Bengali"}, languages: []string{"bn", "as", "mni"}, standard: "Noto Sans Bengali"},
 	// Liberation Sans is installed on the wpt.fyi runners (fonts-liberation)
 	// and so is in fontconfig's set as every installed font is. It has a
 	// few characters no other bundled font has (U+263F MERCURY). Its place

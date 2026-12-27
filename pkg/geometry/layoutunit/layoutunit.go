@@ -110,6 +110,19 @@ func FromFloat64Trunc(v float64) LayoutUnit {
 	return clamp64(int64(v * FixedPointDenominator))
 }
 
+// TextRunLayoutUnit returns v as Blink's TextRunLayoutUnit holds it: fixed
+// point with 16 bits of fraction, made from a float by truncating and clamping
+// to 32 bits (FixedPoint, platform/geometry/layout_unit.h:97-100 and :127-128 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TextRunLayoutUnit(v float64) float64 {
+	const denominator = 1 << 16
+	if math.IsNaN(v) {
+		return 0
+	}
+	raw := math.Trunc(float64(float32(v)) * denominator)
+	return min(max(raw, math.MinInt32), math.MaxInt32) / denominator
+}
+
 // ResolvePercent computes percent% of basis as a LayoutUnit. The single
 // chokepoint for percentage-of-basis resolution; two siblings with the
 // same percent on the same basis produce bit-identical LayoutUnits.

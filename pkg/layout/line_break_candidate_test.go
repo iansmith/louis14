@@ -62,8 +62,8 @@ func TestLineBreakCandidates(t *testing.T) {
 		{[]float64{800, 10}, "", "<span>" + inlineBlock + "</span> <span>23</span>", "0:0,0:0 0/0 | 3:4,2:3 20/10 | 7:6,5:6 40/40"},
 		{[]float64{800, 40, 10}, "", "01 345<br> 01 3456 <br>", "0:0,0:0 0/0 | 0:3,0:2 30/20 | 2:8,0:6 70/60 | 2:11,2:10 100/90 | 3:16,2:15 140/140"},
 		{[]float64{800, 40, 10}, "", `012 456 89 012 456 89 01 <span style="position:absolute"></span>`, "0:0,0:0 0/0 | 0:4,0:3 40/30 | 0:8,0:7 80/70 | 0:11,0:10 110/100 | 0:15,0:14 150/140 | 0:19,0:18 190/180 | 0:22,0:21 220/210 | 0:24,0:24 240/240"},
-		// Not in Blink's test: an item starts at a whole LayoutUnit after text that does not end at one.
-		{[]float64{800, 10}, "letter-spacing:.01px", "a" + inlineBlock, "0:0,0:0 0/0 | 0:1,0:1 10.01/10.01 | 2:4,2:4 20.015625/20.015625"},
+		// Not in Blink's test: the characters of a text are at whole LayoutUnits, whatever their advances.
+		{[]float64{800, 10}, "letter-spacing:.01px", "a" + inlineBlock, "0:0,0:0 0/0 | 0:1,0:1 10.015625/10.015625 | 2:4,2:4 20.015625/20.015625"},
 		// Nor is this: the end of a line is where its text ends if it is shaped alone.
 		{[]float64{800, 1}, "font:100px Liberation Serif;line-break:anywhere", "AV", "0:0,0:0 0/0 | 0:1,0:1 59.328125/72.21875 | 0:2,0:2 131.54688/131.54688"},
 	} {

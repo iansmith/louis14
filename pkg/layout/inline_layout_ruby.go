@@ -530,7 +530,6 @@ func (e subLineEmitter) addText(r InlineItemResult, shown *text.ShapeResult, con
 	// Those of the whole item, whichever part content is.
 	annotationMetrics := textEmphasisAnnotationMetrics(&r, e.wdm, e.fonts, e.emphasisColumn)
 	tabInterval := tabStopInterval(&r, e.blockStyle, e.fonts)
-	shownEnd := len(shownText(laid))
 	shapeResult := shapeResultPart(shown, content, from, style, e.fonts)
 	for _, segment := range segmentFontOrientation(content, size, style, shapeResult, r.Item.BidiLevel, e.fonts) {
 		frag := &PhysicalFragment{
@@ -551,9 +550,6 @@ func (e subLineEmitter) addText(r InlineItemResult, shown *text.ShapeResult, con
 			TabStopInterval:   tabInterval,
 		}
 		frag.setTextRange(offsets, laid, from+segment.start, from+segment.start+len(segment.text))
-		if from+segment.start+len(segment.text) == shownEnd {
-			frag.LeftOutSpacing = r.leftOutSpacing(e.textContent)
-		}
 		e.lineBox.AddChild(LogicalLineItem{Fragment: frag, InlineItem: e.lineItem(r.Item), Offset: LogicalOffset{InlineOffset: offset.InlineOffset + segment.offset, BlockOffset: offset.BlockOffset}, RelativeOffset: e.relativeOffset, InlineSize: segment.size})
 	}
 }
@@ -570,7 +566,6 @@ func (e subLineEmitter) addText(r InlineItemResult, shown *text.ShapeResult, con
 // third_party/blink/renderer/core/layout/inline/justification_utils.cc:
 // 115-178 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; text items :122-132).
 func (e subLineEmitter) emitJustifiedText(r InlineItemResult, shown *text.ShapeResult, content string, inlinePos, blockPos, textHeight float64, parentNode *html.Node) float64 {
-	style := r.EffectiveStyle()
 	// offsetAt is where byte k of content starts in the unexpanded run.
 	offsetAt := func(k int) float64 {
 		if k <= 0 {
@@ -579,7 +574,7 @@ func (e subLineEmitter) emitJustifiedText(r InlineItemResult, shown *text.ShapeR
 		if k >= len(content) {
 			return r.InlineSize
 		}
-		return min(advanceBefore(shown, content, k, style), r.InlineSize)
+		return min(widthInResult(shown, 0, k), r.InlineSize)
 	}
 	// pos is the unexpanded offset of the next fragment, expanded the
 	// expansion of the spaces emitted so far. emit adds content up to byte

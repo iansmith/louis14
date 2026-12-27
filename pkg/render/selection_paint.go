@@ -881,11 +881,16 @@ func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []s
 	}
 	slices.Sort(offsets)
 	offsets = slices.Compact(offsets)
+	var positions []float64 // of the offsets, in the fragment's ShapeResult
+	if p.info.shapeResult != nil {
+		positions = box.TextShapeResult.CaretPositionsForOffsets(offsets, clusterEnds)
+	}
 
 	// The edges are made from line-left to line-right: in the text's order,
 	// or last first in a right-to-left fragment.
 	if layer.isRightToLeft() {
 		slices.Reverse(offsets)
+		slices.Reverse(positions)
 	}
 	p.edgesInfo = make([]highlightEdgeInfo, len(offsets))
 	for i, offset := range offsets {
@@ -901,10 +906,10 @@ func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []s
 		case isFlowControl(box):
 			tabsAfter := len(box.Text) - p.lineLeftLength(*edge)
 			edge.x = layer.decorationInlineSize() - float64(tabsAfter)*box.TabStopInterval
-		case p.info.shapeResult != nil:
-			edge.x = box.TextShapeResult.CaretPositionForOffset(offset, clusterEnds)
+		case positions != nil:
+			edge.x = positions[i]
 		default:
-			edge.x = before.x + r.measureSegmentAdvance(layer.visualText(p.textBetween(before, *edge)), fontID, layer)
+			edge.x = before.x + r.measureTextPart(p.partBetween(before, *edge), fontID)
 		}
 	}
 	if layer.isRightToLeft() {
@@ -948,10 +953,10 @@ func (p *highlightPainter) lineLeftLength(edge highlightEdgeInfo) int {
 	return edge.offset
 }
 
-// textBetween is the fragment's text between two of its edges, in its own
-// (logical) order.
-func (p *highlightPainter) textBetween(a, b highlightEdgeInfo) string {
-	return p.layer.Box.Text[min(a.offset, b.offset):max(a.offset, b.offset)]
+// partBetween is the layer of the fragment's text between two of its edges,
+// given in either order.
+func (p *highlightPainter) partBetween(a, b highlightEdgeInfo) PaintLayer {
+	return p.layer.textPart(min(a.offset, b.offset), max(a.offset, b.offset))
 }
 
 // lineLeftAndRightForOffsets returns the line-left and the line-right edge
@@ -1113,6 +1118,29 @@ func containingLineBox(textBox *layout.Box) *layout.Box {
 		}
 	}
 	return nil
+}
+
+// textParentBox returns the box whose offset is the parent_offset of textBox's
+// paint: the nearest inline box around it that has a box fragment on its line,
+// or the line box. An inline box without one, a culled one, passes on its
+// parent's (BoxFragmentPainter::PaintBoxItem, core/paint/
+// box_fragment_painter.cc:2263-2287 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// louis14 has no fragment of a box that only has a margin or padding, which
+// Blink does not cull (inlineBoxPaintsOrContains). It returns nil for text that
+// is on no line.
+func textParentBox(textBox *layout.Box) *layout.Box {
+	line := containingLineBox(textBox)
+	if line == nil {
+		return nil
+	}
+	// An inline box's fragment is before the items it holds.
+	before := line.Children[:max(slices.Index(line.Children, textBox), 0)]
+	for _, item := range slices.Backward(before) {
+		if isInlineBoxFragment(item) && isInclusiveAncestor(item.Node, textBox.Node) {
+			return item
+		}
+	}
+	return line
 }
 
 // isBeforeSoftLineBreak mirrors InlineCursor::IsBeforeSoftLineBreak

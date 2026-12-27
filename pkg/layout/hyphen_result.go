@@ -16,15 +16,7 @@ type hyphenResult struct {
 	added      bool
 	text       string
 	inlineSize float64
-	// textSpacing is the letter-spacing between the result's text and the
-	// hyphen where the text's size does not have it: 0 after a soft hyphen
-	// (lastLetterSpacing). The text's part of the result has it, not
-	// the hyphen's.
-	textSpacing float64
 }
-
-// advance is how much wider the hyphen makes its result.
-func (h hyphenResult) advance() float64 { return h.textSpacing + h.inlineSize }
 
 // hyphenString is the string a hyphen of style's text shows: its
 // hyphenate-character, which may be empty, and for auto U+2010 where the
@@ -41,19 +33,14 @@ func hyphenString(style *css.Style, font *text.Font) string {
 	return "-"
 }
 
-// shapeHyphen is the hyphen of item's text from offset start to end, in the
-// style the line measures it in (InlineItemResult::ShapeHyphen,
-// core/layout/inline/inline_item_result.cc:28-33 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
-func (lb *LineBreaker) shapeHyphen(item *InlineItem, start, end int) hyphenResult {
+// shapeHyphen is the hyphen of a text of item, in the style the line measures
+// it in (InlineItemResult::ShapeHyphen, core/layout/inline/
+// inline_item_result.cc:28-33 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (lb *LineBreaker) shapeHyphen(item *InlineItem) hyphenResult {
 	style := lb.styleOf(item)
 	font := lb.itemsData.shaper.fontOf(style)
 	s := hyphenString(style, font.font)
-	h := hyphenResult{added: true, text: s, inlineSize: font.shape(s, item.BidiLevel).SnappedWidth().Float64()}
-	if content := lb.itemsData.TextContent; !hasLastLetterSpacing(content, item, end) {
-		h.textSpacing = leftOutLetterSpacing(style, content[start:end])
-	}
-	return h
+	return hyphenResult{added: true, text: s, inlineSize: font.shape(s, item.BidiLevel).SnappedWidth().Float64()}
 }
 
 // hyphenLeft reports whether r's hyphen is line-left of its text. The hyphen is
@@ -70,17 +57,6 @@ func (r *InlineItemResult) textSpan() (offset, size float64) {
 		offset = r.hyphen.inlineSize
 	}
 	return offset, r.InlineSize - r.hyphen.inlineSize
-}
-
-// leftOutSpacing returns the letter-spacing after the text of r, a text item
-// result, that r.InlineSize does not have: none before a hyphen, soft or not, a
-// tab or a break opportunity, where the line breaker added it, and none of a
-// tab, whose size is that of its tab stop.
-func (r *InlineItemResult) leftOutSpacing(textContent string) float64 {
-	if r.justified || r.hyphen.added || r.Item.isTab() || hasLastLetterSpacing(textContent, r.Item, r.TextEnd) {
-		return 0
-	}
-	return leftOutLetterSpacing(r.EffectiveStyle(), textContent[r.TextStart:r.TextEnd])
 }
 
 // hyphenOffset is where the hyphen of r is in the result, from its line-left

@@ -203,6 +203,13 @@ type itemShaper struct {
 	controls *strippedBidiControls
 	segments *InlineItemSegments
 	fonts    text.FontConfig
+	// content is the text, and textStart the offset in it where Blink's text
+	// starts, which does not have the spaces that collapse there.
+	content   string
+	textStart int
+	// wordSpacingAnywhere is whether the text may start with a space that has
+	// word-spacing (allow_word_spacing_anywhere, :1553/:1564).
+	wordSpacingAnywhere bool
 	// styleFonts is the Font of each style, which a ComputedStyle holds.
 	styleFonts map[*css.Style]styleFont
 }
@@ -214,30 +221,33 @@ func (data *InlineItemsData) newItemShaper(fonts text.FontConfig) *itemShaper {
 	}
 	return &itemShaper{
 		shaper: text.NewHarfBuzzShaper(content), controls: data.strippedControls, segments: data.segments, fonts: fonts,
+		content: data.TextContent, wordSpacingAnywhere: cssPreservesWhitespace(data.ContainerStyle),
 		styleFonts: map[*css.Style]styleFont{},
 	}
 }
 
-// styleFont is a Font and the part of its FontDescription that a shaper
-// takes.
+// styleFont is a Font, the part of its FontDescription that a shaper takes, and
+// the spacing in it.
 type styleFont struct {
-	font        *text.Font
-	description text.FontDescription
+	font                       *text.Font
+	description                text.FontDescription
+	letterSpacing, wordSpacing float64
 }
 
-// newStyleFont is the font of style, and the features, size and orientation
-// it shapes text with.
+// newStyleFont is the font of style, and the features, size, orientation and
+// spacing it shapes text with.
 func newStyleFont(style *css.Style, fonts text.FontConfig) styleFont {
 	f := styleFont{font: resolveFont(style, fonts)}
 	f.description.Size, _, _, _, _ = fontPropsFromStyle(style)
 	if style != nil {
 		f.description.Features = text.GetFontFeatures(style)
 		f.description.Orientation = style.ComputeFontOrientation()
+		f.letterSpacing, f.wordSpacing = style.GetLetterSpacing(), style.GetWordSpacing()
 	}
 	return f
 }
 
-// shape shapes content, a text of its own at bidiLevel.
+// shape shapes content, a text of its own at bidiLevel, without spacing.
 func (f styleFont) shape(content string, bidiLevel int) *text.ShapeResult {
 	return text.NewHarfBuzzShaper(content).Shape(f.font, f.description, geometry.Direction(DirectionFromLevel(bidiLevel)), 0, len(content))
 }
@@ -255,10 +265,26 @@ func (s *itemShaper) fontOf(style *css.Style) styleFont {
 // shape shapes the characters from start to before end with the font,
 // direction and segments of item, which has the first of them, in the context
 // of the whole text, each segment of them with its script, orientation and
-// choice of fonts, into one result (ReusingTextShaper::Reshape, :298/:298;
-// InlineItemSegments::ShapeText, inline_item_segment.cc:246/:255). itemIndex is
-// the index of item or of one before it.
+// choice of fonts, into one result with item's letter-spacing and word-spacing
+// (ReusingTextShaper::Reshape, :298/:298; InlineItemSegments::ShapeText,
+// inline_item_segment.cc:246/:255; ShapeResult::ApplySpacing, which Blink calls
+// after it in InlineNode::ShapeText, :1708/:1720, and LineBreaker::ShapeText,
+// line_breaker.cc:2101 @ feb46ee808abee961e9321277b70b55697d3f8ad, :2060 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). itemIndex is the index of item or
+// of one before it.
 func (s *itemShaper) shape(item *InlineItem, itemIndex, start, end int) *text.ShapeResult {
+	result := s.shapeUnspaced(item, itemIndex, start, end)
+	f := s.fontOf(item.Style)
+	textStart := min(s.textStart, start)
+	spacing := text.NewShapeResultSpacing(s.content[textStart:], s.wordSpacingAnywhere)
+	if spacing.SetSpacing(f.letterSpacing, f.wordSpacing) {
+		result.ApplySpacing(spacing, -textStart)
+	}
+	return result
+}
+
+// shapeUnspaced is shape without the spacing.
+func (s *itemShaper) shapeUnspaced(item *InlineItem, itemIndex, start, end int) *text.ShapeResult {
 	var segments []text.RunSegmenterRange
 	if s.segments != nil {
 		segments = s.segments.Ranges(start, end, itemIndex)
@@ -301,12 +327,12 @@ func (data *InlineItemsData) shapeText(shaper *itemShaper) {
 		item.TextShapeResult = nil
 	}
 	var ranges []text.ShapeRange
-	atParagraphStart := true
+	atTextStart, atParagraphStart := true, true
 	for index := 0; index < len(data.Items); {
 		start := data.Items[index]
 		if !start.hasCharactersToShape() {
 			if !start.isOpaqueToCollapsing() {
-				atParagraphStart = start.TextType == TextItemForcedLineBreak
+				atTextStart, atParagraphStart = false, start.TextType == TextItemForcedLineBreak
 			}
 			index++
 			continue
@@ -322,6 +348,9 @@ func (data *InlineItemsData) shapeText(shaper *itemShaper) {
 		if atParagraphStart {
 			textStart := data.endOfLeadingSpaces(index, endIndex)
 			atParagraphStart = textStart == endOffset
+			if atTextStart {
+				shaper.textStart, atTextStart = textStart, atParagraphStart
+			}
 			if textStart > start.StartOffset {
 				firstEnd = textStart
 			}
@@ -330,10 +359,6 @@ func (data *InlineItemsData) shapeText(shaper *itemShaper) {
 		if firstEnd < endOffset {
 			shaper.shape(start, index, firstEnd, endOffset).CopyRange(firstEnd, endOffset, result)
 		}
-		// Blink adds letter-spacing and word-spacing to the result here
-		// (ShapeResult::ApplySpacing, :1716-1726). In louis14 the results are
-		// without spacing, which the line breaker adds as it measures.
-
 		if endOffset == start.EndOffset {
 			start.TextShapeResult = result
 			index++

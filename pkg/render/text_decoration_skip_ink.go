@@ -3,6 +3,8 @@ package render
 import (
 	"sort"
 	"unicode"
+
+	"louis14/pkg/css"
 )
 
 // glyphExtent describes one glyph's inline extent in the same frame as the
@@ -128,36 +130,28 @@ func skipInkSegments(start, end, thickness float64, glyphs []glyphExtent) []inkS
 	return out
 }
 
-// buildGlyphExtentsHorizontal returns the inline-axis (X) extents of each
-// non-whitespace glyph in `text` rendered at `startX`, using the given
-// font + features + letter/word spacing. Whitespace runs are excluded so
-// skip-ink does not punch holes in spaces between words — per CSS Text
-// Decor 4 §1.1.5 the property only skips over glyphs (visible ink), and
-// the spec's separate text-decoration-skip-spaces property covers
-// whitespace handling.
+// skipInkGlyphs returns the extents along the inline axis of each non-space
+// glyph of str, layer's text, which starts at inlineStart, without the spacing
+// after it, or nil when the text skips no ink. A decoration skips glyphs only:
+// the spaces between words are text-decoration-skip-spaces' (CSS Text Decor 4
+// §1.1.5).
 //
-// This is the louis14 stand-in for Blink's per-glyph ink-bounding-box
-// data. For Ahem (1em-square solid glyphs) the per-character advance
-// equals the ink extent exactly, so it matches the spec contract for the
-// text-decoration-skip-ink-*-002 reftests. For real fonts the advance is
-// a superset of the ink extent (in particular for italic / kerning), so
-// the approximation is conservative: it may skip slightly more than the
-// minimum required.
-func (r *Renderer) buildGlyphExtentsHorizontal(text string, fontID int32, features fontFeatureInputs, startX, letterSpacing, wordSpacing float64) []glyphExtent {
-	if text == "" {
+// They stand in for the ink bounds Blink asks its glyphs for, which louis14 has
+// none of yet: a cluster's ink is taken to fill its advance. That is so of
+// Ahem alone, and on other fonts it skips too much (see drawTextDecoration), so
+// text in those skips nothing.
+func (r *Renderer) skipInkGlyphs(layer *PaintLayer, str string, fontID int32, inlineStart float64) []glyphExtent {
+	if layer.TextDecorationSkipInk != css.TextDecorationSkipInkAuto || !layer.FontAhem {
 		return nil
 	}
-	out := make([]glyphExtent, 0, len(text))
-	x := startX
-	for _, ch := range text {
-		cw := r.measureTextStr(string(ch), fontID, features)
-		if !unicode.IsSpace(ch) {
+	var out []glyphExtent
+	x := inlineStart
+	for _, c := range layer.spacedClusters(str) {
+		cw := r.measureTextStr(c.text, fontID, layer.featureInputs())
+		if !unicode.IsSpace(c.first) {
 			out = append(out, glyphExtent{Start: x, End: x + cw})
 		}
-		x += cw + letterSpacing
-		if ch == ' ' {
-			x += wordSpacing
-		}
+		x += cw + c.spacing
 	}
 	return out
 }

@@ -342,9 +342,8 @@ func TestHighlightRangeRect_VerticalTabGoesToItsTabStop(t *testing.T) {
 // can have another width than the stops are apart (ShapeResult::
 // CreateForTabulationCharacters, platform/fonts/shaping/shape_result.cc:
 // 1897-1943 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2093-2139 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). Unlike other text, it covers the
-// letter spacing at a tab's end, which is in the tab's width. The rectangles
-// are Chrome 159's.
+// feb46ee808abee961e9321277b70b55697d3f8ad). It covers the letter spacing at a
+// tab's end, which is in the tab's width. The rectangles are Chrome 159's.
 func TestHighlightRangeRect_SelectedTabs(t *testing.T) {
 	for _, tt := range []struct {
 		style, text string

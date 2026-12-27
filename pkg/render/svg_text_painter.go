@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"unicode"
+	"unicode/utf8"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
@@ -354,29 +355,29 @@ func (tp *svgTextPainter) paintSegmentGlyphs(font *svgTextFont, seg resolvedSVGT
 	// hide it.
 	strokeGlyphs := func(dc textshape.DrawContext) {
 		viewportRight := tp.ctx.viewport.Width()
-		prevEnd := 0.0
-		byteOff := 0
-		for _, ch := range seg.text {
-			chStr := string(ch)
-			byteOff += len(chStr)
-			end := r.measureSegmentAdvance(seg.text[:byteOff], font.fontID, font.layer)
-			// The glyph's own advance is without the letter-spacing after
-			// it; a space, which word-spacing follows, is not stroked.
-			adv := end - prevEnd - font.layer.LetterSpacing
-			glyphX := seg.x + prevEnd
-			// A space has an advance but no glyph contour to stroke — Ahem's
-			// "space" glyph (confirmed via font dump) is a zero-contour
-			// composite, so real Chrome paints nothing there; stroking its
-			// advance box anyway would draw a ring over blank space no
-			// glyph ever occupied.
-			// The glyph's start in the viewport's space: through the
-			// transforms of the fragment, the text and its ancestors, which
-			// holds while they translate or scale along the axes.
-			start := tp.ctx.CurrentTransform.MapPoint(geometry.PointF{X: glyphX, Y: baselineY})
-			if adv > 0 && !unicode.IsSpace(ch) && start.X < viewportRight {
-				paintGlyphBoxStrokeRing(dc, glyphX, baselineY-font.ascent, adv, font.ascent+font.descent, half)
+		pieceX := seg.x
+		for _, piece := range font.layer.spacedPieces(seg.text) {
+			prevEnd := 0.0
+			for i := 0; i < len(piece.text); {
+				ch, size := utf8.DecodeRuneInString(piece.text[i:])
+				i += size
+				end := r.measureTextStr(piece.text[:i], font.fontID, font.layer.featureInputs())
+				adv, glyphX := end-prevEnd, pieceX+prevEnd
+				// A space has an advance but no glyph contour to stroke — Ahem's
+				// "space" glyph (confirmed via font dump) is a zero-contour
+				// composite, so real Chrome paints nothing there; stroking its
+				// advance box anyway would draw a ring over blank space no
+				// glyph ever occupied.
+				// The glyph's start in the viewport's space: through the
+				// transforms of the fragment, the text and its ancestors, which
+				// holds while they translate or scale along the axes.
+				start := tp.ctx.CurrentTransform.MapPoint(geometry.PointF{X: glyphX, Y: baselineY})
+				if adv > 0 && !unicode.IsSpace(ch) && start.X < viewportRight {
+					paintGlyphBoxStrokeRing(dc, glyphX, baselineY-font.ascent, adv, font.ascent+font.descent, half)
+				}
+				prevEnd = end
 			}
-			prevEnd = end
+			pieceX += prevEnd + piece.spacing
 		}
 	}
 	tp.paintIn(tp.op.resolvePaint(seg.strokePaint, strokeOpacity, false), glyphs.Outset(half), strokeGlyphs)

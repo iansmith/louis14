@@ -48,9 +48,15 @@ func TestHyphenStringOnBrokenLines(t *testing.T) {
 		// auto: U+2010, which Ahem has.
 		{`width:35px`, "re&shy;al", "re@0+20 \u2010@20+10 | al@0+20"},
 		// The hyphen takes no letter-spacing or word-spacing, and the text
-		// keeps the letter-spacing after its last letter. louis14 leaves it
-		// out of a text that nothing follows, as efgh; Chrome has it 60 wide.
-		{`hyphenate-character:'/ /';letter-spacing:5px;word-spacing:5px;width:100px`, "abcd&shy;efgh", "abcd@0+60 / /@60+30 | efgh@0+55"},
+		// keeps the letter-spacing after its last letter.
+		{`hyphenate-character:'/ /';letter-spacing:5px;word-spacing:5px;width:100px`, "abcd&shy;efgh", "abcd@0+60 / /@60+30 | efgh@0+60"},
+		{"letter-spacing:5px;width:70px", "abcd&shy;efgh", "abcd@0+60 \u2010@60+10 | efgh@0+60"},
+		{"letter-spacing:5px;width:min-content", "abcd&shy;efgh", "abcd@0+60 \u2010@60+10 | efgh@0+60"},
+		{"letter-spacing:-2px;width:60px", "abcd&shy;efgh", "abcd@0+32 \u2010@32+10 | efgh@0+32"},
+		{"letter-spacing:5px;width:85px;direction:rtl", "abcd&shy;efgh", "abcd@15+60 \u2010@75+10 | efgh@25+60"},
+		{"letter-spacing:5px;width:85px;direction:rtl;unicode-bidi:bidi-override", "abcd&shy;efgh", "\u2010@15+10 dcba@25+60 | hgfe@25+60"},
+		{"letter-spacing:5px;width:85px;hyphens:auto", "implementation", "imple@0+75 \u2010@75+10 | menta@0+75 \u2010@75+10 | tion@0+60"},
+		{"letter-spacing:5px;width:85px;hyphens:auto;direction:rtl", "implementation", "imple@0+75 \u2010@75+10 | menta@0+75 \u2010@75+10 | tion@25+60"},
 		// A right-to-left line has its hyphen left of its text.
 		{`hyphenate-character:'\2022';width:35px;direction:rtl;unicode-bidi:bidi-override`, "re&shy;al", "\u2022@5+10 er@15+20 | la@15+20"},
 		// The hyphen is shaped in the direction of its style, whatever the
