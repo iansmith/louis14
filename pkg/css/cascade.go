@@ -4076,14 +4076,22 @@ func absolutizeComputedLengths(style *Style) {
 	}
 }
 
-// declaredLength is an element's own value of one of the
-// computedLengthProperties from before absolutizeComputedLengths rewrote it,
-// and the value it was rewritten to.
+// declaredLength is an element's own value from before the cascade rewrote it
+// to the value computed against the element's or its parent's font, and that
+// computed value: one of the computedLengthProperties
+// (absolutizeComputedLengths), font-size (convertFontSize), a relative
+// font-weight (convertRelativeFontWeight) or line-height
+// (absolutizeLineHeight).
 type declaredLength struct{ declared, computed string }
 
-// keepDeclaredLength records length for property. The map is shared with the
+// keepDeclaredLength records length for property; a value that computes to
+// itself needs no entry unless it replaces one. The map is shared with the
 // style's clones, so a change replaces it.
 func (s *Style) keepDeclaredLength(property string, length declaredLength) {
+	old, kept := s.declaredLengths[property]
+	if kept && old == length || !kept && length.declared == length.computed {
+		return
+	}
 	lengths := make(map[string]declaredLength, len(s.declaredLengths)+1)
 	maps.Copy(lengths, s.declaredLengths)
 	lengths[property] = length
@@ -5342,6 +5350,7 @@ func fontSizeFromHTMLSize(size string) string {
 // :95/117/139/169 @ 5992657f556bcd9d207a4aca187488462f027cab; unmeasured
 // metrics take the unit fallbacks). It leaves alone the values that compute
 // to themselves: `normal`, a bare number (or a unitless calc()) and plain px.
+// A declared value is kept beside the computed one (ResolveFirstLineFont).
 func absolutizeLineHeight(s *Style, parent *Style) {
 	val, ok := s.Get("line-height")
 	if !ok {
@@ -5369,7 +5378,9 @@ func absolutizeLineHeight(s *Style, parent *Style) {
 		return
 	}
 	if px, ok := computedLineHeightPx(s, v, isMath, parentLh); ok {
-		s.Set("line-height", fmt.Sprintf("%.6gpx", px))
+		computed := fmt.Sprintf("%.6gpx", px)
+		s.keepDeclaredLength("line-height", declaredLength{val, computed})
+		s.Set("line-height", computed)
 	}
 }
 
@@ -5446,6 +5457,9 @@ func fontSizeConversionData(s, parent *Style) calcContext {
 // function of unportedMathFunctions or an if()) is the parent's size too,
 // which is louis14's gap, not Blink's behaviour.
 //
+// A declared value is kept beside the size it computed to, for a first line to
+// compute again (ResolveFirstLineFont).
+//
 // It runs again at the font step (applyFontAndLineHeight), where a late
 // font-size or font-family write takes effect, so it keeps the size it
 // converted beside the text it wrote (Style.fontSize) and computes from that
@@ -5460,12 +5474,13 @@ func convertFontSize(s, parent *Style) {
 	var size fontDescriptionSize
 	isSet := false
 	text, declared := s.Get("font-size")
+	own := text // the declared value the size is computed from
 	switch {
 	// An `inherit` that is not resolved yet (the animations' underlying
 	// style) is the parent's size too.
 	case !declared || isInheritKeyword(text):
 	case text == s.fontSize.source:
-		size, isSet = s.fontSize.size, true
+		size, isSet, own = s.fontSize.size, true, s.lengthForFont("font-size", text)
 	default:
 		size, isSet = convertFontSizeValue(s, parent, text, parentSize)
 	}
@@ -5478,6 +5493,9 @@ func convertFontSize(s, parent *Style) {
 		text = fmt.Sprintf("%.6gpx", specified)
 	}
 	s.setComputedFontSize(size, text)
+	if declared {
+		s.keepDeclaredLength("font-size", declaredLength{own, text})
+	}
 	if parent == nil {
 		s.remFontSize = optionalFloat{value: s.GetFontSize(), ok: true}
 	} else {

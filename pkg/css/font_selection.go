@@ -105,7 +105,9 @@ func convertRelativeFontWeight(s, parent *Style) {
 	if parent != nil {
 		parentWeight = parent.GetFontSelectionRequest().Weight
 	}
-	s.Set("font-weight", formatCSSNumber(relative(parentWeight).Float64()))
+	computed := formatCSSNumber(relative(parentWeight).Float64())
+	s.keepDeclaredLength("font-weight", declaredLength{value, computed})
+	s.Set("font-weight", computed)
 }
 
 // consumeFontWeightNumber is the number of ConsumeFontWeight

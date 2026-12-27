@@ -176,10 +176,10 @@ type Style struct {
 	// map (setExplicitInheritance).
 	explicitInheritance map[string]bool
 
-	// declaredLengths holds the element's own values that
-	// absolutizeComputedLengths rewrote, by property; an inherited value has
-	// none. No Blink analog: Blink runs the cascade again when a ::first-line
-	// font changes what a length computes to (lengthForFont). Shared by
+	// declaredLengths holds the element's own values that the cascade rewrote
+	// (declaredLength), by property; an inherited value has none. No Blink
+	// analog: Blink runs the cascade again when a ::first-line font changes
+	// what a value computes to (lengthForFont, ResolveFirstLineFont). Shared by
 	// reference across Clone() and never mutated: a change replaces the map
 	// (keepDeclaredLength).
 	declaredLengths map[string]declaredLength
@@ -7659,9 +7659,9 @@ func (s *Style) usedSpacing(property string) float64 {
 }
 
 // lengthForFont returns what to resolve for property, whose stored value is
-// val: the element's own declared value if absolutizeComputedLengths rewrote
-// it to val, so that the length is of the font the style has now. Layout gives
-// a style the ::first-line font without running the cascade again.
+// val: the element's own declared value if the cascade rewrote it to val, so
+// that it is of the font the style, or its parent, has now. Layout gives a
+// style the ::first-line font without running the cascade again.
 func (s *Style) lengthForFont(property, val string) string {
 	if length, ok := s.declaredLengths[property]; ok && length.computed == val {
 		return length.declared

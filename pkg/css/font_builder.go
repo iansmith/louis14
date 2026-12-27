@@ -120,6 +120,44 @@ func updateSpecifiedSize(size fontDescriptionSize, isMonospace, parentIsMonospac
 	return checkForGenericFamilyChange(size, isMonospace, parentIsMonospace)
 }
 
+// ResolveFirstLineFont builds the font of s, an element's style on a first
+// line, below parent, its parent's style on that line. A font-size,
+// font-weight or line-height the element declares itself (declared, by
+// property) computes again, so smaller, em, % and bolder are of the fonts on
+// that line; a font-size or font-weight it does not declare it inherits from
+// parent. s's font-family must be final. Blink resolves each element on a
+// first line again with the parent's first-line style as its parent
+// (kPseudoIdFirstLineInherited,
+// blink::LayoutObject::FirstLineStyleWithoutFallback,
+// core/layout/layout_object.cc:4856-4948 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :4320-4415 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *Style) ResolveFirstLineFont(parent *Style, declared map[string]bool, fs FontSelector) {
+	if declared["font-size"] {
+		s.restoreDeclared("font-size")
+	} else {
+		s.Set("font-size", "inherit")
+	}
+	if declared["font-weight"] {
+		s.restoreDeclared("font-weight")
+	} else if val, ok := parent.Get("font-weight"); ok {
+		s.Set("font-weight", val)
+	}
+	if declared["line-height"] {
+		s.restoreDeclared("line-height")
+	}
+	s.fontSelector = fs
+	applyFontAndLineHeight(s, parent)
+}
+
+// restoreDeclared writes back the value the element declared for property, to
+// be computed again.
+func (s *Style) restoreDeclared(property string) {
+	if val, ok := s.Get(property); ok {
+		s.Set(property, s.lengthForFont(property, val))
+	}
+}
+
 // isPercentage is CSSPrimitiveValue::IsPercentage
 // (core/css/css_primitive_value.cc:195-200 @
 // feb46ee808abee961e9321277b70b55697d3f8ad, :194-199 @

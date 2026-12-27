@@ -8,8 +8,8 @@ import (
 
 // An element on the first line is resolved again with its parent's first-line
 // style as the inheritance parent (blink::LayoutObject::
-// FirstLineStyleWithoutFallback, core/layout/layout_object.cc:4856-4954 @
-// feb46ee808abee961e9321277b70b55697d3f8ad, :4340-4440 @
+// FirstLineStyleWithoutFallback, core/layout/layout_object.cc:4856-4948 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :4320-4415 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a relative font-size or
 // font-weight of its own computes against that. All values are Chrome 159's.
 
@@ -147,6 +147,27 @@ func TestFirstLineStyle_RelativeFontSizeBreaks(t *testing.T) {
 		}
 		if got := strings.Join(strings.Fields(first.String()), " "); got != tc.want {
 			t.Errorf("first line = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+// An element's own em or percentage line-height is of the font it has on the
+// first line; the one the block's first line inherits stays the computed
+// length. Chrome 159 gives these heights to the block of the two lines.
+func TestFirstLineStyle_LineHeightOfRelativeFont(t *testing.T) {
+	const sheet = `p { margin: 0; } p::first-line { font-size: 40px; }`
+	for _, tc := range []struct {
+		body string
+		want float64
+	}{
+		{`<p id=p><span style="line-height: 2em">X</span><br>X</p>`, 80 + 20},
+		{`<p id=p><span style="line-height: 200%">X</span><br>X</p>`, 80 + 20},
+		{`<p id=p style="line-height: 2em"><span>X</span><br>X</p>`, 32 + 32},
+		{`<p id=p style="line-height: 200%"><span>X</span><br>X</p>`, 32 + 32},
+	} {
+		root := layoutRootTestHTML(t, `<!DOCTYPE html><style>body { font: 16px/1.25 serif; } `+sheet+`</style>`+tc.body)
+		if got := findBoxByID(root, "p").Height; got != tc.want {
+			t.Errorf("%s: height = %v, want %v", tc.body, got, tc.want)
 		}
 	}
 }
