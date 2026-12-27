@@ -17,7 +17,7 @@ func TestLineStyleKeywords_Border(t *testing.T) {
 		{"upper case", `border-style:NONE`, BorderStyleEdge{"none", "none", "none", "none"}},
 		{"mixed case shorthand", `border-style:Solid DASHED none Double`, BorderStyleEdge{"solid", "dashed", "none", "double"}},
 		{"longhands", `border-top-style:HIDDEN;border-left-style:InSeT`, BorderStyleEdge{"hidden", "none", "none", "inset"}},
-		{"logical", `border-style:solid;border-block-start-style:NONE;border-inline-style:DOTTED none`, BorderStyleEdge{"none", "none", "solid", "dotted"}},
+		{"logical", `border-style:solid;border-block-start-style:NONE;border-inline-start-style:DOTTED;border-inline-end-style:None`, BorderStyleEdge{"none", "none", "solid", "dotted"}},
 		{"side shorthand", `border-top:1px SOLID`, BorderStyleEdge{"solid", "none", "none", "none"}},
 		{"var()", `--s:NoNe;border-style:solid;border-style:var(--s)`, BorderStyleEdge{"none", "none", "none", "none"}},
 		{"var() longhand", `--s:DOTTED;border-top-style:var(--s)`, BorderStyleEdge{"dotted", "none", "none", "none"}},

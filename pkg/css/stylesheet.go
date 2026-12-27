@@ -5548,6 +5548,7 @@ func validateDeclaredLonghand(prop, value string) (string, bool) {
 	if keyword, wide := cssWideKeyword(value); wide {
 		return keyword, true
 	}
+	longhand := longhandOfStorageKey(prop)
 	switch {
 	case isColorProperty(prop):
 		return value, isValidColorValue(value)
@@ -5567,16 +5568,16 @@ func validateDeclaredLonghand(prop, value string) (string, bool) {
 		value = strings.TrimSpace(value)
 		return value, isDeferredOrCSSWideValue(value) || strings.EqualFold(value, "auto") ||
 			isQuotedStringValue(value) && CSSStringValue(value) != value
-	case longhandValueParsers[longhandOfStorageKey(prop)].parse != nil:
+	case longhandValueParsers[longhand].parse != nil:
 		if isDeferredOrCSSWideValue(value) {
 			return value, true
 		}
-		return parseDeclaredLonghand(longhandOfStorageKey(prop), value)
-	case keywordPropertyValues[prop] != nil:
+		return parseDeclaredLonghand(longhand, value)
+	case keywordPropertyValues[longhand] != nil:
 		if isDeferredOrCSSWideValue(value) {
 			return value, true
 		}
-		return consumeKeywordPropertyValue(prop, value)
+		return consumeKeywordPropertyValue(longhand, value)
 	case isFontVariantKeywordLonghand[prop]:
 		if isDeferredOrCSSWideValue(value) {
 			return value, true
@@ -6105,16 +6106,12 @@ func isValidColumnRuleShorthand(value string) bool {
 	return true
 }
 
-// isLineStyleKeyword reports whether part is one of the CSS Backgrounds 3
-// `<line-style>` keywords accepted by border-style / column-rule-style etc.
+// isLineStyleKeyword reports whether part, in lower case, is one of the CSS
+// Backgrounds 3 `<line-style>` keywords accepted by border-style /
+// column-rule-style etc.
 // (https://drafts.csswg.org/css-backgrounds-3/#typedef-line-style).
 func isLineStyleKeyword(part string) bool {
-	switch part {
-	case "none", "hidden", "dotted", "dashed", "solid", "double",
-		"groove", "ridge", "inset", "outset":
-		return true
-	}
-	return false
+	return slices.Contains(lineStyleKeywords, part)
 }
 
 // isValidGapValue checks if value is a valid row-gap or column-gap:

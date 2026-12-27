@@ -3520,7 +3520,7 @@ func expandOutlineShorthand(style *Style, value string) {
 	width, outlineStyle, color, ok := lineShorthandComponents(value,
 		// CSS UI 4 §4: `auto` is a valid outline-style, painted as Blink's
 		// focus ring (drawFocusRing in pkg/render), and `hidden` is not.
-		func(part string) bool { return part == "auto" || part != "hidden" && isLineStyleKeyword(part) })
+		func(part string) bool { return slices.Contains(outlineStyleKeywords, part) })
 	if !ok {
 		return
 	}
