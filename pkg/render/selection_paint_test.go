@@ -175,13 +175,13 @@ func TestSelectionOverlapForTextNode_NestedAncestorContainer(t *testing.T) {
 // `display: inline` div with `background-color: red` (own background) and
 // `font-size: 300%` (so line-height: normal's 1.2x default exceeds the
 // font's em box). pkg/layout/inline_layout.go emits that own background
-// as a SEPARATE sibling PhysicalFragment from the text fragment, which was
-// then as high as the line box: taller than, and starting higher than, the
-// text fragment's own (always em-box-sized) box. Since LOU-1545 it is as
-// high as the font, so only borders and padding make it taller. Using the text fragment's own (Y, Height) for the ::selection
-// background rect left a gap at the top where the originating red
-// background showed through. caretBlockExtent must return the
-// SIBLING background fragment's (Y, Height), not the text box's own.
+// as a SEPARATE sibling PhysicalFragment from the text fragment. It was then
+// as high as the line box: taller than, and starting higher than, the text
+// fragment's own (always em-box-sized) box. (Since LOU-1545 only borders and
+// padding make it taller.) Using the text fragment's own (Y, Height) for the
+// ::selection background rect left a gap at the top where the originating red
+// background showed through. caretBlockExtent must return the SIBLING
+// background fragment's (Y, Height), not the text box's own.
 func TestCaretBlockExtent_UsesSiblingBackgroundFragment(t *testing.T) {
 	divNode := &html.Node{Type: html.ElementNode, TagName: "div"}
 	parent := &layout.Box{Node: nil} // anonymous block, like the real tree

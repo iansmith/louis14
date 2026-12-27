@@ -58,6 +58,41 @@ func TestFirstLineBackgroundIsNotPaintedAgainByInlineBoxes(t *testing.T) {
 	}
 }
 
+// A box that declares `background: inherit` has the background of its
+// parent's first-line style: that of ::first-line, which itself does not
+// inherit the block's (LayoutObject::FirstLineStyleWithoutFallback, as
+// above). The rectangles are Chrome 159's.
+func TestInlineBoxInheritsFirstLineBackground(t *testing.T) {
+	const inherit = `<span style="background:inherit;font-size:20px">A</span>`
+	onLine, inBox := image.Rect(0, 46, 32, 58), image.Rect(0, 40, 32, 60)
+	for _, c := range []struct {
+		name, body string
+		want       image.Rectangle
+	}{
+		{"inherit", `<p class="line">A` + inherit + `</p>`, inBox},
+		{"background-color alone", `<p class="line">A<span style="background-color:inherit;font-size:20px">A</span></p>`, inBox},
+		{"::before", `<p class="line before">A</p>`, inBox},
+		{"from a box that inherits it", `<p class="line">A<span style="background:inherit">` + inherit + `</span></p>`, inBox},
+		{"from a box without one", `<p class="line">A<span>` + inherit + `</span></p>`, onLine},
+		{"from a box with background: none", `<p class="line">A<span style="background:none">` + inherit + `</span></p>`, onLine},
+		{"animated", `<p class="line">A<span class="animated" style="background:inherit;font-size:20px">A</span></p>`, onLine},
+		{"::before, animated", `<p class="line before animated">A</p>`, onLine},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			img := renderClearAhem(t, "line-height:2", c.body)
+			if got := inkBounds(img); got != c.want {
+				t.Errorf("painted %v, want %v", got, c.want)
+			}
+		})
+	}
+
+	// Above the ::first-line box, the block's own background shows once.
+	img := renderClearAhem(t, "line-height:2", `<p class="clear" style="background:#00f8">A`+inherit+`</p>`)
+	if block, box := img.RGBAAt(6, 42), img.RGBAAt(22, 42); box != block {
+		t.Errorf("background %v in the box, %v beside it", box, block)
+	}
+}
+
 // renderClearAhem renders body in a box of the given style 30px down the page,
 // in transparent 12px Ahem.
 func renderClearAhem(t *testing.T, style, body string) *image.RGBA {
@@ -67,5 +102,9 @@ body, p { margin: 0 }
 div { position: absolute; top: 30px; left: 0; font: 12px Ahem; color: transparent }
 .letter::first-letter, .line::first-line { background: black }
 .translucent::first-line { background: #00f8 }
+.clear::first-line { color: transparent }
+.before::before { content: "A"; background: inherit; font-size: 20px }
+span.animated, .animated::before { animation: clear 10s -5s paused }
+@keyframes clear { from, to { background-color: transparent } }
 </style><div style="`+style+`">`+body+`</div>`, 100, 100)
 }
