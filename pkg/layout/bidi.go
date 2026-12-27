@@ -1474,8 +1474,15 @@ func lineInlineBoxes(results []InlineItemResult, order []int, entering int) []li
 // it, moves the line-right edge to its last fragment
 // (BoxData::UpdateFragmentEdges, the same file :837-853 @ feb46ee8).
 func placeInlineBoxEdges(results []InlineItemResult, entering int) {
+	placeInlineBoxTags(results, entering, false)
+}
+
+// placeInlineBoxTags is placeInlineBoxEdges, but for openIsLeft: then the open
+// tag is on the line-left of an RTL box too.
+func placeInlineBoxTags(results []InlineItemResult, entering int, openIsLeft bool) {
+	openIsRight := func(tag *InlineItemResult) bool { return !openIsLeft && tag.isRTLInlineBox() }
 	order := logicalOrder(results)
-	if slices.IsSorted(order) && !slices.ContainsFunc(results, func(r InlineItemResult) bool { return r.isRTLInlineBox() }) {
+	if slices.IsSorted(order) && !slices.ContainsFunc(results, func(r InlineItemResult) bool { return openIsRight(&r) }) {
 		return
 	}
 	// before and after hold the tags that go around each place of the line;
@@ -1492,7 +1499,7 @@ func placeInlineBoxEdges(results []InlineItemResult, entering int) {
 		if left < 0 && right < 0 {
 			continue
 		}
-		if results[order[max(left, right)]].isRTLInlineBox() {
+		if openIsRight(&results[order[max(left, right)]]) {
 			left, right = right, left
 		}
 		first, last := len(results), -1
