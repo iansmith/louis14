@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // CSSFetcher is a function that fetches CSS content from a URI.
@@ -41,6 +42,10 @@ type Parser struct {
 	// current node, is the early insertion mode: see
 	// processStartTagBeforeInBody.
 	htmlElement, headElement, bodyElement *Node
+	// templateModes is the insertion mode of the contents of each open HTML
+	// <template>, and of a fragment's context that is one, that has left
+	// inTemplateContentsMode (HTMLTreeBuilder::template_insertion_modes_).
+	templateModes map[*Node]insertionMode
 	// leftInitialMode is set once the tree builder has left kInitialMode,
 	// the one insertion mode the open elements do not tell from the next
 	// (kBeforeHTMLMode): in it a doctype gives the document its
@@ -94,6 +99,12 @@ func (p *Parser) setXML(isXML bool) {
 	p.isXML, p.tokenizer.xml, p.doc.IsXML = isXML, isXML, isXML
 }
 
+// usesHTMLTreeBuilder reports whether Blink would build the tree with its
+// HTMLTreeBuilder: XMLDocumentParser has no insertion modes.
+func (p *Parser) usesHTMLTreeBuilder() bool {
+	return !p.isXML && !p.xmlFragment
+}
+
 func (p *Parser) Parse() (*Document, error) {
 	// Phase 2: Initialize stack with root node
 	p.stack = []*Node{p.doc.Root}
@@ -122,6 +133,27 @@ func (p *Parser) Parse() (*Document, error) {
 			}
 			if p.isXML {
 				p.startElementNs(node)
+			}
+
+			// An HTML start tag in a fragment's foreign content pops out of it
+			// before the HTML rules take it.
+			breakout := p.htmlStartTagsBreakOut && isForeignContentBreakoutStartTag(node)
+			p.startTagIsHTML = breakout || p.htmlStartTagsBreakOut && p.currentParent() != p.doc.Root
+			if breakout {
+				p.popUntil(isForeignContentScopeMarker)
+			}
+
+			// The insertion mode: close an open cell/row/row group and insert
+			// implied <tbody>/<tr>/<colgroup>, or make no element of the tag,
+			// which still implies the html, head and body. Tokens in foreign
+			// content bypass it (HTMLTreeBuilder::ConstructTree,
+			// html_tree_builder.cc:469-472 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			if p.usesHTMLTreeBuilder() && !p.processTokenInForeignContent(token.TagName) && !p.processStartTag(node) {
+				if !p.fragmentMode {
+					p.defaultsBeforeInBody()
+				}
+				continue
 			}
 
 			// Special handling for <script> tags in normal mode: extract
@@ -203,14 +235,6 @@ func (p *Parser) Parse() (*Document, error) {
 				}
 			}
 
-			// An HTML start tag in a fragment's foreign content pops out of it
-			// before the HTML rules take it.
-			breakout := p.htmlStartTagsBreakOut && isForeignContentBreakoutStartTag(node)
-			p.startTagIsHTML = breakout || p.htmlStartTagsBreakOut && p.currentParent() != p.doc.Root
-			if breakout {
-				p.popUntil(isForeignContentScopeMarker)
-			}
-
 			// Auto-close <p> when a block-level element is encountered inside it
 			if !p.isXML && p.isBlockElement(token.TagName) {
 				p.autoCloseP()
@@ -221,10 +245,6 @@ func (p *Parser) Parse() (*Document, error) {
 			if !p.isXML {
 				p.autoCloseListItem(token.TagName)
 			}
-
-			// Table insertion modes: close an open cell/row/row group and
-			// insert implied <tbody>/<tr>/<colgroup> (Blink HTMLTreeBuilder).
-			p.processStartTagForTable(token.TagName)
 
 			// Ruby: <rb>/<rtc>/<rt>/<rp> close the open ruby elements
 			// before them (Blink HTMLTreeBuilder).
@@ -332,7 +352,7 @@ func (p *Parser) Parse() (*Document, error) {
 			// except on the html, head and body, which the insertion
 			// modes need open.
 			// In XML the flag alone decides.
-			if (p.isXML || !p.isSelfClosing(token.TagName)) && (!token.SelfClosing || p.staysOpenWhenSelfClosing(node)) {
+			if (p.isXML || !p.isSelfClosing(node.TagName)) && (!token.SelfClosing || p.staysOpenWhenSelfClosing(node)) {
 				// Push onto stack to become new parent
 				p.push(node)
 			}
@@ -362,6 +382,9 @@ func (p *Parser) Parse() (*Document, error) {
 					text = text[1:]
 					rawText = text
 				}
+			}
+			if p.usesHTMLTreeBuilder() && p.takesOnlyWhiteSpace() {
+				text, rawText = htmlSpaces(text), htmlSpaces(rawText)
 			}
 			// An XML document has no text outside its document element.
 			if text != "" && !(p.isXML && parent == p.doc.Root) {
@@ -413,9 +436,7 @@ func (p *Parser) Parse() (*Document, error) {
 // :1949-2005 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), where html, head
 // and body tags make no element (InsertHTMLHtmlStartTagInBody,
 // html_construction_site.cc:624-632; the body and head cases of
-// ProcessStartTagForInBody, :795-805, :1177-1185). louis14 parses every
-// fragment as "in body": a context element decides only the namespace of its
-// elements (insertElement).
+// ProcessStartTagForInBody, :795-805, :1177-1185).
 func (p *Parser) parentForStartTag(node *Node) *Node {
 	switch {
 	case p.isXML:
@@ -574,8 +595,9 @@ func (p *Parser) processStartTagBeforeInBody(node *Node) *Node {
 }
 
 // defaultsBeforeInBody leaves the tree builder "in body" for
-// non-whitespace characters: every DefaultFor… from the current mode on, as
-// ProcessCharacterBuffer falls through them.
+// non-whitespace characters and for start tags that make no element: every
+// DefaultFor… from the current mode on, as ProcessCharacterBuffer and
+// ProcessStartTag fall through them.
 func (p *Parser) defaultsBeforeInBody() {
 	if p.htmlElement == nil {
 		p.defaultForBeforeHTML()
@@ -964,33 +986,46 @@ func (p *Parser) closeTag(tagName string) {
 	// html_element_stack.cc:47-56) and special elements for
 	// ProcessAnyOtherEndTagForInBody (html_tree_builder.cc:1730) @ the same
 	// SHA. Unmatched end tags are ignored.
+	if isTableStructureTag(tagName) {
+		p.processEndTagInTableScope(tagName)
+		return
+	}
 	// </template> goes to the innermost open template, whatever is open in
 	// it (ProcessTemplateEndTag, html_tree_builder.cc:1248-1270 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	//
+	// Unlike a table part's, these end tags close a foreign element too, past
+	// HTML ones that are still open: Blink has closed those by then, by rules
+	// louis14 does not have (the headings, <a>, <button>, the active formatting
+	// list).
 	marker := isCellOrTableScopeMarker
-	if tagName == "template" {
+	switch tagName {
+	case "template":
 		marker = isTemplateScopeMarker
-	} else if tagName == "caption" || tagName == "colgroup" || tagName == "tr" || tagName == "table" ||
-		isTableCellContextTag(tagName) || isTableBodyContextTag(tagName) {
+	case "table":
 		marker = isTableScopeMarker
 	}
-	if i := p.inScopeCommon(marker, tagName); i >= 0 {
+	if i := p.topmostInScope(marker, func(n *Node) bool { return n.TagName == tagName }); i >= 0 {
 		p.popUntilPopped(i)
 	}
 }
 
 // insertionMode is the subset of Blink's HTMLTreeBuilder::InsertionMode
 // (core/html/parser/html_tree_builder.h @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) that the table start-tag rules
-// distinguish. louis14's tree builder keeps no explicit mode state: the mode
-// is recomputed from the stack of open elements on demand, exactly as
-// ResetInsertionModeAppropriately does (html_tree_builder.cc:1949-2005 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Every non-table mode collapses
-// to inOtherMode, where the table rules do not apply.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) that the start-tag rules
+// distinguish. louis14's tree builder keeps no explicit mode state but that
+// of a template's contents (templateModes): the mode is recomputed from the
+// stack of open elements on demand, exactly as
+// ResetInsertionModeAppropriately does. Every other mode collapses to
+// inOtherMode, where the "in body" rules apply; processStartTagBeforeInBody
+// has the ones before it.
 type insertionMode int
 
 const (
-	inOtherMode insertionMode = iota
+	// inTemplateContentsMode is the zero value: the mode of a template that
+	// templateModes does not have.
+	inTemplateContentsMode insertionMode = iota
+	inOtherMode
 	inTableMode
 	inCaptionMode
 	inColumnGroupMode
@@ -1000,20 +1035,32 @@ const (
 )
 
 // resetInsertionModeAppropriately mirrors HTMLTreeBuilder::
-// ResetInsertionModeAppropriately (html_tree_builder.cc:1949-2005 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), restricted to the table
-// modes: the nearest table-structure element on the stack picks the mode;
-// template/head/body/html (or reaching the document root) means a non-table
-// mode. Only HTML-namespace items count (item->IsHTMLNamespace()).
+// ResetInsertionModeAppropriately (html_tree_builder.cc:2043-2101 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1949-2005 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), restricted to the modes above: the
+// nearest open element that has a mode picks it, and a fragment's context
+// element stands in for the parse root. Only HTML-namespace items count
+// (item->IsHTMLNamespace()).
+//
+// Not ported: a context that is the html element starts before the head
+// (kBeforeHeadMode); here it is "in body".
 func (p *Parser) resetInsertionModeAppropriately() insertionMode {
-	for i := len(p.stack) - 1; i >= 1; i-- {
-		n := p.stack[i]
+	for i := len(p.stack) - 1; i >= 0; i-- {
+		n, last := p.stack[i], i == 0
+		if last {
+			n = p.fragmentContext
+		}
+		if n == nil {
+			break
+		}
 		if n.NamespaceURI() != XHTMLNamespaceURI {
 			continue
 		}
 		switch n.TagName {
 		case "td", "th":
-			return inCellMode
+			if !last {
+				return inCellMode
+			}
 		case "tr":
 			return inRowMode
 		case "tbody", "thead", "tfoot":
@@ -1024,7 +1071,9 @@ func (p *Parser) resetInsertionModeAppropriately() insertionMode {
 			return inColumnGroupMode
 		case "table":
 			return inTableMode
-		case "template", "head", "body", "frameset", "html":
+		case "template":
+			return p.templateModes[n]
+		case "head", "body", "frameset", "html":
 			return inOtherMode
 		}
 	}
@@ -1039,9 +1088,10 @@ func isCaptionColOrColgroupTag(tag string) bool {
 	return tag == "caption" || tag == "col" || tag == "colgroup" // CAPTION_COL_OR_COLGROUP_CASES
 }
 
-// isTableStructureTag reports the start tags that end an open cell or row:
-// the union of the case labels at html_tree_builder.cc:1557-1559 / 1573-1576
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+// isTableStructureTag reports the tags of a table's parts. Their start tags end
+// an open cell or caption and make no element "in body": the case labels at
+// html_tree_builder.cc:1602-1608, :1509-1515 and :1199-1212 @
+// feb46ee808abee961e9321277b70b55697d3f8ad.
 func isTableStructureTag(tag string) bool {
 	return isCaptionColOrColgroupTag(tag) || isTableCellContextTag(tag) ||
 		tag == "tr" || isTableBodyContextTag(tag)
@@ -1076,18 +1126,22 @@ func (p *Parser) popUntil(marker func(*Node) bool) {
 }
 
 // inScopeCommon mirrors HTMLElementStack's InScopeCommon template
-// (html_element_stack.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the
-// index of the topmost open element named one of tags, searching down to the
-// first element satisfying marker (inclusive), or -1.
+// (html_element_stack.cc:420-454 @ feb46ee808abee961e9321277b70b55697d3f8ad):
+// the index of the topmost open HTML element named one of tags, searching down
+// to the first element satisfying marker (inclusive), or -1.
 func (p *Parser) inScopeCommon(marker func(*Node) bool, tags ...string) int {
+	return p.topmostInScope(marker, func(n *Node) bool { return slices.ContainsFunc(tags, n.HasHTMLTagName) })
+}
+
+// topmostInScope returns the index of the topmost open element that satisfies
+// match, searching down to the first element satisfying marker (inclusive), or
+// -1.
+func (p *Parser) topmostInScope(marker, match func(*Node) bool) int {
 	for i := len(p.stack) - 1; i >= 1; i-- {
-		n := p.stack[i]
-		for _, t := range tags {
-			if n.TagName == t {
-				return i
-			}
+		if match(p.stack[i]) {
+			return i
 		}
-		if marker(n) {
+		if marker(p.stack[i]) {
 			return -1
 		}
 	}
@@ -1137,12 +1191,7 @@ func (p *Parser) processFakeStartTag(tag string) {
 // the fake </td> or </th> pops through the open cell
 // (ProcessEndTagForInCell, :2096-2107), leaving the row as current node.
 func (p *Parser) closeTheCell() bool {
-	i := p.inTableScope("td", "th")
-	if i < 0 {
-		return false
-	}
-	p.popUntilPopped(i)
-	return true
+	return p.processEndTagInTableScope("td", "th")
 }
 
 // processTrEndTagForInRow mirrors HTMLTreeBuilder::ProcessTrEndTagForInRow
@@ -1156,130 +1205,206 @@ func (p *Parser) processTrEndTagForInRow() bool {
 	return true
 }
 
-// processStartTagForTable runs the table insertion modes' start-tag rules
-// for tag before the generic insertion path inserts it as the current
-// node. It mirrors the kInTableMode / kInCaptionMode / kInColumnGroupMode /
-// kInTableBodyMode / kInRowMode / kInCellMode arms of
-// HTMLTreeBuilder::ProcessStartTag (html_tree_builder.cc:1497-1590 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) plus ProcessStartTagForInTable
-// (:1316-1393). Blink's "reprocess the token" (ProcessStartTag(token) after a
-// mode change) is the loop's continue; returning lets the caller insert the
-// element.
+// processStartTag runs the insertion mode's rules for node's start tag before
+// the generic insertion path inserts node under the current node, and reports
+// whether the tag makes an element at all. It mirrors the kInBodyMode and
+// later cases of HTMLTreeBuilder::ProcessStartTag (html_tree_builder.cc:
+// 1493-1740 @ feb46ee808abee961e9321277b70b55697d3f8ad, as are the line numbers
+// in it), and like it calls itself to reprocess the tag after a mode change;
+// for the modes before those see processStartTagBeforeInBody.
+//
+// An end tag that a start tag implies is ignored in a fragment or a template
+// without the element, and the start tag with it.
 //
 // Not modelled: foster parenting of non-table content inside a table (the
-// RedirectToFosterParentGuard at :1392) and the active-formatting-element
+// RedirectToFosterParentGuard at :1423) and the active-formatting-element
 // markers; such content stays where louis14 already puts it (the current
-// node). XML documents are parsed by Blink's XMLDocumentParser, not the
-// HTML tree builder, so none of this applies to them.
-func (p *Parser) processStartTagForTable(tag string) {
-	if p.isXML {
-		return
-	}
-	// Tokens in foreign content bypass the insertion modes
-	// (HTMLTreeBuilder::ProcessToken → ProcessTokenInForeignContent). The
-	// loop below only pops or inserts HTML elements, so this holds for
-	// every reprocess iteration.
-	if p.processTokenInForeignContent(tag) {
-		return
-	}
-	for {
-		switch p.resetInsertionModeAppropriately() {
-		case inCellMode: // :1571-1590
-			if !isTableStructureTag(tag) || !p.closeTheCell() {
-				return
-			}
-		case inRowMode: // :1548-1570
-			switch {
-			case isTableCellContextTag(tag):
-				p.popUntil(isTableRowScopeMarker)
-				return
-			case tag == "tr" || isCaptionColOrColgroupTag(tag) || isTableBodyContextTag(tag):
-				if !p.processTrEndTagForInRow() {
-					return
-				}
-			default:
-				if !p.processStartTagForInTable(tag) {
-					return
-				}
-			}
-		case inTableBodyMode: // :1516-1547
-			switch {
-			case tag == "tr":
-				p.popUntil(isTableBodyScopeMarker)
-				return
-			case isTableCellContextTag(tag):
-				p.popUntil(isTableBodyScopeMarker) // ProcessFakeStartTag(kTr) → the tr arm
-				p.processFakeStartTag("tr")
-			case isCaptionColOrColgroupTag(tag) || isTableBodyContextTag(tag):
-				if p.inTableScope("tbody", "thead", "tfoot") < 0 {
-					return
-				}
-				p.popUntil(isTableBodyScopeMarker)
-				p.pop() // ProcessFakeEndTag(current table body)
-			default:
-				if !p.processStartTagForInTable(tag) {
-					return
-				}
-			}
-		case inCaptionMode: // :1478-1489 → ProcessCaptionEndTagForInCaption
-			i := p.inTableScope("caption")
-			if !isTableStructureTag(tag) || i < 0 {
-				return
-			}
-			p.popUntilPopped(i)
-		case inColumnGroupMode: // :1496-1515 → ProcessColgroupEndTagForInColumnGroup
-			if tag == "col" || tag == "template" || p.currentParent().TagName != "colgroup" {
-				return
-			}
-			p.pop()
-		case inTableMode:
-			if !p.processStartTagForInTable(tag) {
-				return
-			}
-		default:
-			return
+// node).
+func (p *Parser) processStartTag(node *Node) bool {
+	tag := node.TagName
+	switch p.resetInsertionModeAppropriately() {
+	case inCellMode: // :1602-1622
+		if isTableStructureTag(tag) {
+			return p.closeTheCell() && p.processStartTag(node)
 		}
+	case inRowMode: // :1579-1601
+		switch {
+		case isTableCellContextTag(tag):
+			p.popUntil(isTableRowScopeMarker)
+			return true
+		case isTableStructureTag(tag):
+			return p.processTrEndTagForInRow() && p.processStartTag(node)
+		}
+		return p.processStartTagForInTable(node)
+	case inTableBodyMode: // :1547-1578
+		switch {
+		case tag == "tr":
+			p.popUntil(isTableBodyScopeMarker)
+			return true
+		case isTableCellContextTag(tag):
+			p.popUntil(isTableBodyScopeMarker) // ProcessFakeStartTag(kTr) → the tr case
+			p.processFakeStartTag("tr")
+			return p.processStartTag(node)
+		case isTableStructureTag(tag):
+			return p.processEndTagInTableScope("tbody", "thead", "tfoot") && p.processStartTag(node)
+		}
+		return p.processStartTagForInTable(node)
+	case inCaptionMode: // :1509-1526
+		if isTableStructureTag(tag) {
+			return p.processEndTagInTableScope("caption") && p.processStartTag(node)
+		}
+	case inColumnGroupMode: // :1527-1546, but an <html> closes the colgroup here
+		if tag == "col" || tag == "template" {
+			return true
+		}
+		return p.processColgroupEndTagForInColumnGroup() && p.processStartTag(node)
+	case inTableMode:
+		return p.processStartTagForInTable(node)
+	case inTemplateContentsMode: // :1699-1739
+		mode := inOtherMode
+		switch {
+		case tag == "template" || tag == "link" || tag == "script" || tag == "style" || tag == "meta":
+			return true
+		case tag == "col":
+			mode = inColumnGroupMode
+		case isCaptionColOrColgroupTag(tag) || isTableBodyContextTag(tag):
+			mode = inTableMode
+		case tag == "tr":
+			mode = inTableBodyMode
+		case isTableCellContextTag(tag):
+			mode = inRowMode
+		}
+		p.setTemplateMode(mode)
+		return p.processStartTag(node)
 	}
+	return p.processStartTagForInBody(node)
+}
+
+// setTemplateMode gives the contents of the innermost open template, or of a
+// fragment's context, their insertion mode.
+func (p *Parser) setTemplateMode(mode insertionMode) {
+	template := p.fragmentContext
+	if i := p.inScopeCommon(isTemplateScopeMarker, "template"); i >= 0 {
+		template = p.stack[i]
+	}
+	if p.templateModes == nil {
+		p.templateModes = map[*Node]insertionMode{}
+	}
+	p.templateModes[template] = mode
+}
+
+// processStartTagForInBody mirrors, of HTMLTreeBuilder::ProcessStartTagForInBody
+// (html_tree_builder.cc:801-1260 @ feb46ee808abee961e9321277b70b55697d3f8ad), that
+// the start tags of a table's parts make no element (:1199-1213), and that an
+// <image> is an <img> (:1060-1064). A <frame> and a <frameset>, which make none
+// either, still do here.
+func (p *Parser) processStartTagForInBody(node *Node) bool {
+	if isTableStructureTag(node.TagName) {
+		return false
+	}
+	if node.TagName == "image" {
+		node.TagName = "img"
+	}
+	return true
 }
 
 // processStartTagForInTable mirrors HTMLTreeBuilder::ProcessStartTagForInTable
-// (html_tree_builder.cc:1316-1393 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-// It reports whether the token must be reprocessed in the new mode.
-func (p *Parser) processStartTagForInTable(tag string) bool {
-	switch {
-	case tag == "caption" || tag == "colgroup" || isTableBodyContextTag(tag):
-		p.popUntil(isTableScopeMarker)
-		return false
+// (html_tree_builder.cc:1347-1425 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :1316-1393 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (p *Parser) processStartTagForInTable(node *Node) bool {
+	switch tag := node.TagName; {
 	case tag == "col":
-		p.popUntil(isTableScopeMarker) // ProcessFakeStartTag(kColgroup) → the colgroup arm
+		p.popUntil(isTableScopeMarker) // ProcessFakeStartTag(kColgroup) → the colgroup case
 		p.processFakeStartTag("colgroup")
+		return p.processStartTag(node)
+	case isCaptionColOrColgroupTag(tag) || isTableBodyContextTag(tag):
+		p.popUntil(isTableScopeMarker)
 		return true
 	case isTableCellContextTag(tag) || tag == "tr":
-		p.popUntil(isTableScopeMarker) // ProcessFakeStartTag(kTbody) → the tbody arm
+		p.popUntil(isTableScopeMarker) // ProcessFakeStartTag(kTbody) → the tbody case
 		p.processFakeStartTag("tbody")
-		return true
+		return p.processStartTag(node)
 	case tag == "table":
-		// ProcessTableEndTagForInTable (:2319-2328): a <table> start tag in
-		// table context closes the open table.
-		i := p.inTableScope("table")
-		if i < 0 {
-			return false
-		}
-		p.popUntilPopped(i)
-		return true
+		// ProcessTableEndTagForInTable (:2415-2424): a <table> start tag in
+		// table context closes the open table, if there is one.
+		return p.processEndTagInTableScope("table") && p.processStartTag(node)
 	}
-	return false
+	return p.processStartTagForInBody(node)
+}
+
+// processEndTagInTableScope closes the nearest element named one of tags if it
+// is in table scope, and reports whether it was: ProcessCaptionEndTagForInCaption
+// and ProcessTableEndTagForInTable (html_tree_builder.cc:2387-2424 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and the end tags of a cell and a
+// table body.
+func (p *Parser) processEndTagInTableScope(tags ...string) bool {
+	i := p.inTableScope(tags...)
+	if i < 0 {
+		return false
+	}
+	p.popUntilPopped(i)
+	return true
+}
+
+// processColgroupEndTagForInColumnGroup closes the open colgroup and reports
+// whether there was one: a template whose contents, or a fragment whose
+// context, puts the parser "in column group" has none (HTMLTreeBuilder::
+// ProcessColgroupEndTagForInColumnGroup, html_tree_builder.cc:1312-1323 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (p *Parser) processColgroupEndTagForInColumnGroup() bool {
+	if !p.currentParent().HasHTMLTagName("colgroup") {
+		return false
+	}
+	p.pop()
+	return true
+}
+
+// takesOnlyWhiteSpace reports whether the insertion mode drops every other
+// character: "in column group" with no colgroup to close (the
+// kInColumnGroupMode case of HTMLTreeBuilder::ProcessCharacterBuffer,
+// html_tree_builder.cc:2794-2810 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+//
+// Not modelled: other characters close an open colgroup.
+func (p *Parser) takesOnlyWhiteSpace() bool {
+	if p.templateModes == nil && p.fragmentContext == nil {
+		return false // an open colgroup is the only way into kInColumnGroupMode
+	}
+	return p.resetInsertionModeAppropriately() == inColumnGroupMode &&
+		!p.currentParent().HasHTMLTagName("colgroup")
+}
+
+// htmlSpaces returns the HTML white space of s.
+func htmlSpaces(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < utf8.RuneSelf && isHTMLSpace(byte(r)) {
+			return r
+		}
+		return -1
+	}, s)
+}
+
+// adjustedCurrentNode returns the node whose namespace decides how a start tag
+// that arrives at the current node current is processed: a fragment's context
+// element stands in for the parse root (HTMLTreeBuilder::
+// AdjustedCurrentStackItem, html_tree_builder.cc:1326-1332 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), except for an HTML start tag in its
+// foreign content.
+func (p *Parser) adjustedCurrentNode(current *Node) *Node {
+	if p.fragmentContext != nil && current == p.doc.Root && !p.startTagIsHTML {
+		return p.fragmentContext
+	}
+	return current
 }
 
 // processTokenInForeignContent reports whether the start tag tag is handled
-// by the foreign-content rules instead of the insertion modes: the current
-// node is a non-HTML element and
+// by the foreign-content rules instead of the insertion modes: the adjusted
+// current node (adjustedCurrentNode) is a non-HTML element and
 // blink::HTMLTreeBuilder::ShouldProcessTokenInForeignContent holds
 // (third_party/blink/renderer/core/html/parser/html_tree_builder.cc:2994-3023
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), the test
 // blink::HTMLTreeBuilder::ConstructTree makes before ProcessToken (:469-472).
 func (p *Parser) processTokenInForeignContent(tag string) bool {
-	cur := p.currentParent()
+	cur := p.adjustedCurrentNode(p.currentParent())
 	return cur.Type == ElementNode && cur.NamespaceURI() != XHTMLNamespaceURI &&
 		shouldProcessTokenInForeignContent(tag, cur)
 }
@@ -1381,11 +1506,9 @@ func isScopeMarker(n *Node) bool {
 // (third_party/blink/renderer/core/html/parser/html_element_stack.cc:476-478
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): whether an HTML element
 // named tag is open with no scope marker above it. InScopeCommon (:419-431)
-// matches HTML-namespace elements only; louis14's inScopeCommon matches by
-// name alone because closeTag also uses it for foreign end tags, so the
-// namespace is checked here.
+// skips a foreign element of that name; here it ends the search.
 func (p *Parser) inScope(tag string) bool {
-	i := p.inScopeCommon(isScopeMarker, tag)
+	i := p.topmostInScope(isScopeMarker, func(n *Node) bool { return n.TagName == tag })
 	return i >= 0 && p.stack[i].NamespaceURI() == XHTMLNamespaceURI
 }
 
@@ -1731,14 +1854,7 @@ func stripCDATA(s string) string {
 // (XHTML) namespace.
 func (p *Parser) insertElement(node, parent *Node) {
 	if !p.isXML {
-		// The adjusted current node: a fragment's context element stands in
-		// for the parse root, except for an HTML start tag in its foreign
-		// content.
-		current := parent
-		if p.fragmentContext != nil && parent == p.doc.Root && !p.startTagIsHTML {
-			current = p.fragmentContext
-		}
-		namespace := namespaceForInsertedElement(node.TagName, current)
+		namespace := namespaceForInsertedElement(node.TagName, p.adjustedCurrentNode(parent))
 		if uri, ok := node.Attributes[xmlnsAttribute]; ok && p.xmlFragment {
 			namespace = uri
 		}

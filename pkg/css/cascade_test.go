@@ -457,7 +457,9 @@ func TestSVGWidthHeightAttrsMapToCSS(t *testing.T) {
 // (svg_image_element.cc:41-64 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b);
 // an HTML-namespace <image> keeps them as attributes.
 func TestSVGImageGeometryAttrsMapToCSS(t *testing.T) {
-	doc, err := html.Parse(`<image x="5" y="5" width="40" height="20"><svg><image x="-5" y="-6" width="40" height="20"/></svg>`)
+	doc, err := html.Parse(`<?xml version="1.0"?><div xmlns="http://www.w3.org/1999/xhtml">` +
+		`<image x="5" y="5" width="40" height="20"/>` +
+		`<svg xmlns="http://www.w3.org/2000/svg"><image x="-5" y="-6" width="40" height="20"/></svg></div>`)
 	if err != nil {
 		t.Fatal(err)
 	}
