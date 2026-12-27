@@ -191,11 +191,13 @@ type LineBreaker struct {
 	// that collapses at the start of such a line has an empty result, and one
 	// whose end is trimmed keeps its CanBreakAfter, for its candidates.
 	isScoring bool
-	// textIndent is the text-indent of the first formatted line, and
-	// hasFirstLineStyle whether it has a ::first-line style
+	// textIndent is the block's text-indent, and isFirstFormattedLine whether
+	// the line being broken is its first formatted one (setLineIndent).
+	// hasFirstLineStyle is whether that line has a ::first-line style
 	// (setLineOpportunity).
-	textIndent        float64
-	hasFirstLineStyle bool
+	textIndent           blockTextIndent
+	isFirstFormattedLine bool
+	hasFirstLineStyle    bool
 
 	// opportunityWidth is the inline size of the line opportunity, less the
 	// text-indent. overrideAvailableWidth, where it is not 0, is the one to
@@ -469,20 +471,59 @@ func (lb *LineBreaker) setBreakAt(point *lineBreakPoint) {
 // core/layout/inline/line_breaker.cc:46-56 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func shouldApplyTextIndent(length float64, flags css.TextIndentFlags, isFirstFormattedLine, isAfterForcedBreak bool) bool {
-	return length != 0 && isFirstFormattedLine && flags&css.TextIndentHanging == 0
+	if length == 0 {
+		return false
+	}
+	isFirstLine := isFirstFormattedLine || (isAfterForcedBreak && flags&css.TextIndentEachLine != 0)
+	return isFirstLine == (flags&css.TextIndentHanging == 0)
+}
+
+// blockTextIndent is the text-indent of the block whose lines are broken. The
+// zero value indents none.
+type blockTextIndent struct {
+	length float64
+	flags  css.TextIndentFlags
+	// cannotContainFirstFormattedLine is true for an anonymous block that comes
+	// after in-flow content of its parent: its first line is not a first line.
+	cannotContainFirstFormattedLine bool
+}
+
+// textIndentOf returns the text-indent of node with percentages of percentBase,
+// or of 0 for an intrinsic size.
+func textIndentOf(node *LayoutInputNode, percentBase float64, percentResolvesToZero bool) blockTextIndent {
+	style := node.Style()
+	if style == nil {
+		return blockTextIndent{}
+	}
+	return blockTextIndent{
+		length:                          style.ResolveTextIndentLength(percentBase, percentResolvesToZero),
+		flags:                           style.GetTextIndentFlags(),
+		cannotContainFirstFormattedLine: !node.canContainFirstFormattedLine(),
+	}
+}
+
+// setLineIndent sets the text-indent of the next line, to be broken. isFirstLine
+// is whether no formatted line is before it. isForcedBreak still says how the
+// line before it ended (LineBreaker::PrepareNextLine, core/layout/inline/
+// line_breaker.cc:829-830 and :848-883 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (lb *LineBreaker) setLineIndent(isFirstLine bool) {
+	indent := lb.textIndent
+	lb.isFirstFormattedLine = isFirstLine && !indent.cannotContainFirstFormattedLine
+	lb.appliedTextIndent = 0
+	if shouldApplyTextIndent(indent.length, indent.flags, lb.isFirstFormattedLine, lb.isForcedBreak) {
+		lb.appliedTextIndent = indent.length
+	}
 }
 
 // setLineOpportunity sets the inline size there is for the next line, which its
 // text-indent takes from, and the style it is broken in. Only the first
-// formatted line is indented and has the ::first-line style, whose font decides
-// where it breaks (the constructor of LineBreaker and PrepareNextLine,
+// formatted line has the ::first-line style, whose font decides where it breaks
+// (the constructor of LineBreaker and PrepareNextLine,
 // core/layout/inline/line_breaker.cc:484-489 and :880-883 @ feb46ee8, :478-482
 // and :876-879 @ a9f50e52).
 func (lb *LineBreaker) setLineOpportunity(inlineSize float64, isFirstLine bool) {
-	lb.appliedTextIndent = 0
-	if isFirstLine {
-		lb.appliedTextIndent = lb.textIndent
-	}
+	lb.setLineIndent(isFirstLine)
 	lb.updateAvailableWidth(inlineSize - lb.appliedTextIndent)
 	lb.useFirstLineStyle = isFirstLine && lb.hasFirstLineStyle
 }
@@ -2187,11 +2228,12 @@ func (lb *LineBreaker) rewindForRetry(line *LineInfo, newEnd int) {
 
 // indentOverflows reports whether the text-indent alone does not fit beside
 // the floats that start the line, which has nothing but spaces and box edges
-// otherwise. Such a line ends as it is, without overflowing
+// otherwise. Such a line ends as it is, without overflowing. Only the first
+// formatted line does this: the indent of another one stays on it
 // (HandleOverflow, core/layout/inline/line_breaker.cc:4216-4236 @ a9f50e52,
 // :4285-4305 @ feb46ee8).
 func (lb *LineBreaker) indentOverflows(line *LineInfo) bool {
-	if lb.availableWidthToFit() >= 0 {
+	if lb.availableWidthToFit() >= 0 || lb.appliedTextIndent != 0 && !lb.isFirstFormattedLine {
 		return false
 	}
 	hasFloat := false
@@ -2212,8 +2254,8 @@ func (lb *LineBreaker) indentOverflows(line *LineInfo) bool {
 }
 
 // endsAfterIndent reports whether the line is over because of indentOverflows.
-// The next one is not indented, unless this one is left empty: the next is
-// then still the first formatted line and moves on to where there is more
+// The next one is not the first formatted line, unless this one is left empty:
+// the next is then still that and moves on to where there is more
 // room, which layout does with this one. A scoreLineBreaker counts the empty
 // line (isScoring).
 func (lb *LineBreaker) endsAfterIndent(line *LineInfo) bool {
@@ -2551,7 +2593,7 @@ func (lb *LineBreaker) handleForcedLineBreak(item *InlineItem, line *LineInfo) {
 			next := items[lb.currentItemIndex]
 			if next.Type == InlineItemCloseTag {
 				lb.handleCloseTag(next, line)
-			} else if next.Type != InlineItemText || cssPreservesWhitespace(next.Style) || !isCSSWhitespaceOnly(lb.itemsData.TextContent[next.StartOffset:next.EndOffset]) {
+			} else if next.Type != InlineItemText || !lb.isEmptyItem(next, next.EndOffset) {
 				break
 			}
 		}
@@ -2881,6 +2923,12 @@ func (lb *LineBreaker) isEmptyItem(item *InlineItem, textEnd int) bool {
 	return lb.isEmptyResult(&InlineItemResult{Item: item, TextStart: item.StartOffset, TextEnd: textEnd})
 }
 
+// isInsideItem reports whether part of item, which the line breaker is at, is
+// before the place it is at.
+func (lb *LineBreaker) isInsideItem(item *InlineItem) bool {
+	return item.hasTextFragment() && lb.currentTextOffset > item.StartOffset
+}
+
 // isPastNonEmptyItem reports whether an item before the place the line breaker
 // is at makes a line box: a line before it is not empty
 // (LineInfo::IsEmptyLine, core/layout/inline/line_info.h:84 @ a9f50e52 and
@@ -2889,13 +2937,42 @@ func (lb *LineBreaker) isPastNonEmptyItem() bool {
 	for i, item := range lb.itemsData.Items[:min(lb.currentItemIndex+1, len(lb.itemsData.Items))] {
 		end := item.EndOffset
 		if i == lb.currentItemIndex {
-			if !item.hasTextFragment() || lb.currentTextOffset <= item.StartOffset {
+			if !lb.isInsideItem(item) {
 				break
 			}
 			end = lb.currentTextOffset
 		}
 		if !lb.isEmptyItem(item, end) {
 			return true
+		}
+	}
+	return false
+}
+
+// followsForcedBreak reports whether the line before the place the line breaker
+// is at ended with a forced break, for a breaker that resumes there
+// (InlineBreakToken::IsForcedBreak, which the constructor of LineBreaker takes,
+// core/layout/inline/line_breaker.cc:558 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The place is after the break and
+// what goes on its line (handleForcedLineBreak), or after a block-in-inline.
+func (lb *LineBreaker) followsForcedBreak() bool {
+	items := lb.itemsData.Items
+	if i := lb.currentItemIndex; i < len(items) && lb.isInsideItem(items[i]) {
+		return false
+	}
+	for i := min(lb.currentItemIndex, len(items)) - 1; i >= 0; i-- {
+		switch item := items[i]; item.Type {
+		case InlineItemBlockInInline:
+			return true
+		case InlineItemControl:
+			return item.TextType == TextItemForcedLineBreak
+		case InlineItemCloseTag:
+		case InlineItemText:
+			if !lb.isEmptyItem(item, item.EndOffset) {
+				return false
+			}
+		default:
+			return false
 		}
 	}
 	return false

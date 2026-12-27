@@ -608,9 +608,10 @@ func (s *lineBreakStrategy) setUpLineBreaker() {
 	}
 }
 
-// isUnindented reports whether the next line has no text-indent even if only
-// floats are before it: it was not the first one of the breaker that made it.
-func (s *lineBreakStrategy) isUnindented() bool {
+// isPastFirstLine reports whether the next line is not the first formatted one
+// even if only floats are before it: it was not the first one of the breaker
+// that made it.
+func (s *lineBreakStrategy) isPastFirstLine() bool {
 	return !s.isUndecided && s.isLineGreedy()
 }
 
@@ -787,6 +788,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		} else {
 			lb.currentTextOffset = itemsData.Items[startItemIndex].StartOffset
 		}
+		lb.isForcedBreak = lb.followsForcedBreak()
 	}
 
 	// Get text-align from the container's style.
@@ -810,9 +812,6 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		}
 	}
 
-	// CSS 2.1 §16.1: text-indent offsets the first line of a block container.
-	// CSS Values §10.2: calc() with percent is resolved against the containing
-	// block's inline-size, same as bare-percent text-indent.
 	// Whether overflowing lines are truncated for 'text-overflow' is fixed
 	// for the block (LayoutBlockFlow::ShouldTruncateOverflowingText).
 	shouldTruncateOverflowingText := bla.node.ShouldTruncateOverflowingText()
@@ -822,9 +821,9 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	// 1330-1336 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a nowrap line
 	// stays beside the floats and overflows.
 	containerWraps := shouldAutoWrap(bla.style)
-	if bla.style != nil {
-		lb.textIndent = bla.style.ResolveTextIndent(contentInlineSize)
-	}
+	// CSS Text §8.1: a percentage of text-indent is of the block's inline-size,
+	// in a calc() too.
+	lb.textIndent = textIndentOf(bla.node, contentInlineSize, false)
 
 	// Phase 3: Break into lines and create line box fragments.
 	// blockOffset starts at initialLetterAdjust so the paragraph text is shifted
@@ -1033,7 +1032,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			strategy.prepare(besideLeadingFloats(exclusionSpace), opportunity)
 		}
 		strategy.setUpLineBreaker()
-		lb.setLineOpportunity(strategy.opportunityOf(opportunity, wdm).inlineSize(), isFirstLine && !strategy.isUnindented())
+		lb.setLineOpportunity(strategy.opportunityOf(opportunity, wdm).inlineSize(), isFirstLine && !strategy.isPastFirstLine())
 		// Each line breaks against the exclusion space current at it, as
 		// Blink constructs each line's LineBreaker with it
 		// (inline/line_breaker.cc:492 @ a9f50e522efa).

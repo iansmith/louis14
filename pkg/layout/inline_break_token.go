@@ -41,10 +41,13 @@ func (i InlineItemTextIndex) IsZero() bool { return i.ItemIndex == 0 && i.TextOf
 // (an inline segment) of a block-in-inline container, or the block whose
 // children are all inline; that of a float's is the block whose inline
 // items hold the float (its item index counts in them), which is never one
-// of the block walk's children. Not ported: the style at the break (louis14 rebuilds the open
-// inline boxes from the items before Start), the first-line, cloned box
-// decoration, line-clamp and past-first-formatted-line flags, and ruby
-// break data (louis14 breaks no ruby column across fragmentainers).
+// of the block walk's children. Not ported: the style at the break (louis14
+// rebuilds the open inline boxes from the items before Start), the first-line,
+// cloned box decoration and line-clamp flags, and ruby break data (louis14
+// breaks no ruby column across fragmentainers). The past-first-formatted-line
+// flag and that of a line ended by a forced line break are not on the token:
+// both are read from the items before Start (isPastNonEmptyItem and
+// followsForcedBreak; IsForcedBreak here is that of a break-between).
 type InlineBreakToken struct {
 	Node  *LayoutInputNode
 	Start InlineItemTextIndex

@@ -46,11 +46,11 @@ func TestCalcWithPercent_UsesElementConversionData(t *testing.T) {
 
 		s := ahemStyle20()
 		s.Set("text-indent", calc)
-		if got, want := s.ResolveTextIndent(100), 10+tc.want; got != want {
-			t.Errorf("text-indent %s of 100: ResolveTextIndent = %v, want %v", calc, got, want)
+		if got, want := s.ResolveTextIndentLength(100, false), 10+tc.want; got != want {
+			t.Errorf("text-indent %s of 100 = %v, want %v", calc, got, want)
 		}
-		if got := s.ResolveTextIndentIntrinsic(); got != tc.want {
-			t.Errorf("text-indent %s: ResolveTextIndentIntrinsic = %v, want %v", calc, got, tc.want)
+		if got := s.ResolveTextIndentLength(0, true); got != tc.want {
+			t.Errorf("text-indent %s intrinsic = %v, want %v", calc, got, tc.want)
 		}
 
 		s = ahemStyle20()
@@ -157,10 +157,10 @@ func TestMathFunctionWithPercent_MinMaxClampLikeCalc(t *testing.T) {
 	if got := s.GetPaddingForWidth(100).Left; got != 40 {
 		t.Errorf("padding-left %s of 100 = %v, want 40", v, got)
 	}
-	if got := s.ResolveTextIndent(1000); got != 40 {
+	if got := s.ResolveTextIndentLength(1000, false); got != 40 {
 		t.Errorf("text-indent min(10%%, 2ch) of 1000 = %v, want 40", got)
 	}
-	if got := s.ResolveTextIndentIntrinsic(); got != 0 {
+	if got := s.ResolveTextIndentLength(0, true); got != 0 {
 		t.Errorf("text-indent min(10%%, 2ch) intrinsic = %v, want 0 (%% → 0)", got)
 	}
 	s.Set("flex-basis", "clamp(10%, 2ch, 50%)")

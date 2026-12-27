@@ -461,6 +461,19 @@ func (n *LayoutInputNode) IsAnonymous() bool {
 	return n.isAnonymous
 }
 
+// canContainFirstFormattedLine reports whether the first line of the block n
+// can be a first formatted line: not for an anonymous block after in-flow
+// content of its parent. An anonymous flex or grid item has no parent here and
+// can. Mirrors LayoutBlockFlow::CanContainFirstFormattedLine
+// (core/layout/layout_block_flow.cc:157-168 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (n *LayoutInputNode) canContainFirstFormattedLine() bool {
+	if !n.IsAnonymous() || n.parent == nil || n.Style() == nil || n.Style().GetDisplay() != css.DisplayBlock {
+		return true
+	}
+	return !hasInFlowSiblingBefore(n.parent.children, n.siblingIndex)
+}
+
 // ShouldTruncateOverflowingText reports whether lines overflowing this block
 // are truncated for 'text-overflow': the block (for an anonymous block, its
 // parent block container) has non-visible overflow and a text-overflow

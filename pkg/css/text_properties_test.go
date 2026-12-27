@@ -312,29 +312,27 @@ func TestTextPropertiesFromVar(t *testing.T) {
 	}
 }
 
-// ResolveTextIndent and ResolveTextIndentIntrinsic answer for the first
-// formatted line, the only one the layout engine indents: hanging leaves it
-// alone, each-line does not (ShouldApplyTextIndent, core/layout/inline/
-// line_breaker.cc:45-55 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :46-56 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). ResolveTextIndentLength is the
-// length, for the lines that do take it.
+// ResolveTextIndentLength is text-indent's length beside its keywords, which
+// GetTextIndentFlags returns.
 func TestTextIndentBesideKeywords(t *testing.T) {
-	type resolved struct{ length, intrinsicLength, firstLine, intrinsic float64 }
+	type resolved struct {
+		length, intrinsicLength float64
+		flags                   TextIndentFlags
+	}
 	for declared, want := range map[string]resolved{
-		"1em":                     {40, 40, 40, 40},
-		"1em each-line":           {40, 40, 40, 40},
-		"20% each-line":           {40, 0, 40, 0},
-		"3ch hanging":             {60, 60, 0, 0},
-		"each-line 1em hanging":   {40, 40, 0, 0},
-		"calc(20% + 1em) hanging": {80, 40, 0, 0},
+		"1em":                     {40, 40, TextIndentDefault},
+		"1em each-line":           {40, 40, TextIndentEachLine},
+		"20% each-line":           {40, 0, TextIndentEachLine},
+		"3ch hanging":             {60, 60, TextIndentHanging},
+		"each-line 1em hanging":   {40, 40, TextIndentEachLine | TextIndentHanging},
+		"calc(20% + 1em) hanging": {80, 40, TextIndentHanging},
 	} {
 		t.Run(declared, func(t *testing.T) {
 			s := textPropertyStyle(t, "text-indent", declared)
 			got := resolved{
 				s.ResolveTextIndentLength(200, false),
 				s.ResolveTextIndentLength(0, true),
-				s.ResolveTextIndent(200),
-				s.ResolveTextIndentIntrinsic(),
+				s.GetTextIndentFlags(),
 			}
 			if got != want {
 				t.Errorf("resolved = %+v, want %+v", got, want)
