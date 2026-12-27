@@ -46,3 +46,12 @@ func TestChildFrame_NestedFrameTransitions(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A frame that was removed and inserted again starts afresh, with script or
+// without: its first style starts no transition, those that ran are gone, and
+// the events of new ones reach the listeners the page adds.
+func TestChildFrame_InsertedAgain(t *testing.T) {
+	if err := runChrome159Page(t, "frame_reinserted"); err != nil {
+		t.Error(err)
+	}
+}
