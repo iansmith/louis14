@@ -1310,9 +1310,10 @@ func (line *LineInfo) reorderRubyBases() {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :670-671 and :187-192 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 //
-// subLineEmitter reads an inline box as what is between its tags, the open tag
-// first. So each box has its open tag at its line-left end and its close tag at
-// its line-right one, whatever its direction.
+// Each box has its open tag at its line-left end and its close tag at its
+// line-right one, whatever its direction: annotationBoxBlockAxisMetrics finds
+// the box of a ruby text by the open tag that starts the line, and
+// expandEmptyBoxLine an empty box by an open tag before its close tag.
 func (line *LineInfo) reorderRubyLine() {
 	exchangeRTLBoxEdges(line.Results)
 	ReorderLineVisual(line.Results, line.BaseDirection.level())
@@ -1465,6 +1466,67 @@ func lineInlineBoxes(results []InlineItemResult, order []int, entering int) []li
 		}
 	}
 	return boxes
+}
+
+// inlineBoxRun is a contiguous stretch of a line in visual order that is in one
+// inline box: one of the box's fragments.
+type inlineBoxRun struct {
+	// place is the index of the run's leftmost result.
+	place int
+	// hasOpenTag and hasCloseTag report whether the run has the edge of the
+	// box that its open and its close tag stand for.
+	hasOpenTag, hasCloseTag bool
+	// left and right are the line-left and line-right sides of the run's
+	// border box.
+	left, right float64
+}
+
+// visualRuns returns the runs of the box from left to right: more than one where
+// the bidi reordering split it (InlineLayoutStateStack::
+// UpdateBoxDataFragmentRange and BoxData::UpdateFragmentEdges, core/layout/
+// inline/inline_box_state.cc:736-792, :837-853 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). order is the line's logicalOrder,
+// and positions[i] is where results[i] starts and the result before it ends.
+// openIsLeft tells whether the box's open tag is at its line-left end
+// (placeInlineBoxEdges).
+func (box lineInlineBox) visualRuns(results []InlineItemResult, order []int, positions []float64, openIsLeft bool) []inlineBoxRun {
+	// The places of the contents and of the tags the line has.
+	places := slices.Clone(order[max(box.openTag, 0):min(box.end+1, len(order))])
+	slices.Sort(places)
+	var runs []inlineBoxRun
+	for len(places) > 0 {
+		n := 1
+		for n < len(places) && places[n] == places[n-1]+1 {
+			n++
+		}
+		first, last := places[0], places[n-1]
+		places = places[n:]
+		openEnd, closeEnd := first, last
+		if !openIsLeft {
+			openEnd, closeEnd = last, first
+		}
+		run := inlineBoxRun{
+			place:       first,
+			hasOpenTag:  box.openTag >= 0 && order[box.openTag] == openEnd,
+			hasCloseTag: box.closeTag >= 0 && order[box.closeTag] == closeEnd,
+			left:        positions[first],
+			right:       positions[last+1],
+		}
+		var leftMargin, rightMargin float64
+		if run.hasOpenTag {
+			leftMargin = results[openEnd].Margins.InlineStart
+		}
+		if run.hasCloseTag {
+			rightMargin = results[closeEnd].Margins.InlineEnd
+		}
+		if !openIsLeft {
+			leftMargin, rightMargin = rightMargin, leftMargin
+		}
+		run.left += leftMargin
+		run.right -= rightMargin
+		runs = append(runs, run)
+	}
+	return runs
 }
 
 // placeInlineBoxEdges puts the tags of a line in visual order at the ends of

@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"cmp"
 	"math"
 	"slices"
 
@@ -329,19 +330,12 @@ func (c rubyColumnEmitter) emitRubyColumnFragments(
 	return firstItemRelativeOffset
 }
 
-// openSubLineBox tracks an inline box (<rb>/<rbc>/<span>…) opened inside a
-// ruby sub-line so its matching close tag can emit a box fragment spanning the
-// content between them.
-type openSubLineBox struct {
-	// item is the box's open tag.
-	item        *InlineItem
-	style       *css.Style
-	startInline float64
-	// outerRelativeOffset is the emitter's relativeOffset outside the box,
-	// restored at its close tag.
-	outerRelativeOffset LogicalOffset
-	// lineIndex is where in the line box the box's content starts.
-	lineIndex int
+// subLineBox is a fragment of an inline box of a ruby base or annotation line.
+type subLineBox struct {
+	inlineBoxRun
+	openTag *InlineItemResult
+	// relativeOffset is the box's own and that of the boxes it is in.
+	relativeOffset LogicalOffset
 }
 
 // subLineEmitter carries the context for emitting the fragments of one ruby
@@ -417,10 +411,19 @@ func (p subLinePlacement) lineItem(item *InlineItem) *InlineItem {
 // item that follows the column.
 func (e subLineEmitter) emitSubLineTextFragments(subLine *LineInfo, inlineOrigin float64) (firstItemRelativeOffset LogicalOffset) {
 	inlinePos := inlineOrigin
-	var boxStack []openSubLineBox
+	boxes, relativeOffsets := e.inlineBoxes(subLine, inlineOrigin)
 	firstItemRelativeOffset, hasFirstItem := e.relativeOffset, false
 	for i := range subLine.Results {
 		r := subLine.Results[i]
+		// A box goes before its content: it paints under the content when
+		// both are in the box's own layer.
+		for len(boxes) > 0 && boxes[0].place == i {
+			e.emitInlineBox(boxes[0])
+			boxes = boxes[1:]
+		}
+		if relativeOffsets != nil {
+			e.relativeOffset = relativeOffsets[i]
+		}
 		if t := r.Item.fragmentItemType(); !hasFirstItem && (t == InlineItemText || t == InlineItemAtomicInline) {
 			firstItemRelativeOffset, hasFirstItem = e.relativeOffset, true
 		}
@@ -433,27 +436,6 @@ func (e subLineEmitter) emitSubLineTextFragments(subLine *LineInfo, inlineOrigin
 			}
 		case InlineItemAtomicInline:
 			inlinePos = e.placeAtomicInline(&subLine.Results[i], inlinePos)
-		case InlineItemOpenTag:
-			// The box starts past its inline-start margin and its content
-			// past its border and padding too, which the tag's result is as
-			// wide as (LineBreaker.handleOpenTag); the close tag spans to
-			// its own margin.
-			style := r.EffectiveStyle()
-			boxStack = append(boxStack, openSubLineBox{
-				item: r.Item, style: style, startInline: inlinePos + r.Margins.InlineStart,
-				outerRelativeOffset: e.relativeOffset,
-				lineIndex:           len(*e.lineBox),
-			})
-			e.relativeOffset = e.relativeOffsetIn(style)
-			inlinePos += r.InlineSize
-		case InlineItemCloseTag:
-			// The box moves by its own offset too; what follows it does not.
-			if n := len(boxStack); n > 0 {
-				outer := boxStack[n-1].outerRelativeOffset
-				boxStack = e.emitInlineBox(boxStack, inlinePos+r.InlineSize-r.Margins.InlineEnd)
-				e.relativeOffset = outer
-			}
-			inlinePos += r.InlineSize
 		case InlineItemOpenRubyColumn:
 			// A ruby in this ruby line: its base's items are items of this
 			// line, placed as this line's are, and its annotations go on
@@ -483,7 +465,9 @@ func (e subLineEmitter) emitSubLineTextFragments(subLine *LineInfo, inlineOrigin
 			// Floats and out-of-flow boxes in a ruby line are not rendered
 			// here, but their inline size is already in the column width,
 			// so advance the cursor to keep later fragments correctly
-			// placed. A placeholder has the size ruby-align gave it.
+			// placed. A placeholder has the size ruby-align gave it, and a
+			// tag that of its margin, border and padding
+			// (LineBreaker.handleOpenTag).
 			inlinePos += r.InlineSize
 		}
 	}
@@ -601,48 +585,74 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 	return inlinePos + r.InlineSize
 }
 
-// emitInlineBox pops the innermost open box and, if inlineBoxPaintsOrContains,
-// emits its box fragment before the box's content: what paints its background,
+// inlineBoxes returns the fragments of the inline boxes of a ruby base or
+// annotation line that starts at inlineOrigin, in the order they go in the line
+// box, and for each of the line's results the relative offset of the boxes it is
+// in. Both are nil for a line without boxes.
+func (e subLineEmitter) inlineBoxes(subLine *LineInfo, inlineOrigin float64) (fragments []subLineBox, relativeOffsets []LogicalOffset) {
+	results := subLine.Results
+	if !slices.ContainsFunc(results, func(r InlineItemResult) bool { return r.isInlineBoxTag() }) {
+		return nil, nil
+	}
+	relativeOffsets = make([]LogicalOffset, len(results))
+	positions := make([]float64, len(results)+1)
+	positions[0] = inlineOrigin
+	for i := range results {
+		relativeOffsets[i] = e.relativeOffset
+		positions[i+1] = positions[i] + results[i].advance()
+	}
+	order := logicalOrder(results)
+	for _, box := range lineInlineBoxes(results, order, 0) {
+		openTag := &results[order[box.openTag]]
+		style := openTag.EffectiveStyle()
+		// The boxes around this one came before it.
+		outer := e
+		outer.relativeOffset = relativeOffsets[order[box.openTag]]
+		relativeOffset := outer.relativeOffsetIn(style)
+		for _, i := range order[box.start:box.end] {
+			relativeOffsets[i] = relativeOffset
+		}
+		// Gate like the normal inline path (createLineBoxEx).
+		if node := openTag.Item.Node; node == nil || style == nil || !inlineBoxPaintsOrContains(style, node) {
+			continue
+		}
+		// reorderRubyLine puts every open tag at the left.
+		for _, run := range box.visualRuns(results, order, positions, true) {
+			fragments = append(fragments, subLineBox{run, openTag, relativeOffset})
+		}
+	}
+	// Of the boxes that start at one place, the outer one is first.
+	slices.SortStableFunc(fragments, func(a, b subLineBox) int { return cmp.Compare(a.place, b.place) })
+	return fragments, relativeOffsets
+}
+
+// emitInlineBox emits a fragment of an inline box: what paints its background,
 // and the rect ComputeInlineContainerGeometry resolves an OOF descendant
-// against (LOU-311/LOU-312). Returns the updated stack. BoxData is omitted, so
-// the box has no border or padding.
-func (e subLineEmitter) emitInlineBox(boxStack []openSubLineBox, inlinePos float64) []openSubLineBox {
-	if len(boxStack) == 0 {
-		return boxStack
-	}
-	ob := boxStack[len(boxStack)-1]
-	boxStack = boxStack[:len(boxStack)-1]
-	node := ob.item.Node
-	if node == nil || ob.style == nil {
-		return boxStack
-	}
-	// Gate like the normal inline path (createLineBoxEx).
-	if !inlineBoxPaintsOrContains(ob.style, node) {
-		return boxStack
-	}
+// against (LOU-311/LOU-312). BoxData is omitted, so the box has no border or
+// padding.
+func (e subLineEmitter) emitInlineBox(box subLineBox) {
+	item, style := box.openTag.Item, box.openTag.EffectiveStyle()
 	// A self-painting box is in its own paint group, as on any line
 	// (createLineBoxEx's span backgrounds).
-	paintGroup := e.paintGroup(ob.item.EnclosingPaintGroup)
-	if IsInlinePaintGroup(ob.item.Style, node) {
-		paintGroup = ob.item
+	paintGroup := e.paintGroup(item.EnclosingPaintGroup)
+	if IsInlinePaintGroup(item.Style, item.Node) {
+		paintGroup = item
 	}
 	// As high as its font, on the baseline, like every inline box
 	// (createLineBoxEx; InlineLayoutStateStack::AddBoxFragmentPlaceholder,
 	// core/layout/inline/inline_box_state.cc:503-544 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	boxAscent, boxTextHeight := textFragmentMetrics(ob.style, e.fonts, e.wdm, e.centralBaseline)
-	// The box goes before its content, which was added first: it paints
-	// under the content when both are in the box's own layer.
-	e.lineBox.InsertChild(ob.lineIndex, LogicalLineItem{Fragment: &PhysicalFragment{
+	boxAscent, boxTextHeight := textFragmentMetrics(style, e.fonts, e.wdm, e.centralBaseline)
+	inlineSize := box.right - box.left
+	e.lineBox.AddChild(LogicalLineItem{Fragment: &PhysicalFragment{
 		Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
-			InlineSize: inlinePos - ob.startInline,
+			InlineSize: inlineSize,
 			BlockSize:  boxTextHeight,
 		}, e.wdm.WM)),
 		Type:             FragmentBox,
 		PaintGroup:       paintGroup,
-		Node:             node,
-		Style:            ob.style,
+		Node:             item.Node,
+		Style:            style,
 		WritingDirection: e.wdm,
-	}, Offset: LogicalOffset{InlineOffset: ob.startInline, BlockOffset: e.blockBaseline - boxAscent}, RelativeOffset: e.relativeOffset, InlineSize: inlinePos - ob.startInline})
-	return boxStack
+	}, Offset: LogicalOffset{InlineOffset: box.left, BlockOffset: e.blockBaseline - boxAscent}, RelativeOffset: box.relativeOffset, InlineSize: inlineSize})
 }

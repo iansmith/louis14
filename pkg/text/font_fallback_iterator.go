@@ -434,11 +434,32 @@ var genericFontFamilySettings = func() map[string]*scriptFontFamilies {
 }()
 
 // font returns the path of the row's font for l: the standard one, in the
-// list's last face.
+// list's last face; "" when that file is not in this checkout, as fontconfig's
+// set has the installed fonts alone.
 func (f *scriptFontFamilies) font(l *FontFallbackList) string {
 	bold, italic := l.lastFontFace()
-	return l.fc.resolveBuiltinFamily(f.standard, bold, italic)
+	fontPath := l.fc.resolveBuiltinFamily(f.standard, bold, italic)
+	if !isFontInstalled(fontPath) {
+		return ""
+	}
+	return fontPath
 }
+
+// isFontInstalled reports whether there is a file at fontPath, looked for once.
+// The fonts are not in the repository: that one is missing is logged.
+func isFontInstalled(fontPath string) bool {
+	if installed, ok := fontInstalledCache.Load(fontPath); ok {
+		return installed.(bool)
+	}
+	_, err := os.Stat(fontPath)
+	if _, looked := fontInstalledCache.LoadOrStore(fontPath, err == nil); !looked && err != nil {
+		log.Printf("[font] %v: system fallback goes on without it", err)
+	}
+	return err == nil
+}
+
+// fontInstalledCache holds isFontInstalled's answers by path.
+var fontInstalledCache sync.Map
 
 // kFallbackCoverageFontSize is the size a font of fallbackFonts is opened
 // at to ask whether it has a glyph: coverage does not depend on the size,
@@ -479,8 +500,11 @@ func fontContainsCharacter(fontPath string, c rune) bool {
 // fontCoverage is whether the font has c and whether that is known: a
 // font of unknown coverage is not said to have c. An unknown answer is not
 // kept: it is not a fact of the font file, as the
-// kept ones are.
+// kept ones are. No font, "", has no character.
 func fontCoverage(fontPath string, c rune) (contains, known bool) {
+	if fontPath == "" {
+		return false, true
+	}
 	key := fontCoverageKey{fontPath, c}
 	if v, ok := fontCoverageCache.Load(key); ok {
 		return v.(bool), true

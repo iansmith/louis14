@@ -422,13 +422,7 @@ func (s *InlineLayoutStateStack) OnCloseTag() {
 // opened inside it that is still open.
 //
 // no Blink analog: in Blink the box a close tag closes is always the
-// innermost one (OnCloseTag DCHECKs it). In louis14 an open tag can be left
-// without its close tag: the trailing ruby column that `</rt>` opens is
-// removed when nothing fills it, with any close tag inside it
-// (closeOrStripRubyColumn; that of a ruby-text-container, say), where Blink
-// keeps a column that holds one (InlineItemsBuilder::ExitInline,
-// core/layout/inline/inline_items_builder.cc:1658-1667 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). And a box with no style has
+// innermost one (OnCloseTag DCHECKs it). In louis14 a box with no style has
 // neither tag on the line (LineBreaker.handleOpenTag / handleCloseTag) but
 // can be open where a line starts. So a close tag is matched to its box by
 // node, and one with no open box is ignored.
