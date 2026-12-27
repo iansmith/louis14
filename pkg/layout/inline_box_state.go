@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"cmp"
 	"strconv"
 	"strings"
 
@@ -72,9 +73,14 @@ type InlineBoxState struct {
 	// hasNonEmptyItem: the box holds more than empty inline boxes, floats and
 	// out-of-flow boxes. Read only under the line-height quirk.
 	hasNonEmptyItem bool
-	// textFitScale is the text-fit scale of the box's metrics
-	// (InlineBoxState::text_fit_scale).
+	// textFitScale is the text-fit scale by which vertical-align moves the box
+	// and what is in it (InlineBoxState::text_fit_scale).
 	textFitScale *TextFitScale
+	// placeholderScale is the text-fit scale of the box's placeholder
+	// (AddBoxFragmentPlaceholder's text_scale, inline_box_state.cc:496 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad). It differs from textFitScale
+	// only where rebuildTextFitScales changes that.
+	placeholderScale *TextFitScale
 }
 
 // inlineBoxData records an inline box that creates a box fragment, for
@@ -195,14 +201,13 @@ func (s *InlineLayoutStateStack) fontHeight(style *css.Style) text.FontHeight {
 // the box's metrics. Mirrors blink::InlineBoxState::ComputeTextMetrics
 // (core/layout/inline/inline_box_state.cc:109-163 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with the text-fit scale of the
-// text it is for, which the box keeps. Not ported: SVG text and emphasis mark
-// outsets (louis14 grows the line for emphasis marks in createLineBoxEx).
+// text it is for. Not ported: SVG text and emphasis mark outsets (louis14 grows
+// the line for emphasis marks in createLineBoxEx).
 //
 // The line-height is style's and the font is font's. They differ when an item
 // in the box gives the box its metrics: style is then the item's, and font the
 // box's.
 func (s *InlineLayoutStateStack) ComputeTextMetrics(box *InlineBoxState, style, font *css.Style, scale *TextFitScale) {
-	box.textFitScale = scale
 	box.textMetrics, box.textTop = s.scaledTextMetricsOf(style, font, scale)
 	box.metrics.Unite(box.textMetrics)
 	box.includeUsedFonts = s.quirk != nil && style.IsLineHeightNormal()
@@ -235,16 +240,22 @@ func (s *InlineLayoutStateStack) scaledFontHeight(style *css.Style, scale *TextF
 	return scale.applyToFont(s.fontHeight(scale.scaledFontStyle(style)), s.centralBaseline)
 }
 
-// scaledLineHeight is the line-height of style in font at a text-fit scale: a
-// normal line-height is the font's (ComputedStyle::ComputedLineHeightAsFixed,
-// core/style/computed_style.cc:2460 @
+// scaledLineHeight is the line-height of style at a text-fit scale, for text in
+// the font of the style font: a normal line-height is that font's, and a number
+// is times its size (ComputedStyle::ComputedLineHeightAsFixed,
+// core/style/computed_style.cc:2460-2477 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). A length or a percentage is not
 // scaled (inline_box_state.cc:142-147, same SHA).
 func scaledLineHeight(style, font *css.Style, scale *TextFitScale) float64 {
-	if style != font && style.IsLineHeightNormal() {
-		style = font
+	if (style == font && scale == nil) || isLineHeightFixed(style) {
+		return style.GetLineHeight()
 	}
-	if scale == nil || isLineHeightFixed(style) {
+	if style != font {
+		lineHeight, _ := style.Get("line-height")
+		style = font.Clone()
+		style.Set("line-height", cmp.Or(lineHeight, "normal"))
+	}
+	if scale == nil {
 		return style.GetLineHeight()
 	}
 	return scaleLength(scale.scaledFontStyle(style).GetLineHeight(), scale.Scale)
@@ -328,12 +339,13 @@ func (s *InlineLayoutStateStack) TextTop(box *InlineBoxState) float64 {
 // d726ab7f7fc2dec8eb3d2ba3bfbff767c61952f5: CSS Pseudo 4 was changed to
 // what Blink did before the flag, and WebKit does.
 //
-// lineScale is the line's text-fit scale. An entering box has its metrics at
-// it, where Blink scales the box's placeholder by it (:299) but keeps the
-// metrics of the line the box opened on (:307): the two are the same under
-// text-fit: consistent.
+// lineScale is the line's text-fit scale. It scales the line box (:338 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) and the placeholder of an entering
+// box (:299). An entering box has its textFitScale and its metrics at it too,
+// where Blink has them at another (rebuildTextFitScales).
 func (s *InlineLayoutStateStack) OnBeginPlaceItems(lineStyle *css.Style, entering []*InlineItem, lineScale *TextFitScale) []int {
 	s.stack = append(s.stack[:0], newInlineBoxState(lineStyle))
+	s.stack[0].textFitScale = lineScale
 	if lineStyle != nil && s.quirk == nil {
 		// A "strut": https://drafts.csswg.org/css2/visudet.html#strut
 		s.ComputeTextMetrics(&s.stack[0], lineStyle, lineStyle, lineScale)
@@ -347,6 +359,7 @@ func (s *InlineLayoutStateStack) OnBeginPlaceItems(lineStyle *css.Style, enterin
 			style = item.Style
 		}
 		box := s.OnOpenTag(style, item)
+		box.textFitScale, box.placeholderScale = lineScale, lineScale
 		if style != nil {
 			if s.quirk == nil {
 				s.ComputeTextMetrics(box, style, style, lineScale)
@@ -357,6 +370,19 @@ func (s *InlineLayoutStateStack) OnBeginPlaceItems(lineStyle *css.Style, enterin
 		placeholders[i] = box.fragmentStart
 	}
 	return placeholders
+}
+
+// rebuildTextFitScales gives the boxes that OnBeginPlaceItems opened the scale
+// of their own text on the line. Mirrors
+// blink::LogicalLineBuilder::RebuildBoxStates, which opens them anew on each
+// line of a text-fit block (core/layout/inline/logical_line_builder.cc:797-820 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). louis14 does it under the
+// line-height quirk alone.
+func (s *InlineLayoutStateStack) rebuildTextFitScales(line *LineInfo) {
+	entering := s.stack[1:]
+	for i := range entering {
+		entering[i].textFitScale = line.findTextScale(len(entering) - 1 - i)
+	}
 }
 
 // OnOpenTag opens the inline box of item, if any, in the innermost open box:
@@ -529,7 +555,7 @@ func (s *InlineLayoutStateStack) AddBoxData(box *InlineBoxState) {
 	if s.quirk != nil && s.holdsOnlyPlaceholder(box) {
 		return
 	}
-	s.boxDataList = append(s.boxDataList, inlineBoxData{fragmentStart: box.fragmentStart, style: box.style, textFitScale: box.textFitScale})
+	s.boxDataList = append(s.boxDataList, inlineBoxData{fragmentStart: box.fragmentStart, style: box.style, textFitScale: box.placeholderScale})
 }
 
 // holdsOnlyPlaceholder reports whether the innermost open box has no item on

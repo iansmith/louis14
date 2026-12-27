@@ -3758,6 +3758,35 @@ func (s lineBaselineShifts) enteringBox(i int) float64 {
 	return 0
 }
 
+// findTextScale is the text-fit scale of the first text directly in an inline box
+// that is open where the line starts, and none without one: of the innermost
+// such box for nesting level 0, of its parent for 1, and so on. Mirrors
+// blink::FindTextScale (core/layout/inline/inline_item_result.cc:116-142 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), as boxTextFitScales does for the
+// boxes that open on the line.
+func (line *LineInfo) findTextScale(nestingLevel int) *TextFitScale {
+	if line.textFitScale == nil {
+		return nil
+	}
+	for _, i := range logicalOrder(line.Results) {
+		r := &line.Results[i]
+		switch r.Item.Type {
+		case InlineItemOpenTag:
+			nestingLevel++
+		case InlineItemCloseTag:
+			if nestingLevel == 0 {
+				return nil
+			}
+			nestingLevel--
+		case InlineItemText:
+			if nestingLevel == 0 {
+				return r.textFitScale
+			}
+		}
+	}
+	return nil
+}
+
 // computeLineMetricsEx places a line's items in the block direction: it
 // returns the line box's extent from its baseline toward the block-start
 // (maxAscent) and the block-end (maxDescent), and how far vertical-align
@@ -3788,6 +3817,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	states := InlineLayoutStateStack{wdm: wdm, fonts: fonts, centralBaseline: centralBaseline, percentageBase: percentageBase, quirk: quirk}
 	enteringPlaceholders := states.OnBeginPlaceItems(lineStyle, enteringSpanStack, line.textFitScale)
 	if quirk != nil {
+		states.rebuildTextFitScales(line)
 		// "List items trigger strict line height, i.e. we make room for the
 		// line box strut, for *every* line": in the innermost open box, and
 		// not on a line with a ::first-line style, which is no list item's
@@ -3795,7 +3825,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 		// feb46ee808abee961e9321277b70b55697d3f8ad).
 		if !quirk.useFirstLineStyle && lineStyle != nil && lineStyle.IsListItemDisplay() {
 			box := states.current()
-			states.ComputeTextMetrics(box, lineStyle, cmp.Or(box.style, lineStyle), line.textFitScale)
+			states.ComputeTextMetrics(box, lineStyle, cmp.Or(box.style, lineStyle), line.findTextScale(0))
 		}
 		// LogicalLineBuilder::PlaceListMarker (:683-691, same SHA).
 		states.EnsureTextMetrics(&states.stack[0], quirk.outsideMarker, quirk.outsideMarker, nil)
@@ -3984,9 +4014,11 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 			box := states.OnOpenTag(rStyle, r.Item)
 			resultItems[i] = box.fragmentStart
+			scale := boxTextFitScale(boxScales, i)
+			box.textFitScale, box.placeholderScale = scale, scale
 			if rStyle != nil {
 				if tagHasTextMetrics(r.Item) {
-					states.ComputeTextMetrics(box, rStyle, rStyle, boxTextFitScale(boxScales, i))
+					states.ComputeTextMetrics(box, rStyle, rStyle, scale)
 					box.hasNonEmptyItem = true
 				}
 				states.ShouldCreateBoxFragmentForChild(box)
