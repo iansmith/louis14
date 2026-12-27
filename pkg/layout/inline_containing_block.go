@@ -1,6 +1,8 @@
 package layout
 
 import (
+	"slices"
+
 	"louis14/pkg/css"
 	"louis14/pkg/html"
 )
@@ -236,8 +238,8 @@ func (g *InlineContainingBlockGeometry) InlineCBLogical(
 // BuildPositionedInlineMap walks the inline item stream and returns a map
 // from each OOF item to its innermost positioned-inline ancestor's DOM node
 // (or absent if no positioned-inline ancestor exists), and a map from each
-// atomic inline inside one to its propagated OOFs' inline containers (see
-// below).
+// atomic inline, float and block-in-inline inside one to the inlines around
+// it (see below).
 //
 // A "positioned inline" here is an inline element whose computed `position`
 // is non-static (relative or sticky — absolute/fixed inlines are themselves
@@ -257,11 +259,11 @@ func (g *InlineContainingBlockGeometry) InlineCBLogical(
 // Mirrors Blink's stack of positioned inline ancestors maintained during
 // inline layout, used to set NGOutOfFlowPositionedNode::inline_container.
 //
-// The second map gives, for each atomic inline (an inline-block) or
-// block-in-inline inside a containing-block inline, the inline containers of its propagated OOF
-// descendants: Blink propagates an atomic inline's OOF descendants into the
-// enclosing inline box fragments, the innermost of which that can contain a
-// descendant tags it (InlineLayoutStateStack::BoxData::CreateBoxFragment,
+// The second map gives, for each atomic inline (an inline-block), float or
+// block-in-inline, the containing-block inlines open around it. Blink
+// propagates its OOF descendants into the enclosing inline box fragments, the
+// innermost of which that can contain a descendant tags it
+// (InlineLayoutStateStack::BoxData::CreateBoxFragment,
 // inline/inline_box_state.cc:1066-1091; IsInlineContainerForNode /
 // MoveOutOfFlowDescendantCandidatesToDescendants, fragment_builder.cc:27-32,
 // :712-733 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -269,81 +271,67 @@ func BuildPositionedInlineMap(items []*InlineItem) (map[*InlineItem]*html.Node, 
 	if len(items) == 0 {
 		return nil, nil
 	}
-	// Each stack entry records the inline ancestor node and whether it also
-	// contains fixed-position descendants. A non-static inline contains only
-	// abs-pos; a filtered inline (filter != none) is a containing block for
-	// fixed too — Filter Effects 1 §"The filter property". Filter Effects 2
-	// extends the same rule to backdrop-filter.
-	type inlineCB struct {
-		node          *html.Node
-		containsFixed bool
-	}
-	var stack []inlineCB
-	// container returns the innermost inline on the stack that contains an
-	// absolute (isFixed false) or fixed descendant, or nil. Fixed
-	// descendants are only contained by a filtered inline, not by a merely
-	// position:relative one, so an inner non-CB-for-fixed inline can sit
-	// above an outer filtered inline that IS a valid CB for fixed.
-	container := func(isFixed bool) *html.Node {
-		for idx := len(stack) - 1; idx >= 0; idx-- {
-			if !isFixed || stack[idx].containsFixed {
-				return stack[idx].node
-			}
-		}
-		return nil
-	}
+	// The open containing-block inlines, outermost first. An open tag is
+	// added to a copy, since the second map keeps earlier states.
+	var stack AtomicInlineContainers
 	out := make(map[*InlineItem]*html.Node)
 	var atomic map[*InlineItem]AtomicInlineContainers
-	for _, item := range items {
+	for i, item := range items {
 		switch item.Type {
-		case InlineItemOpenTag:
-			if item.Style != nil && item.Node != nil {
-				if inlineEstablishesContainingBlock(item.Style) {
-					stack = append(stack, inlineCB{
-						node: item.Node,
-						containsFixed: len(item.Style.GetFilter()) > 0 ||
-							len(item.Style.GetBackdropFilter()) > 0 ||
-							item.Style.WillChangeEstablishesInlineContainingBlock(),
-					})
-				}
-			}
-		case InlineItemCloseTag:
-			if item.Style != nil && item.Node != nil &&
-				inlineEstablishesContainingBlock(item.Style) {
-				if len(stack) > 0 {
-					stack = stack[:len(stack)-1]
-				}
+		case InlineItemOpenTag, InlineItemCloseTag:
+			if item.Style != nil && item.Node != nil && inlineEstablishesContainingBlock(item.Style) {
+				stack = advanceOpenInlineStack(slices.Clip(stack), items[i:i+1])
 			}
 		case InlineItemOutOfFlow:
 			isFixed := item.Style != nil && item.Style.GetPosition() == css.PositionFixed
-			if node := container(isFixed); node != nil {
+			if node := stack.container(isFixed); node != nil {
 				out[item] = node
 			}
-		case InlineItemAtomicInline, InlineItemBlockInInline:
+		case InlineItemAtomicInline, InlineItemFloat, InlineItemBlockInInline:
 			if len(stack) > 0 {
 				if atomic == nil {
 					atomic = make(map[*InlineItem]AtomicInlineContainers)
 				}
-				atomic[item] = AtomicInlineContainers{Absolute: container(false), Fixed: container(true)}
+				atomic[item] = stack
 			}
 		}
 	}
 	return out, atomic
 }
 
-// AtomicInlineContainers are the inline containers of an atomic inline's
-// propagated absolute and fixed descendants (nil: none).
-type AtomicInlineContainers struct {
-	Absolute, Fixed *html.Node
-}
+// AtomicInlineContainers are the open tags of the containing-block inlines
+// around an atomic inline, float or block-in-inline, outermost first. Every
+// relatively positioned inline is one.
+type AtomicInlineContainers []*InlineItem
 
 // For returns the inline container of a propagated candidate that has none
-// yet.
+// yet, or nil.
 func (c AtomicInlineContainers) For(cand OutOfFlowCandidate) *html.Node {
-	if cand.IsFixedPosition {
-		return c.Fixed
+	return c.container(cand.IsFixedPosition)
+}
+
+// container returns the innermost inline that contains an absolute (isFixed
+// false) or fixed descendant, or nil. Fixed descendants are only contained
+// by a filtered inline, not by a merely position:relative one, so an inner
+// non-CB-for-fixed inline can sit above an outer filtered inline that IS a
+// valid CB for fixed.
+func (c AtomicInlineContainers) container(isFixed bool) *html.Node {
+	for _, item := range slices.Backward(c) {
+		if !isFixed || inlineContainsFixedPositioned(item.Style) {
+			return item.Node
+		}
 	}
-	return c.Absolute
+	return nil
+}
+
+// inlineContainsFixedPositioned reports whether a containing-block inline
+// also contains fixed-position descendants. A non-static inline contains only
+// abs-pos; a filtered inline (filter != none) is a containing block for fixed
+// too (Filter Effects 1 §"The filter property"). Filter Effects 2 extends the
+// same rule to backdrop-filter.
+func inlineContainsFixedPositioned(style *css.Style) bool {
+	return len(style.GetFilter()) > 0 || len(style.GetBackdropFilter()) > 0 ||
+		style.WillChangeEstablishesInlineContainingBlock()
 }
 
 // inlineEstablishesContainingBlock reports whether an inline-level element
@@ -357,17 +345,5 @@ func (c AtomicInlineContainers) For(cand OutOfFlowCandidate) *html.Node {
 // transformable elements (CSS Transforms §3); see
 // WPT will-change-transform-inline.html.
 func inlineEstablishesContainingBlock(style *css.Style) bool {
-	if style.GetPosition() != css.PositionStatic {
-		return true
-	}
-	if len(style.GetFilter()) > 0 {
-		return true
-	}
-	if len(style.GetBackdropFilter()) > 0 {
-		return true
-	}
-	if style.WillChangeEstablishesInlineContainingBlock() {
-		return true
-	}
-	return false
+	return style.GetPosition() != css.PositionStatic || inlineContainsFixedPositioned(style)
 }
