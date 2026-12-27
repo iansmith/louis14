@@ -77,6 +77,7 @@ func (s scoreLineBreaker) balanceBreakPoints() (points []lineBreakPoint, areGree
 		if !lb.NextLine(&line.LineInfo) {
 			break
 		}
+		line.isEmpty = lb.startsWithEmptyResults(&line.LineInfo, len(line.Results))
 		line.next = InlineItemTextIndex{lb.currentItemIndex, lb.currentTextOffset}
 		lines = append(lines, line)
 		if lb.disableScoreLineBreak {
@@ -99,27 +100,19 @@ func (s scoreLineBreaker) balanceBreakPoints() (points []lineBreakPoint, areGree
 }
 
 // brokenLine is a line that was broken greedily, with the inline size it was
-// broken for, the text-indent on it and where the next one starts.
+// broken for, the text-indent on it, whether nothing on it makes a line box, and
+// where the next one starts.
 type brokenLine struct {
 	LineInfo
 	width, textIndent float64
+	isEmpty           bool
 	next              InlineItemTextIndex
 }
 
-// breakPoint returns the point that breaks the line again as it is.
-func (l *brokenLine) breakPoint() lineBreakPoint {
-	point := lineBreakPoint{offset: l.next, end: l.next, isGreedy: true, greedyWidth: l.width, overflows: l.HasOverflow}
-	for _, r := range slices.Backward(l.Results) {
-		if isNonVisibleInlineItem(r.Item) {
-			continue
-		}
-		if r.Item.Type == InlineItemText {
-			point.end = InlineItemTextIndex{r.ItemIndex, r.TextEnd}
-			point.hyphenated = r.hyphen.added
-		}
-		break
-	}
-	return point
+// keepAt makes point the end of the line, which is used as it is. The end of its
+// text stays, for when the line is broken in another opportunity after all.
+func (l *brokenLine) keepAt(point *lineBreakPoint) {
+	point.offset, point.isGreedy, point.greedyWidth, point.isEmpty = l.next, true, l.width, l.isEmpty
 }
 
 // greedyBreakPoints returns the ends of the greedy lines that are used although
@@ -128,7 +121,8 @@ func (l *brokenLine) breakPoint() lineBreakPoint {
 // layout where their widths are estimates.
 func (s scoreLineBreaker) greedyBreakPoints(lines []brokenLine) (points []lineBreakPoint) {
 	for i := range lines {
-		points = append(points, lines[i].breakPoint())
+		points = append(points, lineBreakPoint{})
+		lines[i].keepAt(&points[i])
 		if lines[i].HasOverflow {
 			break
 		}
@@ -164,7 +158,7 @@ func (s scoreLineBreaker) optimize(lb *LineBreaker, lines []brokenLine) []lineBr
 		if data.placeInBlinkItems(points[i].offset) != data.placeInBlinkItems(lines[i].next) {
 			break
 		}
-		points[i] = lines[i].breakPoint()
+		lines[i].keepAt(&points[i])
 	}
 	return points
 }

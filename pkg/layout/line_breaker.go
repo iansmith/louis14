@@ -452,7 +452,7 @@ func (lb *LineBreaker) probe() *LineBreaker {
 // of text offset 0 (LineBreakPoint::operator bool, core/layout/inline/
 // line_break_point.h:32 @ a9f50e52). Blink's text does not have the spaces that
 // start the paragraph, but it has a <wbr> before them, and preserved spaces. A
-// greedy line is not broken again in Blink, and ends there.
+// greedy line that is empty ends there: Blink does not break it again.
 func (lb *LineBreaker) setBreakAt(point *lineBreakPoint) {
 	offset := point.offset.TextOffset
 	if point.isGreedy || offset > lb.itemsData.startOfText() || !isCSSWhitespaceOnly(lb.itemsData.TextContent[:offset]) {
@@ -1240,9 +1240,8 @@ func (lb *LineBreaker) breakLine(line *LineInfo) bool {
 		}
 		item := items[lb.currentItemIndex]
 		// The line ends before an item that is not trailable, still in this
-		// state (:1102-1105 @ a9f50e52, :1117-1120 @ feb46ee8). A greedy line that
-		// is broken again has all of the items that it had.
-		if lb.state == lineBreakTrailing && !isTrailableItemType(item.Type) && !(lb.breakAt != nil && lb.breakAt.isGreedy) {
+		// state (:1102-1105 @ a9f50e52, :1117-1120 @ feb46ee8).
+		if lb.state == lineBreakTrailing && !isTrailableItemType(item.Type) {
 			break
 		}
 
@@ -2363,9 +2362,7 @@ func (lb *LineBreaker) indentOverflows(line *LineInfo) bool {
 // room, which layout does with this one. A scoreLineBreaker counts the empty
 // line (isScoring).
 func (lb *LineBreaker) endsAfterIndent(line *LineInfo) bool {
-	return lb.indentOverflows(line) && (lb.isScoring || slices.ContainsFunc(line.Results[:lb.rewindableOpenTagsStart(line)], func(r InlineItemResult) bool {
-		return !lb.isEmptyResult(&r)
-	}))
+	return lb.indentOverflows(line) && (lb.isScoring || !lb.startsWithEmptyResults(line, lb.rewindableOpenTagsStart(line)))
 }
 
 // isTrailableText reports whether text result r wraps, starts with a breakable

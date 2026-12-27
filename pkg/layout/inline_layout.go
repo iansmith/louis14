@@ -581,8 +581,8 @@ func (s *lineBreakStrategy) canScore() bool {
 
 // prepare decides where the lines end, if the first can start in space at
 // current, or in the opportunity there where current has no block size. space has
-// all of the floats that start the paragraph (Prepare and Balance, :104-111 and
-// :140-188).
+// all of the floats that start the paragraph (LineBreakStrategy::Prepare and
+// Balance, inline/inline_layout_algorithm.cc:101-116 and :140-188 @ feb46ee8).
 func (s *lineBreakStrategy) prepare(space *ExclusionSpace, current lineOpportunity) {
 	// More than two are like three (newLineWidths).
 	var opportunities []lineOpportunity
@@ -608,7 +608,8 @@ func (s *lineBreakStrategy) prepare(space *ExclusionSpace, current lineOpportuni
 			}
 		}
 	}
-	// "Exclusions and negative inline sizes are not supported." (:174-187)
+	// "Exclusions and negative inline sizes are not supported."
+	// (LineBreakStrategy::Balance, inline/inline_layout_algorithm.cc:174-187 @ feb46ee8)
 	if s.lb.itemsData.isBisectLineBreakDisabled || len(opportunities) != 1 || opportunities[0].inlineSize() <= 0 {
 		return
 	}
@@ -620,15 +621,17 @@ func (s *lineBreakStrategy) prepare(space *ExclusionSpace, current lineOpportuni
 }
 
 // setUpLineBreaker makes the breaker end the next line where it is decided to
-// (SetupLineBreaker, :118-131; LineInfoList::Get, inline/line_info_list.h:93-110 @
-// feb46ee808abee961e9321277b70b55697d3f8ad, which has each line once).
+// (LineBreakStrategy::SetupLineBreaker, inline/inline_layout_algorithm.cc:118-131
+// @ feb46ee8; LineInfoList::Get, inline/line_info_list.h:93-110 @ feb46ee8, which
+// has each line once). A greedy line is broken in its opportunityOf instead, unless
+// it is empty.
 func (s *lineBreakStrategy) setUpLineBreaker() {
 	if s.isFirstUsed {
 		if s.areGreedy {
 			s.points = nil
 		}
 		for i := range s.points {
-			s.points[i].isGreedy, s.points[i].overflows = false, false
+			s.points[i].isGreedy = false
 		}
 	}
 	s.lb.overrideAvailableWidth = s.balancedWidth
@@ -636,9 +639,7 @@ func (s *lineBreakStrategy) setUpLineBreaker() {
 		return
 	}
 	s.isFirstUsed = true
-	if first := &s.points[0]; first.overflows {
-		s.lb.overrideAvailableWidth = first.greedyWidth
-	} else {
+	if first := &s.points[0]; !first.isGreedy || first.isEmpty {
 		s.lb.setBreakAt(first)
 	}
 }
@@ -654,12 +655,12 @@ func (s *lineBreakStrategy) isLineGreedy() bool {
 	return len(s.points) > 0 && s.points[0].isGreedy
 }
 
-// opportunityToAlignIn returns the room that the current line is aligned in,
+// opportunityOf returns the room that the next line is broken for and aligned in,
 // which is o but for a greedy line. Blink moves that to the line-left edge of its
 // opportunity (InlineLayoutAlgorithm::Layout, inline/inline_layout_algorithm.cc:
 // 1238-1244 @ feb46ee8), but keeps the width that it was broken for
 // (LineBreaker::ComputeLineLocation, inline/line_breaker.cc:1164-1170 @ feb46ee8).
-func (s *lineBreakStrategy) opportunityToAlignIn(o lineOpportunity, wdm WritingDirectionMode) lineOpportunity {
+func (s *lineBreakStrategy) opportunityOf(o lineOpportunity, wdm WritingDirectionMode) lineOpportunity {
 	if !s.isLineGreedy() {
 		return o
 	}
@@ -671,7 +672,8 @@ func (s *lineBreakStrategy) opportunityToAlignIn(o lineOpportunity, wdm WritingD
 	return o
 }
 
-// didCreateLine goes on to the next line (DidCreateLine, :133-137).
+// didCreateLine goes on to the next line (LineBreakStrategy::DidCreateLine,
+// inline/inline_layout_algorithm.cc:133-137 @ feb46ee8).
 func (s *lineBreakStrategy) didCreateLine() {
 	s.isUndecided, s.isFirstUsed = false, false
 	if len(s.points) > 0 {
@@ -881,6 +883,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	// retryAfterFloats is lb.afterLeadingFloats of the next pass.
 	retryAfterFloats := false
 	var line LineInfo
+	strategy := lineBreakStrategy{bla: bla, lb: lb, opportunities: opportunities}
 	lb.floatContext = &inlineFloatContext{
 		shouldPush: func(item *InlineItem, position float64) bool {
 			pf, ok := pendingFloats[item]
@@ -926,7 +929,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			// Below 0 where the indent alone does not fit (position_ starts at
 			// applied_text_indent_, inline/line_breaker.cc:879 @ a9f50e52,
 			// :883 @ feb46ee8).
-			return opportunity.inlineSize() - lb.appliedTextIndent
+			return strategy.opportunityOf(opportunity, wdm).inlineSize() - lb.appliedTextIndent
 		},
 		floatOffset: func() float64 {
 			// The opportunity is in offsets from the block's inline-start.
@@ -950,7 +953,6 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	// fragmentainer (inline/inline_layout_algorithm.cc:70-73 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
-	strategy := lineBreakStrategy{bla: bla, lb: lb, opportunities: opportunities}
 	strategy.isUndecided = isFirstLine && lb.currentItemIndex == 0 && lb.currentTextOffset == 0 &&
 		bla.style != nil && bla.style.GetTextWrapStyle() == css.TextWrapStyleBalance
 	// besideLeadingFloats returns space with the floats that start the paragraph
@@ -1062,7 +1064,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			strategy.prepare(besideLeadingFloats(exclusionSpace), opportunity)
 		}
 		strategy.setUpLineBreaker()
-		lb.setLineOpportunity(opportunity.inlineSize(), isFirstLine && !strategy.isUnindented())
+		lb.setLineOpportunity(strategy.opportunityOf(opportunity, wdm).inlineSize(), isFirstLine && !strategy.isUnindented())
 		// Each line breaks against the exclusion space current at it, as
 		// Blink constructs each line's LineBreaker with it
 		// (inline/line_breaker.cc:492 @ a9f50e522efa).
@@ -1133,7 +1135,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		if slices.ContainsFunc(line.Results, func(r InlineItemResult) bool { return r.PositionedFloat }) {
 			finalOpportunity = opportunity
 		}
-		alignOpportunity := strategy.opportunityToAlignIn(finalOpportunity, wdm)
+		alignOpportunity := strategy.opportunityOf(finalOpportunity, wdm)
 		lineInlineOffset := alignOpportunity.inlineStart - bfcInlineOrigin
 		lineAvailableInline := alignOpportunity.inlineSize() - lb.appliedTextIndent
 		// The text-indent is at the line's own start edge, so it moves the

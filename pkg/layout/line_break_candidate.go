@@ -20,14 +20,16 @@ import (
 // isGreedy is whether the line is one that scoreLineBreaker broke to score the
 // others by, which Blink uses as it is (LineInfoList::Get, core/layout/inline/
 // line_info_list.h:93-110 @ feb46ee808abee961e9321277b70b55697d3f8ad).
-// greedyWidth is the inline size it was broken for, which the line is aligned in,
-// and overflows whether it does not fit in that.
+// It is broken again greedily, for greedyWidth, the inline size it was broken for,
+// which it is aligned in. isEmpty is whether nothing on it makes a line box, as on
+// a line of only floats: that one ends at offset, since the floats it broke after
+// need not be on it when it is broken again (LineBreaker.afterLeadingFloats).
 type lineBreakPoint struct {
 	offset, end InlineItemTextIndex
 	hyphenated  bool
 	isGreedy    bool
 	greedyWidth float64
-	overflows   bool
+	isEmpty     bool
 }
 
 // lineBreakCandidate is an opportunity to end a line at. posNoBreak is where the
