@@ -66,15 +66,19 @@ func (m *highlightOffsetMapping) endsInUnshownSpace(offset int) bool {
 type highlightTexts struct {
 	children  map[*html.Node][]*html.Node
 	fragments map[*html.Node][]*layout.Box
-	mappings  map[*html.Node]*highlightOffsetMapping
+	// Where in each text node, as laid out, the last line break that it was
+	// preserved with ends.
+	lineBreakEnds map[*html.Node]int
+	mappings      map[*html.Node]*highlightOffsetMapping
 }
 
 // newHighlightTexts returns the highlightTexts of the box tree under root.
 func newHighlightTexts(root *layout.Box) *highlightTexts {
 	h := &highlightTexts{
-		children:  map[*html.Node][]*html.Node{},
-		fragments: map[*html.Node][]*layout.Box{},
-		mappings:  map[*html.Node]*highlightOffsetMapping{},
+		children:      map[*html.Node][]*html.Node{},
+		fragments:     map[*html.Node][]*layout.Box{},
+		lineBreakEnds: map[*html.Node]int{},
+		mappings:      map[*html.Node]*highlightOffsetMapping{},
 	}
 	var walk func(*layout.Box)
 	walk = func(b *layout.Box) {
@@ -84,8 +88,11 @@ func newHighlightTexts(root *layout.Box) *highlightTexts {
 			}
 			h.fragments[t] = append(h.fragments[t], b)
 		}
-		for _, child := range b.Children {
-			walk(child)
+		for _, item := range b.FragmentItems() {
+			if t := item.TextNode; t != nil && item.IsLineBreak {
+				h.lineBreakEnds[t] = max(h.lineBreakEnds[t], item.TextOffset.End)
+			}
+			walk(item)
 		}
 	}
 	walk(root)
@@ -209,6 +216,7 @@ func (h *highlightTexts) newMapping(view *layout.LayoutView, node *html.Node, pa
 			m.fragments[part] = append(m.fragments[part], shownFragment{box: box, start: shown.Len()})
 			shown.WriteString(box.Text)
 		}
+		unshown[shown.Len()] += max(0, h.lineBreakEnds[part]-end)
 	}
 	m.offsetMap = mapToShownText(node.Text, partsOffsetMap(view, node, parts), shown.String(), unshown)
 	return m
@@ -321,13 +329,15 @@ func mapToShownText(domText string, transformed *wtf.TextOffsetMap, shown string
 		shownStart := transformed.MapOffset(start) + shift
 		after := shown[min(shownStart, len(shown)):]
 		length := len(after) - len(strings.TrimLeft(after, shownSpace))
-		if fullWidth && strings.HasPrefix(domText[end:], "\u3000") {
-			// The text's own U+3000 is not of the run.
-			length = min(length, laidOut)
-		}
+		// The text's own U+3000 is not of the run, which ends before it.
+		endsBeforeFullWidth := fullWidth && strings.HasPrefix(domText[end:], "\u3000")
 		missing := 0
-		for at := shownStart; at <= shownStart+length; at++ {
-			missing += unshown[at]
+		for at := 0; at <= length; at++ {
+			missing += unshown[shownStart+at]
+			if endsBeforeFullWidth && at+missing >= laidOut {
+				length = at
+				break
+			}
 		}
 		switch {
 		case laidOut == length && missing == 0:

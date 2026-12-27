@@ -737,11 +737,12 @@ type PhysicalFragment struct {
 	// inline_cursor.cc:298-302 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 	HasSoftWrapToNextLine bool
 
-	// HasForcedBreak is set on a line box whose line ends at a forced break. It
-	// stands in for the text fragment item that a <br> has in Blink, which is
-	// where a painter sees the break (FragmentItem::IsLineBreak, core/layout/
-	// inline/fragment_item.h:417 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, of
-	// the item LogicalLineBuilder::PlaceControlItem adds, core/layout/inline/
+	// HasForcedBreak is set on a line box with the line feed or <br> that ends
+	// its line, not on one that a block in an inline box ends. It stands in for
+	// the text fragment item that a <br> has in Blink, which is where a painter
+	// sees the break (FragmentItem::IsLineBreak, core/layout/inline/
+	// fragment_item.h:417 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, of the item
+	// LogicalLineBuilder::PlaceControlItem adds, core/layout/inline/
 	// logical_line_builder.cc:409-450 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad): here a <br> has no fragment.
 	HasForcedBreak bool

@@ -3424,7 +3424,9 @@ func createLineBoxEx(
 	result := lineBuilder.Build()
 	result.Fragment.IsEmptyLineBox = isEmptyLine
 	result.Fragment.HasSoftWrapToNextLine = !line.IsLastLine && !line.HasForcedBreak
-	result.Fragment.HasForcedBreak = line.HasForcedBreak
+	result.Fragment.HasForcedBreak = line.HasForcedBreak && slices.ContainsFunc(line.Results, func(r InlineItemResult) bool {
+		return r.Item.TextType == TextItemForcedLineBreak
+	})
 	conv := NewConverter(lineWDM, geomSizeToOld(result.Fragment.Size))
 	for _, u := range unshown {
 		offset := conv.ToPhysicalOffset(u.item.Offset.Add(u.item.RelativeOffset), geomSizeToOld(u.item.Fragment.Size))
