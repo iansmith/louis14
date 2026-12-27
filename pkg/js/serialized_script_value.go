@@ -59,6 +59,7 @@ var cloneIntrinsicsProgram = goja.MustCompile("cloneIntrinsics", `(function () {
 	var typedArrayName = getterOf(typedArrayPrototype, Symbol.toStringTag);
 	var typedArrayView = ["buffer", "byteOffset", "length"].map(key => getterOf(typedArrayPrototype, key));
 	var dataView = ["buffer", "byteOffset", "byteLength"].map(key => getterOf(DataView.prototype, key));
+	var domExceptionName = getterOf(DOMException.prototype, "name"), domExceptionMessage = getterOf(DOMException.prototype, "message");
 	var errors = {__proto__: null, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError};
 	var constructors = {...errors, Date, RegExp, Map, Set, Error, DataView,
 		Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array,
@@ -90,6 +91,8 @@ var cloneIntrinsicsProgram = goja.MustCompile("cloneIntrinsics", `(function () {
 		},
 		// The constructor an error's name stands for.
 		errorConstructor: error => { var name = toString(error.name); return errors[name] ? name : "Error"; },
+		// The name and message of a DOMException, whose getters throw for any other object.
+		domException: object => { try { return [domExceptionName(object), domExceptionMessage(object)]; } catch (e) { return []; } },
 		ownData, ownSymbols: Object.getOwnPropertySymbols,
 	};
 })()`, false)
@@ -296,6 +299,15 @@ func (c *structuredCloner) cloneObject(object *goja.Object) *goja.Object {
 	case "Number", "String", "Boolean":
 		return c.add(object, c.from.call("primitive"+class, object))
 	case "Error":
+		// A DOMException is a platform object, cloned by its name and message
+		// (V8ScriptValueSerializer::WriteDOMObject,
+		// v8_script_value_serializer.cc:840-849, and
+		// V8ScriptValueDeserializer::ReadDOMObject,
+		// v8_script_value_deserializer.cc:813-822, both @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if exception := c.from.list("domException", object); len(exception) > 0 {
+			return c.add(object, jsbinding.NewDOMException(c.to.vm, exception[0].String(), exception[1].String()))
+		}
 		return c.cloneError(object)
 	case "Arguments":
 		c.throwNotCloneable(c.describe(object, class))
