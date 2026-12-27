@@ -54,3 +54,11 @@ function reenter(name) {
 ["next", "return", "throw"].forEach(reenter);
 var self = (function* () { yield* self })();
 try { self.next(); log("itself") } catch (e) { log("itself: " + e) }
+// An iterator without a next() that can be called; its return() is not.
+[{}, { next: 1 }, { return() { log("return"); return {}; } }].forEach(function (iterator, i) {
+	function* delegate() { try { yield* { [Symbol.iterator]() { return iterator } } } catch (e) { log("caught " + e.name); yield "after" } }
+	var g = delegate();
+	log("no next " + i + ", next: " + JSON.stringify(g.next()) + JSON.stringify(g.next()));
+	log("no next " + i + ", spread: " + JSON.stringify([...delegate()]));
+	try { [...(function* () { yield* { [Symbol.iterator]() { return iterator } } })()] } catch (e) { log("no next " + i + ", uncaught: " + e.name) }
+});
