@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"louis14/pkg/css"
+	"louis14/pkg/geometry"
 	"louis14/pkg/html"
 )
 
@@ -133,7 +134,8 @@ func (s *ifcWalkState) visit(frag *PhysicalFragment, absOff PhysicalOffset) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :46-130 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (s *ifcWalkState) processLine(lineBox *PhysicalFragment, lineOriginInBlock PhysicalOffset) {
-	var lineMatches []PhysicalRect
+	var lineUnion geometry.PhysicalRect
+	found := false
 	for _, sub := range lineBox.Children {
 		if sub.Fragment == nil || sub.Fragment.Node != s.inlineNode {
 			continue
@@ -143,59 +145,31 @@ func (s *ifcWalkState) processLine(lineBox *PhysicalFragment, lineOriginInBlock 
 		if sub.Fragment.Type != FragmentBox {
 			continue
 		}
-		rect := PhysicalRect{
-			Offset: PhysicalOffset{
-				X: lineOriginInBlock.X + sub.Offset.LeftF64(),
-				Y: lineOriginInBlock.Y + sub.Offset.TopF64(),
-			},
-			Size: geomSizeToOld(sub.Fragment.Size),
+		rect := geometry.PhysicalRect{Offset: sub.Offset, Size: sub.Fragment.Size}
+		if found {
+			rect = lineUnion.Unite(rect)
 		}
-		lineMatches = append(lineMatches, rect)
+		// The first counts even if it is empty.
+		lineUnion, found = rect, true
 	}
-	if len(lineMatches) == 0 {
+	if !found {
 		return
 	}
-	lineUnion := lineMatches[0]
-	for _, r := range lineMatches[1:] {
-		lineUnion = unionPhysicalRect(lineUnion, r)
+	unionRect := PhysicalRect{
+		Offset: PhysicalOffset{
+			X: lineOriginInBlock.X + lineUnion.Offset.LeftF64(),
+			Y: lineOriginInBlock.Y + lineUnion.Offset.TopF64(),
+		},
+		Size: geomSizeToOld(lineUnion.Size),
 	}
 	if !s.startFound {
-		s.startRect = lineUnion
+		s.startRect = unionRect
 		s.startFound = true
 	} else if lineBox.IsEmptyLineBox {
 		return
 	}
-	s.endRect = lineUnion
+	s.endRect = unionRect
 	s.endFound = true
-}
-
-// unionPhysicalRect returns the smallest axis-aligned rectangle containing
-// both inputs.
-func unionPhysicalRect(a, b PhysicalRect) PhysicalRect {
-	ax1, ay1 := a.Offset.X, a.Offset.Y
-	ax2, ay2 := ax1+a.Size.Width, ay1+a.Size.Height
-	bx1, by1 := b.Offset.X, b.Offset.Y
-	bx2, by2 := bx1+b.Size.Width, by1+b.Size.Height
-	x1 := ax1
-	if bx1 < x1 {
-		x1 = bx1
-	}
-	y1 := ay1
-	if by1 < y1 {
-		y1 = by1
-	}
-	x2 := ax2
-	if bx2 > x2 {
-		x2 = bx2
-	}
-	y2 := ay2
-	if by2 > y2 {
-		y2 = by2
-	}
-	return PhysicalRect{
-		Offset: PhysicalOffset{X: x1, Y: y1},
-		Size:   PhysicalSize{Width: x2 - x1, Height: y2 - y1},
-	}
 }
 
 // InlineCBLogical converts a physical InlineContainingBlockGeometry into the

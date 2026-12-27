@@ -571,9 +571,13 @@ func (fc FontConfig) resolveBuiltinFamily(family string, bold, italic bool) stri
 		// punctuation and emphasis marks its own way.
 		region := strings.TrimPrefix(name, "noto sans cjk ")
 		return notoPath(dir, "SansCJK"+region, ".otf", bold)
-	// A family for each script: those fontconfig finds for the script on the
-	// wpt.fyi runners, which have fonts-noto (see fallbackFonts). Some
-	// have no row there yet: these names still find them.
+	// The families of system fallback for the scripts Liberation lacks: those
+	// fontconfig finds for them on the wpt.fyi runners (see fallbackFonts).
+	case "dejavu sans":
+		if bold {
+			return filepath.Join(dir, "DejaVuSans-Bold.ttf")
+		}
+		return filepath.Join(dir, "DejaVuSans.ttf")
 	case "noto kufi arabic":
 		return notoPath(dir, "KufiArabic", ".ttf", bold)
 	case "noto sans devanagari":

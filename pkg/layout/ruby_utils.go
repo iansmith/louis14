@@ -218,6 +218,19 @@ func annotationEmHeightFromSubLine(
 	return emHeight
 }
 
+// isEmptyAnnotation reports whether nothing is on an annotation line. The room of
+// ruby-align and out-of-flow boxes do not count. The boxes of such a line have no
+// height: Blink breaks an annotation into a line of its own, and gives the boxes
+// of an empty line none (LineInfo::IsEmptyLine in InlineLayoutStateStack::
+// AddBoxFragmentPlaceholder, core/layout/inline/inline_box_state.cc:512-514 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A base is part of the line around
+// it, which its ruby column makes not empty.
+func (line *LineInfo) isEmptyAnnotation() bool {
+	return !slices.ContainsFunc(line.Results, func(r InlineItemResult) bool {
+		return r.Item.Type != InlineItemRubyLinePlaceholder && r.Item.Type != InlineItemOutOfFlow && r.hasLineItem()
+	})
+}
+
 // annotationBoxBlockAxisMetrics returns, for a ruby annotation sub-line
 // whose ruby text box has block-axis margins, borders or padding, what the
 // annotation adds to its ruby line's metrics in place of the em height of
@@ -237,21 +250,25 @@ func annotationEmHeightFromSubLine(
 // item being the box's fragment, and the margins present when the box's
 // block-axis padding, borders or margins are not all zero
 // (InlineLayoutStateStack::AnnotationBoxBlockAxisMargins,
-// inline_box_state.cc:629-642, same SHA).
+// inline_box_state.cc:629-642, same SHA). The fragment of a box on an empty
+// line has no height (isEmptyAnnotation), so that its margins alone count.
 //
 // Blink's box is box_data_list_[0], the first box of the line to close that
 // needs a fragment, if it starts the line (:631); louis14 looks only at the
-// ruby text's own box, whose open tag starts the annotation line. The two
+// ruby text's own box, whose open tag is the first item of the text. The two
 // differ when a box inside the ruby text has margins, borders or padding.
 // A percentage padding resolves against zero here, not the line's
 // percentage base (LineBreaker.handleOpenTag).
 func annotationBoxBlockAxisMetrics(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool) (blockStart, blockEnd float64, ok bool) {
-	if line == nil || len(line.Results) == 0 {
+	if line == nil {
 		return 0, 0, false
 	}
-	r := &line.Results[0]
+	r := line.firstResultInText()
+	if r == nil || r.Item.Type != InlineItemOpenTag {
+		return 0, 0, false
+	}
 	style := r.EffectiveStyle()
-	if r.Item == nil || r.Item.Type != InlineItemOpenTag || style == nil {
+	if style == nil {
 		return 0, 0, false
 	}
 	border := ComputeBorders(r.Item.LayoutNode, style, wdm)
@@ -260,6 +277,9 @@ func annotationBoxBlockAxisMetrics(line *LineInfo, wdm WritingDirectionMode, fon
 	borderPaddingEnd := border.BlockEnd + padding.BlockEnd
 	if borderPaddingStart+borderPaddingEnd == 0 && r.Margins.BlockStart == 0 && r.Margins.BlockEnd == 0 {
 		return 0, 0, false
+	}
+	if line.isEmptyAnnotation() {
+		return r.Margins.BlockStart, r.Margins.BlockEnd, true
 	}
 	// The box is its font box around the baseline, grown by its borders
 	// and padding (InlineLayoutStateStack::AddBoxFragmentPlaceholder,

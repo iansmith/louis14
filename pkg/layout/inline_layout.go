@@ -1345,7 +1345,6 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 				floatsAfterLine = append(floatsAfterLine, pf)
 			}
 		}
-		placeInlineBoxEdges(line.Results, len(openInlineStack))
 		hasInflowOnLine := false
 		for i := range line.Results {
 			r := line.Results[i]
@@ -3007,11 +3006,8 @@ func createLineBoxEx(
 			})
 		}
 
-		// Add the boxes' runs: contiguous stretches of the line in visual
-		// order. A box the bidi reordering splits has more than one, and its
-		// line-right edge is on the last (InlineLayoutStateStack::
-		// UpdateBoxDataFragmentRange and BoxData::UpdateFragmentEdges,
-		// inline/inline_box_state.cc:736-792, :837-853 @ feb46ee8).
+		// Add the boxes' runs (visualRuns): a box the bidi reordering splits
+		// has more than one.
 		positions := make([]float64, len(line.Results)+1)
 		positions[0] = alignOffset
 		for i := range line.Results {
@@ -3055,43 +3051,11 @@ func createLineBoxEx(
 			if span.style == nil || !inlineBoxPaintsOrContains(span.style, span.node) {
 				continue
 			}
-			places := make([]int, 0, box.end-box.start+2)
-			for li := max(box.start-1, 0); li < min(box.end+1, len(order)); li++ {
-				if li >= box.start && li < box.end || li == box.openTag || li == box.closeTag {
-					places = append(places, order[li])
-				}
-			}
-			slices.Sort(places)
-			for first := 0; first < len(places); {
-				last := first
-				for last+1 < len(places) && places[last+1] == places[last]+1 {
-					last++
-				}
-				run := span
-				run.itemIndex = places[first]
-				start, end := places[first], places[last]+1
-				first = last + 1
-				fragStart, fragEnd := positions[start], positions[end]
-				ltr := !inlineBoxWritingDirection(span.style, wdm.WM).IsRTL()
-				run.isFirstFragment = box.openTag >= 0 && (ltr && order[box.openTag] == start || !ltr && order[box.openTag] == end-1)
-				run.isLastFragment = box.closeTag >= 0 && (ltr && order[box.closeTag] == end-1 || !ltr && order[box.closeTag] == start)
-				if run.isFirstFragment {
-					margin := line.Results[order[box.openTag]].Margins.InlineStart
-					if ltr {
-						fragStart += margin
-					} else {
-						fragEnd -= margin
-					}
-				}
-				if run.isLastFragment {
-					margin := line.Results[order[box.closeTag]].Margins.InlineEnd
-					if ltr {
-						fragEnd -= margin
-					} else {
-						fragStart += margin
-					}
-				}
-				emit(run, fragStart, fragEnd)
+			ltr := !inlineBoxWritingDirection(span.style, wdm.WM).IsRTL()
+			for _, run := range box.visualRuns(line.Results, order, positions, ltr) {
+				span.itemIndex = run.place
+				span.isFirstFragment, span.isLastFragment = run.hasOpenTag, run.hasCloseTag
+				emit(span, run.left, run.right)
 			}
 		}
 
@@ -3834,7 +3798,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	var handleRubyBase func(base []InlineItemResult)
 	handleRubyBase = func(base []InlineItemResult) {
 		var topBottomDepth int
-		for j := range base {
+		for _, j := range logicalOrder(base) {
 			r := &base[j]
 			if r.Item == nil {
 				continue

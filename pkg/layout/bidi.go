@@ -1067,13 +1067,15 @@ func (d *InlineItemsData) opensAnnotatedColumn(i int) bool {
 	return i < len(d.Items) && d.Items[i].Type == InlineItemOpenRubyColumn && ParseRubyInInlineItems(d.Items, i).HasAnnotation()
 }
 
-// setBidiControlLevels sets bidiControlOnLine and bidiControlLevel on the
-// items, whose offsets still count the controls. The control that opens a ruby
-// column with an annotation is not on Blink's line, which has the column's base
-// and annotation there; the one that closes it is, as both are of a column
-// without an annotation (LogicalLineBuilder::PlaceRubyColumn and CreateLine,
-// core/layout/inline/logical_line_builder.cc:550-635, :337-338 @ a9f50e52,
-// :555-640, :342-343 @ feb46ee8).
+// setBidiControlLevels sets bidiControlOnLine, bidiControlLevel and
+// rubyLinePlaceholderLevel on the items, whose offsets and levels still count
+// the controls. The control that opens a ruby column with an annotation is not
+// on Blink's line, which has the column's base and annotation there; the one
+// that closes it is, as both are of a column without an annotation
+// (LogicalLineBuilder::PlaceRubyColumn and CreateLine, core/layout/inline/
+// logical_line_builder.cc:550-635, :337-338 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :555-640, :342-343 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func setBidiControlLevels(itemsData *InlineItemsData) {
 	if itemsData.RuneLevels == nil {
 		return
@@ -1088,8 +1090,9 @@ func setBidiControlLevels(itemsData *InlineItemsData) {
 		switch item.Type {
 		case InlineItemOpenRubyColumn:
 			var column *InlineItem
-			if itemsData.opensAnnotatedColumn(i) {
+			if idx := ParseRubyInInlineItems(items, i); idx.HasAnnotation() {
 				column = item
+				item.rubyLinePlaceholderLevel = items[idx.AnnotationStart].BidiLevel
 			}
 			columns = append(columns, column)
 		case InlineItemRubyLinePlaceholder:
@@ -1273,6 +1276,20 @@ func (r *InlineItemResult) isOpaqueToBidiReordering() bool {
 	return r.isInlineBoxTag() || r.isEmptyText()
 }
 
+// hasLineItem reports whether r makes the ruby annotation it is on not empty
+// (isEmptyAnnotation). A text without characters does not, and a tag does by its
+// edge, also one whose margin takes back its border and padding.
+func (r *InlineItemResult) hasLineItem() bool {
+	switch {
+	case r.InlineSize != 0 || !r.isOpaqueToBidiReordering():
+		return true
+	case r.Item.Type == InlineItemOpenTag:
+		return r.Margins.InlineStart != 0
+	default:
+		return r.Margins.InlineEnd != 0
+	}
+}
+
 // isInlineBoxTag reports whether r is the open or close tag of an inline box.
 func (r *InlineItemResult) isInlineBoxTag() bool {
 	return r.Item.Type == InlineItemOpenTag || r.Item.Type == InlineItemCloseTag
@@ -1294,48 +1311,44 @@ func (r *InlineItemResult) isEmptyText() bool {
 // order. Blink reorders their items with the line's, which they are items of
 // (LogicalLineBuilder::PlaceRubyColumn, core/layout/inline/
 // logical_line_builder.cc:550-635 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
-// :555-640 @ feb46ee808abee961e9321277b70b55697d3f8ad). A base line with an
-// inline box keeps its order: subLineEmitter reads a box as what is between its
-// tags.
+// :555-640 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (line *LineInfo) reorderRubyBases() {
 	for i := range line.Results {
-		column := line.Results[i].RubyColumn
-		if column == nil {
-			continue
+		if column := line.Results[i].RubyColumn; column != nil {
+			column.BaseLine.reorderRubyLine(line.Results[i].Item.rubyLinePlaceholderLevel)
 		}
-		base := column.BaseLine
-		if slices.ContainsFunc(base.Results, func(r InlineItemResult) bool { return r.isInlineBoxTag() }) {
-			exchangeRTLBoxEdges(base.Results)
-		} else {
-			ReorderLineVisual(base.Results, base.BaseDirection.level())
-		}
-		base.reorderRubyBases()
 	}
+}
+
+// reorderRubyLine reorders a ruby base or annotation line, and the bases of the
+// ruby columns in it, to visual order. Blink reorders an annotation as a line of
+// its own (LogicalLineBuilder::PlaceRubyAnnotation calling CreateLine, core/
+// layout/inline/logical_line_builder.cc:665-666, whose BidiReorder is :183-186 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :670-671 and :187-192 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). endLevel is the bidi level of what
+// comes after the line's results: the placeholder that ends a base
+// (rubyLinePlaceholderLevel), or the paragraph's after an annotation.
+//
+// Each box has its open tag at its line-left end and its close tag at its
+// line-right one, whatever its direction: expandEmptyBoxLine finds an empty box
+// by an open tag before its close tag.
+func (line *LineInfo) reorderRubyLine(endLevel int) {
+	exchangeRTLBoxEdges(line.Results)
+	reorderLineVisual(line.Results, line.BaseDirection.level(), endLevel, true)
+	line.reorderRubyBases()
 }
 
 // exchangeRTLBoxEdges gives the open tag of each inline box whose own direction
 // is RTL, which starts the box on a line in logical order, the room of the
-// box's line-left edge, and its close tag that of the line-right one
-// (placeInlineBoxEdges).
+// box's line-left edge, and its close tag that of the line-right one.
 func exchangeRTLBoxEdges(results []InlineItemResult) {
-	var open []*InlineItemResult
-	for i := range results {
-		r := &results[i]
-		switch r.Item.Type {
-		case InlineItemOpenTag:
-			open = append(open, r)
-		case InlineItemCloseTag:
-			n := len(open)
-			if n == 0 {
-				continue
-			}
-			tag := open[n-1]
-			open = open[:n-1]
-			if tag.isRTLInlineBox() {
-				tag.InlineSize, r.InlineSize = r.InlineSize, tag.InlineSize
-				tag.Margins.InlineStart, r.Margins.InlineEnd = r.Margins.InlineEnd, tag.Margins.InlineStart
-			}
+	for _, box := range lineInlineBoxes(results, identityOrder(len(results)), 0) {
+		if box.closeTag < 0 || !results[box.openTag].isRTLInlineBox() {
+			continue
 		}
+		open, end := &results[box.openTag], &results[box.closeTag]
+		open.InlineSize, end.InlineSize = end.InlineSize, open.InlineSize
+		open.Margins.InlineStart, end.Margins.InlineEnd = end.Margins.InlineEnd, open.Margins.InlineStart
 	}
 }
 
@@ -1343,87 +1356,184 @@ func exchangeRTLBoxEdges(results []InlineItemResult) {
 // to visual order using the UAX#9 L2 algorithm. paragraphLevel is the
 // paragraph embedding level (0 for LTR, 1 for RTL).
 //
-// Following ICU's ubidi_reorderVisual, when the paragraph level is odd
-// (RTL), minOdd is forced to 1 so that L2 reverses at the paragraph level
-// even when all items have even embedding levels (e.g., LRO-overridden
-// text in an RTL paragraph).
+// The open tag of an inline box whose own direction is LTR, which holds the
+// box's line-left margin, border and padding, goes to the line-left end of the
+// box and the close tag to the line-right one, and the other way round for an
+// RTL box, whatever the direction of the line (InlineLayoutStateStack::
+// AddBoxData, core/layout/inline/inline_box_state.cc:595-600 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func ReorderLineVisual(results []InlineItemResult, paragraphLevel int) {
-	if len(results) == 0 {
+	reorderLineVisual(results, paragraphLevel, paragraphLevel, false)
+}
+
+// reorderLineVisual is ReorderLineVisual with endLevel, the bidi level of what
+// follows the results, and openIsLeft: then the open tag is at the line-left end
+// of an RTL box too.
+//
+// It reorders the items Blink has on the line (bidiLineItems), and then puts the
+// tags and the texts without characters around them.
+func reorderLineVisual(results []InlineItemResult, paragraphLevel, endLevel int, openIsLeft bool) {
+	openIsRight := func(tag *InlineItemResult) bool { return !openIsLeft && tag.isRTLInlineBox() }
+	if len(results) < 2 || paragraphLevel%2 == 0 && endLevel%2 == 0 && !slices.ContainsFunc(results, func(r InlineItemResult) bool {
+		return r.Item.BidiLevel%2 == 1 && !r.isOpaqueToBidiReordering() || r.Item.bidiControlOnLine && r.Item.bidiControlLevel%2 == 1 || openIsRight(&r)
+	}) {
 		return
 	}
-
-	// The bidi controls the builder wrote are items of the line too, without
-	// room, and keep what is on either side of them apart
-	// (LogicalLineBuilder::CreateLine, core/layout/inline/
-	// logical_line_builder.cc:337-338 @ a9f50e52, :342-343 @ feb46ee8).
-	const control = -1
-	type reorderedItem struct{ result, level int }
-	items := make([]reorderedItem, 0, len(results))
-	for i := range results {
-		r := &results[i]
-		level := r.Item.BidiLevel
-		switch {
-		case r.isOpaqueToBidiReordering():
-			level = opaqueBidiLevel
-		case r.hasOnlyBidiTrailingSpaces:
-			level = paragraphLevel
-		}
-		items = append(items, reorderedItem{i, level})
-		if r.Item.bidiControlOnLine && (!r.Item.hasTextFragment() || r.TextEnd == r.Item.EndOffset) {
-			items = append(items, reorderedItem{control, r.Item.bidiControlLevel})
+	entering := enteringBoxesClosed(results)
+	items, itemsBefore := bidiLineItems(results, entering, paragraphLevel, endLevel)
+	if len(items) == 0 {
+		return
+	}
+	// places is where each item goes, and at the results at each place from left
+	// to right.
+	places := visualPlaces(items)
+	at := make([][]int, len(items))
+	for i, item := range items {
+		if item.result != noLineResult {
+			at[places[i]] = []int{item.result}
 		}
 	}
-	// Opaque items take the level of what comes next, and the paragraph's at
-	// the end of the line (LogicalLineBuilder::BidiReorder, core/layout/inline/
-	// logical_line_builder.cc:738-750 @ feb46ee8).
-	maxLevel := 0
-	minOdd := 256
-	nextLevel := paragraphLevel
+	for i := range results {
+		if results[i].isEmptyText() {
+			place := places[max(itemsBefore[i]-1, 0)]
+			at[place] = append(at[place], i)
+		}
+	}
+	// Inner boxes come first, so that the tags of the outer ones go around theirs.
+	for k, box := range slices.Backward(lineInlineBoxes(results, identityOrder(len(results)), entering)) {
+		// The items of the box are its placeholder and those of its contents.
+		// Its edges are at the ends of its first and its last fragment
+		// (BoxData::UpdateFragmentEdges, core/layout/inline/
+		// inline_box_state.cc:837-853 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		start := k
+		if box.openTag >= 0 {
+			start = itemsBefore[box.openTag]
+		}
+		boxPlaces := places[start:itemsBefore[box.end]]
+		first, last := slices.Min(boxPlaces), slices.Max(boxPlaces)
+		left, right := box.openTag, box.closeTag
+		if openIsRight(&results[max(left, right)]) {
+			left, right = right, left
+		}
+		if left >= 0 {
+			at[first] = slices.Insert(at[first], 0, left)
+		}
+		if right >= 0 {
+			at[last] = append(at[last], right)
+		}
+	}
+	logical := slices.Clone(results)
+	for next, i := range slices.Concat(at...) {
+		results[next] = logical[i]
+		results[next].logicalIndex = i
+	}
+}
+
+// bidiLineItem is an item of a line as Blink reorders it: the index of its
+// result and its bidi level.
+type bidiLineItem struct{ result, level int }
+
+// noLineResult is the result of a placeholder or a bidi control.
+const noLineResult = -1
+
+// bidiLineItems returns the items Blink has on a line, in logical order: the
+// placeholders of the inline boxes, the bidi controls the builder wrote, which
+// have no room but keep what is on either side of them apart, and what is in the
+// boxes, but no close tag and no text without characters
+// (LogicalLineBuilder::HandleItemResults, core/layout/inline/
+// logical_line_builder.cc:210-354 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// InlineLayoutStateStack::OnOpenTag, inline_box_state.cc:375-389 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The placeholders of the entering
+// boxes, which are open from earlier lines, come first (InlineLayoutStateStack::
+// OnBeginPlaceItems, the same file :311-319). Blink has none for a box it gives no
+// fragment. Such a box is not empty, so its placeholder is always next to its
+// contents and changes nothing.
+//
+// itemsBefore is how many of the items are before each result, and before the
+// end of the line.
+func bidiLineItems(results []InlineItemResult, entering, paragraphLevel, endLevel int) (items []bidiLineItem, itemsBefore []int) {
+	items = make([]bidiLineItem, 0, entering+len(results))
+	add := func(result, level int) { items = append(items, bidiLineItem{result, level}) }
+	for range entering {
+		add(noLineResult, opaqueBidiLevel)
+	}
+	itemsBefore = make([]int, len(results)+1)
+	for i := range results {
+		r := &results[i]
+		itemsBefore[i] = len(items)
+		switch {
+		case r.isEmptyText() || r.Item.Type == InlineItemCloseTag:
+		case r.Item.Type == InlineItemOpenTag:
+			add(noLineResult, opaqueBidiLevel)
+		case r.hasOnlyBidiTrailingSpaces:
+			add(i, paragraphLevel)
+		default:
+			add(i, r.Item.BidiLevel)
+		}
+		if r.Item.bidiControlOnLine && (!r.Item.hasTextFragment() || r.TextEnd == r.Item.EndOffset) {
+			add(noLineResult, r.Item.bidiControlLevel)
+		}
+	}
+	itemsBefore[len(results)] = len(items)
+	// Opaque items take the level of what comes next, endLevel after the last
+	// (LogicalLineBuilder::BidiReorder, core/layout/inline/
+	// logical_line_builder.cc:738-750 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	nextLevel := endLevel
 	for i := range slices.Backward(items) {
 		if items[i].level == opaqueBidiLevel {
 			items[i].level = nextLevel
 		}
 		nextLevel = items[i].level
-		maxLevel = max(maxLevel, nextLevel)
-		if nextLevel%2 == 1 {
-			minOdd = min(minOdd, nextLevel)
-		}
 	}
+	return items, itemsBefore
+}
 
-	// ICU's approach: force minOdd to include the paragraph level.
-	// This ensures RTL paragraphs get reversed even when all items
-	// are at even levels (e.g., LRO override in RTL context).
-	if paragraphLevel%2 == 1 && paragraphLevel < minOdd {
-		minOdd = paragraphLevel
+// visualPlaces returns the place of each item of a line in visual order
+// (BidiParagraph::IndicesInVisualOrder).
+func visualPlaces(items []bidiLineItem) []int {
+	levels := make([]int, len(items))
+	for i, item := range items {
+		levels[i] = item.level
 	}
-
-	if maxLevel == 0 || minOdd == 256 {
-		return
-	}
-
-	for lvl := maxLevel; lvl >= minOdd; lvl-- {
-		for i := 0; i < len(items); {
-			if items[i].level >= lvl {
-				j := i + 1
-				for j < len(items) && items[j].level >= lvl {
-					j++
-				}
-				slices.Reverse(items[i:j])
-				i = j
-			} else {
-				i++
+	places := make([]int, len(items))
+	next := 0
+	for _, run := range visualBidiRuns(levels) {
+		for i := run.start; i < run.end; i++ {
+			places[i] = next + i - run.start
+			if run.level%2 == 1 {
+				places[i] = next + run.end - 1 - i
 			}
 		}
+		next += run.end - run.start
 	}
-	logical := slices.Clone(results)
-	place := 0
-	for _, item := range items {
-		if item.result != control {
-			results[place] = logical[item.result]
-			results[place].logicalIndex = item.result
-			place++
+	return places
+}
+
+// identityOrder returns the indices below n in order.
+func identityOrder(n int) []int {
+	order := make([]int, n)
+	for i := range order {
+		order[i] = i
+	}
+	return order
+}
+
+// enteringBoxesClosed returns how many of the inline boxes open from earlier
+// lines end on a line in logical order.
+func enteringBoxesClosed(results []InlineItemResult) int {
+	closed, open := 0, 0
+	for i := range results {
+		switch results[i].Item.Type {
+		case InlineItemOpenTag:
+			open++
+		case InlineItemCloseTag:
+			open--
+			closed = max(closed, -open)
 		}
 	}
+	return closed
 }
 
 // lineInlineBox is an inline box of a line: the logical places of its tags on
@@ -1460,89 +1570,67 @@ func lineInlineBoxes(results []InlineItemResult, order []int, entering int) []li
 	return boxes
 }
 
-// placeInlineBoxEdges puts the tags of a line in visual order at the ends of
-// their inline boxes: for a box whose own direction is LTR the open tag, which
-// holds the box's line-left margin, border and padding, before the leftmost of
-// the box's contents and the close tag after the rightmost, and the other way
-// round for an RTL one. entering is the number of boxes open from earlier
-// lines.
-//
-// Blink reorders no tags: it gives a box its line-left and line-right edges
-// by the direction of the box's style, whatever the line's
-// (InlineLayoutStateStack::AddBoxData, core/layout/inline/
-// inline_box_state.cc:595-600 @ feb46ee8) and, where the reordering splits
-// it, moves the line-right edge to its last fragment
-// (BoxData::UpdateFragmentEdges, the same file :837-853 @ feb46ee8).
-func placeInlineBoxEdges(results []InlineItemResult, entering int) {
-	order := logicalOrder(results)
-	if slices.IsSorted(order) && !slices.ContainsFunc(results, func(r InlineItemResult) bool { return r.isRTLInlineBox() }) {
-		return
+// inlineBoxRun is a contiguous stretch of a line in visual order that is in one
+// inline box: one of the box's fragments.
+type inlineBoxRun struct {
+	// place is the index of the run's leftmost result.
+	place int
+	// hasOpenTag and hasCloseTag report whether the run has the edge of the
+	// box that its open and its close tag stand for.
+	hasOpenTag, hasCloseTag bool
+	// left and right are the line-left and line-right sides of the run's
+	// border box.
+	left, right float64
+}
+
+// visualRuns returns the runs of the box from left to right: more than one where
+// the bidi reordering split it (InlineLayoutStateStack::
+// UpdateBoxDataFragmentRange and BoxData::UpdateFragmentEdges, core/layout/
+// inline/inline_box_state.cc:736-792, :837-853 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). order is the line's logicalOrder,
+// and positions[i] is where results[i] starts and the result before it ends.
+// openIsLeft tells whether the box's open tag is at its line-left end
+// (reorderLineVisual). A text without characters is no item of the line: it
+// neither makes a run nor ends one.
+func (box lineInlineBox) visualRuns(results []InlineItemResult, order []int, positions []float64, openIsLeft bool) []inlineBoxRun {
+	places := slices.Clone(order[max(box.openTag, 0):min(box.end+1, len(order))])
+	places = slices.DeleteFunc(places, func(i int) bool { return results[i].isEmptyText() })
+	slices.Sort(places)
+	isItem := func(r InlineItemResult) bool { return !r.isEmptyText() }
+	var runs []inlineBoxRun
+	for len(places) > 0 {
+		n := 1
+		for n < len(places) && !slices.ContainsFunc(results[places[n-1]+1:places[n]], isItem) {
+			n++
+		}
+		first, last := places[0], places[n-1]
+		places = places[n:]
+		openEnd, closeEnd := first, last
+		if !openIsLeft {
+			openEnd, closeEnd = last, first
+		}
+		run := inlineBoxRun{
+			place:       first,
+			hasOpenTag:  box.openTag >= 0 && order[box.openTag] == openEnd,
+			hasCloseTag: box.closeTag >= 0 && order[box.closeTag] == closeEnd,
+			left:        positions[first],
+			right:       positions[last+1],
+		}
+		var leftMargin, rightMargin float64
+		if run.hasOpenTag {
+			leftMargin = results[openEnd].Margins.InlineStart
+		}
+		if run.hasCloseTag {
+			rightMargin = results[closeEnd].Margins.InlineEnd
+		}
+		if !openIsLeft {
+			leftMargin, rightMargin = rightMargin, leftMargin
+		}
+		run.left += leftMargin
+		run.right -= rightMargin
+		runs = append(runs, run)
 	}
-	// before and after hold the tags that go around each place of the line;
-	// content is false for a tag that is put elsewhere.
-	before := make([][]int, len(results))
-	after := make([][]int, len(results))
-	content := make([]bool, len(results))
-	for i := range results {
-		content[i] = !results[i].isOpaqueToBidiReordering()
-	}
-	boxes := lineInlineBoxes(results, order, entering)
-	for _, box := range slices.Backward(boxes) {
-		left, right := box.openTag, box.closeTag
-		if left < 0 && right < 0 {
-			continue
-		}
-		if results[order[max(left, right)]].isRTLInlineBox() {
-			left, right = right, left
-		}
-		first, last := len(results), -1
-		for _, i := range order[box.start:box.end] {
-			if content[i] {
-				first, last = min(first, i), max(last, i)
-			}
-		}
-		if last < 0 {
-			// An empty box takes the place of its open tag. One without
-			// edges is nothing to the boxes around it: Blink has no
-			// placeholder for it on the line (InlineLayoutStateStack::
-			// OnOpenTag, core/layout/inline/inline_box_state.cc:385-387
-			// @ a9f50e52).
-			first = order[max(box.openTag, 0)]
-			if box.openTag < 0 {
-				first = order[box.closeTag]
-			}
-			last = first
-			hasEdge := func(tag int) bool { return tag >= 0 && results[order[tag]].InlineSize != 0 }
-			content[first] = hasEdge(left) || hasEdge(right)
-		}
-		if left >= 0 {
-			before[first] = append(before[first], order[left])
-		}
-		if right >= 0 {
-			after[last] = append(after[last], order[right])
-		}
-	}
-	placed := make([]InlineItemResult, 0, len(results))
-	place := func(i int) {
-		placed = append(placed, results[i])
-	}
-	for li, i := range order {
-		results[i].logicalIndex = li
-	}
-	for i := range results {
-		for _, tag := range slices.Backward(before[i]) {
-			place(tag)
-		}
-		if !results[i].isInlineBoxTag() {
-			place(i)
-		}
-		for _, tag := range after[i] {
-			place(tag)
-		}
-	}
-	if len(placed) == len(results) {
-		copy(results, placed)
-	}
+	return runs
 }
 
 // logicalOrder returns the indices of a line's item results in logical
@@ -1557,21 +1645,35 @@ func placeInlineBoxEdges(results []InlineItemResult, entering int) {
 // results first, so the inline box state stack, which needs each box's open
 // tag before its content and close tag, walks them through this.
 func logicalOrder(results []InlineItemResult) []int {
+	if len(results) > 1 && results[0].logicalIndex == results[1].logicalIndex {
+		return identityOrder(len(results))
+	}
 	order := make([]int, len(results))
 	seen := make([]bool, len(results))
 	for i := range results {
 		li := results[i].logicalIndex
 		if li < 0 || li >= len(results) || seen[li] {
 			// Not a reordered line.
-			for j := range order {
-				order[j] = j
-			}
-			return order
+			return identityOrder(len(results))
 		}
 		seen[li] = true
 		order[li] = i
 	}
 	return order
+}
+
+// firstResultInText returns the result of the first item of a ruby base or
+// annotation line in the order of its text, wherever the reordering took it, or
+// nil for a line without results. The placeholders of ruby-align are no items of
+// the text. On a line that was not reordered every logicalIndex is 0, and the
+// first result is the first in the text.
+func (line *LineInfo) firstResultInText() *InlineItemResult {
+	for i := range line.Results {
+		if r := &line.Results[i]; r.logicalIndex == 0 && r.Item.Type != InlineItemRubyLinePlaceholder {
+			return r
+		}
+	}
+	return nil
 }
 
 // runeIndexByByte maps each byte offset of text (and len(text)) to the index

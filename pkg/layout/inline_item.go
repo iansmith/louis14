@@ -164,6 +164,14 @@ type InlineItem struct {
 	bidiControlOnLine bool
 	bidiControlLevel  int
 
+	// rubyLinePlaceholderLevel is set on an InlineItemOpenRubyColumn with an
+	// annotation: the bidi level of the InlineItemRubyLinePlaceholder between
+	// the base and the annotation, which ends the base on Blink's line
+	// (InlineItem::kRubyLinePlaceholder, core/layout/inline/
+	// inline_items_builder.cc:1600 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	// setBidiControlLevels sets it.
+	rubyLinePlaceholderLevel int
+
 	// bidiControlNext is set when the next character after the item in Blink's
 	// text is a bidi control that is an item of its own there, right after the
 	// item or after others without characters. StripBidiControls sets it.
