@@ -51,10 +51,16 @@ type FontVariationAxis struct {
 // platform/fonts/font_description.h:352 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) GetFontVariationSettings() []FontVariationAxis {
-	if value, ok := s.longhandValue("font-variation-settings"); ok {
-		return convertFontVariationSettings(s, value)
+	// Every font that layout and paint resolve asks for this, and nearly
+	// every style has normal: that is not parsed.
+	value, ok := s.Get("font-variation-settings")
+	if !ok || value == "normal" {
+		return nil
 	}
-	return nil
+	if value, ok = parseLonghandValue("font-variation-settings", value); !ok {
+		return nil
+	}
+	return convertFontVariationSettings(s, value)
 }
 
 // parseFontVariationSettingsDescriptor parses the font-variation-settings
