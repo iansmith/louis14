@@ -24,7 +24,7 @@ import (
 // decorations are in the run's own font.
 func ahemDecorationInfo(box *layout.Box) textDecorationInfo {
 	info := newTextDecorationInfo(box, 80, 20, 16, 4)
-	info.usedFont = usedFont{ascent: 16, typoDescent: 4, scalingFactor: 1}
+	info.usedFont = usedFont{size: 20, ascent: 16, typoDescent: 4, scalingFactor: 1}
 	return info
 }
 

@@ -104,7 +104,7 @@ func (t textDecorationInfo) vertical(dir blockUnderDir) textDecorationInfo {
 // under TextDecorationInfo::ComputeThickness's 1px floor for non-SVG text
 // (:429-452).
 //
-//	auto       → 1px, where Blink has a tenth of the used size (LOU-1150)
+//	auto       → a tenth of the used size
 //	from-font  → the used font's underline thickness, unrounded; the auto
 //	             thickness when the font has no usable value
 //	length     → the pixels, rounded (roundf)
@@ -114,7 +114,7 @@ func (t textDecorationInfo) vertical(dir blockUnderDir) textDecorationInfo {
 // Percentages are of it too, and are in td as pixels already, from
 // Renderer.resolveDecoration.
 func (t textDecorationInfo) computeThickness(td css.AppliedTextDecoration) float64 {
-	thickness := 1.0
+	thickness := float64(t.usedFont.usedSize() / 10)
 	switch td.Thickness.Kind {
 	case css.TextDecorationThicknessFromFont:
 		if fromFont, ok := t.usedFont.scaledUnderlineThickness(); ok {
