@@ -592,6 +592,34 @@ var lineHeightQuirkRubyRows = []quirksRow{
 	{`<div id=t class=s style="white-space:pre"><ruby style="line-height:70px"><canvas id=a width=10 height=10></canvas>	<rt></rt></ruby></div>`,
 		`a=0,16 10x10 t=0,0 800x40`,
 		`a=0,31 10x10 t=0,0 800x70`},
+	// A top- or bottom-aligned atomic inline of a base is aligned in the nearest
+	// top- or bottom-aligned box that the ruby is in.
+	{`<div id=t><span style="vertical-align:top"><ruby><canvas id=a width=10 height=10 style="vertical-align:top"></canvas><rt class=s>y</rt></ruby></span></div>`,
+		`a=0,10 10x10 t=0,0 800x50`,
+		`a=0,10 10x10 t=0,0 800x50`},
+	{`<div id=t><span style="vertical-align:top"><ruby style="ruby-position:under"><canvas id=a width=10 height=10 style="vertical-align:top"></canvas><rt class=s>y</rt></ruby></span></div>`,
+		`a=0,0 10x10 t=0,0 800x40`,
+		`a=0,0 10x10 t=0,0 800x40`},
+	{`<div id=t><span style="vertical-align:bottom"><ruby><canvas id=a width=10 height=10 style="vertical-align:bottom"></canvas><rt class=s>y</rt></ruby></span></div>`,
+		`a=0,30 10x10 t=0,0 800x40`,
+		`a=0,30 10x10 t=0,0 800x40`},
+	{`<div id=t><span style="vertical-align:bottom"><ruby><canvas id=a width=10 height=10 style="vertical-align:top"></canvas><rt class=s>y</rt></ruby></span></div>`,
+		`a=0,30 10x10 t=0,0 800x40`,
+		`a=0,10 10x10 t=0,0 800x50`},
+	{`<div id=t><span style="vertical-align:bottom"><span style="line-height:20px"><ruby><canvas id=a width=10 height=5 style="vertical-align:bottom"></canvas>x<rt style="font-size:5px;line-height:5px">y</rt></ruby></span></span>x</div>`,
+		`a=0,35 10x5 t=0,0 800x40`,
+		`a=0,35 10x5 t=0,0 800x40`},
+	{`<div id=t><span style="vertical-align:bottom;line-height:20px">x<ruby style="ruby-position:under"><canvas id=a width=10 height=30 style="vertical-align:top"></canvas><rt style="font-size:5px;line-height:5px">y</rt></ruby></span><ruby>x<canvas width=10 height=30 style="vertical-align:bottom"></canvas><rt style="font-size:5px;line-height:5px">y</rt></ruby></div>`,
+		`a=20,10 10x30 t=0,0 800x45`,
+		`a=20,10 10x30 t=0,0 800x45`},
+	{`<div id=t><span style="vertical-align:top"><ruby><canvas id=a width=10 height=10 style="vertical-align:bottom"></canvas><rt style="font-size:5px;line-height:5px">y</rt></ruby></span>x</div>`,
+		`a=0,5 10x10 t=0,0 800x45`,
+		`a=0,30 10x10 t=0,0 800x40`},
+	// How far an item of the base reaches over the baseline is measured where the
+	// item is, after its box moved the ruby.
+	{`<div id=t><span style="vertical-align:30px"><ruby><canvas id=a width=10 height=5 style="vertical-align:-20px"></canvas><rt style="font-size:5px;line-height:5px">y</rt></ruby></span>x</div>`,
+		`a=0,11 10x5 t=0,0 800x40`,
+		`a=0,41 10x5 t=0,0 800x70`},
 }
 
 // lineHeightQuirkTextFitRows: a box has its text-fit scale from where it starts,
