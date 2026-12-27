@@ -110,36 +110,38 @@ func TestLayoutNestedDocument_ViewScrollOffsetClamped(t *testing.T) {
 // frames already have, one level of self-reference being allowed
 // (NavigationRequest::IsSelfReferentialURL,
 // content/browser/renderer_host/navigation_request.cc:9029-9057 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). So it is for a frame with no box.
 func TestOpenFrameOwnerURL_SelfReferentialURLIsNotLoaded(t *testing.T) {
-	const self = `<!DOCTYPE html><iframe id="frame" src="self.html"></iframe>`
-	doc, err := html.Parse(self)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	// Past limit the fetch fails, which ends an unguarded recursion: each
-	// level is laid out more than once, so the fetches grow exponentially
-	// with it.
-	const limit = 8
-	fetches := 0
-	le := NewLayoutEngine(800, 600)
-	le.SetDocumentFetcher(func(uri string) (string, string, error) {
-		if fetches++; fetches > limit {
-			return "", "", errors.New("the frame keeps embedding itself")
+	for _, attribute := range []string{"", "hidden"} {
+		self := `<!DOCTYPE html><iframe id="frame" src="self.html" ` + attribute + `></iframe>`
+		doc, err := html.Parse(self)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
 		}
-		return self, "", nil
-	})
-	le.Layout(doc)
-	// self.html in the page, self.html in itself once, and no further.
-	depth := 0
-	for d := doc; ; depth++ {
-		owner := elementByID(d.Root, "frame")
-		if owner == nil || owner.NestedDocument == nil {
-			break
+		// Past limit the fetch fails, which ends an unguarded recursion: each
+		// level is laid out more than once, so the fetches grow exponentially
+		// with it.
+		const limit = 8
+		fetches := 0
+		le := NewLayoutEngine(800, 600)
+		le.SetDocumentFetcher(func(uri string) (string, string, error) {
+			if fetches++; fetches > limit {
+				return "", "", errors.New("the frame keeps embedding itself")
+			}
+			return self, "", nil
+		})
+		le.Layout(doc)
+		// self.html in the page, self.html in itself once, and no further.
+		depth := 0
+		for d := doc; ; depth++ {
+			owner := elementByID(d.Root, "frame")
+			if owner == nil || owner.NestedDocument == nil {
+				break
+			}
+			d = owner.NestedDocument
 		}
-		d = owner.NestedDocument
-	}
-	if depth != 2 {
-		t.Errorf("self.html is embedded %d levels deep, want 2", depth)
+		if depth != 2 {
+			t.Errorf("%q: self.html is embedded %d levels deep, want 2", attribute, depth)
+		}
 	}
 }

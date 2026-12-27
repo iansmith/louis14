@@ -758,6 +758,10 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		if e.hasInterfaceMember(key) {
 			return vm.ToValue(html.ContentEditable(e.node))
 		}
+	case "hidden":
+		if e.hasInterfaceMember(key) {
+			return e.hidden()
+		}
 	case "controls", "disabled", "inert", "open":
 		// Reflected boolean attributes of the interfaces that have them
 		// (interfaceMember).
@@ -1466,7 +1470,7 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 			return true
 		}
 		return false
-	case "tabIndex", "contentEditable", "controls", "disabled", "inert", "open":
+	case "tabIndex", "contentEditable", "controls", "disabled", "hidden", "inert", "open":
 		if !e.hasInterfaceMember(key) {
 			break // script's own, on any other node
 		}
@@ -1475,6 +1479,8 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 			e.setAttribute("tabindex", strconv.Itoa(int(toWebIDLLong(val))))
 		case "contentEditable":
 			e.setContentEditable(val.String())
+		case "hidden":
+			e.setHidden(val)
 		default:
 			e.setBooleanAttribute(key, val.ToBoolean())
 		}
@@ -1706,7 +1712,7 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 	// of <link> and <style> are not ported.
 	case "tabIndex":
 		return true, e.node.Type == html.ElementNode
-	case "contentEditable", "inert", "popover", "showPopover", "hidePopover", "togglePopover":
+	case "contentEditable", "hidden", "inert", "popover", "showPopover", "hidePopover", "togglePopover":
 		return true, e.isHTMLElement()
 	case "controls":
 		return true, e.isHTMLElement("audio", "video")
@@ -2077,7 +2083,7 @@ func (e *elementAccessor) Keys() []string {
 	// The members Has reports for one interface only.
 	for _, key := range []string{"data", "src", "type", "value", "checked", "defaultChecked", "indeterminate", "length", "splitText", "substringData", "appendData", "insertData", "deleteData", "replaceData", "content", "contentDocument", "contentWindow", "name",
 		"clientLeft", "clientTop", "clientWidth", "clientHeight",
-		"onload", "onerror", "onbeforetoggle", "ontoggle", "tabIndex", "contentEditable", "inert", "popover", "showPopover", "hidePopover", "togglePopover", "controls", "href", "disabled", "open",
+		"onload", "onerror", "onbeforetoggle", "ontoggle", "tabIndex", "contentEditable", "hidden", "inert", "popover", "showPopover", "hidePopover", "togglePopover", "controls", "href", "disabled", "open",
 		"currentSrc", "crossOrigin", "naturalWidth", "naturalHeight", "complete", "width", "height", "align", "frameBorder"} {
 		if e.hasInterfaceMember(key) {
 			keys = append(keys, key)

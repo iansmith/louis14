@@ -326,10 +326,10 @@ func isThemedFormControl(node *html.Node, style *css.Style) bool {
 // canHaveGeneratedChildren reports whether node's box can have a ::before,
 // ::after or ::first-letter: an input button's and a text field's cannot.
 // Mirrors CanHaveGeneratedChildren (core/layout/generated_children.h:18-35 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). Not ported: media elements,
+// feb46ee808abee961e9321277b70b55697d3f8ad). Not ported:
 // textareas and menu lists, which are replaced here.
 func canHaveGeneratedChildren(node *html.Node) bool {
-	return !html.IsTextButton(node) && !html.IsTextField(node)
+	return node.TakesLayoutChildren() && !html.IsTextButton(node) && !html.IsTextField(node)
 }
 
 // canHaveFirstLine reports whether ::first-line rules apply to the box of node
@@ -583,6 +583,10 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 				b.quoteDepthSaved = b.quoteDepthSaved[:n-1]
 			}()
 		}
+	}
+
+	if !node.TakesLayoutChildren() {
+		return lin
 	}
 
 	// Build layout children, filtering out display:none and non-layout nodes.
@@ -938,6 +942,9 @@ func (b *LayoutTreeBuilder) layoutChildStyle(filter *svg.ChildFilter, parent, ch
 // elements without building them.
 func (b *LayoutTreeBuilder) layoutElementChildren(parent *html.Node) iter.Seq2[*html.Node, *css.Style] {
 	return func(yield func(*html.Node, *css.Style) bool) {
+		if !parent.TakesLayoutChildren() {
+			return
+		}
 		filter := newSVGChildFilter(parent, computedStyleResolver(b.styles))
 		for _, child := range html.FlatTreeTraversalChildrenOf(parent) {
 			if child.Type != html.ElementNode {

@@ -233,6 +233,23 @@ func TestFindTextFragmentMatches_SkipsNonRenderedSubtrees(t *testing.T) {
 	}
 }
 
+// The text of an element html.css hides is no page text, so a text fragment
+// does not match there.
+func TestFindTextFragmentMatches_SkipsHiddenElements(t *testing.T) {
+	for _, tag := range []string{"datalist", "noembed", "noframes", "rp", "template"} {
+		root := &Node{Type: ElementNode, TagName: "body"}
+		hidden, p := buildPara("match "), buildPara("match me")
+		hidden.TagName = tag
+		hidden.Parent, p.Parent = root, root
+		root.Children = []*Node{hidden, p}
+
+		matches := FindTextFragmentMatches(root, []TextFragmentSelector{{Start: "match"}})
+		if len(matches) != 1 || matches[0].StartContainer != p.Children[0] {
+			t.Errorf("<%s>: matches = %v, want one in the <p>", tag, matches)
+		}
+	}
+}
+
 // TestFindTextFragmentMatches_WordBoundaryRequired is a regression test for
 // target-text-003.html's exact bug: the document's own visible text "PASS
 // if there are two segments..." contains "me" as a SUBSTRING of "segments"
@@ -373,5 +390,33 @@ func TestFindTextFragmentMatches_RejectedCandidateResumesAtItsEnd(t *testing.T) 
 	matches := FindTextFragmentMatches(buildPara("ba a a"), []TextFragmentSelector{{Start: "a a"}})
 	if len(matches) != 0 {
 		t.Errorf("got %d matches ([%d,%d)), want none", len(matches), matches[0].StartOffset, matches[0].EndOffset)
+	}
+}
+
+// Blink searches only what has a layout object: not the children of a media
+// element or an <iframe>, and nothing under [hidden]. It does find
+// hidden=until-found content.
+func TestFindTextFragmentMatches_SkipsTextNeverDrawn(t *testing.T) {
+	for _, tc := range []struct {
+		markup string
+		want   string // the text node the one match is in
+	}{
+		{`<audio><p>match first</p></audio>`, "match me"},
+		{`<video><p>match first</p></video>`, "match me"},
+		{`<iframe>match first</iframe>`, "match me"},
+		{`<div hidden><p>match first</p></div>`, "match me"},
+		{`<p hidden="">match first</p>`, "match me"},
+		{`<p hidden="until-found">match first</p>`, "match first"},
+		{`<p hidden="UNTIL-Found">match first</p>`, "match first"},
+		{`<math><video><mi>match first</mi></video></math>`, "match first"},
+	} {
+		doc, err := Parse(tc.markup + `<p>match me</p>`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		matches := FindTextFragmentMatches(doc.Root, []TextFragmentSelector{{Start: "match"}})
+		if len(matches) != 1 || matches[0].StartContainer.Text != tc.want {
+			t.Errorf("%s: matches = %v, want one in %q", tc.markup, matches, tc.want)
+		}
 	}
 }
