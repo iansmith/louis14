@@ -2058,6 +2058,16 @@ func (lb *LineBreaker) handleOverflow(line *LineInfo) {
 		lb.known.cut(i)
 	}
 
+	// The floats that start the line are the earliest opportunity, taken at
+	// once where the indent alone fits (:4164-4172 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad), and else like any other that
+	// does not.
+	afterFloats := lb.breaksAfterLeadingFloats()
+	if afterFloats && available >= 0 {
+		lb.endAfterLeadingFloats(line)
+		return
+	}
+
 	// A text-indent that leaves no room beside a float does not apply here:
 	// the line ends, and the next, below the float, has it.
 	if widthToRewind > 0 && lb.endsAfterIndent(line) {
@@ -2079,6 +2089,10 @@ func (lb *LineBreaker) handleOverflow(line *LineInfo) {
 
 	line.HasOverflow = true
 	lb.disableBisectLineBreak, lb.disableScoreLineBreak = true, true
+	if afterFloats {
+		lb.endAfterLeadingFloats(line)
+		return
+	}
 	if hyphenEnd > 0 {
 		lb.position += lb.addHyphen(line, hyphenEnd-1)
 	}
@@ -2090,6 +2104,43 @@ func (lb *LineBreaker) handleOverflow(line *LineInfo) {
 	if lb.canBreakAfterLast(line) {
 		lb.state = lineBreakTrailing
 	}
+}
+
+// breaksAfterLeadingFloats reports whether a line that does not fit after
+// the floats that start it may end with them alone. Blink's line holds those
+// floats also where it is broken again below them, and may break after them
+// (HandleFloat, core/layout/inline/line_breaker.cc:3801-3806 and :3816-3842 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Here a line broken again does
+// not have those floats among its results. That matters only if ending a line
+// with them changes the next line's indent: under each-line, after a forced
+// break.
+func (lb *LineBreaker) breaksAfterLeadingFloats() bool {
+	indented := func(isAfterForcedBreak bool) bool {
+		return shouldApplyTextIndent(lb.textIndent.length, lb.textIndent.flags, lb.isFirstFormattedLine, isAfterForcedBreak)
+	}
+	return lb.afterLeadingFloats && lb.previousLineHadForcedBreak && indented(true) != indented(false)
+}
+
+// endAfterLeadingFloats ends the line with the floats that start it, which
+// are not among its results.
+func (lb *LineBreaker) endAfterLeadingFloats(line *LineInfo) {
+	lb.state = lineBreakDone
+	lb.rewind(line, 0)
+}
+
+// hasContentAhead reports whether there is anything that makes a line box in
+// the run of lines from where the line breaker is on.
+func (lb *LineBreaker) hasContentAhead() bool {
+	for _, item := range lb.itemsData.Items[min(lb.currentItemIndex, len(lb.itemsData.Items)):] {
+		if item.Type == InlineItemBlockInInline {
+			break
+		}
+		rest := InlineItemResult{Item: item, TextStart: max(item.StartOffset, lb.currentTextOffset), TextEnd: item.EndOffset}
+		if rest.TextStart <= rest.TextEnd && !lb.isEmptyResult(&rest) {
+			return true
+		}
+	}
+	return false
 }
 
 // breaksAnywhereIfOverflowAt is InlineItemResult::break_anywhere_if_overflow:

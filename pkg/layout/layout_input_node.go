@@ -2,6 +2,8 @@ package layout
 
 import (
 	"iter"
+	"slices"
+	"strings"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -471,7 +473,43 @@ func (n *LayoutInputNode) canContainFirstFormattedLine() bool {
 	if !n.IsAnonymous() || n.parent == nil || n.Style() == nil || n.Style().GetDisplay() != css.DisplayBlock {
 		return true
 	}
-	return !hasInFlowSiblingBefore(n.parent.children, n.siblingIndex)
+	// A details has its first summary apart from the block that holds the
+	// rest of its content (the slots of HTMLDetailsElement).
+	summaryApart := n.parent.DOMNode != nil && n.parent.DOMNode.HasHTMLTagName("details")
+	for _, sibling := range n.parent.children[:n.siblingIndex] {
+		switch {
+		case summaryApart && !sibling.IsAnonymous() && sibling.DOMNode.HasHTMLTagName("summary"):
+			summaryApart = false
+		case !isOutOfFlowOrFloat(sibling) && !hasNoBlockBoxInBlink(sibling):
+			return false
+		}
+	}
+	return true
+}
+
+// hasNoBlockBoxInBlink reports whether n gets no block box in Blink, where
+// pkg/css gives it one for want of the UA's rules: most such elements are
+// `display: none` there (html.css), a map is inline, and the parser drops a
+// colgroup or a frameset that is out of place. An anonymous box around nothing
+// but those, as the table around the colgroup, is not there either.
+func hasNoBlockBoxInBlink(n *LayoutInputNode) bool {
+	if n.IsAnonymous() {
+		return len(n.children) > 0 && !slices.ContainsFunc(n.children, func(c *LayoutInputNode) bool {
+			return !hasNoBlockBoxInBlink(c)
+		})
+	}
+	element := n.DOMNode
+	if element == nil || !element.IsHTMLElement() {
+		return false
+	}
+	switch element.TagName {
+	case "area", "colgroup", "datalist", "frameset", "noembed", "noframes", "param", "source", "template", "track":
+		return true
+	case "map":
+		return len(element.Children) == 0
+	}
+	hidden, ok := element.GetAttribute("hidden")
+	return ok && !strings.EqualFold(hidden, "until-found")
 }
 
 // ShouldTruncateOverflowingText reports whether lines overflowing this block
