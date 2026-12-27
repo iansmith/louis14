@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -66,6 +67,8 @@ type bufferEntry struct {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1195 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	variationSettings []css.FontVariationAxis
+	// axes are the font's variation axes, nil when it has none.
+	axes []variationAxis
 
 	// registeredFamily is the name Data is registered under with the
 	// GlyphProvider (registeredFontFamily).
@@ -167,6 +170,8 @@ type FontRegistry struct {
 	// font-feature-settings descriptor, parsed once at registration (see
 	// FontFeatureSettingsForPath).
 	featureSettingsByPath map[string][]textshape.FontFeature
+	// hasVariableFace is whether a face's font has variation axes.
+	hasVariableFace atomic.Bool
 }
 
 // NewFontRegistry creates a new FontRegistry.
@@ -339,11 +344,15 @@ func (fr *FontRegistry) RegisterFontFace(face css.FontFaceRule, srcURL string, f
 		}
 	}
 	path := entry.path()
+	entry.axes = typefaceForPath(path).axes
 	if face.SizeAdjust != nil {
 		sizeAdjustByPath.Store(path, *face.SizeAdjust)
 	}
 	fr.mu.Lock()
 	fr.entries = append(fr.entries, entry)
+	if len(entry.axes) > 0 {
+		fr.hasVariableFace.Store(true)
+	}
 	// A path stands for the font data with these descriptors applied
 	// (registeredFontFamily), so they are the path's.
 	mo, settings := metricsOverrideOf(face), parseFontFeatureSettingsDescriptor(face)

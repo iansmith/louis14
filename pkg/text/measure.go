@@ -297,9 +297,9 @@ func (fc FontConfig) WithStyle(s *css.Style) FontConfig {
 // (Blink's FontDescription::VariationSettings, FontOpticalSizing and
 // GetStyleSyntax). Optical sizing takes the size of WithFontSizeAdjust.
 func (fc FontConfig) withVariations(s *css.Style) FontConfig {
-	// Only an @font-face font is placed on its axes, so a document without
-	// one does not read the properties for each font it resolves.
-	if fc.Registry == nil {
+	// Only an @font-face font is placed on its axes, so a document without a
+	// variable one does not read the properties for each font it resolves.
+	if fc.Registry == nil || !fc.Registry.hasVariableFace.Load() {
 		return fc
 	}
 	fc.variationSettings = s.GetFontVariationSettings()

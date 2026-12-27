@@ -91,7 +91,7 @@ func baseFontPath(fontPath string) string {
 // (platform/fonts/skia/font_cache_skia.cc:312-362 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (l *FontFallbackList) getFontPlatformData(face FontDataForRangeSet, size float64) string {
-	axes := typefaceForPath(face.fontPath).axes
+	axes := face.face.axes
 	if len(axes) == 0 {
 		return face.fontPath
 	}
