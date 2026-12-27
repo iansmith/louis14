@@ -1,6 +1,7 @@
 package text
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf16"
@@ -60,24 +61,26 @@ func (m caseMappedText) mappedFeatures(features []FontFeatureRange) []FontFeatur
 
 // setSourceClusters makes the CharacterIndex of glyphs, shaped from m.text in
 // the direction backward tells, that of the source. The characters one character
-// became are one cluster in Blink, so its glyphs are all as safe to break before
-// as the first of them.
+// became are one cluster in Blink, so a glyph that is not of the first of them
+// takes the cluster of the glyph before it, and is as safe to break before. That
+// glyph may be a ligature with the character before.
 func (m caseMappedText) setSourceClusters(glyphs []ShapeResultGlyph, backward bool) {
 	if m.offsets == nil {
 		return
 	}
-	unsafeToBreakBefore := false
+	cluster, unsafeToBreakBefore := m.offsets[0].source, false
 	for i := range glyphs {
 		if backward {
 			i = len(glyphs) - 1 - i
 		}
 		g := &glyphs[i]
-		next := sort.Search(len(m.offsets), func(i int) bool { return m.offsets[i].mapped > g.CharacterIndex })
-		offset := m.offsets[max(next-1, 0)]
-		if g.CharacterIndex == offset.mapped {
-			unsafeToBreakBefore = g.unsafeToBreakBefore
+		at, found := slices.BinarySearchFunc(m.offsets, g.CharacterIndex, func(offset caseMappedOffset, index int) int {
+			return offset.mapped - index
+		})
+		if found {
+			cluster, unsafeToBreakBefore = m.offsets[at].source, g.unsafeToBreakBefore
 		}
-		g.CharacterIndex, g.unsafeToBreakBefore = offset.source, unsafeToBreakBefore
+		g.CharacterIndex, g.unsafeToBreakBefore = cluster, unsafeToBreakBefore
 	}
 }
 
@@ -126,7 +129,9 @@ func (f *caseMappingBufferFiller) fill(intend caseMapIntend, start, end int) cas
 	return f.fillSlowCase(intend, start, end)
 }
 
-// fillSlowCase is FillSlowCase (:70-106): the characters around the part are
+// fillSlowCase is FillSlowCase (platform/fonts/shaping/
+// case_mapping_harfbuzz_buffer_filler.cc:70-106 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): the characters around the part are
 // those of the text, in their own case.
 func (f *caseMappingBufferFiller) fillSlowCase(intend caseMapIntend, start, end int) caseMappedText {
 	params, textStart := withContext(f.text, start, end)

@@ -394,7 +394,8 @@ func (rc *rangeContext) shapeRangeOf(text string, size float64, features []texts
 // font-variant-caps other than normal, with font at the path and size of
 // adjustedFont, which supports the property as support says: the text is put in
 // the case, and the features of the property go before the others
-// (HarfBuzzShaper::ShapeSegment, :1035-1064 @
+// (HarfBuzzShaper::ShapeSegment, platform/fonts/shaping/
+// harfbuzz_shaper.cc:1035-1064 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (rc *rangeContext) shapeRangeWithCaps(support openTypeCapsSupport, behavior SmallCapsBehavior, font FontDataForRangeSet, adjustedFont fontPlatformData, start, end int, direction textshape.Direction, script language.Script, mode variationSelectorMode, hanKerning []FontFeatureRange) []ShapeResultGlyph {
 	mapped := rc.caps.caseMapping.fill(support.needsCaseChange(behavior), start, end)
@@ -560,7 +561,8 @@ func applyFontVariantEmojiOnFallbackPriority(curr FontFallbackPriority, fontVari
 // splitUntilNextCaseChange cuts item, which was taken from the front of
 // queue, where the case of its characters changes, puts the rest back and
 // returns the behavior of what is left in item (SplitUntilNextCaseChange,
-// :770 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// platform/fonts/shaping/harfbuzz_shaper.cc:770 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func splitUntilNextCaseChange(text string, queue *[]reshapeQueueItem, item *reshapeQueueItem) SmallCapsBehavior {
 	limit, behavior, _ := NewSmallCapsIterator(text[item.startIndex : item.startIndex+item.numCharacters]).Consume()
 	if limit > 0 && limit < item.numCharacters {

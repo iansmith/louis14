@@ -63,6 +63,9 @@ type typeface struct {
 	avgCharWidth, xMin, xMax int
 	// underline is the post table's, nil when the font has none.
 	underline *underlineUnits
+	// aatFeatures is the feat table of a font with morx and without GSUB, empty
+	// for any other (aatFeaturesOf).
+	aatFeatures tables.Feat
 	// varied is the font at a variation position, for a typeface makeClone
 	// made; nil for any other.
 	varied *variedFace
@@ -151,6 +154,7 @@ func (t *typeface) parse(data []byte) {
 		t.xMin, t.xMax = i16(head, headXMinOffset), i16(head, headXMaxOffset)
 	}
 	t.underline = postUnderline(get(tagPost))
+	t.aatFeatures = aatFeaturesOf(get)
 	if t.axes = getVariationAxes(ld); len(t.axes) > 0 {
 		t.variable = newVariableFont(ld)
 		t.mvar, _, _ = tables.ParseMVAR(get(tagMVAR))
@@ -194,6 +198,7 @@ func (t *typeface) makeClone(position []textshape.FontVariation) (clone *typefac
 		glyphYMax: t.glyphYMax, loaded: t.loaded, italic: t.italic,
 		xHeight: t.xHeight, capHeight: t.capHeight,
 		avgCharWidth: t.avgCharWidth, xMin: t.xMin, xMax: t.xMax,
+		aatFeatures: t.aatFeatures,
 	}
 	if t.underline != nil {
 		underline := *t.underline
