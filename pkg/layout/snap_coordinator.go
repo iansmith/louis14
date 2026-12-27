@@ -69,7 +69,7 @@ func (a *PaintLayerScrollableArea) newSnapContainerData(old *input.SnapContainer
 		Bottom: resolve(padding.Bottom, snapport.Size.Height),
 		Left:   resolve(padding.Left, snapport.Size.Width),
 	})
-	data.Rect = snapport.ToRectF()
+	data.Rect = clampedRectF(snapport)
 	data.HasHorizontalWritingMode = wdm.IsHorizontal()
 	if snapType.Strictness == input.SnapStrictnessProximity {
 		data.ProximityRange = geometry.PointF{
@@ -82,7 +82,7 @@ func (a *PaintLayerScrollableArea) newSnapContainerData(old *input.SnapContainer
 	if old != nil {
 		oldTargets = old.TargetSnapAreaElementIDs
 	}
-	areas := collectSnapAreas(a.fragment)
+	areas := a.collectSnapAreas()
 	for i, area := range areas {
 		area.index = i
 		areaData := a.calculateSnapAreaData(area)
@@ -118,8 +118,9 @@ func (a *PaintLayerScrollableArea) overflowClipRect() geometry.PhysicalRect {
 type snapArea struct {
 	node  *LayoutInputNode
 	style *css.Style
-	// rect bounds the border boxes of the node's fragments, in the scroll
-	// container's border box at scroll offset 0.
+	// rect bounds the border boxes of the node's fragments, less those of 0 by
+	// 0, in the scroll container's border box at its minimum scroll offset. It
+	// is the zero rect if there are none.
 	rect geometry.PhysicalRect
 	// parent is the nearest snap area around this one in the container.
 	parent *snapArea
@@ -127,8 +128,8 @@ type snapArea struct {
 	index int
 }
 
-// collectSnapAreas returns the snap areas of the scroll container fragment
-// in flat tree order: the boxes for which it is the nearest scroll container
+// collectSnapAreas returns the snap areas of the scroll container in flat
+// tree order: the boxes for which it is the nearest scroll container
 // among their containing blocks.
 //
 // Blink's fragments carry their areas up as they are built
@@ -138,7 +139,7 @@ type snapArea struct {
 // are mapped as LayoutBox::QuadsInAncestor does with kIgnoreScrollOffset,
 // with the limits of transformForChildFragment. A sticky box is where it is
 // without sticking: louis14 moves it once fragments are boxes.
-func collectSnapAreas(container *PhysicalFragment) []*snapArea {
+func (a *PaintLayerScrollableArea) collectSnapAreas() []*snapArea {
 	var areas []*snapArea
 	byNode := map[*LayoutInputNode]*snapArea{}
 	var walk func(f *PhysicalFragment, toContainer geometry.AffineTransform, parent *snapArea)
@@ -165,7 +166,9 @@ func collectSnapAreas(container *PhysicalFragment) []*snapArea {
 					byNode[child.LayoutNode] = area
 					areas = append(areas, area)
 				}
-				rect := childToContainer.MapRect(geometry.PhysicalRect{Size: child.Size}.ToRectF())
+				// Not AffineTransform.MapRect, which unlike Blink's drops the
+				// other side of a box without a width or a height.
+				rect := childToContainer.ToTransform().MapRect(geometry.PhysicalRect{Size: child.Size}.ToRectF())
 				area.rect = area.rect.UniteIfNonZero(geometry.PhysicalRectEnclosingRect(rect))
 				childParent = area
 			}
@@ -175,7 +178,7 @@ func collectSnapAreas(container *PhysicalFragment) []*snapArea {
 			walk(child, childToContainer, childParent)
 		}
 	}
-	walk(container, geometry.Identity(), nil)
+	walk(a.fragment, geometry.Translate(a.scrollOriginX, a.scrollOriginY), nil)
 	slices.SortStableFunc(areas, func(a, b *snapArea) int { return a.node.DOMIndex - b.node.DOMIndex })
 	return areas
 }
@@ -195,15 +198,23 @@ func (f *PhysicalFragment) isSnapArea() bool {
 func (a *PaintLayerScrollableArea) calculateSnapAreaData(area *snapArea) input.SnapAreaData {
 	margin := area.style.ScrollMarginStrut()
 	rect := area.rect.ExpandEdges(margin.Top, margin.Right, margin.Bottom, margin.Left)
-	rect.Offset = rect.Offset.Add(geometry.PhysicalOffsetFromF64Round(a.scrollOriginX, a.scrollOriginY))
 	node := area.node.DOMNode
 	return input.SnapAreaData{
 		ScrollSnapAlign: physicalSnapAlign(area.style, a.fragment, rect.Size),
-		Rect:            rect.ToRectF(),
+		Rect:            clampedRectF(rect),
 		SnapStop:        area.style.ScrollSnapStop(),
 		HasFocusWithin:  node.HasFocusWithin,
 		ElementID:       snapElementID(node),
 	}
+}
+
+// clampedRectF returns r as a RectF, a negative size being 0 as in gfx::SizeF
+// (ui/gfx/geometry/size_f.h:30-31 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// A negative scroll-margin or a large scroll-padding can give one.
+func clampedRectF(r geometry.PhysicalRect) geometry.RectF {
+	rect := r.ToRectF()
+	rect.Size.Width, rect.Size.Height = max(0, rect.Size.Width), max(0, rect.Size.Height)
+	return rect
 }
 
 // physicalSnapAlign returns the scroll-snap-align of an area with areaStyle
