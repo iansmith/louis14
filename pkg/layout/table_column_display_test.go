@@ -116,8 +116,8 @@ func TestTableColumnDisplaySetsColumnWidths(t *testing.T) {
 
 // A group's columns are its children: the group's own span does not count,
 // and its width is the default of the ones that have no width of their own,
-// but in a fixed-layout table. A column's max-width does not cut it when its
-// group has a width (VisitLayoutTableColumn, core/layout/table/
+// but in a fixed-layout table. A column's max-width never cuts its width
+// (VisitLayoutTableColumn, core/layout/table/
 // layout_table_column_visitor.h:34-79; ColumnConstraintsBuilder, core/layout/
 // table/table_layout_utils.cc:336-393; TableTypes::CreateColumn, core/layout/
 // table/table_layout_algorithm_types.cc:86-115, all @

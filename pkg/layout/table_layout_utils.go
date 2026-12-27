@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"slices"
 	"strings"
 
 	"louis14/pkg/css"
@@ -9,9 +10,10 @@ import (
 
 // ComputeGridInlineMinMax returns the table grid's min/max inline-sizes,
 // border-box with undistributableSpace added: the sum of the column
-// constraints, the max raised by the column percentages. Mirrors Blink's
-// ComputeGridInlineMinMax (table/table_layout_utils.cc:1743-1824 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// constraints, the max raised by the column percentages, whose estimates
+// are 32-bit floats cut to a LayoutUnit. Mirrors Blink's
+// ComputeGridInlineMinMax (table/table_layout_utils.cc:1746-1827 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func ComputeGridInlineMinMax(node *LayoutInputNode, columnConstraints *TableTypesColumns, undistributableSpace float64, isFixedLayout, isLayoutPass bool) MinMaxSizes {
 	var minMax MinMaxSizes
 	// Minimum total size estimate based on a column's max inline-size and
@@ -19,7 +21,7 @@ func ComputeGridInlineMinMax(node *LayoutInputNode, columnConstraints *TableType
 	percentMaxSizeEstimate := 0.0
 	// Sum of the max inline-sizes of the non-percentage columns.
 	nonPercentMaxSizeSum := 0.0
-	percentSum := 0.0
+	percentSum := float32(0)
 	for _, column := range columnConstraints.Data {
 		// In fixed layout, a constrained column's minimum is its maximum.
 		if isFixedLayout && column.IsFixed() {
@@ -29,7 +31,7 @@ func ComputeGridInlineMinMax(node *LayoutInputNode, columnConstraints *TableType
 		}
 		if column.HasPercent && column.Percent > 0 {
 			if column.MaxInlineSize > 0 {
-				estimate := 100 / column.Percent * (column.MaxInlineSize - column.PercentBorderPadding)
+				estimate := layoutUnitFromFloat(100 / float32(column.Percent) * float32(column.MaxInlineSize-column.PercentBorderPadding))
 				percentMaxSizeEstimate = max(percentMaxSizeEstimate, estimate)
 			}
 		} else {
@@ -37,7 +39,7 @@ func ComputeGridInlineMinMax(node *LayoutInputNode, columnConstraints *TableType
 		}
 		minMax.MaxContent += column.MaxInlineSize
 		if column.HasPercent {
-			percentSum += column.Percent
+			percentSum += float32(column.Percent)
 		}
 	}
 	percentSum = min(percentSum, 100)
@@ -50,7 +52,7 @@ func ComputeGridInlineMinMax(node *LayoutInputNode, columnConstraints *TableType
 			if percentSum == 100 {
 				sizeFromPercentAndFixed = kTableMaxInlineSize
 			} else {
-				sizeFromPercentAndFixed = 100 / (100 - percentSum) * nonPercentMaxSizeSum
+				sizeFromPercentAndFixed = layoutUnitFromFloat(100 / (100 - percentSum) * float32(nonPercentMaxSizeSum))
 			}
 		}
 		minMax.MaxContent = max(minMax.MaxContent, sizeFromPercentAndFixed, percentMaxSizeEstimate)
@@ -70,7 +72,7 @@ func ComputeGridInlineMinMax(node *LayoutInputNode, columnConstraints *TableType
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), walking the layout input
 // tree's parents where Blink walks containing blocks.
 func AllowColumnPercentages(table *LayoutInputNode, isLayoutPass bool) bool {
-	if v, _ := table.Style().Get(logicalInlineSizeProperty(NewWritingDirectionMode(table.Style()))); strings.TrimSpace(v) == "max-content" {
+	if hasMaxContentInlineSize(table.Style()) {
 		return false
 	}
 	if isLayoutPass {
@@ -89,35 +91,58 @@ func AllowColumnPercentages(table *LayoutInputNode, isLayoutPass bool) bool {
 	return true
 }
 
+// hasMaxContentInlineSize reports whether a table's inline size is
+// max-content (Length::HasMaxContent, platform/geometry/length.h:304 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func hasMaxContentInlineSize(style *css.Style) bool {
+	v, _ := style.Get(logicalInlineSizeProperty(NewWritingDirectionMode(style)))
+	return strings.EqualFold(strings.TrimSpace(v), "max-content")
+}
+
 // cellPercentageInlineSize returns a cell's or column's percentage
 // inline-size in the table's writing mode, capped by a percentage
-// max-inline-size: the
-// percentage part of Blink's InlineSizesFromStyle
+// max-inline-size: the percentage part of Blink's InlineSizesFromStyle
 // (table/table_layout_algorithm_types.cc:62-74 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A calc() whose pixel part is
-// 0 is its percentage, as Blink reads GetPixelsAndPercent for a calc() that
-// is not an expression (min()/max()/clamp() are not read).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func cellPercentageInlineSize(style *css.Style, tableWD WritingDirectionMode) (float64, bool) {
-	if style == nil {
-		return 0, false
-	}
 	prop := logicalInlineSizeProperty(tableWD)
-	percent, ok := style.GetPercentage(prop)
+	percent, ok := cellPercentage(style, prop)
 	if !ok {
 		percent, ok = calcPercentWithZeroPixels(style, prop)
 	}
 	if !ok {
 		return 0, false
 	}
-	if maxPercent, ok := style.GetPercentage("max-" + prop); ok {
+	if maxPercent, ok := cellPercentage(style, "max-"+prop); ok {
 		percent = min(percent, maxPercent)
 	}
 	return percent, true
 }
 
+// cellPercentage returns the value of prop when it is a percentage
+// (Length::IsPercent): a literal, or a math function of percentages alone,
+// which is 0 when it is below 0 (CSSMathFunctionValue::ComputePercentage,
+// core/css/css_math_function_value.cc:116-124 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func cellPercentage(style *css.Style, prop string) (float64, bool) {
+	v, _ := style.Get(prop)
+	if !strings.Contains(v, "%") {
+		return 0, false
+	}
+	stream := css.NewCSSParserTokenStream(v)
+	stream.ConsumeWhitespace()
+	percent := css.ConsumePercent(stream, css.ValueRangeNonNegative)
+	if percent == nil || !stream.AtEnd() {
+		return 0, false
+	}
+	return percent.GetValueIfKnown()
+}
+
 // calcPercentWithZeroPixels returns the percentage of prop's calc(), when
-// it is a linear calc() whose pixel part is 0: resolved against a 0 base it
-// is its pixels, against a 100 base its pixels plus its percent.
+// it is a linear calc() whose pixel part is 0, as Blink reads
+// GetPixelsAndPercent for a calc() that is not an expression: resolved
+// against a 0 base it is its pixels, against a 100 base its pixels plus its
+// percent. Blink reads the percent as written, also when it is below 0.
 func calcPercentWithZeroPixels(style *css.Style, prop string) (float64, bool) {
 	v, _ := style.Get(prop)
 	if !strings.HasPrefix(strings.TrimSpace(v), "calc(") || !css.IsMathFunctionWithPercent(v) {
@@ -139,25 +164,36 @@ const (
 	tableAboveMax
 )
 
+// ensureDistributableColumnExists makes the first column of columnSpan, those
+// a colspan cell spans, not mergeable, so that the cell has a column to size:
+// the first that is not collapsed, if there is one. Mirrors Blink's
+// EnsureDistributableColumnExists (table/table_layout_utils.cc:33-83 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func ensureDistributableColumnExists(columnSpan []TableTypesColumn) {
+	first := slices.IndexFunc(columnSpan, func(c TableTypesColumn) bool { return !c.IsCollapsed })
+	columnSpan[max(first, 0)].IsMergeable = false
+}
+
 // DistributeInlineSizeToComputedInlineSizeAuto distributes targetInlineSize
 // to the columns of columnSpan, returning each column's inline-size, by the
 // css-tables-3 width distribution algorithm: the min, percentage, specified
-// and max guesses, then growth above max. treatTargetSizeAsConstrained lets
-// a target above every max grow fixed columns. Mirrors Blink's
-// DistributeInlineSizeToComputedInlineSizeAuto
-// (table/table_layout_utils.cc:463-775 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 has no mergeable
-// columns.
+// and max guesses, then growth above max. A mergeable column gets 0.
+// treatTargetSizeAsConstrained lets a target above every max grow fixed
+// columns. Mirrors Blink's DistributeInlineSizeToComputedInlineSizeAuto
+// (table/table_layout_utils.cc:466-777 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func DistributeInlineSizeToComputedInlineSizeAuto(targetInlineSize float64, columnSpan []TableTypesColumn, treatTargetSizeAsConstrained bool) []float64 {
 	var percentColumnsCount, fixedColumnsCount, autoColumnsCount int
 	var guessSizes, guessSizeTotalIncreases [tableAboveMax]float64
-	totalPercent, totalAutoMaxInlineSize, totalFixedMaxInlineSize := 0.0, 0.0, 0.0
+	totalPercent := float32(0)
+	totalAutoMaxInlineSize, totalFixedMaxInlineSize := 0.0, 0.0
 
 	for _, column := range columnSpan {
 		switch {
+		case column.IsMergeable: // Ignored
 		case column.HasPercent:
 			percentColumnsCount++
-			totalPercent += column.Percent
+			totalPercent += float32(column.Percent)
 			percentInlineSize := column.ResolvePercentInlineSize(targetInlineSize)
 			guessSizes[tableMinGuess] += column.MinInlineSize
 			guessSizes[tablePercentageGuess] += percentInlineSize
@@ -197,12 +233,16 @@ func DistributeInlineSizeToComputedInlineSizeAuto(targetInlineSize float64, colu
 
 	// grow gives the columns grow selects their share of distributable,
 	// in proportion to weight(column) (evenly when the weights sum to 0),
-	// added to base(column); the rounding remainder goes to the last of
-	// them. Other columns get other(column).
+	// added to base(column). A share is a LayoutUnit, rounded down
+	// (LayoutUnit::MulDiv), and the last of them takes the remainder.
+	// Other columns get other(column), mergeable ones nothing.
 	grow := func(distributable float64, selects func(TableTypesColumn) bool, weight, base, other func(TableTypesColumn) float64, totalWeight float64, count int) {
 		remainingDeficit := distributable
 		last := -1
 		for i, column := range columnSpan {
+			if column.IsMergeable {
+				continue
+			}
 			if !selects(column) {
 				computedSizes[i] = other(column)
 				continue
@@ -214,10 +254,10 @@ func DistributeInlineSizeToComputedInlineSizeAuto(targetInlineSize float64, colu
 			} else {
 				delta = distributable / float64(count)
 			}
+			delta = layoutunit.FromFloat64Trunc(delta).Float64()
 			remainingDeficit -= delta
 			computedSizes[i] = base(column) + delta
 		}
-		// Blink's remainder is LayoutUnit rounding; here it is float noise.
 		if remainingDeficit != 0 && last >= 0 {
 			computedSizes[last] += remainingDeficit
 		}
@@ -233,7 +273,9 @@ func DistributeInlineSizeToComputedInlineSizeAuto(targetInlineSize float64, colu
 	case tableMinGuess:
 		// All columns are their min inline-size.
 		for i, column := range columnSpan {
-			computedSizes[i] = column.MinInlineSize
+			if !column.IsMergeable {
+				computedSizes[i] = column.MinInlineSize
+			}
 		}
 	case tablePercentageGuess:
 		// Percent columns grow in proportion to their percentage size
@@ -285,9 +327,28 @@ func DistributeInlineSizeToComputedInlineSizeAuto(targetInlineSize float64, colu
 			grow(distributable, isFixed, maxSize, maxSize, percentOrMax, totalFixedMaxInlineSize, fixedColumnsCount)
 		case percentColumnsCount > 0:
 			// Only percent columns remain: each grows past its percentage
-			// size in proportion to its percent; the rest stay 0.
-			grow(distributable, isPercent, func(c TableTypesColumn) float64 { return c.Percent }, percentSize,
-				func(TableTypesColumn) float64 { return 0 }, totalPercent, percentColumnsCount)
+			// size in proportion to its percent; the rest stay 0. The
+			// shares are 32-bit floats, and a last column that is also the
+			// first does not take the remainder (:747-775).
+			remainingDeficit := distributable
+			last := 0
+			for i, column := range columnSpan {
+				if column.IsMergeable || !column.HasPercent {
+					continue
+				}
+				last = i
+				var delta float64
+				if totalPercent != 0 {
+					delta = layoutUnitFromFloat(float32(distributable) * float32(column.Percent) / totalPercent)
+				} else {
+					delta = layoutunit.FromFloat64Trunc(distributable / float64(percentColumnsCount)).Float64()
+				}
+				remainingDeficit -= delta
+				computedSizes[i] = percentSize(column) + delta
+			}
+			if last != 0 {
+				computedSizes[last] += remainingDeficit
+			}
 		}
 	}
 	return computedSizes
@@ -380,7 +441,6 @@ func SynchronizeAssignableTableInlineSizeAndColumns(assignableTableInlineSize fl
 // SynchronizeAssignableTableInlineSizeAndColumnsFixed (table/
 // table_layout_utils.cc:776-923 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func SynchronizeAssignableTableInlineSizeAndColumnsFixed(targetInlineSize float64, columnConstraints *TableTypesColumns) []float64 {
-	lu := func(v float64) float64 { return layoutunit.FromFloat64Trunc(v).Float64() }
 	// Columns of width 0 are treated as auto by all browsers.
 	treatAsFixed := func(c TableTypesColumn) bool { return c.IsFixed() && c.MaxInlineSize != 0 }
 	isZeroInlineSizeConstrained := func(c TableTypesColumn) bool { return c.IsConstrained && c.MaxInlineSize == 0 }
@@ -392,7 +452,7 @@ func SynchronizeAssignableTableInlineSizeAndColumnsFixed(targetInlineSize float6
 		switch {
 		case c.HasPercent:
 			percentCount++
-			totalPercent += lu(c.ResolvePercentInlineSize(targetInlineSize))
+			totalPercent += c.ResolvePercentInlineSize(targetInlineSize)
 		case treatAsFixed(c):
 			fixedCount++
 			totalFixed += c.MaxInlineSize
@@ -408,13 +468,13 @@ func SynchronizeAssignableTableInlineSizeAndColumnsFixed(targetInlineSize float6
 	// Fixed columns grow if there are no auto columns, into the space the
 	// percentage columns leave.
 	if fixedCount > 0 {
-		scale, scaleAvailable := 1.0, true
+		scale, scaleAvailable := float32(1), true
 		targetFixed := max(0, targetInlineSize-totalPercent)
 		scaleUp := totalFixed < targetFixed && autoCount == 0
 		scaleDown := totalFixed > targetInlineSize
 		if scaleUp || scaleDown {
 			if totalFixed != 0 {
-				scale = targetFixed / totalFixed
+				scale = float32(targetFixed) / float32(totalFixed)
 			} else {
 				scaleAvailable = false
 			}
@@ -425,9 +485,9 @@ func SynchronizeAssignableTableInlineSizeAndColumnsFixed(targetInlineSize float6
 			}
 			last = i
 			if scaleAvailable {
-				sizes[i] = lu(scale * c.MaxInlineSize)
+				sizes[i] = layoutUnitFromFloat(scale * float32(c.MaxInlineSize))
 			} else {
-				sizes[i] = lu(targetInlineSize / float64(fixedCount))
+				sizes[i] = layoutUnitFromFloat(float32(targetInlineSize) / float32(fixedCount))
 			}
 			assigned += sizes[i]
 		}
@@ -437,13 +497,13 @@ func SynchronizeAssignableTableInlineSizeAndColumnsFixed(targetInlineSize float6
 	}
 	// Percentage columns only grow if there are no auto columns.
 	if percentCount > 0 {
-		scale, scaleAvailable := 1.0, true
+		scale, scaleAvailable := float32(1), true
 		remaining := targetInlineSize - assigned
 		scaleUp := totalPercent < remaining && autoCount == 0
 		scaleDown := totalPercent > remaining
 		if scaleUp || scaleDown {
 			if totalPercent != 0 {
-				scale = remaining / totalPercent
+				scale = float32(remaining) / float32(totalPercent)
 			} else {
 				scaleAvailable = false
 			}
@@ -454,9 +514,9 @@ func SynchronizeAssignableTableInlineSizeAndColumnsFixed(targetInlineSize float6
 			}
 			last = i
 			if scaleAvailable {
-				sizes[i] = lu(scale * c.ResolvePercentInlineSize(targetInlineSize))
+				sizes[i] = layoutUnitFromFloat(scale * float32(c.ResolvePercentInlineSize(targetInlineSize)))
 			} else {
-				sizes[i] = lu(remaining / float64(percentCount))
+				sizes[i] = layoutUnitFromFloat(float32(remaining) / float32(percentCount))
 			}
 			assigned += sizes[i]
 		}
@@ -476,7 +536,7 @@ func SynchronizeAssignableTableInlineSizeAndColumnsFixed(targetInlineSize float6
 		if distributeZero {
 			n = zeroCount
 		}
-		sizes[i] = lu(distributing / float64(n))
+		sizes[i] = layoutUnitFromFloat(float32(distributing) / float32(n))
 		assigned += sizes[i]
 	}
 	if last >= 0 {
@@ -487,63 +547,65 @@ func SynchronizeAssignableTableInlineSizeAndColumnsFixed(targetInlineSize float6
 
 // DistributeColspanCellToColumnsFixed spreads a colspan cell's min and max
 // inline-sizes, less the inner border spacing, evenly across the columns it
-// spans in a fixed-layout table, to those no cell or <col> sized
-// (hasSize), the last of them taking the rounding error; a percentage goes
-// to the unconstrained columns. Its min counts only when the cell is
-// constrained. Mirrors Blink's DistributeColspanCellToColumnsFixed
-// (table/table_layout_utils.cc:924-1005 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 has no mergeable
-// columns.
-func DistributeColspanCellToColumnsFixed(colspanCell TableTypesColspanCell, inlineBorderSpacing float64, columnConstraints *TableTypesColumns, hasSize []bool) {
-	end := min(colspanCell.StartColumn+colspanCell.Span, len(columnConstraints.Data))
-	span := end - colspanCell.StartColumn
-	if span <= 0 {
+// spans in a fixed-layout table: a column takes its share as the min or max
+// it does not have yet, and the last one the rounding error too; a
+// percentage goes to the unconstrained columns. Its min counts only when the
+// cell is constrained. Mirrors Blink's DistributeColspanCellToColumnsFixed
+// (table/table_layout_utils.cc:929-1008 @
+// feb46ee808abee961e9321277b70b55697d3f8ad); a fixed-layout table has no
+// mergeable columns.
+func DistributeColspanCellToColumnsFixed(colspanCell TableTypesColspanCell, inlineBorderSpacing float64, columnConstraints *TableTypesColumns) {
+	columnSpan := columnConstraints.spannedBy(colspanCell)
+	if len(columnSpan) == 0 {
 		return
 	}
-	innerSpacing := inlineBorderSpacing * float64(span-1)
+	span := float32(len(columnSpan))
+	innerSpacing := inlineBorderSpacing * float64(len(columnSpan)-1)
 	cell := colspanCell.CellInlineConstraint
 	minSize := 0.0
 	if cell.IsConstrained {
 		minSize = max(0, cell.MinInlineSize-innerSpacing)
 	}
 	maxSize := max(0, cell.MaxInlineSize-innerSpacing)
-	newMin := layoutunit.FromFloat64Trunc(minSize / float64(span)).Float64()
-	newMax := layoutunit.FromFloat64Trunc(maxSize / float64(span)).Float64()
+	newMin := layoutUnitFromFloat(float32(minSize) / span)
+	newMax := layoutUnitFromFloat(float32(maxSize) / span)
 	roundingMin, roundingMax := minSize, maxSize
-	last := -1
-	for i := colspanCell.StartColumn; i < end; i++ {
-		column := &columnConstraints.Data[i]
-		last = i
+	for i := range columnSpan {
+		column := &columnSpan[i]
 		roundingMin -= newMin
 		roundingMax -= newMax
-		if !hasSize[i] {
+		if !column.HasMin {
 			column.IsConstrained = column.IsConstrained || cell.IsConstrained
-			column.MinInlineSize, column.MaxInlineSize = newMin, newMax
-			hasSize[i] = true
+			column.MinInlineSize, column.HasMin = newMin, true
+		}
+		if !column.HasMax {
+			column.IsConstrained = column.IsConstrained || cell.IsConstrained
+			column.MaxInlineSize, column.HasMax = newMax, true
 		}
 		// Percentages only get distributed over auto columns.
 		if !column.HasPercent && !column.IsConstrained && cell.HasPercent {
-			column.Percent, column.HasPercent = cell.Percent/float64(span), true
+			column.Percent, column.HasPercent = float64(float32(cell.Percent)/span), true
 		}
 	}
-	columnConstraints.Data[last].MinInlineSize += roundingMin
-	columnConstraints.Data[last].MaxInlineSize += roundingMax
+	last := &columnSpan[len(columnSpan)-1]
+	last.MinInlineSize += roundingMin
+	last.MaxInlineSize += roundingMax
 }
 
 // DistributeColspanCellToColumnsAuto spreads a colspan cell's min and max
 // inline-sizes, less the inner border spacing, across the columns it spans
 // in an auto-layout table, and a percentage beyond the spanned columns'
-// own across the non-percentage ones in proportion to their max. Mirrors
-// Blink's DistributeColspanCellToColumnsAuto
-// (table/table_layout_utils.cc:1007-1121 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 has no mergeable
-// columns.
+// own across the non-percentage ones in proportion to their max, as 32-bit
+// floats. Mergeable columns get nothing. Mirrors Blink's
+// DistributeColspanCellToColumnsAuto (table/table_layout_utils.cc:1010-1123
+// @ feb46ee808abee961e9321277b70b55697d3f8ad), except that the inner border
+// spacing counts the mergeable columns (Blink's skips them, :1024-1034), as
+// the table's own spacing does (ComputeMinMaxSizes).
 func DistributeColspanCellToColumnsAuto(colspanCell TableTypesColspanCell, inlineBorderSpacing float64, columnConstraints *TableTypesColumns) {
-	if len(columnConstraints.Data) == 0 || colspanCell.StartColumn >= len(columnConstraints.Data) {
+	columnSpan := columnConstraints.spannedBy(colspanCell)
+	if len(columnSpan) == 0 {
 		return
 	}
-	effectiveSpan := min(colspanCell.Span, len(columnConstraints.Data)-colspanCell.StartColumn)
-	columnSpan := columnConstraints.Data[colspanCell.StartColumn : colspanCell.StartColumn+effectiveSpan]
 
 	// Inline sizes for redistribution exclude the inner border spacing.
 	totalInnerBorderSpacing := float64(len(columnSpan)-1) * inlineBorderSpacing
@@ -552,29 +614,31 @@ func DistributeColspanCellToColumnsAuto(colspanCell TableTypesColspanCell, inlin
 	colspanCellMaxInlineSize := max(0, cell.MaxInlineSize-totalInnerBorderSpacing)
 
 	if cell.HasPercent {
-		columnsPercent := 0.0
-		percentColumnsCount, nonpercentColumnsCount := 0, 0
+		columnsPercent := float32(0)
+		nonpercentColumnsCount := 0
 		nonpercentColumnsMaxInlineSize := 0.0
 		for _, column := range columnSpan {
+			if column.IsMergeable {
+				continue
+			}
 			if column.HasPercent {
-				percentColumnsCount++
-				columnsPercent += column.Percent
+				columnsPercent += float32(column.Percent)
 			} else {
 				nonpercentColumnsCount++
 				nonpercentColumnsMaxInlineSize += column.MaxInlineSize
 			}
 		}
-		if surplusPercent := cell.Percent - columnsPercent; surplusPercent > 0 && len(columnSpan) > percentColumnsCount {
+		if surplusPercent := float32(cell.Percent) - columnsPercent; surplusPercent > 0 && nonpercentColumnsCount > 0 {
 			// Give the surplus percentage to the non-percentage columns,
 			// in proportion to their max inline-size.
 			for i := range columnSpan {
-				if columnSpan[i].HasPercent {
+				if columnSpan[i].HasPercent || columnSpan[i].IsMergeable {
 					continue
 				}
 				if nonpercentColumnsMaxInlineSize != 0 {
-					columnSpan[i].Percent = surplusPercent * columnSpan[i].MaxInlineSize / nonpercentColumnsMaxInlineSize
+					columnSpan[i].Percent = float64(surplusPercent * float32(columnSpan[i].MaxInlineSize) / float32(nonpercentColumnsMaxInlineSize))
 				} else {
-					columnSpan[i].Percent = surplusPercent / float64(nonpercentColumnsCount)
+					columnSpan[i].Percent = float64(surplusPercent / float32(nonpercentColumnsCount))
 				}
 				columnSpan[i].HasPercent = true
 			}
