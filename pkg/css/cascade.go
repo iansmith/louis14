@@ -1464,7 +1464,9 @@ func (r *styleResolver) collectDeclarations(node *html.Node, frame *styleScopeFr
 		layers.applyRules(rules, important, importantProps, nil, func(rule *Rule, property string) {
 			finalStyle.setCascadePosition(property, rank)
 			collector.recordNameScope(finalStyle, property, rule)
-			look.record(property, rule.Declarations[property])
+			if look != nil {
+				look.record(property, rule.Declarations[property])
+			}
 		})
 	}
 
@@ -1502,7 +1504,9 @@ func (r *styleResolver) collectDeclarations(node *html.Node, frame *styleScopeFr
 			finalStyle.setCascadePosition(property, rank)
 			collector.recordNameScope(finalStyle, property, nil)
 			layers.deferRevertLayer(property, inline.Declarations[property], layerSnap)
-			look.record(property, inline.Declarations[property])
+			if look != nil {
+				look.record(property, inline.Declarations[property])
+			}
 		})
 	}
 
