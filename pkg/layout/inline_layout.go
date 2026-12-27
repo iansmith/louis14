@@ -1270,7 +1270,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 				// "Also include the ruby annotations so that they don't
 				// intersect with any floats" (:1399-1420 @ a9f50e52,
 				// :1412-1433 @ feb46ee8).
-				growLineForAnnotations(&line, wdm, fonts, centralBaseline, baselineShifts, &ascent, &descent)
+				growLineForAnnotations(&line, wdm, fonts, centralBaseline, quirk, baselineShifts, &ascent, &descent)
 				if layoutunit.FromFloat64Round(ascent+descent).Float64() > layoutunit.FromFloat64Round(current.blockEnd-current.blockStart).Float64() {
 					if o, ok := next(); ok {
 						retry(o)
@@ -2732,7 +2732,7 @@ func createLineBoxEx(
 	maxAscent, maxDescent, baselineShifts := computeLineMetricsEx(line, wdm, fonts, centralBaseline, quirk, lineStyle, enteringSpanStack, relativeAvailableSize.InlineSize)
 	var lineOOFCandidates []OutOfFlowCandidate
 
-	rbpc, rubyLineBox := growLineForAnnotations(line, wdm, fonts, centralBaseline, baselineShifts, &maxAscent, &maxDescent)
+	rbpc, rubyLineBox := growLineForAnnotations(line, wdm, fonts, centralBaseline, quirk, baselineShifts, &maxAscent, &maxDescent)
 
 	lineHeight := maxAscent + maxDescent
 	if isEmptyLine {
@@ -3619,7 +3619,7 @@ func (s *InlineLayoutStateStack) textMetricsWithUsedFonts(style *css.Style, used
 // line box before it grew: Blink's line_box_metrics, which ruby lines are
 // placed against and the atomic inlines of a ruby base are aligned in (see
 // rubyLineBoxMetrics).
-func growLineForAnnotations(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, baselineShifts lineBaselineShifts, maxAscent, maxDescent *float64) (rbpc RubyBlockPositionCalculator, lineBox rubyLineBoxMetrics) {
+func growLineForAnnotations(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, quirk *lineHeightQuirk, baselineShifts lineBaselineShifts, maxAscent, maxDescent *float64) (rbpc RubyBlockPositionCalculator, lineBox rubyLineBoxMetrics) {
 	lineBox = rubyLineBoxMetrics{ascent: *maxAscent, descent: *maxDescent}
 
 	// Grow the line to hold its ruby annotations: the over ones are stacked
@@ -3643,6 +3643,7 @@ func growLineForAnnotations(line *LineInfo, wdm WritingDirectionMode, fonts text
 			wdm:             wdm,
 			fonts:           fonts,
 			centralBaseline: centralBaseline,
+			lineHeightQuirk: quirk != nil,
 		}
 		columnList, unannotated := builder.build(line, baselineShifts)
 		annoAsc, annoDesc := rbpc.GroupLines(columnList).PlaceLines(unannotated, lineBox.lineRelative(wdm)).AnnotationMetrics()
@@ -3879,6 +3880,16 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 		return r.TextEnd > r.TextStart || quirk != nil && r.hasOnlyBidiControls()
 	}
 
+	// alignedInBase are the line's top- and bottom-aligned atomic inlines in
+	// ruby bases, under the quirk, as items of the line (InlineLayoutStateStack.
+	// AddItem). columnItem is the item of the line's column that is handled.
+	type alignedAtomicInline struct {
+		result           *InlineItemResult
+		item, columnItem int
+	}
+	var alignedInBase []alignedAtomicInline
+	var columnItem int
+
 	// handleRubyBase unites the item results of a ruby column's base line
 	// into the box that is open where the column starts: Blink handles them
 	// by re-entering the line's own HandleItemResults
@@ -3901,10 +3912,10 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	// adds nothing to the line until the emitter aligns it (css-ruby
 	// decision log S25). An atomic inline's own vertical-align: top / bottom
 	// or length is applied by the emitter (rubyBaseAtomicInlineBlockOffset):
-	// a top/bottom one is aligned to the line box, so it waits for the line
-	// box here, and a length moves the metrics as it moves the box
-	// (ApplyBaselineShift, inline_box_state.cc:1306-1314, :1349-1352 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// here a top/bottom one waits for the box it is aligned in, under the
+	// quirk as an item of the line, and a length moves the metrics as it moves
+	// the box (ApplyBaselineShift, inline_box_state.cc:1306-1314,
+	// :1349-1352 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	//
 	// boxes are the box the column is in and above it the inline boxes of the
 	// bases that are open where base starts. What is in a box is united into
@@ -3998,9 +4009,17 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 				switch {
 				case !ok:
 				case isTopOrBottomAligned(r.Item.Style):
-					n := len(states.lineBox)
-					states.stack[0].pendingDescendants = append(states.stack[0].pendingDescendants,
-						PendingPositions{n, n, metrics, r.Item.Style.GetVerticalAlign()})
+					// No-quirks mode always takes the line box, unlike
+					// Blink, as the emitter does.
+					ancestor := &states.stack[0]
+					start := len(states.lineBox)
+					if quirk != nil {
+						ancestor = states.topOrBottomAlignedAncestor(len(states.stack))
+						alignedInBase = append(alignedInBase,
+							alignedAtomicInline{r, states.AddItem(), columnItem})
+					}
+					ancestor.pendingDescendants = append(ancestor.pendingDescendants,
+						PendingPositions{start, len(states.lineBox), metrics, r.Item.Style.GetVerticalAlign()})
 				default:
 					metrics.Move(verticalAlignLengthShift(r.Item.Style))
 					unite(metrics)
@@ -4153,7 +4172,8 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 		case InlineItemOpenRubyColumn:
 			// The column is one item of the line: the box it is in moves
 			// its base and annotation together.
-			resultItems[i] = states.AddItem()
+			columnItem = states.AddItem()
+			resultItems[i] = columnItem
 			handleRubyBase(r, items, []*InlineBoxState{states.current()})
 		}
 		if quirk != nil && r.isBeforeBidiControl() {
@@ -4182,6 +4202,10 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			return 0
 		}
 		return lineShiftToBlock(wdm, states.lineBox[item])
+	}
+	for _, a := range alignedInBase {
+		shift := blockShift(a.item) - blockShift(a.columnItem)
+		a.result.rubyBaseBlockShift = &shift
 	}
 	shifts.results = make([]float64, len(resultItems))
 	for i, item := range resultItems {

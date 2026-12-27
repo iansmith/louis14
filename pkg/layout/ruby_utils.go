@@ -35,8 +35,10 @@ import (
 // line-box top. See LOU-161 findings.md "Ruby annotation Y-positioning
 // bug" section.
 //
-// lineBox is the line box the base's atomic inlines are aligned in. The
-// result's hasHeight reports whether any item has an em height at all, which
+// lineBox is the line box the base's atomic inlines are aligned in. A side is
+// negative if all items end short of the baseline there, and negative infinity
+// if there are none (logicalRubyColumnBuilder.baseEmHeight). The result's
+// hasHeight reports whether any item has an em height at all, which
 // is what PlaceLines' `!em_height.LineHeight()` asks (ruby_utils.cc:1139 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func baseEmHeightFromSubLine(
@@ -46,6 +48,7 @@ func baseEmHeightFromSubLine(
 	fonts text.FontConfig,
 	centralBaseline bool,
 ) (emHeight rubyBaseEmHeight) {
+	emHeight.FontHeight = text.EmptyFontHeight()
 	if line == nil {
 		return emHeight
 	}
@@ -69,9 +72,6 @@ func baseEmHeightFromSubLine(
 			// lines, and under ones on the other.
 			if blockStart, blockEnd, ok := atomicInlineEmHeight(r, wdm, rubyBaseAtomicInlineBlockOffset(r, lineBox, wdm, centralBaseline)); ok {
 				itemOver, itemUnder := wdm.lineToBlock(blockStart, blockEnd)
-				// United into a zero FontHeight, so a side that ends short
-				// of the baseline counts as zero (`FontHeight height;`,
-				// ruby_utils.cc:956; platform/fonts/font_height.h:18).
 				emHeight.unite(rubyBaseEmHeight{
 					FontHeight: text.FontHeight{Ascent: itemOver, Descent: itemUnder},
 					hasHeight:  blockStart+blockEnd != 0,
@@ -377,12 +377,16 @@ func lineShiftToBlock(wdm WritingDirectionMode, shift float64) float64 {
 // inline_box_state.cc:1141-1354). The box is aligned in lineBox as
 // createLineBoxEx aligns an atomic inline in its line. Both the box's
 // placement and its em height read this, so the annotation sits on the box
-// where it is.
+// where it is. Under the line-height quirk a top- or bottom-aligned box is where
+// the line put it (InlineItemResult.rubyBaseBlockShift).
 func rubyBaseAtomicInlineBlockOffset(r *InlineItemResult, lineBox rubyLineBoxMetrics, wdm WritingDirectionMode, centralBaseline bool) float64 {
 	if r.LayoutResult == nil || r.LayoutResult.Fragment == nil {
 		return 0
 	}
 	blockSize := NewLogicalFragment(wdm, r.LayoutResult.Fragment).BlockSize()
+	if r.rubyBaseBlockShift != nil {
+		return *r.rubyBaseBlockShift - atomicInlineAscent(r, blockSize, wdm, centralBaseline)
+	}
 	top := atomicInlineLineTop(r, blockSize, lineBox.ascent+lineBox.descent, lineBox.ascent, wdm, centralBaseline)
 	return top + lineShiftToBlock(wdm, verticalAlignLengthShift(r.Item.Style)) - lineBox.ascent
 }
@@ -843,6 +847,8 @@ type logicalRubyColumnBuilder struct {
 	wdm             WritingDirectionMode
 	fonts           text.FontConfig
 	centralBaseline bool
+	// lineHeightQuirk: the line has the line-height quirk (baseEmHeight).
+	lineHeightQuirk bool
 }
 
 // rubyLineItems stands for a LogicalLineItems that HandleItemResults fills
@@ -996,10 +1002,23 @@ func (b *logicalRubyColumnBuilder) placeRubyAnnotation(annotationLine *LineInfo,
 
 // baseEmHeight is the em height of the base items of rubyColumn, a column
 // of the line box that vertical-align has moved by baselineShift toward the
-// line-under side.
+// line-under side. Blink measures the items where they are on the line, and
+// unites them into a zero FontHeight, so a side that ends short of the line's
+// baseline counts as zero (ComputeLogicalLineEmHeight, ruby_utils.cc:914-934;
+// ComputeEmHeight, :83-131 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+//
+// Without the line-height quirk a side is still cut at zero before the column
+// moves: a base's top- and bottom-aligned boxes are not where Blink has them
+// there, so cutting as Blink does moved some lines further from its height.
 func (b *logicalRubyColumnBuilder) baseEmHeight(rubyColumn *InlineItemResultRubyColumn, baselineShift float64) rubyBaseEmHeight {
 	emHeight := baseEmHeightFromSubLine(rubyColumn.BaseLine, b.lineBoxMetrics, b.wdm, b.fonts, b.centralBaseline)
+	if !b.lineHeightQuirk {
+		emHeight.Unite(text.FontHeight{})
+	}
 	emHeight.Move(baselineShift)
+	if b.lineHeightQuirk {
+		emHeight.Unite(text.FontHeight{})
+	}
 	return emHeight
 }
 

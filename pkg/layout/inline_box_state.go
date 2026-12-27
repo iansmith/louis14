@@ -1025,13 +1025,8 @@ func (s *InlineLayoutStateStack) ApplyBaselineShift(stackIndex int) (positionPen
 		}
 		baselineShift -= layoutunit.FromFloat64Round(s.xHeight(parentBox.style) / 2).Float64()
 	case css.VerticalAlignTop, css.VerticalAlignBottom:
-		// 'top' and 'bottom' require the layout size of the nearest ancestor
-		// that has 'top' or 'bottom', or the line box if none.
-		ancestorIndex := stackIndex - 1
-		for ancestorIndex > 0 && !isTopOrBottomAligned(s.stack[ancestorIndex].style) {
-			ancestorIndex--
-		}
-		s.stack[ancestorIndex].pendingDescendants = append(s.stack[ancestorIndex].pendingDescendants,
+		ancestor := s.topOrBottomAlignedAncestor(stackIndex)
+		ancestor.pendingDescendants = append(ancestor.pendingDescendants,
 			PendingPositions{box.fragmentStart, fragmentEnd, box.metrics, verticalAlign})
 		return true
 	default:
@@ -1046,6 +1041,19 @@ func (s *InlineLayoutStateStack) ApplyBaselineShift(stackIndex int) (positionPen
 	}
 	s.MoveInBlockDirection(baselineShift, box.fragmentStart, fragmentEnd)
 	return false
+}
+
+// topOrBottomAlignedAncestor is the box of the stack below stackIndex that a
+// top- or bottom-aligned box there is aligned in: "'top' and 'bottom' require
+// the layout size of the nearest ancestor that has 'top' or 'bottom', or the
+// line box if none" (ApplyBaselineShift, inline_box_state.cc:1353-1365 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (s *InlineLayoutStateStack) topOrBottomAlignedAncestor(stackIndex int) *InlineBoxState {
+	ancestorIndex := stackIndex - 1
+	for ancestorIndex > 0 && !isTopOrBottomAligned(s.stack[ancestorIndex].style) {
+		ancestorIndex--
+	}
+	return &s.stack[ancestorIndex]
 }
 
 // parentFontSize is a box's computed font size as a LayoutUnit

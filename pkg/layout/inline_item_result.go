@@ -103,6 +103,11 @@ type InlineItemResult struct {
 	// InlineItemResult::RubyColumn
 	// (`core/layout/inline/inline_item_result_ruby_column.h`).
 	RubyColumn *InlineItemResultRubyColumn
+	// rubyBaseBlockShift is, under the line-height quirk, how far the line moves
+	// a top- or bottom-aligned atomic inline of a ruby base toward the block-end
+	// from the baseline of its ruby column (computeLineMetricsEx). Nil for any
+	// other.
+	rubyBaseBlockShift *float64
 	// PendingEndOverhang is, on a ruby column's result, the end overhang
 	// the next text on the line may still take: InlineItemResult::
 	// pending_end_overhang (LineBreaker::AddRubyColumnResult,
