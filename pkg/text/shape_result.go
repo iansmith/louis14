@@ -65,19 +65,22 @@ type ShapeResultGlyph struct {
 type ShapeResultRun struct {
 	// FontPath is the font the run's glyphs belong to (font_data_).
 	FontPath string
+	// FontSize is the size to open FontPath at (font_data_'s): the style's, or a
+	// smaller one for synthesized small capitals.
+	FontSize float64
 	// StartIndex and NumCharacters are the run's text (start_index_,
 	// num_characters_).
 	StartIndex, NumCharacters int
-	// RTL is the run's direction (hb_direction_): its glyphs are in
-	// descending cluster order.
-	RTL bool
 	// Glyphs are in visual order, as HarfBuzz returned them.
 	Glyphs []ShapeResultGlyph
 	// Width is the sum of the glyph advances (width_).
 	Width float64
+	// RTL is the run's direction (hb_direction_): its glyphs are in
+	// descending cluster order.
+	RTL bool
 
-	script         language.Script          // script_
 	canvasRotation canvasRotationInVertical // canvas_rotation_
+	script         language.Script          // script_
 }
 
 // EndIndex is the byte offset after the run's text.

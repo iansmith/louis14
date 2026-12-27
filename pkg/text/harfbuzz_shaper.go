@@ -196,6 +196,13 @@ type FontDescription struct {
 	// name other characters.
 	Features    []textshape.FontFeature
 	Orientation css.FontOrientation
+	// VariantCaps is font-variant-caps, which the shaper applies font by font:
+	// with the font's features, or with capitals of a smaller size where it has
+	// none. Features must not include the property's own.
+	VariantCaps FontVariantCaps
+	// NoSynthesisSmallCaps is font-synthesis-small-caps: none
+	// (kNoneFontSynthesisSmallCaps).
+	NoSynthesisSmallCaps bool
 }
 
 // getLanguageFromFontDescription is the language text is shaped in with f:
