@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<meta charset="utf-8">
+<style>
+	body { margin: 0; font: 20px/25px Ahem; }
+	input { font: 20px Ahem; }
+	#changed[size="7"] { padding: 11px; }
+</style>
+<div id="box" style="width: 400px"><input id="text" size="5" value="abc">y</div>
+<input id="password" type="password" size="5" value="secret"><input id="empty" size="5">
+<input id="changed" size="5" value="abc">
+<input id="made" type="hidden" size="5" value="ab">
+<pre id="log"></pre>
+<script>
+	function id(name) { return document.getElementById(name); }
+	var entries = [];
+	function log(name, value) { entries.push(name + ": " + value); }
+	function size(element) { return element.offsetWidth + "x" + element.offsetHeight; }
+	function range() {
+		var s = getSelection();
+		if (!s.rangeCount) return "none";
+		var r = s.getRangeAt(0);
+		return r.startContainer.nodeName + "#" + (r.startContainer.id || "") + " " + r.startOffset + "-" + r.endContainer.nodeName + " " + r.endOffset;
+	}
+
+	// The value is in a shadow tree no script can see.
+	["text", "password", "empty"].forEach(function(name) {
+		var input = id(name);
+		log(name + " childNodes", input.childNodes.length);
+		log(name + " firstChild", input.firstChild);
+		log(name + " innerHTML", JSON.stringify(input.innerHTML));
+		log(name + " textContent", JSON.stringify(input.textContent));
+		log(name + " innerText", JSON.stringify(input.innerText));
+		log(name + " shadowRoot", input.shadowRoot);
+		log(name + " value", JSON.stringify(input.value));
+		log(name + " outerHTML", input.outerHTML);
+		log(name + " size", size(input));
+		log(name + " client", input.clientWidth + "x" + input.clientHeight + " " + input.clientLeft);
+		log(name + " display", getComputedStyle(input).display);
+	});
+	log("box textContent", JSON.stringify(id("box").textContent));
+	log("box innerHTML", id("box").innerHTML);
+	log("descendants", document.querySelectorAll("#text *").length);
+	log("empty", id("text").matches(":empty"));
+	log("hit", document.elementFromPoint(10, 10).id);
+	var clone = id("text").cloneNode(true);
+	log("clone childNodes", clone.childNodes.length);
+	id("box").appendChild(clone);
+	log("clone size", size(clone));
+	clone.remove();
+
+	// The tree follows the type and the attributes.
+	var changed = id("changed");
+	changed.value = "abcde";
+	log("value property", size(changed));
+	changed.value = "";
+	log("empty value", size(changed));
+	changed.setAttribute("size", "7");
+	log("size", size(changed));
+	changed.size = 3;
+	log("size property", size(changed));
+	changed.type = "button";
+	changed.value = "abc";
+	log("type button", size(changed));
+	changed.type = "password";
+	log("type password", size(changed));
+	changed.type = "checkbox";
+	log("type checkbox", size(changed) !== "68x26");
+	changed.setAttribute("type", "SEARCH");
+	log("type SEARCH", size(changed));
+	changed.appendChild(document.createTextNode("child"));
+	log("child", size(changed) + " " + changed.childNodes.length);
+	changed.remove();
+	log("removed", size(changed));
+	id("box").appendChild(changed);
+	log("inserted", size(changed));
+
+	var made = id("made");
+	log("hidden", size(made));
+	made.type = "text";
+	log("hidden to text", size(made));
+	var created = document.createElement("input");
+	document.body.appendChild(created);
+	log("created", size(created));
+
+	// The selection is reported at the field.
+	id("text").focus();
+	log("focus", document.activeElement.id + " " + range());
+	getSelection().removeAllRanges();
+	id("text").blur();
+	id("text").select();
+	log("select", document.activeElement.id + " " + range());
+	id("text").value = "b";
+	log("value while selected", document.activeElement.id + " " + range());
+	id("empty").select();
+	log("select empty", document.activeElement.id + " " + range());
+	id("password").focus();
+	log("focus password", document.activeElement.id + " " + range() + " " + JSON.stringify(getSelection().toString()));
+
+	// A made field takes focus and selection before it was laid out.
+	var last = document.createElement("input");
+	last.id = "last";
+	last.value = "xyz";
+	id("box").appendChild(last);
+	last.select();
+	log("select made", document.activeElement.id + " " + range());
+	last.type = "checkbox";
+	log("select then checkbox", document.activeElement.id + " " + range() + " " + getSelection().isCollapsed);
+
+	id("log").textContent = entries.join(";");
+	document.documentElement.classList.remove("reftest-wait");
+</script>
+</html>

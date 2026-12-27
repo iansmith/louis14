@@ -256,3 +256,72 @@ func TestFrameCaret_OffsetPastSoftHyphen(t *testing.T) {
 		t.Errorf("the caret after the first letter past a soft hyphen is not there")
 	}
 }
+
+// The caret of a focused text field is in its inner editor, a line tall and
+// centred in the field, at the start of the value or where the value would
+// start. Chrome 159 paints the same; the pixels are around the box it has.
+func TestFrameCaret_TextField(t *testing.T) {
+	const base = `<!doctype html><style>body{margin:0;background:white}input{font:20px Ahem;margin:0;outline:none;caret-color:blue;caret-animation:manual}</style>`
+	blue := color.RGBA{0, 0, 255, 255}
+	white := color.RGBA{255, 255, 255, 255}
+	// bar is a caret 1 pixel wide and 20 tall with its top left corner at x, y.
+	bar := func(x, y int) []px {
+		return []px{{x, y, blue}, {x, y + 15, blue}, {x + 2, y + 8, white}, {x - 1, y + 8, white}, {x, y - 1, white}, {x, y + 20, white}}
+	}
+	none := []px{{4, 5, white}, {5, 10, white}, {4, 20, white}}
+	for _, tc := range []struct {
+		field  string
+		pixels []px
+	}{
+		{`<input id=t value=ppp>`, bar(4, 3)},
+		{`<input id=t>`, bar(4, 3)},
+		{`<input id=t type=password value=ppp>`, bar(4, 3)},
+		{`<input id=t type=number>`, bar(4, 3)},
+		{`<input id=t readonly value=ppp>`, bar(4, 3)},
+		{`<input id=t style="height:80px">`, bar(4, 33)},
+		{`<input id=t style="height:80px" value=ppp>`, bar(4, 33)},
+		{`<input id=t style="line-height:60px">`, bar(4, 23)},
+		{`<input id=t style="text-align:center;width:200px">`, bar(104, 3)},
+		{`<input id=t style="text-align:right;width:200px">`, bar(203, 3)},
+		{`<input id=t style="direction:rtl;width:200px">`, bar(203, 3)},
+		{`<input id=t style="direction:rtl;width:200px" value=ppp>`, bar(203, 3)},
+		{`<input id=t type=email style="padding:10px">`, bar(12, 12)},
+		{`<input id=t style="writing-mode:vertical-rl;height:110px">`, []px{{3, 4, blue}, {18, 4, blue}, {10, 6, white}}},
+		{`<input id=t style="caret-shape:block">`, []px{{4, 3, blue}, {22, 20, blue}, {25, 10, white}}},
+		{`<input id=t style="caret-shape:block" value=ppp>`, []px{{4, 3, blue}, {22, 10, blue}, {25, 10, white}}},
+		{`<input id=t style="caret-shape:block" value=ppp readonly>`, bar(4, 3)},
+		{`<input id=t disabled value=ppp>`, none},
+		{`<input id=t type=date>`, none},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			img := renderFocused(t, base+tc.field, true, func(*html.Document, *html.Node) {})
+			checkPixels(t, img, tc.pixels)
+		})
+	}
+}
+
+// The caret in a password goes by its marks: one for a letter with its
+// combining accent, and one for a character outside the BMP.
+func TestFrameCaret_PasswordOffset(t *testing.T) {
+	const base = `<!doctype html><style>body{margin:0;background:white}input{font:20px Ahem;margin:0;outline:none;caret-color:blue;color:transparent;caret-animation:manual}</style>`
+	blue := color.RGBA{0, 0, 255, 255}
+	white := color.RGBA{255, 255, 255, 255}
+	for _, tc := range []struct {
+		value     string
+		offset, x int
+	}{
+		{"abc", 2, 44}, {"a\u0301bc", 2, 24}, {"a\u0301bc", 3, 44}, {"\U0001f600b", 2, 24}, {"\U0001f600b", 3, 44},
+	} {
+		img := renderFocused(t, base+`<input id=t type=password value="`+tc.value+`">`, true, func(doc *html.Document, _ *html.Node) {
+			if doc.Selection == nil || len(doc.Selection.StartContainer.Children) == 0 {
+				t.Fatal("no selection in the inner editor")
+			}
+			r := *doc.Selection
+			r.StartContainer = r.StartContainer.Children[0]
+			r.StartOffset = tc.offset
+			r.EndContainer, r.EndOffset = r.StartContainer, r.StartOffset
+			doc.Selection = &r
+		})
+		checkPixels(t, img, []px{{tc.x, 5, blue}, {tc.x + 2, 5, white}, {tc.x - 2, 5, white}})
+	}
+}
