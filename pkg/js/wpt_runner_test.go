@@ -57,6 +57,8 @@ func runWPTFile(t *testing.T, path, shimJS string) {
 
 	// Create engine and register DOM
 	vm := goja.New()
+	// The files read interface objects from it.
+	vm.Set("window", vm.GlobalObject())
 	c := &consoleAPI{}
 	c.register(vm)
 	ctx := registerDocument(vm, doc, registerBindings(vm))

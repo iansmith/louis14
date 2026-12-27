@@ -228,16 +228,12 @@ func toDataURL(data []byte, dataType string) string {
 // fireEvent mirrors FileReader::FireEvent (:481, :483): a ProgressEvent at
 // the reader, with how much the loader has read, of how much.
 func (r *fileReader) fireEvent(typ string) {
-	lengthComputable, loaded, total := false, 0, 0
+	ev := &progressEvent{domEvent: r.ctx.makeDOMEvent(typ, false, false, false)}
 	if r.loader != nil {
 		// The size of a blob held in memory is always known.
-		lengthComputable, loaded, total = true, r.loader.bytesLoaded, r.loader.totalBytes
+		ev.lengthComputable, ev.loaded, ev.total = true, float64(r.loader.bytesLoaded), float64(r.loader.totalBytes)
 	}
-	r.ctx.dispatchEventWithInit(r.target, typ, false, false, func(event *goja.Object) {
-		_ = event.Set("lengthComputable", lengthComputable)
-		_ = event.Set("loaded", loaded)
-		_ = event.Set("total", total)
-	})
+	r.ctx.dispatchDOMEvent(r.target, ev)
 }
 
 // attributeEventListener returns the value of target's event handler IDL

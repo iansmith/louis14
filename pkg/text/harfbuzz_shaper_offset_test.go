@@ -28,7 +28,7 @@ func TestExtractShapeResultsKeepsAdvancesAndOffsets(t *testing.T) {
 	queued := false
 	result := newShapeResult(0, len(text), geometry.DirectionLTR)
 	stage := kIntermediate
-	NewHarfBuzzShaper(text).extractShapeResults(&rangeContext{end: len(text)}, &queued, len(text), FontDataForRangeSet{fontPath: "A1"}, glyphs, language.Latin, canvasRotationRegular, &stage, result)
+	NewHarfBuzzShaper(text).extractShapeResults(&rangeContext{end: len(text)}, &queued, len(text), fontPlatformData{fontPath: "A1"}, glyphs, language.Latin, canvasRotationRegular, &stage, result)
 
 	if len(result.Runs) != 2 {
 		t.Fatalf("%d runs, want 2: %+v", len(result.Runs), result.Runs)

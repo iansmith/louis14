@@ -15,7 +15,7 @@ import (
 // renderer/) @ feb46ee808abee961e9321277b70b55697d3f8ad.
 
 // event is an object of Event or of an interface that inherits from it: a
-// *domEvent, *customEvent or *messageEvent.
+// *domEvent or a struct that embeds one, such as *customEvent.
 type event interface {
 	bindings.Event
 	jsbinding.ScriptWrappable
@@ -218,6 +218,13 @@ func (ctx *domContext) constructEvent(arguments []any) event {
 		return &customEvent{domEvent: ctx.makeDOMEventOf(typ, init.EventInit), detail: *init.Detail}
 	case bindings.MessageEventInit:
 		return ctx.constructMessageEvent(typ, init)
+	case bindings.ToggleEventInit:
+		return ctx.constructToggleEvent(typ, init)
+	case bindings.ProgressEventInit:
+		return &progressEvent{
+			domEvent:         ctx.makeDOMEventOf(typ, init.EventInit),
+			lengthComputable: *init.LengthComputable, loaded: *init.Loaded, total: *init.Total,
+		}
 	}
 	panic(fmt.Sprintf("js: no event interface is constructed with a %T", arguments[1]))
 }
@@ -226,8 +233,8 @@ func (ctx *domContext) constructEvent(arguments []any) event {
 // document.cc:6856-6878): an event of the interface with that name, which may
 // be a legacy one (EventFactory, bindings/core/v8/event_factory.cc, whose
 // names are in events/event_type_names.json5 and event_aliases), that is not
-// initialized. louis14 has three of the interfaces, and no other name is
-// valid.
+// initialized. Of the interfaces louis14 has, ToggleEvent and ProgressEvent
+// have no such name, and no other name is valid.
 func (ctx *domContext) createEvent(call goja.FunctionCall) goja.Value {
 	context := failedToExecute("createEvent", "Document")
 	requireArgumentCount(ctx.vm, context, call.Arguments, 1)
@@ -246,6 +253,13 @@ func (ctx *domContext) createEvent(call goja.FunctionCall) goja.Value {
 		ctx.throwNamedError("NotSupportedError", context+"The provided event type ('"+name+"') is invalid.")
 	}
 	return ctx.eventObject(ev)
+}
+
+// throwInitMemberNotConverted throws the TypeError of a constructor of the
+// event interface name, for a member of its dictionary that is no object of
+// iface, an interface the binding has no conversion to.
+func (ctx *domContext) throwInitMemberNotConverted(name, member, iface string) {
+	throwTypeError(ctx.vm, failedToConstruct(name)+"Failed to read the '"+member+"' property from '"+name+"Init': Failed to convert value to '"+iface+"'.")
 }
 
 // dispatchEventForBindings is EventTarget.dispatchEvent of target

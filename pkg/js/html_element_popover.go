@@ -426,30 +426,11 @@ func retarget(scope *html.TreeScope, node *html.Node) *html.Node {
 	}
 }
 
-// dispatchToggleEvent fires a ToggleEvent (core/events/toggle_event.idl:7-12 @
-// feb46ee808abee961e9321277b70b55697d3f8ad) at element, and returns whether
-// it was canceled. The source the event shows is for the listener that reads
-// it, and for the document's when there is none (ToggleEvent::source,
-// core/events/toggle_event.cc:67-69, and Event::Retarget,
-// core/dom/events/event.cc:296-307 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
+// dispatchToggleEvent fires a ToggleEvent at element, and returns whether it
+// was canceled.
 func (ctx *domContext) dispatchToggleEvent(element *html.Node, typ string, cancelable bool, oldState, newState string, source *html.Node) (canceled bool) {
-	event := ctx.newDOMEvent(typ, false, cancelable)
-	object := ctx.eventObject(event)
-	readOnlyAttribute(object, "oldState", ctx.vm.ToValue(oldState))
-	readOnlyAttribute(object, "newState", ctx.vm.ToValue(newState))
-	if source == nil {
-		readOnlyAttribute(object, "source", goja.Null())
-	} else {
-		event.composed, event.relatedTarget = true, source
-		defineReadOnlyAttribute(ctx.vm, object, goja.FLAG_FALSE, "source", func() goja.Value {
-			current := event.currentTarget
-			if current == nil || current == ctx.window {
-				current = ctx.documentOf(source).Root
-			}
-			return ctx.elementProxy(retarget(current.TreeScope(), source))
-		})
-	}
+	event := &toggleEvent{domEvent: ctx.makeDOMEvent(typ, false, cancelable, source != nil), oldState: oldState, newState: newState, source: source}
+	event.relatedTarget = source
 	ctx.dispatchDOMEvent(element, event)
 	return event.defaultPrevented
 }

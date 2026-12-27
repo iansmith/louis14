@@ -1,7 +1,6 @@
 package text
 
 import (
-	"os"
 	"slices"
 	"testing"
 
@@ -16,15 +15,11 @@ import (
 // alternate.
 func fancyFeaturesFont(t *testing.T) (*Font, string) {
 	t.Helper()
-	fr := NewFontRegistry()
-	path := registerTestFace(t, fr, "LOU1231-Fancy", "FontWithFancyFeatures.otf", func(url string) ([]byte, error) {
-		return os.ReadFile("../visualtest/testdata/wpt-css3/css-fonts/support/fonts/" + url)
-	})
-	f := configWithRegistry(fr).NewFontForPath(path)
+	f := registeredFont(t, "LOU1231-Fancy", "FontWithFancyFeatures.otf", fetchCSSFontsFont)
 	if got, want := glyphIDs(f.Shape("Å人", nil, 64, nil)), []uint32{fancyARingGlyph, fancyIdeographGlyph}; !slices.Equal(got, want) {
 		t.Fatalf("test premise: horizontal glyphs of Å人 = %v, want %v", got, want)
 	}
-	return f, path
+	return f, f.PrimaryFontPath()
 }
 
 const (

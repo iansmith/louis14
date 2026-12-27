@@ -1,0 +1,20 @@
+// https://html.spec.whatwg.org/C/#the-toggleevent-interface (Blink:
+// core/events/toggle_event.idl and toggle_event_init.idl @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+[Exposed=Window]
+interface ToggleEvent : Event {
+  constructor(DOMString type, optional ToggleEventInit eventInitDict = {});
+  readonly attribute DOMString oldState;
+  readonly attribute DOMString newState;
+  readonly attribute Element? source;
+};
+
+dictionary ToggleEventInit : EventInit {
+  DOMString oldState = "";
+  DOMString newState = "";
+  Element? source = null;
+};
+
+// The elements of pkg/js are no generated interface: an element is the object
+// script has for it.
+typedef object Element;

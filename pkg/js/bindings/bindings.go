@@ -259,6 +259,60 @@ func messageEventInitFromJS(c *rt.Ctx, v goja.Value) (d MessageEventInit) {
 	return d
 }
 
+func progressEventInterface(ctx *rt.Ctx, i *rt.Interface) {
+	rt.Attribute(i, "lengthComputable", func(impl ProgressEvent) goja.Value {
+		return ctx.VM().ToValue(impl.LengthComputableAttr())
+	}, nil)
+	rt.Attribute(i, "loaded", func(impl ProgressEvent) goja.Value {
+		return ctx.VM().ToValue(impl.LoadedAttr())
+	}, nil)
+	rt.Attribute(i, "total", func(impl ProgressEvent) goja.Value {
+		return ctx.VM().ToValue(impl.TotalAttr())
+	}, nil)
+	i.Constructor(1, func(call goja.FunctionCall) any {
+		ctx.RequireArgs(len(call.Arguments), 1, "ProgressEvent constructor")
+		return ctx.Environment().Construct("ProgressEvent", []any{rt.ToDOMString[string](ctx, call.Argument(0)), progressEventInitFromJS(ctx, call.Argument(1))})
+	})
+}
+
+// progressEventInitFromJS converts v to the dictionary ProgressEventInit, member by member: see
+// rt.DictionaryObject.
+func progressEventInitFromJS(c *rt.Ctx, v goja.Value) (d ProgressEventInit) {
+	obj := rt.DictionaryObject(c, v, "ProgressEventInit")
+	d.EventInit = eventInitFromJS(c, v)
+	d.LengthComputable = rt.MemberOr(c, obj, "lengthComputable", rt.Coerce[bool], false)
+	d.Loaded = rt.MemberOr(c, obj, "loaded", rt.ToFloat[float64], 0)
+	d.Total = rt.MemberOr(c, obj, "total", rt.ToFloat[float64], 0)
+	return d
+}
+
+func toggleEventInterface(ctx *rt.Ctx, i *rt.Interface) {
+	rt.Attribute(i, "oldState", func(impl ToggleEvent) goja.Value {
+		return ctx.WrapString(impl.OldStateAttr())
+	}, nil)
+	rt.Attribute(i, "newState", func(impl ToggleEvent) goja.Value {
+		return ctx.WrapString(impl.NewStateAttr())
+	}, nil)
+	rt.Attribute(i, "source", func(impl ToggleEvent) goja.Value {
+		return rt.WrapAs[Element](ctx, impl.SourceAttr())
+	}, nil)
+	i.Constructor(1, func(call goja.FunctionCall) any {
+		ctx.RequireArgs(len(call.Arguments), 1, "ToggleEvent constructor")
+		return ctx.Environment().Construct("ToggleEvent", []any{rt.ToDOMString[string](ctx, call.Argument(0)), toggleEventInitFromJS(ctx, call.Argument(1))})
+	})
+}
+
+// toggleEventInitFromJS converts v to the dictionary ToggleEventInit, member by member: see
+// rt.DictionaryObject.
+func toggleEventInitFromJS(c *rt.Ctx, v goja.Value) (d ToggleEventInit) {
+	obj := rt.DictionaryObject(c, v, "ToggleEventInit")
+	d.EventInit = eventInitFromJS(c, v)
+	d.NewState = rt.MemberOr(c, obj, "newState", rt.ToDOMString[string], "")
+	d.OldState = rt.MemberOr(c, obj, "oldState", rt.ToDOMString[string], "")
+	d.Source = rt.MemberOr(c, obj, "source", rt.Nilable(rt.ToObject), nil)
+	return d
+}
+
 func Register(vm *goja.Runtime, env rt.Env) *rt.Ctx {
 	ctx := rt.NewCtx(vm, env)
 	ctx.Expose(ExposedBindings)
@@ -270,4 +324,6 @@ var ExposedBindings = []rt.ExposedBinding{
 	{Name: "DOMTokenList", Indexed: true, Globals: []string{"Window"}, Type: reflect.TypeFor[DOMTokenList](), Define: dOMTokenListInterface},
 	{Name: "Event", Globals: []string{"Window"}, Type: reflect.TypeFor[Event](), Define: eventInterface},
 	{Name: "MessageEvent", Parent: "Event", Globals: []string{"Window"}, Type: reflect.TypeFor[MessageEvent](), Define: messageEventInterface},
+	{Name: "ProgressEvent", Parent: "Event", Globals: []string{"Window"}, Type: reflect.TypeFor[ProgressEvent](), Define: progressEventInterface},
+	{Name: "ToggleEvent", Parent: "Event", Globals: []string{"Window"}, Type: reflect.TypeFor[ToggleEvent](), Define: toggleEventInterface},
 }

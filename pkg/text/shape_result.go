@@ -65,19 +65,23 @@ type ShapeResultGlyph struct {
 type ShapeResultRun struct {
 	// FontPath is the font the run's glyphs belong to (font_data_).
 	FontPath string
+	// FontSize is the size to open FontPath at (font_data_'s): the style's, or a
+	// smaller one for synthesized small capitals. 0 in a run HarfBuzzShaper did
+	// not make.
+	FontSize float64
 	// StartIndex and NumCharacters are the run's text (start_index_,
 	// num_characters_).
 	StartIndex, NumCharacters int
-	// RTL is the run's direction (hb_direction_): its glyphs are in
-	// descending cluster order.
-	RTL bool
 	// Glyphs are in visual order, as HarfBuzz returned them.
 	Glyphs []ShapeResultGlyph
 	// Width is the sum of the glyph advances (width_).
 	Width float64
+	// RTL is the run's direction (hb_direction_): its glyphs are in
+	// descending cluster order.
+	RTL bool
 
-	script         language.Script          // script_
 	canvasRotation canvasRotationInVertical // canvas_rotation_
+	script         language.Script          // script_
 }
 
 // EndIndex is the byte offset after the run's text.
@@ -321,7 +325,7 @@ func CreateForTabulationCharacters(space *ShapeResult, direction geometry.Direct
 	run := ShapeResultRun{StartIndex: startIndex, NumCharacters: length, RTL: r.isRTL(), Glyphs: make([]ShapeResultGlyph, length), script: language.Common}
 	glyph := uint32(0)
 	if space.NumGlyphs() > 0 {
-		run.FontPath, glyph = space.Runs[0].FontPath, space.Runs[0].Glyphs[0].Glyph
+		run.FontPath, run.FontSize, glyph = space.Runs[0].FontPath, space.Runs[0].FontSize, space.Runs[0].Glyphs[0].Glyph
 	}
 	advance := inlineLayoutUnitFromFloatRound(first)
 	for i := range run.Glyphs {
@@ -675,7 +679,7 @@ func (r *ShapeResultRun) createSubRun(start, end, indexDiff int) (sub ShapeResul
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *ShapeResultRun) mergeIfPossible(other *ShapeResultRun) bool {
 	if r.EndIndex() != other.StartIndex || r.canvasRotation != other.canvasRotation ||
-		r.FontPath != other.FontPath || r.RTL != other.RTL || r.script != other.script {
+		r.FontPath != other.FontPath || r.FontSize != other.FontSize || r.RTL != other.RTL || r.script != other.script {
 		return false
 	}
 	if r.RTL {
