@@ -2125,7 +2125,12 @@ func (fla *FlexLayoutAlgorithm) keywordMainLimit(
 		return sizes.MaxContent
 	}
 	// Every block keyword is the item's content size (BlockSizeFunc for
-	// kContent), as for its flex base size.
+	// kContent), as for its flex base size, which does not account for
+	// container-type and content-visibility yet.
+	if size, contained := keywordContainedBlockSize(style, childWDM); contained &&
+		!isUsableAspectRatio(boxAspectRatio(fla.ctx, child, style)) {
+		return size
+	}
 	return fla.contentMainSizes(child, style, childWDM, childGeom, fla.space.WritingDirection,
 		contentInlineSize, isRow, containerCrossSize, hasDefiniteCross, true).MaxContent
 }

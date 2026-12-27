@@ -324,7 +324,7 @@ func ResolveMinBlockSizeWithIntrinsic(
 		return ResolveIntrinsicBlockSize(v, contentBasedBlockSize(style, wdm, geom, intrinsicBlockSize))
 	}
 	if geom.hasAutomaticMinBlockSize {
-		if size, contained := automaticMinContainedSize(style, wdm, false); contained {
+		if size, _, contained := automaticMinContainedSize(style, wdm, false); contained {
 			intrinsicBlockSize = size
 		} else if size, _, contained := overrideIntrinsicContentBlockSize(style, wdm); contained {
 			intrinsicBlockSize = size
@@ -350,12 +350,16 @@ func automaticMinBlockSize(style *css.Style, wdm WritingDirectionMode, space Con
 
 // contentBasedBlockSize is the content-box size a min-content, max-content
 // or fit-content block length names: the one an aspect-ratio gives the box
-// from its inline-size, else intrinsicBlockSize. Mirrors BlockSizeFunc's
+// from its inline-size, else intrinsicBlockSize or what the box's containment
+// makes of it (keywordContainedBlockSize). Mirrors BlockSizeFunc's
 // SizeType::kContent (ComputeBlockSizeForFragmentInternal, length_utils.cc:
 // 867-874 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func contentBasedBlockSize(style *css.Style, wdm WritingDirectionMode, geom FragmentGeometry, intrinsicBlockSize float64) float64 {
 	ratio := style.GetAspectRatio()
 	if !isUsableAspectRatio(ratio) {
+		if size, contained := keywordContainedBlockSize(style, wdm); contained {
+			return size
+		}
 		return intrinsicBlockSize
 	}
 	return ratioContentSize(style, wdm, geom.borderPadding(), ratio, false, geom.BorderBoxSize.InlineSize) - geom.BlockScrollbarSum()

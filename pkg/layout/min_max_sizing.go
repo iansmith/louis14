@@ -265,23 +265,25 @@ func hasAutoMinInlineSize(style *css.Style, wdm WritingDirectionMode) bool {
 // automaticMinContainedSize is the content-box content size that an automatic
 // minimum takes, in the inline axis (forInline) or the block axis, of a box
 // that container-type or content-visibility: hidden contains there: its
-// contain-intrinsic length, else 0. contained is false for any other box, one
-// with `contain` included, whose measured content size accounts for it.
+// contain-intrinsic length, else 0 (hasLength false). contained is false for any
+// other box, one with `contain` included, whose measured content size accounts
+// for it.
 //
 // ComputedStyle::EffectiveContainment (computed_style.h:1674-1701 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) adds these to `contain` for
 // every use of containment. louis14's css.Style.HasSizeContainment does not
 // yet, and its block-size half (sizeContainedIntrinsicBlockSize) passes over
 // a box with an aspect ratio. Once both are right, this function goes, and with
-// it the containment in ResolveMinBlockSizeWithIntrinsic.
-func automaticMinContainedSize(style *css.Style, wdm WritingDirectionMode, forInline bool) (size float64, contained bool) {
+// it keywordContainedBlockSize and the containment in
+// ResolveMinBlockSizeWithIntrinsic, contentBasedBlockSize and keywordMainLimit.
+func automaticMinContainedSize(style *css.Style, wdm WritingDirectionMode, forInline bool) (size float64, hasLength, contained bool) {
 	visibility, _ := style.Get("content-visibility")
 	containerType, _ := style.Get("container-type")
 	contained = strings.EqualFold(strings.TrimSpace(visibility), "hidden") ||
 		slices.Contains(strings.Fields(strings.ToLower(containerType)), "size") ||
 		forInline && isContainerForSizeContainerQueries(style)
 	if !contained {
-		return 0, false
+		return 0, false, false
 	}
 	switch style.GetDisplay() {
 	case css.DisplayTable, css.DisplayInlineTable, css.DisplayTableCell:
@@ -289,14 +291,30 @@ func automaticMinContainedSize(style *css.Style, wdm WritingDirectionMode, forIn
 		// (LayoutTable::IsEligibleForSizeContainment,
 		// table/layout_table.h:208-211 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		return 0, false
+		return 0, false, false
 	}
 	if forInline == wdm.IsHorizontal() {
-		size, _ = style.ContainIntrinsicWidth()
+		size, hasLength = style.ContainIntrinsicWidth()
 	} else {
-		size, _ = style.ContainIntrinsicHeight()
+		size, hasLength = style.ContainIntrinsicHeight()
 	}
-	return truncateLength(size), true
+	return truncateLength(size), hasLength, true
+}
+
+// keywordContainedBlockSize is automaticMinContainedSize for the content size a
+// block-axis sizing keyword names. A grid without a contain-intrinsic length has
+// the size of its empty tracks (GridLayoutAlgorithm::
+// ComputeIntrinsicBlockSizeIgnoringChildren, grid/grid_layout_algorithm.cc:
+// 508-532 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the measured size is
+// nearer to that than 0.
+func keywordContainedBlockSize(style *css.Style, wdm WritingDirectionMode) (float64, bool) {
+	size, hasLength, contained := automaticMinContainedSize(style, wdm, false)
+	if contained && !hasLength {
+		if display := style.GetDisplay(); display == css.DisplayGrid || display == css.DisplayInlineGrid {
+			return 0, false
+		}
+	}
+	return size, contained
 }
 
 // mayHaveAutomaticMinInlineSize reports whether style's min inline-size is
@@ -339,7 +357,7 @@ func mayHaveAutomaticMinBlockSize(style *css.Style, wdm WritingDirectionMode) bo
 // contentSizes are lazyContentSizes', and whether the box has the minimum at
 // all is the caller's to decide.
 func ratioAutomaticMinInlineSize(ctx *LayoutContext, node *LayoutInputNode, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, measured, contentSizes func() MinMaxSizes) float64 {
-	size, contained := automaticMinContainedSize(node.Style(), wdm, true)
+	size, _, contained := automaticMinContainedSize(node.Style(), wdm, true)
 	if !contained {
 		size = measured().MinContent
 	}
