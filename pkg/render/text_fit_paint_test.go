@@ -79,3 +79,29 @@ func TestTextFitPaintsTruncatedText(t *testing.T) {
 		assertPixel(t, img, x, 4, color.RGBA{0, 0, 0, 255}, "the text and the ellipsis")
 	}
 }
+
+// Under a fixed spacing the hyphen keeps its size, on the baseline of the scaled
+// text. Every hyphen is where Chrome 159 paints it.
+func TestTextFitPaintsHyphenUnscaled(t *testing.T) {
+	for _, c := range []struct {
+		name, style string
+		// x is the last column of the hyphen, past the other texts, and top
+		// and bottom are its rows.
+		x, top, bottom int
+	}{
+		{"grow", "text-fit:grow consistent;width:122px;letter-spacing:1px", 111, 24, 34},
+		{"shrink", "text-fit:shrink consistent;width:59px;letter-spacing:2px", 48, 16, 26},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			img := render.RenderPage(t, `<body style="margin:0"><div style="position:absolute;left:0;top:20px;font:10px/1 Ahem;
+				hyphenate-character:'X';`+c.style+`">ABCDEFG&shy;HIJKLMN</div></body>`, 200, 100)
+			for y := range 100 {
+				want := color.RGBA{255, 255, 255, 255}
+				if y >= c.top && y < c.bottom {
+					want = color.RGBA{0, 0, 0, 255}
+				}
+				assertPixel(t, img, c.x, y, want, "the last column of the hyphen")
+			}
+		})
+	}
+}

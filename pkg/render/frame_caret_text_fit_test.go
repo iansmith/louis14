@@ -21,3 +21,27 @@ func TestFrameCaret_OffsetInTextFit(t *testing.T) {
 		{name: "small caps", css: grow + ";font-variant:small-caps", body: "ABCD", offsets: []int{1}, want: image.Pt(60, 0)},
 	})
 }
+
+// A block caret is as wide as the next character with the spacing after it,
+// neither of them scaled (ComputeCharacterWidthAtOffset, core/layout/inline/
+// caret_rect.cc:77-87 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Every want is
+// where Chrome 159 paints it.
+func TestFrameCaret_BlockInTextFit(t *testing.T) {
+	const css = "line-height:1;white-space:pre;width:240px;text-fit:grow per-line-all;caret-shape:block;"
+	for _, tc := range []struct {
+		name, css, body string
+		offset          int
+		want            image.Rectangle
+	}{
+		{"no spacing", "", "ABCD", 1, image.Rect(60, 0, 80, 60)},
+		{"letter-spacing", "letter-spacing:8px", "ABCD", 1, image.Rect(60, 0, 88, 52)},
+		{"before the next text", "letter-spacing:8px", "AB<i>CD</i>", 2, image.Rect(120, 0, 148, 52)},
+		{"percentage", "letter-spacing:50%", "ABCD", 1, image.Rect(60, 0, 90, 40)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := paintedCaret(t, caretCase{css: css + tc.css, body: tc.body}, tc.offset); got != tc.want {
+				t.Errorf("caret at %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

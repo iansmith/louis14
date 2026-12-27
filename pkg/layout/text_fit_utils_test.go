@@ -192,3 +192,64 @@ func TestTextFitBlocks(t *testing.T) {
 			"40: ABCD@0,0+80x20 AB@140,0+40x20 ABCDEF@0,20+120x20"},
 	})
 }
+
+// The scale of a line with a text-indent is that of the full width without the
+// indent: the indent decides only if the line has to grow or shrink
+// (LineFitter::MeasureScale, core/layout/inline/text_fit_utils.cc:397-455 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestTextFitTextIndent(t *testing.T) {
+	const grow, shrink = "text-fit:grow per-line-all;text-indent:", "width:60px;text-fit:shrink per-line-all;text-indent:"
+	checkTextFit(t, []textFitCase{
+		{"grow", grow + "20px", "ABCD\nABCD", "60: ABCD@20,0+120x30 ABCD@0,30+120x30"},
+		{"negative", grow + "-20px", "ABCD", "30: ABCD@-20,0+120x30"},
+		{"no space left", grow + "80px", "ABCD", "10: ABCD@80,0+40x10"},
+		{"shrink, a text that fits but for the indent", shrink + "20px", "ABCDEF", "10: ABCDEF@20,0+60x10"},
+		{"shrink", shrink + "20px", "ABCDEFGH", "7.5: ABCDEFGH@20,0+60x7.5"},
+		{"letter-spacing", grow + "20px;letter-spacing:5px", "ABCD", "25: ABCD@20,0+120x25"},
+		{"right to left", grow + "20px;direction:rtl", "ABCD", "30: ABCD@-20,0+120x30"},
+		{"centered", grow + "20px;text-align:center", "ABCD", "30: ABCD@20,0+120x30"},
+	})
+}
+
+// A hyphen is not a text in the measuring of text-fit: consistent, whose cursor
+// skips generated text (InlineCursorPosition::IsInlineLeaf, core/layout/inline/
+// inline_cursor.cc:303-314 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Under a
+// fixed spacing no target scales it, and the text that is shaped again loses the
+// hyphen's width (LineFitter::FitLine, text_fit_utils.cc:496-522 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestTextFitHyphen(t *testing.T) {
+	const content = "ABCDEFG&shy;HIJKLMN"
+	const grow, shrink = "white-space:normal;text-fit:grow ", "white-space:normal;text-fit:shrink "
+	checkTextFit(t, []textFitCase{
+		{"grow", grow + "consistent", content, "31.41: ABCDEFG@0,0+110x15.7 ‐@110,0+15.7x15.7 HIJKLMN@0,15.7+110x15.7"},
+		{"shrink", shrink + "consistent;width:60px", content, "14.28: ABCDEFG@0,0+50x7.13 ‐@50,0+7.14x7.13 HIJKLMN@0,7.14+50x7.13"},
+		{"per-line-all", grow + "per-line-all", content, "32.14: ABCDEFG@0,0+105x15 ‐@105,0+15x15 HIJKLMN@0,15+120x17.13"},
+		{"grow, letter-spacing", grow + "consistent;width:122px;letter-spacing:1px", content, "30: ABCDEFG@0,0+102x15 ‐@102,0+10x15 HIJKLMN@0,15+112x15"},
+		{"shrink, letter-spacing", shrink + "consistent;width:59px;letter-spacing:2px", content, "10: ABCDEFG@0,0+39x5 ‐@39,0+10x5 HIJKLMN@0,5+49x5"},
+		// The first line is in 14px, and painted 80/70 as large.
+		{"per-line-all, letter-spacing", grow + "per-line-all;width:90px;letter-spacing:2px", "ABCDE&shy;FGHIJ",
+			"32: ABCDE@0,0+80x15.98 ‐@80,0+11.42x15.98 FGHIJ@0,16+90x15.98"},
+		{"per-line-all with a limit, letter-spacing", grow + "per-line-all 150%;width:90px;letter-spacing:2px", "ABCDE&shy;FGHIJ",
+			"29.98: ABCDE@0,0+75x14.97 ‐@75,0+10.7x14.97 FGHIJ@0,14.98+85x15"},
+	})
+}
+
+// A block under text-fit: consistent is laid out twice, but nested ones do not
+// double the layouts at every level: 14 levels take at most 4 times those of 7
+// (quadratic in the depth). Blink's layout cache answers for the second one.
+// Both depths overflow the viewport, whose scrollbar takes a second pass.
+func TestTextFitNestedBlocksStayQuadratic(t *testing.T) {
+	for _, tt := range []struct{ name, open string }{
+		{"atomic inline", `X<div style="display:inline-block;width:90px">`},
+		{"block in an inline", `X<span>X<div>`},
+		{"absolutely positioned", `X<div style="position:absolute;width:90px">`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			open := func(int) string { return tt.open }
+			seven := nestedLayoutRuns(t, "width:100px;text-fit:grow consistent", open, 7)
+			if fourteen := nestedLayoutRuns(t, "width:100px;text-fit:grow consistent", open, 14); fourteen > 4*seven {
+				t.Errorf("14 levels take %d layouts, 7 take %d", fourteen, seven)
+			}
+		})
+	}
+}
