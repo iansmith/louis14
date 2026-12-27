@@ -192,11 +192,14 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 		// Between characters the caret is where the glyphs drawn have it
 		// (FragmentItem::CaretInlinePositionForOffset, core/layout/inline/
 		// fragment_item.cc:1099-1130 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		caretLeft = tb.TextShapeResult.CaretPositionForOffset(local, clusterEnds)
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), at the text's text-fit
+		// scale. The width of a block or underscore caret, below, is not
+		// scaled: ComputeCharacterWidthAtOffset measures the character in the
+		// style's font (caret_rect.cc:72-82 @ same SHA).
+		caretLeft = tb.TextFitScale.ScalePosition(tb.TextShapeResult.CaretPositionForOffset(local, clusterEnds))
 	default:
 		// Text that is drawn as strings.
-		caretLeft = r.measureTextPart(layer.textPart(0, local), fontID)
+		caretLeft = tb.TextFitScale.ScalePosition(r.measureTextPart(layer.textPart(0, local), fontID))
 		if rtl {
 			caretLeft = inlineLen - caretLeft
 		}

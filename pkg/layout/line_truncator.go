@@ -451,7 +451,8 @@ func (t *LineTruncator) keptRange(child *LogicalLineItem, clusters []int, n int)
 }
 
 // keptInlineSize is the inline size of the text truncating child to n clusters
-// keeps, in the shape result of child. Tabs keep the widths their place on the
+// keeps, in the shape result of child, which is without the scale text-fit
+// paints child at (see TruncateText). Tabs keep the widths their place on the
 // line gave them: only the leftmost of them, in either direction of the text,
 // can have another width than the tab stops are apart (see
 // LineBreaker.tabsSize), and a left-to-right line keeps the left end of child.
@@ -460,7 +461,7 @@ func (t *LineTruncator) keptInlineSize(child *LogicalLineItem, clusters []int, n
 	switch {
 	case !child.InlineItem.isTab():
 		from, to := t.keptRange(child, clusters, n)
-		return widthInResult(child.Fragment.TextShapeResult, from, to)
+		return child.Fragment.TextFitScale.withoutPaintTimeScale().apply(widthInResult(child.Fragment.TextShapeResult, from, to))
 	case n == 0:
 		return 0
 	case t.lineDirection == DirectionLTR || n == len(clusters):
@@ -482,12 +483,16 @@ func (t *LineTruncator) OffsetToFit(child *LogicalLineItem, clusters []int, widt
 
 // TruncateText returns child truncated to n clusters from the
 // line's start edge, at child's offset, with the range of the text it keeps.
+// It is painted without the text-fit scale of child: the LogicalLineItem of
+// truncated text has none (core/layout/inline/logical_line_item.h:122-131 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // Mirrors LineTruncator::TruncateText (line_truncator.cc:612-631 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (t *LineTruncator) TruncateText(child *LogicalLineItem, clusters []int, n int, wdm WritingDirectionMode) LogicalLineItem {
 	from, to := t.keptRange(child, clusters, n)
 	inlineSize := t.keptInlineSize(child, clusters, n)
 	frag := *child.Fragment
+	frag.TextFitScale = frag.TextFitScale.withoutPaintTimeScale()
 	kept := frag.TextContent[from:to]
 	frag.TextContent = kept
 	frag.setTextRange(frag.TextOffset, frag.laidText, from, to)

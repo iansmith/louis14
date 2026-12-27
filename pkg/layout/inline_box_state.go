@@ -64,7 +64,7 @@ type InlineBoxState struct {
 	isTextCombine bool
 	// textFitScale is the text-fit scale of the box's metrics
 	// (InlineBoxState::text_fit_scale).
-	textFitScale TextFitScale
+	textFitScale *TextFitScale
 }
 
 // inlineBoxData records an inline box that creates a box fragment, for
@@ -76,7 +76,7 @@ type InlineBoxState struct {
 type inlineBoxData struct {
 	fragmentStart int
 	style         *css.Style
-	textFitScale  TextFitScale
+	textFitScale  *TextFitScale
 }
 
 // InlineLayoutStateStack is the stack of the inline boxes open at the item
@@ -142,7 +142,7 @@ func (s *InlineLayoutStateStack) fontHeight(style *css.Style) text.FontHeight {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with the text-fit scale of the
 // text it is for, which the box keeps. Not ported: SVG text and emphasis mark
 // outsets (louis14 grows the line for emphasis marks in createLineBoxEx).
-func (s *InlineLayoutStateStack) ComputeTextMetrics(box *InlineBoxState, style *css.Style, scale TextFitScale) {
+func (s *InlineLayoutStateStack) ComputeTextMetrics(box *InlineBoxState, style *css.Style, scale *TextFitScale) {
 	box.textFitScale = scale
 	box.textMetrics, box.textTop = s.scaledTextMetricsOf(style, scale)
 	box.metrics.Unite(box.textMetrics)
@@ -151,33 +151,22 @@ func (s *InlineLayoutStateStack) ComputeTextMetrics(box *InlineBoxState, style *
 // textMetricsOf is what ComputeTextMetrics computes for a style: the text
 // metrics, and the top of the font without the leading (text_top).
 func (s *InlineLayoutStateStack) textMetricsOf(style *css.Style) (textMetrics text.FontHeight, textTop float64) {
-	return s.scaledTextMetricsOf(style, TextFitScale{})
+	return s.scaledTextMetricsOf(style, nil)
 }
 
-// scaledFontHeight is fontHeight at a text-fit scale: that of the font of the
-// scaled size, or that of the style's font times the scale.
-func (s *InlineLayoutStateStack) scaledFontHeight(style *css.Style, scale TextFitScale) text.FontHeight {
-	switch {
-	case !scale.scales():
-		return s.fontHeight(style)
-	case scale.ScalesFont:
-		return s.fontHeight(scale.scaledFontStyle(style))
-	}
-	return scale.applyToFont(s.fontHeight(style), s.centralBaseline)
+// scaledFontHeight is fontHeight at a text-fit scale.
+func (s *InlineLayoutStateStack) scaledFontHeight(style *css.Style, scale *TextFitScale) text.FontHeight {
+	return scale.applyToFont(s.fontHeight(scale.scaledFontStyle(style)), s.centralBaseline)
 }
 
 // scaledLineHeight is the line-height of style at a text-fit scale. A length or
 // a percentage is not scaled (inline_box_state.cc:142-147 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func scaledLineHeight(style *css.Style, scale TextFitScale) float64 {
-	switch {
-	case !scale.scales() || isLineHeightFixed(style):
+func scaledLineHeight(style *css.Style, scale *TextFitScale) float64 {
+	if scale == nil || isLineHeightFixed(style) {
 		return style.GetLineHeight()
-	case scale.ScalesFont:
-		return scale.scaledFontStyle(style).GetLineHeight()
-	default:
-		return scale.apply(style.GetLineHeight())
 	}
+	return scaleLength(scale.scaledFontStyle(style).GetLineHeight(), scale.Scale)
 }
 
 // isLineHeightFixed reports that the line-height of style does not depend on
@@ -193,7 +182,7 @@ func isLineHeightFixed(style *css.Style) bool {
 }
 
 // scaledTextMetricsOf is textMetricsOf at a text-fit scale.
-func (s *InlineLayoutStateStack) scaledTextMetricsOf(style *css.Style, scale TextFitScale) (textMetrics text.FontHeight, textTop float64) {
+func (s *InlineLayoutStateStack) scaledTextMetricsOf(style *css.Style, scale *TextFitScale) (textMetrics text.FontHeight, textTop float64) {
 	textMetrics = s.scaledFontHeight(style, scale)
 	textTop = -textMetrics.Ascent
 	over, under := calculateLeadingSpace(scaledLineHeight(style, scale), textMetrics.LineHeight())
@@ -208,14 +197,11 @@ func (s *InlineLayoutStateStack) scaledTextMetricsOf(style *css.Style, scale Tex
 // :248-264 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), where the scale is of
 // the font with its leading: that can differ from ComputeTextMetrics's by the
 // rounding, also for the primary font.
-func (s *InlineLayoutStateStack) AccumulateUsedFonts(style *css.Style, usedFonts []string, scale TextFitScale) {
+func (s *InlineLayoutStateStack) AccumulateUsedFonts(style *css.Style, usedFonts []string, scale *TextFitScale) {
 	if !style.IsLineHeightNormal() {
 		return
 	}
-	if scale.ScalesFont {
-		style, scale = scale.scaledFontStyle(style), TextFitScale{}
-	}
-	fontSize, _, _, _, _ := fontPropsFromStyle(style)
+	fontSize, _, _, _, _ := fontPropsFromStyle(scale.scaledFontStyle(style))
 	for _, font := range usedFonts {
 		s.current().metrics.Unite(scale.applyToFont(s.usedFontMetrics(fontSize, font), false))
 	}
@@ -264,7 +250,7 @@ func (s *InlineLayoutStateStack) TextTop(box *InlineBoxState) float64 {
 // it, where Blink scales the box's placeholder by it (:299) but keeps the
 // metrics of the line the box opened on (:307): the two are the same under
 // text-fit: consistent.
-func (s *InlineLayoutStateStack) OnBeginPlaceItems(lineStyle *css.Style, entering []*InlineItem, lineScale TextFitScale) []int {
+func (s *InlineLayoutStateStack) OnBeginPlaceItems(lineStyle *css.Style, entering []*InlineItem, lineScale *TextFitScale) []int {
 	s.stack = append(s.stack[:0], InlineBoxState{style: lineStyle, metrics: text.EmptyFontHeight(), textMetrics: text.EmptyFontHeight()})
 	if lineStyle != nil {
 		// A "strut": https://drafts.csswg.org/css2/visudet.html#strut
@@ -405,7 +391,7 @@ func (s *InlineLayoutStateStack) AddBoxFragmentPlaceholder(box *InlineBoxState) 
 // borders and padding (inline_box_state.cc:514-541 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It also returns the box's block
 // padding (BoxData::padding).
-func (s *InlineLayoutStateStack) boxFragmentPlaceholder(style *css.Style, scale TextFitScale) (blockOffset, blockSize, paddingOver, paddingUnder float64) {
+func (s *InlineLayoutStateStack) boxFragmentPlaceholder(style *css.Style, scale *TextFitScale) (blockOffset, blockSize, paddingOver, paddingUnder float64) {
 	metrics := s.scaledFontHeight(style, scale)
 	geom := ComputeFragmentGeometry(style, s.wdm, s.percentageBase)
 	// lineToBlockSides is its own inverse.
@@ -529,7 +515,10 @@ func (s *InlineLayoutStateStack) ApplyBaselineShift(stackIndex int) (positionPen
 			case css.VerticalAlignTextTop:
 				baselineShift = child.metrics.Ascent + s.TextTop(box)
 			case css.VerticalAlignTextBottom:
-				baselineShift = s.scaledFontHeight(box.style, box.textFitScale).Descent - child.metrics.Descent
+				// The parent's font is taken without the text-fit scale
+				// (inline_box_state.cc:1167-1172 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+				baselineShift = s.fontHeight(box.style).Descent - child.metrics.Descent
 			default: // top, bottom
 				hasTopOrBottom = true
 				continue

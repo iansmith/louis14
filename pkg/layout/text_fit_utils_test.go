@@ -125,6 +125,7 @@ func TestTextFitScaleOfZero(t *testing.T) {
 		{"less than no space, with a limit", "text-fit:shrink per-line-all 0%;width:80px", fmt.Sprintf(box, 100) + "ABCD", "10: ABCD@100,10+0x0"},
 		// The spacing keeps its length.
 		{"letter-spacing", style + ";letter-spacing:1px", fmt.Sprintf(box, 76) + "ABCD", "10: ABCD@76,10+4x0"},
+		{"a wide letter-spacing", style + ";letter-spacing:10px", fmt.Sprintf(box, 40) + "ABCD", "10: ABCD@40,10+40x0"},
 	})
 }
 
@@ -151,7 +152,8 @@ func TestTextFitSpacingAndTab(t *testing.T) {
 		// The limit is for the product of the scales.
 		{"with a limit", style + " 400%", "A\t", "10: A@0,0+43x10"},
 		{"no second scale", style + ";tab-size:2", "A\t", "57: A@0,0+60x56.98"},
-		{"word-spacing", "tab-size:4;word-spacing:3px;text-fit:grow consistent", "A\t", "13.63: A@0,0+68x13.63"},
+		{"word-spacing", "tab-size:4;word-spacing:3px;text-fit:grow consistent", "A\t", "13.63: A@0,0+60x13.63"},
+		{"a fixed line-height", style + ";line-height:20px", "A\t", "20: A@0,3+60x12.75"},
 	})
 }
 

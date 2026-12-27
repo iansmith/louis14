@@ -750,7 +750,8 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	if len(itemsData.Items) == 0 {
 		return segment.blockStart, exclusionSpace, 0, 0, false, nil
 	}
-	applyTextFit, perBlockScale := shouldApplyTextFit(bla.style, itemsData), 1.0
+	applyTextFit := shouldApplyTextFit(bla.style, itemsData)
+	var perBlockScale ParagraphScale
 	if applyTextFit && !bla.isMeasuringTextFit {
 		perBlockScale = bla.measurePerBlockScale()
 	}
@@ -2804,7 +2805,7 @@ func createLineBoxEx(
 		}
 		return flGroup
 	}
-	lineScale, boxScales := TextFitScale{Scale: line.textFitScale}, line.boxTextFitScales()
+	lineScale, boxScales := line.textFitScale, line.boxTextFitScales()
 	if firstLineStyle != nil && hasVisibleInlinePaint(firstLineStyle) {
 		// Same band geometry as an inline span background (see the Step 3a
 		// pre-pass below): max(font box, line box), font box baseline-anchored.
@@ -2892,7 +2893,7 @@ func createLineBoxEx(
 			// fragment from the baseline (lineBaselineShifts).
 			baselineShift float64
 			// textFitScale is the text-fit scale of the span's font box.
-			textFitScale TextFitScale
+			textFitScale *TextFitScale
 			// openSeq is the span's place in lineInlineBoxes: ancestors
 			// before descendants, earlier siblings first.
 			openSeq int
@@ -3819,7 +3820,7 @@ func (s lineBaselineShifts) enteringBox(i int) float64 {
 // fonts its text is set in.
 func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, lineStyle *css.Style, enteringSpanStack []*InlineItem, percentageBase float64) (maxAscent, maxDescent float64, shifts lineBaselineShifts) {
 	states := InlineLayoutStateStack{wdm: wdm, fonts: fonts, centralBaseline: centralBaseline, percentageBase: percentageBase}
-	enteringPlaceholders := states.OnBeginPlaceItems(lineStyle, enteringSpanStack, TextFitScale{Scale: line.textFitScale})
+	enteringPlaceholders := states.OnBeginPlaceItems(lineStyle, enteringSpanStack, line.textFitScale)
 	boxScales := line.boxTextFitScales()
 	// resultItems[i] is the index in the line's items of line.Results[i],
 	// or -1 for a result that adds none.
@@ -3960,10 +3961,13 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			if r.TextEnd <= r.TextStart {
 				continue
 			}
-			if r.textFitScale.scales() {
-				states.AccumulateUsedFonts(rStyle, r.usedFonts(), r.textFitScale)
-			} else {
+			switch {
+			case line.textFitScale == nil:
 				states.current().metrics.Unite(states.textMetricsWithUsedFonts(rStyle, r.usedFonts()))
+			case !r.Item.isTab():
+				// Tabs are controls, which add no metrics of their own: here
+				// theirs, not scaled, are not those of the box.
+				states.AccumulateUsedFonts(rStyle, r.usedFonts(), r.textFitScale)
 			}
 			resultItems[i] = states.AddItem()
 
