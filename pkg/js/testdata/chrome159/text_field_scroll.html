@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<meta charset="utf-8">
+<style>
+	body { margin: 0; font: 20px/25px Ahem; }
+	input { box-sizing: border-box; width: 160px; padding: 0; padding-inline: 20px 60px; border: 0; font: 20px/1 Ahem; }
+	div { width: 80px; height: 40px; overflow: hidden; }
+</style>
+<input id="ltr" value="X  XpX"><input id="rtl" dir="rtl" value="XpX  X"><input id="short" value="X">
+<input id="password" type="password" value="abcdefgh"><input id="none" style="display: none" value="X  XpX">
+<input id="check" type="checkbox"><div id="block">a<br>b<br>c<br>d</div>
+<pre id="log"></pre>
+<script>
+	function id(name) { return document.getElementById(name); }
+	var entries = [];
+	function log(name, value) { entries.push(name + ": " + value); }
+	function offset(element) { return element.scrollLeft + "," + element.scrollTop; }
+
+	["ltr", "rtl", "short", "password", "none", "check", "block"].forEach(function(name) {
+		var element = id(name);
+		log(name + " client", element.clientWidth + "x" + element.clientHeight);
+		log(name + " start", offset(element));
+		element.scrollLeft = 1000;
+		element.scrollTop = 1000;
+		log(name + " to 1000", offset(element));
+		element.scrollLeft = -1000;
+		element.scrollTop = -1000;
+		log(name + " to -1000", offset(element));
+		element.scrollTo(15, 7);
+		log(name + " scrollTo", offset(element));
+		element.scrollBy({ left: 5 });
+		log(name + " scrollBy", offset(element));
+	});
+
+	// The offset outlives a layout, and is held to what there is to scroll.
+	var ltr = id("ltr");
+	ltr.scrollLeft = 30;
+	ltr.style.marginLeft = "10px";
+	log("moved", offset(ltr));
+	ltr.style.width = "170px";
+	log("wider", offset(ltr));
+	ltr.style.width = "150px";
+	log("narrower", offset(ltr));
+	ltr.style.width = "";
+	log("as before", offset(ltr));
+
+	// A value set after the scroll.
+	ltr.scrollLeft = 30;
+	ltr.value = "X  XpXXXX";
+	log("longer value", offset(ltr));
+	ltr.value = "X  Xp";
+	log("shorter value", offset(ltr));
+	ltr.value = "X";
+	log("short value", offset(ltr));
+	ltr.value = "X  XpX";
+	ltr.scrollLeft = 0;
+
+	// A field that is no text field any more scrolls no more.
+	ltr.scrollLeft = 30;
+	ltr.type = "button";
+	log("button", offset(ltr));
+	ltr.type = "text";
+	log("text again", offset(ltr));
+	ltr.scrollLeft = 30;
+	ltr.style.display = "none";
+	log("not displayed", offset(ltr));
+	ltr.style.display = "";
+	log("displayed", offset(ltr));
+
+	id("log").textContent = entries.join(";");
+	document.documentElement.classList.remove("reftest-wait");
+</script>
+</html>
