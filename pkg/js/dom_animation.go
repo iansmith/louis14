@@ -53,20 +53,14 @@ func (ctx *domContext) animationArray(animations []*html.Animation) goja.Value {
 	return ctx.vm.NewArray(items...)
 }
 
-// animationWrapper returns the JS wrapper of animation, the same object each
-// time.
+// animationWrapper returns the JS wrapper of animation in ctx, the same object
+// each time. The animation keeps it.
 func (ctx *domContext) animationWrapper(animation *html.Animation) goja.Value {
-	if v, ok := ctx.animationWrappers[animation]; ok {
-		return v
-	}
-	if ctx.animationWrappers == nil {
-		ctx.animationWrappers = make(map[*html.Animation]goja.Value)
-	}
-	w := &animationWrapper{ctx: ctx, animation: animation}
-	v := ctx.vm.NewDynamicObject(w)
-	w.self = v
-	ctx.animationWrappers[animation] = v
-	return v
+	return animation.ScriptObject(ctx, func() any {
+		w := &animationWrapper{ctx: ctx, animation: animation}
+		w.self = ctx.vm.NewDynamicObject(w)
+		return w.self
+	}).(goja.Value)
 }
 
 // animationWrapper is the JS wrapper of an html.Animation: the Animation

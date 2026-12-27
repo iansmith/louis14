@@ -1,6 +1,10 @@
 package html
 
-import "sort"
+import (
+	"slices"
+	"sort"
+	"weak"
+)
 
 // DocumentTimeline is the document's default animation timeline: its time is
 // the document's AnimationClock. Mirrors Blink DocumentTimeline over
@@ -15,9 +19,10 @@ type DocumentTimeline struct {
 
 	// animations is every animation attached to the timeline, in creation
 	// order. Mirrors AnimationTimeline::animations_, a set of weak
-	// references: Blink's garbage collector drops an animation nothing else
-	// holds. louis14 has no weak references; see detachUnreachableAnimations.
-	animations []*Animation
+	// references (core/animation/animation_timeline.h:174 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): an animation lives while its
+	// element, script or animationsNeedingUpdate holds it.
+	animations []weak.Pointer[Animation]
 
 	// animationsNeedingUpdate is the animations ServiceAnimations updates.
 	// Mirrors AnimationTimeline::animations_needing_update_.
@@ -49,7 +54,7 @@ func (t *DocumentTimeline) CurrentTime() AnimationTimeDelta {
 // (core/animation/animation_timeline.cc:29-34 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (t *DocumentTimeline) AnimationAttached(animation *Animation) {
-	t.animations = append(t.animations, animation)
+	t.animations = append(t.animations, weak.Make(animation))
 	animation.attached = true
 }
 
@@ -57,11 +62,8 @@ func (t *DocumentTimeline) AnimationAttached(animation *Animation) {
 // (core/animation/animation_timeline.cc:36-42 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (t *DocumentTimeline) AnimationDetached(animation *Animation) {
-	for i, a := range t.animations {
-		if a == animation {
-			t.animations = append(t.animations[:i], t.animations[i+1:]...)
-			break
-		}
+	if i := slices.Index(t.animations, weak.Make(animation)); i >= 0 {
+		t.animations = slices.Delete(t.animations, i, i+1)
 	}
 	delete(t.animationsNeedingUpdate, animation)
 	animation.attached = false
@@ -84,7 +86,19 @@ func (t *DocumentTimeline) SetOutdatedAnimation(animation *Animation) {
 
 // GetAnimations mirrors AnimationTimeline::GetAnimations()
 // (core/animation/animation_timeline.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (t *DocumentTimeline) GetAnimations() []*Animation { return t.animations }
+// It forgets those that are gone.
+func (t *DocumentTimeline) GetAnimations() []*Animation {
+	animations := make([]*Animation, 0, len(t.animations))
+	t.animations = slices.DeleteFunc(t.animations, func(reference weak.Pointer[Animation]) bool {
+		animation := reference.Value()
+		if animation == nil {
+			return true
+		}
+		animations = append(animations, animation)
+		return false
+	})
+	return animations
+}
 
 // ServiceAnimations mirrors AnimationTimeline::ServiceAnimations
 // (core/animation/animation_timeline.cc:118-158 @
@@ -130,13 +144,13 @@ func (t *DocumentTimeline) AnimationsNeedingUpdateCount() int {
 
 // detachUnreachableAnimations detaches the idle animations with no owning
 // element: CSS animations style cancelled, which neither style nor
-// getAnimations() can reach again. No Blink analog: AnimationTimeline::
-// animations_ holds weak references and the garbage collector drops such an
-// animation once script holds none. A script that does hold one and plays it
-// attaches it again (SetOutdatedAnimation).
+// getAnimations() can reach again. No Blink analog: they would go once script
+// holds none, but this way it does not depend on when garbage is collected
+// whether DocumentMayAnimate counts them. A script that does hold one and
+// plays it attaches it again (SetOutdatedAnimation).
 func (t *DocumentTimeline) detachUnreachableAnimations() {
 	var unreachable []*Animation
-	for _, animation := range t.animations {
+	for _, animation := range t.GetAnimations() {
 		if animation.owningElement == nil && animation.CalculateAnimationPlayState() == AnimationPlayStateIdle {
 			unreachable = append(unreachable, animation)
 		}

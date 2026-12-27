@@ -525,6 +525,28 @@ type Animation struct {
 	// cssTransition is the CSSTransition this Animation is the base of, nil
 	// for any other kind (Blink DynamicTo<CSSTransition>).
 	cssTransition *CSSTransition
+
+	// scriptObjects is ScriptObject's: nil until script reads the animation.
+	scriptObjects map[any]any
+}
+
+// ScriptObject returns the object the scripts of context have for the
+// animation, which newObject makes the first time. The animation keeps it, and
+// so the two live as long as one of them is held, as an Animation and its
+// wrapper do in Blink (ScriptWrappable,
+// platform/bindings/script_wrappable.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); pkg/html cannot import the script
+// engine.
+func (a *Animation) ScriptObject(context any, newObject func() any) any {
+	object, ok := a.scriptObjects[context]
+	if !ok {
+		object = newObject()
+		if a.scriptObjects == nil {
+			a.scriptObjects = make(map[any]any)
+		}
+		a.scriptObjects[context] = object
+	}
+	return object
 }
 
 // nextSequenceNumber mirrors Blink NextSequenceNumber (animation.cc:148).

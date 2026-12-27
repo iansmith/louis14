@@ -388,8 +388,8 @@ func TestRemovedElementCancelsCSSAnimations(t *testing.T) {
 
 // The timeline does not keep an animation nothing can reach: an idle
 // animation without an owning element (a CSS animation style cancelled) is
-// detached when animations are serviced, where Blink's weak
-// AnimationTimeline::animations_ lets it be collected. Playing it again
+// detached when animations are serviced, where in Blink it waits in the weak
+// AnimationTimeline::animations_ to be collected. Playing it again
 // attaches it again (Animation::SetOutdated →
 // AnimationTimeline::SetOutdatedAnimation, animation.cc:2467-2473,
 // animation_timeline.cc:183-190 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
