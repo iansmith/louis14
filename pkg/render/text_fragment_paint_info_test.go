@@ -222,10 +222,10 @@ func forEachFragmentCase(t *testing.T, cases []fragmentCase, f func(t *testing.T
 // The parts a highlight cuts a fragment into are slices of the fragment's one
 // shape result: every glyph is where the text without the highlight has it,
 // and a glyph the highlight cuts is painted whole in both colors, clipped
-// (TextFragmentPaintInfo::Slice, core/paint/text_fragment_paint_info.h;
+// (TextFragmentPaintInfo::Slice, platform/fonts/text_fragment_paint_info.h:20;
 // HighlightPainter::PaintHighlightOverlays, core/paint/highlight_painter.cc:
-// 863-1012, TextPainter::PaintSelectedText, core/paint/text_painter.cc:
-// 432-507, both @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// 863-1012; TextPainter::PaintSelectedText, core/paint/text_painter.cc:
+// 432-507, all @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestDrawText_PartsAreSlicesOfTheShapeResult(t *testing.T) {
 	forEachFragmentCase(t, withMixed, func(t *testing.T, c *fragmentCase) {
 		want := c.unhighlighted(t)

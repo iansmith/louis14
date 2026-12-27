@@ -338,7 +338,7 @@ func (v *ShapeResultView) ForEachGlyphInRange(initialAdvance float64, from, to i
 // ExpandRangeToIncludePartialGlyphs returns the characters from to to,
 // offsets of the view's text, grown to the whole of every glyph sequence they
 // cut (ShapeResultView::ExpandRangeToIncludePartialGlyphs,
-// shape_result_view.cc:799-808 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// shape_result_view.cc:799-807 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (v *ShapeResultView) ExpandRangeToIncludePartialGlyphs(from, to int) (int, int) {
 	for i := range v.parts {
 		p := &v.parts[i]
