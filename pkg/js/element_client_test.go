@@ -209,7 +209,9 @@ func TestElementClientTables(t *testing.T) {
 }
 
 // A box split over columns is measured as one piece: its inline size, and
-// the block sizes of its fragments summed (LayoutBox::StitchedSize).
+// the block sizes of its fragments summed (LayoutBox::StitchedSize). Content
+// that overflows into columns past the box's block end changes neither its
+// size nor its block-end border.
 func TestElementClientFragmented(t *testing.T) {
 	const child = `<div style="height:250px"></div>`
 	runClientCases(t, []clientCase{
@@ -217,6 +219,10 @@ func TestElementClientFragmented(t *testing.T) {
 			`<div id="t" style="border:4px solid;padding:2px">` + child + `</div></div>`, "4 4 92 254"},
 		{"unequal borders", `<div style="columns:2;height:100px;column-fill:auto;width:210px;column-gap:10px">` +
 			`<div id="t" style="height:180px;border-top:8px solid;border-bottom:2px solid"></div></div>`, "0 8 100 180"},
+		{"overflow past the block end", `<div style="columns:3;height:100px;column-fill:auto;width:320px;column-gap:10px">` +
+			`<div id="t" style="height:80px;border:4px solid">` + child + `</div></div>`, "4 4 92 80"},
+		{"overflow past the block end, vertical-rl", `<div style="columns:3;height:320px;column-fill:auto;width:100px;column-gap:10px;writing-mode:vertical-rl">` +
+			`<div id="t" style="width:80px;border-style:solid;border-width:2px 3px 4px 5px"><div style="width:250px"></div></div></div>`, "5 2 80 94"},
 	})
 }
 
