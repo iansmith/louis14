@@ -74,6 +74,42 @@ func TestGridItemInlineSizeLessMargins(t *testing.T) {
 	})
 }
 
+// The used margins of a grid item, which getComputedStyle returns, are the ones
+// the grid resolved against the grid area (GridLayoutAlgorithm::PlaceGridItems,
+// core/layout/grid/grid_layout_algorithm.cc:1851-1877 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), not against the room left without
+// them. The margins, top, right, bottom and left, are Chrome 159's.
+func TestGridItemUsedPercentageMargins(t *testing.T) {
+	const grid = "display:grid;width:200px"
+	for _, tc := range []struct{ container, style, want string }{
+		{grid, "margin:0 10%", "0 20 0 20"},
+		{grid, "margin:0 10%;width:50px", "0 20 0 20"},
+		{grid, "margin:0 auto;width:50px", "0 0 0 0"},
+		{grid, "margin:5% 10%;display:flex", "10 20 10 20"},
+		{grid, "margin:0 10%;display:grid", "0 20 0 20"},
+		{grid, "margin:0 10%;display:grid;grid-template-columns:subgrid", "0 20 0 20"},
+		{grid, "margin:0 10%;column-count:2", "0 20 0 20"},
+		{grid, "margin:0 10%;writing-mode:vertical-rl", "0 20 0 20"},
+		{grid + ";justify-items:center", "margin:0 10%;display:table", "0 20 0 20"},
+		{grid + ";height:100px;writing-mode:vertical-lr", "margin:10%", "10 10 10 10"},
+	} {
+		t.Run(tc.container+"/"+tc.style, func(t *testing.T) {
+			for _, columns := range []string{"", "columns:2;width:420px;column-gap:20px;height:50px"} {
+				fl := layoutFallbackHTML(t, `<!DOCTYPE html><style>body { font: 16px/20px Ahem }</style>
+					<section style="`+columns+`"><div style="`+tc.container+`"><div id=b style="`+tc.style+`">x</div></div></section>`, nil)
+				item := findBox(fl.root, byID("b"))
+				if item == nil {
+					t.Fatal("no box for the item")
+				}
+				m := item.Margin
+				if got := fmt.Sprintf("%g %g %g %g", m.Top, m.Right, m.Bottom, m.Left); got != tc.want {
+					t.Errorf("section style %q: the used margins are %s, Chrome 159 has %s", columns, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
 // A percentage max-width limits a box's final size and not its contributions,
 // which have no percentage resolution inline-size, so its shrink-to-fit
 // container is as wide as without it (MinMaxConstraintSpaceBuilder::
