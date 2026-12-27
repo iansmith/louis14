@@ -27,8 +27,9 @@ import (
 
 // frameWith lays out a page with one 120x110 frame whose src is uri, which the
 // document fetcher answers with content of type mimeType. The image fetcher
-// serves nothing: the image of an ImageDocument comes from that response.
-func frameWith(t *testing.T, uri, mimeType string, content []byte) (*html.Document, []*Box) {
+// serves nothing: the image of an ImageDocument comes from that response. It
+// also returns the URLs the image fetcher was asked for.
+func frameWith(t *testing.T, uri, mimeType string, content []byte) (*html.Document, []*Box, []string) {
 	t.Helper()
 	engine := NewLayoutEngine(400, 400)
 	engine.SetDocumentFetcher(func(got string) (string, string, error) {
@@ -37,7 +38,9 @@ func frameWith(t *testing.T, uri, mimeType string, content []byte) (*html.Docume
 		}
 		return string(content), mimeType, nil
 	})
+	var requested []string
 	engine.SetImageFetcher(images.BytesFetcher(func(got string) ([]byte, error) {
+		requested = append(requested, got)
 		return nil, fmt.Errorf("no image %q", got)
 	}))
 	doc, err := html.Parse(`<!doctype html><body><iframe width="120" height="110" style="border:0" src="` + uri + `"></iframe></body>`)
@@ -49,7 +52,7 @@ func frameWith(t *testing.T, uri, mimeType string, content []byte) (*html.Docume
 	if owner == nil || owner.NestedDocument == nil {
 		t.Fatal("no content document")
 	}
-	return owner.NestedDocument, boxes
+	return owner.NestedDocument, boxes, requested
 }
 
 // takeImgSrc removes and returns the src of the <img> under root, which is
@@ -141,7 +144,7 @@ func TestImageDocument_Structure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := tc.name + "-" + nonce
 			uri := dir + "/" + tc.file
-			doc, boxes := frameWith(t, uri, tc.mimeType, tc.data)
+			doc, boxes, _ := frameWith(t, uri, tc.mimeType, tc.data)
 			root := documentElementOf(doc)
 			if root == nil {
 				t.Fatal("no document element")
@@ -173,7 +176,7 @@ func TestImageDocument_Orientation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc, boxes := frameWith(t, "exif-"+runNonce()+"/o.jpg", "image/jpeg", data)
+	doc, boxes, _ := frameWith(t, "exif-"+runNonce()+"/o.jpg", "image/jpeg", data)
 	title := findDOMElement(doc.Root, byTag("title"))
 	if title == nil {
 		t.Fatal("no title")
@@ -189,7 +192,7 @@ func TestImageDocument_Orientation(t *testing.T) {
 // ::Finish, image_document.cc:140-205 @ feb46ee8).
 func TestImageDocument_NoImage(t *testing.T) {
 	t.Run("undecodable", func(t *testing.T) {
-		doc, _ := frameWith(t, "bad-"+runNonce()+"/b.jpg", "image/jpeg", []byte("not an image"))
+		doc, _, _ := frameWith(t, "bad-"+runNonce()+"/b.jpg", "image/jpeg", []byte("not an image"))
 		root := documentElementOf(doc)
 		if root == nil {
 			t.Fatal("no document element")
@@ -200,11 +203,22 @@ func TestImageDocument_NoImage(t *testing.T) {
 		}
 	})
 	t.Run("empty", func(t *testing.T) {
-		doc, _ := frameWith(t, "empty-"+runNonce()+"/e.jpg", "image/jpeg", nil)
+		doc, _, _ := frameWith(t, "empty-"+runNonce()+"/e.jpg", "image/jpeg", nil)
 		if root := documentElementOf(doc); root != nil {
 			t.Errorf("document element is %s, want none", root.SerializeOuter())
 		}
 	})
+}
+
+// The image of an ImageDocument is the response its frame received
+// (HTMLImageElement::StartLoadingImageDocument, core/html/
+// html_image_element.cc:1189-1198 @ feb46ee8): it is not requested again.
+func TestImageDocument_NotFetchedAgain(t *testing.T) {
+	uri := "http://images.test/" + runNonce() + "/p.png"
+	_, _, requested := frameWith(t, uri, "image/png", fakeImagePNG(30, 20))
+	if len(requested) != 0 {
+		t.Errorf("image requests = %q, want none", requested)
+	}
 }
 
 // Only a response of a supported image type makes an ImageDocument: the type
@@ -220,7 +234,7 @@ func TestImageDocument_OtherTypes(t *testing.T) {
 		{"unknown", "u.png", "", `<p>page`, "html"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			doc, _ := frameWith(t, tc.file, tc.mimeType, []byte(tc.content))
+			doc, _, _ := frameWith(t, tc.file, tc.mimeType, []byte(tc.content))
 			root := documentElementOf(doc)
 			if root == nil || root.TagName != tc.documentElement {
 				t.Fatalf("document element = %v, want %s", root, tc.documentElement)
