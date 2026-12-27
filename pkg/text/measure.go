@@ -686,14 +686,20 @@ func measureWidth(text string, fontSize float64, fontPath string, features []tex
 		measureCache.Store(key, w)
 		return w
 	}
-	adv, err := getLayout().MeasureText(textshape.ShapingParams{
+	estimate := math.Floor(float64(len(text)) * fontSize * unopenedAdvanceRatio)
+	var w float64
+	if !SubpixelPositioning() {
+		if glyphs, ok := horizontalGlyphShaper(fontSize, features).shape(fontPath, text, false); ok {
+			w = sumAdvances(glyphs)
+		} else {
+			w = estimate
+		}
+	} else if adv, err := getLayout().MeasureText(textshape.ShapingParams{
 		Text:     SeparatorsAsSpaces(text),
 		FontID:   m.FontID,
 		Features: features,
-	})
-	var w float64
-	if err != nil {
-		w = math.Floor(float64(len(text)) * fontSize * unopenedAdvanceRatio)
+	}); err != nil {
+		w = estimate
 	} else {
 		// Return the exact sub-pixel advance (no rounding, no minimum).
 		// Layout accumulates these as float64, so adjacent text boxes are
@@ -1089,7 +1095,7 @@ func UprightVerticalAdvances(text string, fontSize float64, fontPath string, fea
 		// The font cannot shape: every character is the .notdef glyph.
 		i := 0
 		for _, c := range text {
-			advances[i] = shaper.unopenedAdvance(fontPath, c)
+			advances[i] = roundHarfBuzzPosition(shaper.unopenedAdvance(fontPath, c))
 			i++
 		}
 		return advances
@@ -1100,6 +1106,17 @@ func UprightVerticalAdvances(text string, fontSize float64, fontPath string, fea
 		}
 	}
 	return advances
+}
+
+// UprightVerticalOffsetX returns how far right of its font's central baseline the
+// first glyph of str starts in an upright shape result with the font at fontPath
+// (ShapeResultGlyph.OffsetX); false when the font cannot shape str.
+func UprightVerticalOffsetX(str, fontPath string, fontSize float64, features []textshape.FontFeature) (float64, bool) {
+	glyphs, ok := uprightVerticalGlyphShaper(fontSize, features).shape(fontPath, str, false)
+	if !ok || len(glyphs) == 0 {
+		return 0, false
+	}
+	return glyphs[0].OffsetX, true
 }
 
 // MeasureTextVerticalFromFont returns the inline advance of upright text in a

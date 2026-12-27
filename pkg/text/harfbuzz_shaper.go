@@ -738,6 +738,22 @@ type glyphShaper struct {
 	// notdefOffset is the offset of a .notdef glyph louis14 makes itself,
 	// for a character the font is not shaped for; nil when it has none.
 	notdefOffset func(fontPath string) (x, y float64)
+	// round makes whole pixels of the advances and offsets shapeItem gave the
+	// glyphs of a run, for text without subpixel positioning; nil leaves them.
+	round func(fontPath string, glyphs []ShapeResultGlyph)
+}
+
+// shapeRounded is shapeItem as a shape result has its glyphs: without subpixel
+// positioning at whole pixels. ShapeRange rounds what HarfBuzz gave it
+// (platform/fonts/shaping/harfbuzz_shaper.cc:357-359 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and what reads HarfBuzz's glyphs
+// apart from a shape result, as HanKerning does, has them as they are.
+func (s glyphShaper) shapeRounded(fontPath string, params textshape.ShapingParams) ([]ShapeResultGlyph, bool) {
+	glyphs, ok := s.shapeItem(fontPath, params)
+	if ok && s.round != nil && !SubpixelPositioning() {
+		s.round(fontPath, glyphs)
+	}
+	return glyphs, ok
 }
 
 // shape shapes text, all of one direction, without context: HarfBuzz guesses
@@ -747,7 +763,7 @@ func (s glyphShaper) shape(fontPath, text string, rtl bool) ([]ShapeResultGlyph,
 	if rtl {
 		params.Direction = textshape.RTL
 	}
-	return s.shapeItem(fontPath, params)
+	return s.shapeRounded(fontPath, params)
 }
 
 // notdefAdvance is the advance of fontPath's .notdef glyph, for c.
@@ -847,7 +863,7 @@ func shapeRangeWith(text, lang string, registry *FontRegistry, horizontal, uprig
 				params.Script, params.Language = textshape.Script(script), lang
 				params.Features = append(itemFeatures(hanKerning, text, spanStart, spanEnd, params.ItemOffset),
 					itemFeatures(ranges, text, spanStart, spanEnd, params.ItemOffset)...)
-				if glyphs, shaped = shaper.shapeItem(font.fontPath, params); shaped {
+				if glyphs, shaped = shaper.shapeRounded(font.fontPath, params); shaped {
 					glyphs = glyphsAtByteOffsets(glyphs, params.Text, textStart)
 					setUnmatchedGlyphs(glyphs, unmatchedCharacters(registry, font.fontPath, text[spanStart:spanEnd], mode), spanStart, isBackward(direction))
 				}
@@ -999,6 +1015,7 @@ func (s glyphShaper) notdefGlyphs(fontPath, sub string, start int, opens bool) [
 		}
 		glyphs = append(glyphs, notdef)
 	}
+	roundHarfBuzzBufferPositions(glyphs)
 	return glyphs
 }
 
@@ -1042,6 +1059,8 @@ func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) g
 		return fontSize * unopenedAdvanceRatio * float64(utf8.RuneLen(c))
 	}, shapeItem: func(fontPath string, params textshape.ShapingParams) ([]ShapeResultGlyph, bool) {
 		return shapeItem(fontPath, fontSize, features, params)
+	}, round: func(fontPath string, glyphs []ShapeResultGlyph) {
+		simpleFontData{platformData: fontPlatformData{fontPath: fontPath, size: fontSize}}.roundHorizontalPositions(glyphs)
 	}}
 }
 
@@ -1086,6 +1105,8 @@ func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeatu
 	}, notdefOffset: func(fontPath string) (x, y float64) {
 		f := face(fontPath)
 		return glyphOffset(f, f.VerticalData())(0)
+	}, round: func(_ string, glyphs []ShapeResultGlyph) {
+		roundHarfBuzzBufferPositions(glyphs)
 	}, shapeItem: func(fontPath string, params textshape.ShapingParams) ([]ShapeResultGlyph, bool) {
 		if params.Direction != textshape.BTT {
 			params.Direction = textshape.TTB

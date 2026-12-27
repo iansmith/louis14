@@ -225,7 +225,8 @@ func TestIsKanaOrHangulLocale(t *testing.T) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An interior edge with a gap
 // beside it (padding, margin, border, an atomic inline) is no joint and
 // stays where the fragment ends. No Blink analog for the snap itself: it
-// stands in for the rounded advances (LOU-662).
+// stands in for the rounded advances, which louis14 has only without subpixel
+// positioning (text.SetSubpixelPositioning).
 func TestDecorationFragmentsMeetAtOnePixelEdge(t *testing.T) {
 	td := css.AppliedTextDecoration{HasDecoratingBox: true}
 	first := &layout.Box{X: 10}

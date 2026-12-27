@@ -38,6 +38,18 @@ type fontCacheKey struct {
 	openedSize int32
 }
 
+// fontSize is the font size of a text of layer that is set in the font: with
+// subpixel positioning the whole number of pixels the key has, without it, where
+// the advances are those of the size itself, layer's own if the font was opened
+// at that. A font for a mark or a small capital was not.
+func (key fontCacheKey) fontSize(layer *PaintLayer) float64 {
+	size := float64(key.size)
+	if layer != nil && !text.SubpixelPositioning() && math.Round(layer.FontSize) == size {
+		return layer.FontSize
+	}
+	return size
+}
+
 // Renderer paints a tree of layout boxes onto an image.
 type Renderer struct {
 	dc                 textshape.DrawContext
@@ -4735,12 +4747,23 @@ func (r *Renderer) drawTextStr(text string, fontID int32, x, y float64, in fontF
 // gives it.
 func (r *Renderer) drawTextRuns(dc textshape.DrawContext, content string, fontID int32, x, y float64, in fontFeatureInputs) {
 	draw := func(run string, fontID int32, x float64, in fontFeatureInputs) {
-		if skewX := r.syntheticItalicSkewX(fontID, in.layer); skewX != 0 {
+		skewX := r.syntheticItalicSkewX(fontID, in.layer)
+		if skewX != 0 {
 			dc.Push()
 			defer dc.Pop()
 			slantAboutBaseline(dc, skewX, y)
 		}
 		run, features := r.runFeatures(run, fontID, in)
+		if glyphs, origins, _, ok := r.shapeWholePixels(run, fontID, in.layer, features); ok {
+			for i := range origins {
+				// As drawShapeResult moves a glyph off a slanted baseline.
+				p := &origins[i]
+				p.X += x - skewX*p.Y
+				p.Y += y
+			}
+			dc.DrawGlyphs(fontID, glyphs, origins)
+			return
+		}
 		if len(features) > 0 {
 			dc.DrawTextWithFeatures(run, fontID, x, y, features)
 		} else {
@@ -4849,10 +4872,34 @@ func (r *Renderer) measureTextStr(text string, fontID int32, in fontFeatureInput
 // it.
 func (r *Renderer) measureInFont(run string, fontID int32, in fontFeatureInputs) float64 {
 	run, features := r.runFeatures(run, fontID, in)
+	return r.measureRun(run, fontID, in.layer, features)
+}
+
+// measureRun is the advance of run, a text of layer, in the font fontID with
+// features.
+func (r *Renderer) measureRun(run string, fontID int32, layer *PaintLayer, features []textshape.FontFeature) float64 {
+	if _, _, advance, ok := r.shapeWholePixels(run, fontID, layer, features); ok {
+		return advance
+	}
 	if len(features) > 0 {
 		return r.dc.MeasureTextWithFeatures(run, fontID, features)
 	}
 	return r.dc.MeasureText(run, fontID)
+}
+
+// shapeWholePixels is text.ShapeWholePixels of run in the font fontID, a text of
+// layer. ok is false with subpixel positioning, where the rasterizer shapes the
+// strings it draws, and for a font openFont did not open.
+func (r *Renderer) shapeWholePixels(run string, fontID int32, layer *PaintLayer, features []textshape.FontFeature) (glyphs []uint32, origins []textshape.Point, advance float64, ok bool) {
+	if text.SubpixelPositioning() {
+		return nil, nil, 0, false
+	}
+	key, ok := r.fontKey(fontID)
+	if !ok {
+		return nil, nil, 0, false
+	}
+	glyphs, origins, advance = text.ShapeWholePixels(run, key.path, key.fontSize(layer), features)
+	return glyphs, origins, advance, true
 }
 
 // shapeResultCovers reports whether result is the shape result of a text of
@@ -5008,7 +5055,7 @@ func (r *Renderer) fontRuns(str string, fontID int32, in fontFeatureInputs) []fo
 	for _, run := range result.Runs {
 		id := fontID
 		if run.FontPath != key.path {
-			if id = r.openFont(run.FontPath, float64(key.size)); id < 0 {
+			if id = r.openFont(run.FontPath, key.fontSize(layer)); id < 0 {
 				id = fontID
 			}
 		}
@@ -5600,7 +5647,7 @@ func (r *Renderer) fillHighlightBackground(c css.Color, x, y, w, h float64) {
 // that of a soft one of the font before scaling. Without text-fit the
 // letter-spacing is missing here.
 func (p *highlightPainter) widenForSoftLineBreak(origin, extent float64) (float64, float64) {
-	space := p.r.dc.MeasureText(" ", p.fontID)
+	space := p.r.measureRun(" ", p.fontID, p.layer, nil)
 	if fit := p.layer.Box.TextFitScale; fit != nil && containingLineBox(p.layer.Box).HasForcedBreak {
 		space = fit.ScalePosition(space + p.layer.LetterSpacing)
 	}
@@ -6390,10 +6437,17 @@ func (r *Renderer) drawUprightClusters(dc textshape.DrawContext, layer *PaintLay
 
 // uprightClusterX is the distance from the line's alphabetic baseline to the
 // left edge of an upright cluster drawn as the string str: its glyphs, of
-// fontPath at size, are centred on that font's central baseline. reg is
-// verticalBaselineXOffset's.
+// fontPath at size, are centred on that font's central baseline. Without subpixel
+// positioning they are as far from the center as a shape result has them, a whole
+// number of pixels. reg is verticalBaselineXOffset's.
 func (r *Renderer) uprightClusterX(str, fontPath string, reg *text.FontRegistry, fontID int32, size float64, in fontFeatureInputs) float64 {
-	return verticalBaselineXOffset(fontPath, size, reg) - r.measureTextStr(str, fontID, in)/2
+	centralX := verticalBaselineXOffset(fontPath, size, reg)
+	if !text.SubpixelPositioning() {
+		if offsetX, ok := text.UprightVerticalOffsetX(str, fontPath, size, r.shapeFeatures(r.openFont(fontPath, size), in)); ok {
+			return centralX + offsetX
+		}
+	}
+	return centralX - r.measureTextStr(str, fontID, in)/2
 }
 
 // concatRelativeToPhysical turns dc from physical space to the line-relative
@@ -6410,7 +6464,8 @@ func (r *Renderer) uprightClusterX(str, fontPath string, reg *text.FontRegistry,
 // stays out of y, where it would shift the decorations across the line.
 // Blink has no such fraction: it rounds the line's physical top
 // (ComputePhysicalBoxGeometry, core/paint/text_fragment_painter.cc:92-99 @
-// feb46ee808abee961e9321277b70b55697d3f8ad) and its advances (LOU-662).
+// feb46ee808abee961e9321277b70b55697d3f8ad), and without subpixel positioning
+// (text.SetSubpixelPositioning) the advances are whole.
 func concatRelativeToPhysical(dc textshape.DrawContext, box *layout.Box, sidewaysLR bool) *layout.Box {
 	rotated := *box
 	rotated.X, rotated.Y, rotated.Width, rotated.Height = box.Y, 0, box.Height, box.Width
@@ -7152,8 +7207,9 @@ func computeDecorationExtent(td css.AppliedTextDecoration, isRTL bool, boxX, inl
 // text_decoration_info.cc:125-145 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose joints land on whole
 // pixels when advances are rounded (SkiaTextMetrics without subpixel
-// positioning, platform/fonts/skia/skia_text_metrics.cc:32-33, 57-71).
-// Dropping it waits on that text-metrics port (LOU-662).
+// positioning, platform/fonts/skia/skia_text_metrics.cc:32-33, 57-71). So do
+// louis14's without it (text.SetSubpixelPositioning), and the snap is for text
+// that has it.
 //
 // A free edge is not clamped, so that a negative inset can extend the
 // decoration past it. It is one that the fragment's flags name and, in RTL, that
