@@ -1137,14 +1137,16 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// availableWidthToFit measures it. A float that starts the line and
 		// did not fit at its top may reach into it: the line moves on from
 		// an opportunity it is taller than, too (:1470-1477 @ feb46ee8).
-		// Empty lines are taken only after this, as in Blink: a line of nothing
-		// but floats, where a text-indent leaves no room beside them, moves
-		// down too.
+		// Empty lines are taken only after this, as in Blink: one that
+		// overflows, such as floats alone that the text-indent of a line past
+		// the first does not fit beside, moves down too. Any other stays where
+		// it starts.
+		emptyLine := lineHasOnlyOutOfFlow(&line, itemsData, wdm, lineSpace.PercentageResolutionInlineSize)
 		current := passOpportunity
 		next := func() (lineOpportunity, bool) {
 			return opportunities.next(leadingSpace, current)
 		}
-		if len(line.Results) > 0 {
+		if len(line.Results) > 0 && (!emptyLine || line.HasOverflow) {
 			if current.blockEnd == current.blockStart {
 				current, _ = next()
 				if current.blockStart != passOpportunity.blockStart ||
@@ -1180,7 +1182,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// after CreateBoxFragments, inline/inline_layout_algorithm.cc:567-572
 		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :576-581 @
 		// feb46ee808abee961e9321277b70b55697d3f8ad).
-		if lineHasOnlyOutOfFlow(&line, itemsData, wdm, lineSpace.PercentageResolutionInlineSize) {
+		if emptyLine {
 			// Also where the line was broken again further down
 			// (BlockLayoutAlgorithm::ComputeInflowPosition,
 			// block_layout_algorithm.cc:2895-2898 @ a9f50e52, :2942-2945 @
@@ -1189,19 +1191,19 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			// The base items of a ruby without ruby-text are this line's
 			// own (forEachLineItemResult); a column with ruby-text never
 			// reaches here, as it makes lineHasOnlyOutOfFlow false.
-			emptyLine := line
-			emptyLine.Results = make([]InlineItemResult, 0, len(line.Results))
+			flatLine := line
+			flatLine.Results = make([]InlineItemResult, 0, len(line.Results))
 			forEachLineItemResult(line.Results, func(r *InlineItemResult) bool {
-				emptyLine.Results = append(emptyLine.Results, *r)
+				flatLine.Results = append(flatLine.Results, *r)
 				return true
 			})
 			lineFragment, _, _, lineOffsetForTextAlign, _ := createLineBoxEx(
-				itemsData, &emptyLine, effectiveWDM, lineAvailableInline, fonts, wdm.UsesCentralBaselineWithStyle(bla.style),
+				itemsData, &flatLine, effectiveWDM, lineAvailableInline, fonts, wdm.UsesCentralBaselineWithStyle(bla.style),
 				bla.containerBuilder.ChildAvailableSize(), bla.style, openInlineStack, nil, isFirstLine, atomicInlineContainers, nil, true, textOffsets,
 			)
 			lineOffset := LogicalOffset{InlineOffset: lineBoxInlineOffset(lineOffsetForTextAlign, 0), BlockOffset: blockOffset}
-			for i := range emptyLine.Results {
-				r := &emptyLine.Results[i]
+			for i := range flatLine.Results {
+				r := &flatLine.Results[i]
 				if r.Item.Type == InlineItemOutOfFlow && r.Item.LayoutNode != nil {
 					// The line is empty, wherever text-align puts it.
 					offset := 0.0

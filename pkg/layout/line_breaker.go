@@ -186,10 +186,9 @@ type LineBreaker struct {
 	appliedTextIndent float64
 
 	// isScoring is whether scoreLineBreaker breaks these lines, which needs
-	// disableScoreLineBreak of them, and counts a line of only floats that its
-	// text-indent leaves no room beside as Blink does (endsAfterIndent). A text
-	// that collapses at the start of such a line has an empty result, and one
-	// whose end is trimmed keeps its CanBreakAfter, for its candidates.
+	// disableScoreLineBreak of them. A text that collapses at the start of such
+	// a line has an empty result, and one whose end is trimmed keeps its
+	// CanBreakAfter, for its candidates.
 	isScoring bool
 	// textIndent is the block's text-indent, and isFirstFormattedLine whether
 	// the line being broken is its first formatted one (setLineIndent).
@@ -2254,12 +2253,13 @@ func (lb *LineBreaker) indentOverflows(line *LineInfo) bool {
 }
 
 // endsAfterIndent reports whether the line is over because of indentOverflows.
-// The next one is not the first formatted line, unless this one is left empty:
-// the next is then still that and moves on to where there is more
-// room, which layout does with this one. A scoreLineBreaker counts the empty
-// line (isScoring).
+// One left empty does not overflow where the indent is all that does not fit:
+// Blink takes the indent back (:4285-4305 @ feb46ee8). The next line is then
+// still the first formatted one. An empty line that overflows by more is left
+// to layout, which moves it to where there is more room.
 func (lb *LineBreaker) endsAfterIndent(line *LineInfo) bool {
-	return lb.indentOverflows(line) && (lb.isScoring || !lb.startsWithEmptyResults(line, lb.rewindableOpenTagsStart(line)))
+	return lb.indentOverflows(line) && (lb.availableWidthToFit()+lb.appliedTextIndent >= 0 ||
+		!lb.startsWithEmptyResults(line, lb.rewindableOpenTagsStart(line)))
 }
 
 // isTrailableText reports whether text result r wraps, starts with a breakable

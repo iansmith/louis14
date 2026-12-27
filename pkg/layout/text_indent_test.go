@@ -83,6 +83,18 @@ func TestTextIndentOfAnonymousBlocks(t *testing.T) {
 	})
 }
 
+// TestTextIndentOnALineOfOnlyFloats checks that the first formatted line, left
+// with only floats by an indent that does not fit beside them, does not
+// overflow and so stays where it is, with what else is on it.
+func TestTextIndentOnALineOfOnlyFloats(t *testing.T) {
+	const abs = `<div id="a" style="position:absolute;width:10px;height:10px"></div>`
+	full := leftFloat(80, 15)
+	for _, content := range []string{abs + full + "x", full + abs + "x"} {
+		root := layoutRootTestHTML(t, ahemBlockPage("width:80px;position:relative;text-indent:40px", content))
+		assertBoxGeometry(t, content, findBoxByID(root, "a"), 0, 0, 10, 10)
+	}
+}
+
 // TestTextIndentAcrossColumns checks the lines of a block that resumes in the
 // next column: whether the line before ended with a forced break.
 func TestTextIndentAcrossColumns(t *testing.T) {
