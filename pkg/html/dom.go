@@ -183,6 +183,11 @@ type Node struct {
 	// element's are attributes in no namespace.
 	xmlnsDeclarations bool
 
+	// attributeNamespaces holds, by qualified name, the attribute namespaces
+	// the XML parser and scripts recorded; see AttributeNamespace. Nil when
+	// there are none.
+	attributeNamespaces map[string]string
+
 	// ElementAnimations is the element's running CSS animations, maintained
 	// by style resolution in pkg/css; nil when the element has none. Mirrors
 	// Blink Element::GetElementAnimations (core/dom/element.h:1711 @
@@ -1335,14 +1340,15 @@ func (n *Node) CloneNode(deep bool) *Node {
 		return nil
 	}
 	clone := &Node{
-		Type:              n.Type,
-		TagName:           n.TagName,
-		Text:              n.Text,
-		RawText:           n.RawText,
-		namespaceURI:      n.namespaceURI,
-		prefix:            n.prefix,
-		xmlnsDeclarations: n.xmlnsDeclarations,
-		LinkStyle:         n.LinkStyle,
+		Type:                n.Type,
+		TagName:             n.TagName,
+		Text:                n.Text,
+		RawText:             n.RawText,
+		namespaceURI:        n.namespaceURI,
+		prefix:              n.prefix,
+		xmlnsDeclarations:   n.xmlnsDeclarations,
+		LinkStyle:           n.LinkStyle,
+		attributeNamespaces: maps.Clone(n.attributeNamespaces),
 		// HTMLInputElement::CloneNonAttributePropertiesFrom
 		// (core/html/forms/html_input_element.cc:1260 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1273 @

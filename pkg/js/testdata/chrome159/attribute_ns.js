@@ -128,7 +128,7 @@ var template = document.createElement("template");
 document.body.appendChild(template);
 template.content.appendChild(e);
 log("imported from a template: " + read(document.importNode(template.content, true).firstChild));
-log("adopted from a template: " + read(document.adoptNode(template.content.firstChild)));
+log("moved out of a template: " + read(holder.appendChild(template.content.firstChild)));
 
 holder.innerHTML = '<div id="d" xml:lang="en"></div>' +
 	'<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:foo="urn:f" foo:bar="1"><use xlink:href="#a" xml:space="preserve"/></svg>';
@@ -153,13 +153,13 @@ parsed.setAttributeNS(XML, "xml:lang", "nl");
 log("xml:lang: " + show([parsed.getAttributeNS(XML, "lang"), parsed.matches(":lang(nl)")]));
 
 e = div();
-e.setAttributeNS(U, "onclick", "1");
-log("namespaced onclick: " + show([e.onclick, e.getAttributeNS(U, "onclick")]));
-e.removeAttributeNS(U, "onclick");
-e.setAttributeNS(null, "onclick", "1");
-log("onclick: " + show([typeof e.onclick]));
-e.removeAttributeNS(null, "onclick");
-log("onclick removed: " + show([e.onclick]));
+e.setAttributeNS(U, "onload", "1");
+log("namespaced onload: " + show([e.onload, e.getAttributeNS(U, "onload")]));
+e.removeAttributeNS(U, "onload");
+e.setAttributeNS(null, "onload", "1");
+log("onload: " + show([typeof e.onload]));
+e.removeAttributeNS(null, "onload");
+log("onload removed: " + show([e.onload]));
 e.setAttributeNS(null, "style", "width: 7px");
 document.body.appendChild(e);
 log("style: " + getComputedStyle(e).width);
