@@ -2251,8 +2251,11 @@ var firstLineAllowedProperties = []string{
 // 5992657f556bcd9d207a4aca187488462f027cab). Blink's ::first-line
 // ComputedStyle is itself a fully resolved style; this re-resolution is the
 // louis14 analog.
+//
+// base is the block container's style; firstLineStyleResolver merges the
+// styles of the elements in it.
 func mergeFirstLineStyle(base, firstLine *css.Style, fonts text.FontConfig) *css.Style {
-	return mergeFirstLineStyleExcept(base, firstLine, nil, fonts)
+	return mergeFirstLineStyleExcept(base, firstLine, firstLine, nil, nil, fonts)
 }
 
 // mergeFirstLineStyleExcept is mergeFirstLineStyle with a per-property skip set.
@@ -2266,7 +2269,12 @@ func mergeFirstLineStyle(base, firstLine *css.Style, fonts text.FontConfig) *css
 // cascade so a directly-specified declaration outranks the inherited
 // ::first-line value (core/css/resolver/style_resolver.cc +
 // core/style/computed_style.cc::ApplyFirstLineStyle @ 4883d11fef).
-func mergeFirstLineStyleExcept(base, firstLine *css.Style, skip map[string]bool, fonts text.FontConfig) *css.Style {
+//
+// font-size and font-weight are not copied but computed below parent, the
+// first-line style of the element's parent, as the element declares them
+// (declared) or inherits them, and a declared line-height follows the font
+// (css.Style.ResolveFirstLineFont).
+func mergeFirstLineStyleExcept(base, firstLine, parent *css.Style, skip, declared map[string]bool, fonts text.FontConfig) *css.Style {
 	if base == nil || firstLine == nil {
 		return base
 	}
@@ -2285,23 +2293,30 @@ func mergeFirstLineStyleExcept(base, firstLine *css.Style, skip map[string]bool,
 	}
 	merged := base.Clone()
 	for _, prop := range firstLineAllowedProperties {
-		if skip[prop] {
+		if skip[prop] || isFirstLineComputedProperty(prop) {
 			continue
 		}
 		if val, ok := firstLine.Properties[prop]; ok && val != "" {
 			merged.Properties[prop] = val
 		}
 	}
-	merged.UpdateFont(text.NewCSSFontSelector(fonts))
-	merged.UpdateLineHeight()
+	merged.ResolveFirstLineFont(parent, declared, text.NewCSSFontSelector(fonts))
 	return merged
 }
 
+// isFirstLineComputedProperty reports whether a first-line style computes
+// property at each element (css.Style.ResolveFirstLineFont) instead of
+// copying it from the ::first-line style.
+func isFirstLineComputedProperty(property string) bool {
+	return property == "font-size" || property == "font-weight"
+}
+
 // firstLineDeclaredProps returns the ::first-line-allowed properties the
-// element declares itself and that the ::first-line style would otherwise
-// override. Primary source is Style.CascadedProps — the cascade's record of
-// the element's own declarations — which distinguishes a declared value from
-// an inherited one even when the two are textually identical
+// element declares itself, including ones the ::first-line style does not set
+// (a font-weight declared here must not take the parent's). Primary source is
+// Style.CascadedProps, the cascade's record of the element's own declarations,
+// which distinguishes a declared value from an inherited one even when the two
+// are textually identical
 // (first-line-change-inline-color.html: span declares the same green it
 // would inherit). Mirrors Blink re-resolving each first-line inline with
 // kPseudoIdFirstLineInherited so its own matched declarations re-apply over
@@ -2310,23 +2325,26 @@ func mergeFirstLineStyleExcept(base, firstLine *css.Style, skip map[string]bool,
 // 906a32d8634edf17db094507908f439bd9b52de5).
 //
 // Styles built outside the element cascade (anonymous boxes, pseudo-element
-// styles, hand-assembled styles) have nil CascadedProps; for those the
-// LOU-179 value-comparison fallback below (firstLineDirectlySpecified)
-// still applies.
+// styles, hand-assembled styles) have nil CascadedProps. For those the result
+// is what the LOU-179 value comparison below reports
+// (firstLineDirectlySpecified, only properties the ::first-line style sets),
+// plus font-size, font-weight and line-height where the value differs from
+// parent's: ResolveFirstLineFont computes such a value again, whether or not
+// the ::first-line style sets the property.
 func firstLineDeclaredProps(elem, parent, firstLine *css.Style) map[string]bool {
 	if elem == nil || firstLine == nil {
 		return nil
 	}
-	if elem.CascadedProps == nil {
-		return firstLineDirectlySpecified(elem, parent, firstLine)
-	}
 	var declared map[string]bool
+	if elem.CascadedProps == nil {
+		declared = firstLineDirectlySpecified(elem, parent, firstLine)
+	}
 	for _, prop := range firstLineAllowedProperties {
-		flVal, ok := firstLine.Properties[prop]
-		if !ok || flVal == "" {
-			continue // ::first-line does not override this property
+		own := elem.CascadedProps[prop]
+		if elem.CascadedProps == nil && parent != nil && (isFirstLineComputedProperty(prop) || prop == "line-height") {
+			own = elem.Properties[prop] != "" && elem.Properties[prop] != parent.Properties[prop]
 		}
-		if !elem.CascadedProps[prop] {
+		if !own {
 			continue
 		}
 		if declared == nil {
@@ -2428,7 +2446,9 @@ func applyFirstLineStyles(line *LineInfo, firstLineStyle, containerStyle *css.St
 // Two consequences the frame stack mirrors:
 //
 //   - an element's own cascaded declaration outranks the inherited
-//     ::first-line value (firstLineDeclaredProps / Style.CascadedProps);
+//     ::first-line value (firstLineDeclaredProps / Style.CascadedProps), and
+//     a relative font-size or font-weight computes against the parent's
+//     first-line style;
 //   - once an element declares a property, its whole inline subtree
 //     inherits THAT value, not the ::first-line value — the property is
 //     "blocked" for every nested descendant
@@ -2442,12 +2462,14 @@ type firstLineStyleResolver struct {
 // firstLineFrame is one open element of a firstLineStyleResolver.
 type firstLineFrame struct {
 	style *css.Style
+	// firstLine is the element's first-line style, which its children
+	// inherit from.
+	firstLine *css.Style
 	// blocked is the properties declared from the container down to this
 	// element; it is the skip set of the element's items.
 	blocked map[string]bool
-	// merged memoizes mergeFirstLineStyleExcept per base style at this
-	// frame: items of one element commonly repeat (open/text/close), and
-	// the merge clones + re-resolves font metrics on each call.
+	// merged memoizes mergeFirstLineStyleExcept per base style other than
+	// the element's own: the merge clones + re-resolves font metrics.
 	merged map[*css.Style]*css.Style
 }
 
@@ -2457,7 +2479,8 @@ func newFirstLineStyleResolver(firstLineStyle, containerStyle *css.Style, fonts 
 	return &firstLineStyleResolver{
 		firstLineStyle: firstLineStyle,
 		fonts:          fonts,
-		stack:          []firstLineFrame{{style: containerStyle}},
+		stack: []firstLineFrame{{style: containerStyle,
+			firstLine: mergeFirstLineStyle(containerStyle, firstLineStyle, fonts)}},
 	}
 }
 
@@ -2484,11 +2507,16 @@ func (f *firstLineStyleResolver) open(style *css.Style) {
 			blocked[p] = true
 		}
 		for p := range declared {
-			blocked[p] = true
+			// A computed property is not kept from the element that
+			// declares it: its descendants compute their own.
+			if !isFirstLineComputedProperty(p) {
+				blocked[p] = true
+			}
 		}
 		blocked["vertical-align"] = true
 	}
-	f.stack = append(f.stack, firstLineFrame{style: style, blocked: blocked})
+	firstLine := mergeFirstLineStyleExcept(style, f.firstLineStyle, top.firstLine, blocked, declared, f.fonts)
+	f.stack = append(f.stack, firstLineFrame{style: style, firstLine: firstLine, blocked: blocked})
 }
 
 // visit takes the next item in document order, opens or closes its frame,
@@ -2512,9 +2540,15 @@ func (f *firstLineStyleResolver) visit(item *InlineItem) *css.Style {
 	switch item.fragmentItemType() {
 	case InlineItemText, InlineItemOpenTag, InlineItemCloseTag, InlineItemOpenRubyColumn:
 		top := &f.stack[len(f.stack)-1]
+		if item.Style == top.style {
+			style = top.firstLine
+			break
+		}
 		merged, ok := top.merged[item.Style]
 		if !ok {
-			merged = mergeFirstLineStyleExcept(item.Style, f.firstLineStyle, top.blocked, f.fonts)
+			// A style below the frame's element with no open tag of its
+			// own inherits the element's font.
+			merged = mergeFirstLineStyleExcept(item.Style, f.firstLineStyle, top.firstLine, top.blocked, nil, f.fonts)
 			if top.merged == nil {
 				top.merged = make(map[*css.Style]*css.Style, 1)
 			}

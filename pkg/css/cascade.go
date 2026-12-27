@@ -153,24 +153,33 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		style.Set("_margin-block-end", "1em")
 	}
 
-	// Headings: logical block margins per HTML spec.
+	// Headings: a size relative to the parent's (h4 keeps it) and logical
+	// block margins in ems of that size (html.css:187-243 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad and @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Their bold weight is set
+	// with strong's below.
 	switch node.TagName {
 	case "h1":
+		style.Set("font-size", "2em")
 		style.Set("_margin-block-start", "0.67em")
 		style.Set("_margin-block-end", "0.67em")
 	case "h2":
+		style.Set("font-size", "1.5em")
 		style.Set("_margin-block-start", "0.83em")
 		style.Set("_margin-block-end", "0.83em")
 	case "h3":
+		style.Set("font-size", "1.17em")
 		style.Set("_margin-block-start", "1em")
 		style.Set("_margin-block-end", "1em")
 	case "h4":
 		style.Set("_margin-block-start", "1.33em")
 		style.Set("_margin-block-end", "1.33em")
 	case "h5":
+		style.Set("font-size", "0.83em")
 		style.Set("_margin-block-start", "1.67em")
 		style.Set("_margin-block-end", "1.67em")
 	case "h6":
+		style.Set("font-size", "0.67em")
 		style.Set("_margin-block-start", "2.33em")
 		style.Set("_margin-block-end", "2.33em")
 	}
@@ -233,10 +242,26 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		style.Set("font-style", "italic")
 	}
 
-	// Default font-weight for strong elements
+	// Default font-weight for strong elements and headings
 	switch node.TagName {
-	case "strong", "b":
+	case "strong", "b", "h1", "h2", "h3", "h4", "h5", "h6":
 		style.Set("font-weight", "bold")
+	}
+
+	// Sizes relative to the parent's, and the sub and superscript baselines
+	// (html.css:1691-1712 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+	// :1556-1576 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	switch node.TagName {
+	case "big":
+		style.Set("font-size", "larger")
+	case "small":
+		style.Set("font-size", "smaller")
+	case "sub":
+		style.Set("font-size", "smaller")
+		style.Set("vertical-align", "sub")
+	case "sup":
+		style.Set("font-size", "smaller")
+		style.Set("vertical-align", "super")
 	}
 
 	// Default monospace font-family for code elements
@@ -396,6 +421,18 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		style.Set("display", "none")
 	}
 
+	// Form controls take no style, weight or size from their parent: html.css
+	// gives them `font: -webkit-small-control` (:424-437 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad, :427-440 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The family stays the
+	// inherited one, but for textarea's monospace below.
+	switch node.TagName {
+	case "input", "textarea", "select", "button":
+		style.Set("font-style", "normal")
+		style.Set("font-weight", "normal")
+		style.Set("font-size", "13.3333px")
+	}
+
 	// Default styles for form elements — rendered as simple boxes.
 	// Note: must use individual properties (not shorthands like "border" or "padding")
 	// because style.Set() does not expand shorthands.
@@ -439,9 +476,6 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 			if _, ok := style.Get("background-color"); !ok {
 				style.Set("background-color", "white")
 			}
-			if _, ok := style.Get("font-size"); !ok {
-				style.Set("font-size", "13.3333px")
-			}
 			style.Set("overflow", "hidden")
 		}
 	case "textarea":
@@ -456,9 +490,6 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		setFormBorder(style, "1px", "solid", "#767676")
 		if _, ok := style.Get("background-color"); !ok {
 			style.Set("background-color", "white")
-		}
-		if _, ok := style.Get("font-size"); !ok {
-			style.Set("font-size", "13.3333px")
 		}
 		style.Set("font-family", "monospace")
 		style.Set("overflow", "hidden")
@@ -478,9 +509,6 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		setFormBorder(style, "1px", "solid", "#767676")
 		if _, ok := style.Get("background-color"); !ok {
 			style.Set("background-color", "white")
-		}
-		if _, ok := style.Get("font-size"); !ok {
-			style.Set("font-size", "13.3333px")
 		}
 		style.Set("overflow", "hidden")
 	case "button":
@@ -509,9 +537,6 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		setFormBorder(style, "2px", "solid", "#767676")
 		if _, ok := style.Get("background-color"); !ok {
 			style.Set("background-color", "#efefef")
-		}
-		if _, ok := style.Get("font-size"); !ok {
-			style.Set("font-size", "13.3333px")
 		}
 		if _, ok := style.Get("text-align"); !ok {
 			style.Set("text-align", "center")
@@ -4051,14 +4076,22 @@ func absolutizeComputedLengths(style *Style) {
 	}
 }
 
-// declaredLength is an element's own value of one of the
-// computedLengthProperties from before absolutizeComputedLengths rewrote it,
-// and the value it was rewritten to.
+// declaredLength is an element's own value from before the cascade rewrote it
+// to the value computed against the element's or its parent's font, and that
+// computed value: one of the computedLengthProperties
+// (absolutizeComputedLengths), font-size (convertFontSize), a relative
+// font-weight (convertRelativeFontWeight) or line-height
+// (absolutizeLineHeight).
 type declaredLength struct{ declared, computed string }
 
-// keepDeclaredLength records length for property. The map is shared with the
+// keepDeclaredLength records length for property; a value that computes to
+// itself needs no entry unless it replaces one. The map is shared with the
 // style's clones, so a change replaces it.
 func (s *Style) keepDeclaredLength(property string, length declaredLength) {
+	old, kept := s.declaredLengths[property]
+	if kept && old == length || !kept && length.declared == length.computed {
+		return
+	}
 	lengths := make(map[string]declaredLength, len(s.declaredLengths)+1)
 	maps.Copy(lengths, s.declaredLengths)
 	lengths[property] = length
@@ -5317,6 +5350,7 @@ func fontSizeFromHTMLSize(size string) string {
 // :95/117/139/169 @ 5992657f556bcd9d207a4aca187488462f027cab; unmeasured
 // metrics take the unit fallbacks). It leaves alone the values that compute
 // to themselves: `normal`, a bare number (or a unitless calc()) and plain px.
+// A declared value is kept beside the computed one (ResolveFirstLineFont).
 func absolutizeLineHeight(s *Style, parent *Style) {
 	val, ok := s.Get("line-height")
 	if !ok {
@@ -5344,7 +5378,9 @@ func absolutizeLineHeight(s *Style, parent *Style) {
 		return
 	}
 	if px, ok := computedLineHeightPx(s, v, isMath, parentLh); ok {
-		s.Set("line-height", fmt.Sprintf("%.6gpx", px))
+		computed := fmt.Sprintf("%.6gpx", px)
+		s.keepDeclaredLength("line-height", declaredLength{val, computed})
+		s.Set("line-height", computed)
 	}
 }
 
@@ -5421,6 +5457,9 @@ func fontSizeConversionData(s, parent *Style) calcContext {
 // function of unportedMathFunctions or an if()) is the parent's size too,
 // which is louis14's gap, not Blink's behaviour.
 //
+// A declared value is kept beside the size it computed to, for a first line to
+// compute again (ResolveFirstLineFont).
+//
 // It runs again at the font step (applyFontAndLineHeight), where a late
 // font-size or font-family write takes effect, so it keeps the size it
 // converted beside the text it wrote (Style.fontSize) and computes from that
@@ -5435,12 +5474,13 @@ func convertFontSize(s, parent *Style) {
 	var size fontDescriptionSize
 	isSet := false
 	text, declared := s.Get("font-size")
+	own := text // the declared value the size is computed from
 	switch {
 	// An `inherit` that is not resolved yet (the animations' underlying
 	// style) is the parent's size too.
 	case !declared || isInheritKeyword(text):
 	case text == s.fontSize.source:
-		size, isSet = s.fontSize.size, true
+		size, isSet, own = s.fontSize.size, true, s.lengthForFont("font-size", text)
 	default:
 		size, isSet = convertFontSizeValue(s, parent, text, parentSize)
 	}
@@ -5453,6 +5493,9 @@ func convertFontSize(s, parent *Style) {
 		text = fmt.Sprintf("%.6gpx", specified)
 	}
 	s.setComputedFontSize(size, text)
+	if declared {
+		s.keepDeclaredLength("font-size", declaredLength{own, text})
+	}
 	if parent == nil {
 		s.remFontSize = optionalFloat{value: s.GetFontSize(), ok: true}
 	} else {

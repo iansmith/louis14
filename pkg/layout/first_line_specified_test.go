@@ -72,7 +72,7 @@ func TestMergeFirstLineStyleExceptSkipsSpecified(t *testing.T) {
 
 	// With color in the skip set, the merge must leave color at the base value.
 	skip := map[string]bool{"color": true}
-	merged := mergeFirstLineStyleExcept(base, firstLine, skip, text.FontConfig{})
+	merged := mergeFirstLineStyleExcept(base, firstLine, firstLine, skip, nil, text.FontConfig{})
 	if merged == nil {
 		t.Fatal("merge returned nil")
 	}
@@ -81,7 +81,7 @@ func TestMergeFirstLineStyleExceptSkipsSpecified(t *testing.T) {
 	}
 
 	// Without the skip set, the ::first-line red wins.
-	merged2 := mergeFirstLineStyleExcept(base, firstLine, nil, text.FontConfig{})
+	merged2 := mergeFirstLineStyle(base, firstLine, text.FontConfig{})
 	if got := merged2.Properties["color"]; got != "red" {
 		t.Fatalf("non-skipped color must take ::first-line red; got %q", got)
 	}
