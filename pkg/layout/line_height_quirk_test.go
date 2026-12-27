@@ -399,7 +399,8 @@ var lineHeightQuirkOutOfFlowRows = []quirksRow{
 // (UnpositionedListMarker::AddToBox,
 // core/layout/list/unpositioned_list_marker.cc:99-117, same SHA). A list item's
 // last line is there, whatever is on it, where the outside marker is
-// (LineBreaker::NextLine, core/layout/inline/line_breaker.cc:951-954, same SHA).
+// (LineBreaker::NextLine, core/layout/inline/line_breaker.cc:951-954, same SHA);
+// an earlier line of margins only is not.
 var lineHeightQuirkListItemRows = []quirksRow{
 	{`<div id=t style="display:list-item"><span class=s>x<br>y</span></div>`,
 		`t=0,0 800x80`,
@@ -447,6 +448,9 @@ var lineHeightQuirkListItemRows = []quirksRow{
 		`a=55,26 3x3 t=50,0 750x66`,
 		`a=55,26 3x3 t=50,0 750x66`},
 	{`<div id=t style="display:list-item;margin-left:50px"><span style="margin-left:5px"></span><div id=a class=s>x</div></div>`,
+		`a=50,18 750x10 t=50,0 750x28`,
+		`a=50,40 750x10 t=50,0 750x50`},
+	{`<div id=t style="display:list-item;margin-left:50px"><span style="margin-left:5px"><div id=a class=s>x</div></span></div>`,
 		`a=50,18 750x10 t=50,0 750x28`,
 		`a=50,40 750x10 t=50,0 750x50`},
 }
