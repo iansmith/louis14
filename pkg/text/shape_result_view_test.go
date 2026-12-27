@@ -420,3 +420,40 @@ func TestShapeResultViewSnappedWidth(t *testing.T) {
 		}
 	}
 }
+
+// ExpandRangeToIncludePartialGlyphs: a range that starts or ends inside a
+// ligature takes in the whole ligature.
+func TestShapeResultViewExpandRangeToIncludePartialGlyphs(t *testing.T) {
+	const marks = "abc\u0E35\u0E35\u0E35\u0E35"
+	for _, tc := range []struct {
+		name, text string
+		direction  geometry.Direction
+		ranges     [][4]int // from, to, wantFrom, wantTo
+	}{
+		{"left to right", "efficient", geometry.DirectionLTR,
+			[][4]int{{0, 1, 0, 1}, {0, 2, 0, 4}, {3, 4, 1, 4}, {4, 6, 4, 6}, {6, 7, 6, 7}, {0, 9, 0, 9}}},
+		{"right to left", "tneiciffe", geometry.DirectionRTL,
+			[][4]int{{0, 1, 0, 1}, {0, 2, 0, 2}, {3, 4, 3, 4}, {4, 6, 4, 8}, {6, 7, 5, 8}, {0, 9, 0, 9}}},
+		{"combining marks", marks, geometry.DirectionLTR,
+			[][4]int{{0, len(marks), 0, len(marks)}}},
+	} {
+		// The view starts inside its result, and the result inside its text.
+		prefix, padding := "xyz", "pq"
+		result := shapeText(ligatureFont(), prefix+padding+tc.text+padding, tc.direction, len(prefix), -1)
+		start := len(prefix) + len(padding)
+		for name, base := range map[string]struct {
+			view  *ShapeResultView
+			start int
+		}{
+			"whole": {shapeText(ligatureFont(), tc.text, tc.direction, 0, -1).View(), 0},
+			"part":  {NewShapeResultView(ShapeResultViewSegment{result, start, start + len(tc.text)}), start},
+		} {
+			for _, r := range tc.ranges {
+				from, to := base.view.ExpandRangeToIncludePartialGlyphs(base.start+r[0], base.start+r[1])
+				if from != base.start+r[2] || to != base.start+r[3] {
+					t.Errorf("%s, %s view: range %d-%d becomes %d-%d, want %d-%d", tc.name, name, r[0], r[1], from-base.start, to-base.start, r[2], r[3])
+				}
+			}
+		}
+	}
+}

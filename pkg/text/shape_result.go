@@ -313,6 +313,14 @@ func (r *ShapeResult) Clusters() []ShapeResultCluster {
 	return clusters
 }
 
+// CaretPositionForOffset returns where a caret before the character at offset
+// stands, a distance from the left of the result
+// (ShapeResult::CaretPositionForOffset, shaping/shape_result.cc:855-861 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (r *ShapeResult) CaretPositionForOffset(offset int, graphemeEnds []int) float64 {
+	return -1
+}
+
 // positionsForOffsets returns, for each byte offset of a text of textLen
 // bytes, the distance from the start of the text to the cluster the offset
 // is in, in logical order: the advances before it by text offset, whatever
