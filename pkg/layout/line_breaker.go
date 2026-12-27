@@ -464,6 +464,14 @@ func (lb *LineBreaker) setBreakAt(point *lineBreakPoint) {
 	lb.overrideAvailableWidth = layoutunit.MaxValue.Float64()
 }
 
+// shouldApplyTextIndent reports whether a line takes a 'text-indent' of
+// length with flags (Blink ShouldApplyTextIndent,
+// core/layout/inline/line_breaker.cc:46-56 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func shouldApplyTextIndent(length float64, flags css.TextIndentFlags, isFirstFormattedLine, isAfterForcedBreak bool) bool {
+	return length != 0 && isFirstFormattedLine && flags&css.TextIndentHanging == 0
+}
+
 // setLineOpportunity sets the inline size there is for the next line, which its
 // text-indent takes from, and the style it is broken in. Only the first
 // formatted line is indented and has the ::first-line style, whose font decides

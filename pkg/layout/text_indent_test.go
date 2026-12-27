@@ -1,0 +1,104 @@
+package layout
+
+import (
+	"testing"
+
+	"louis14/pkg/css"
+)
+
+// TestShouldApplyTextIndent checks which lines take 'text-indent' (Blink
+// ShouldApplyTextIndent, core/layout/inline/line_breaker.cc:46-56 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestShouldApplyTextIndent(t *testing.T) {
+	// want is for the first formatted line, a line after a forced break and
+	// any other line.
+	for _, c := range []struct {
+		name   string
+		length float64
+		flags  css.TextIndentFlags
+		want   [3]bool
+	}{
+		{"no keyword", 10, css.TextIndentDefault, [3]bool{true, false, false}},
+		{"each-line", 10, css.TextIndentEachLine, [3]bool{true, true, false}},
+		{"hanging", 10, css.TextIndentHanging, [3]bool{false, true, true}},
+		{"each-line hanging", 10, css.TextIndentEachLine | css.TextIndentHanging, [3]bool{false, false, true}},
+		{"negative", -10, css.TextIndentDefault, [3]bool{true, false, false}},
+		{"no length", 0, css.TextIndentEachLine, [3]bool{false, false, false}},
+		{"no length hanging", 0, css.TextIndentHanging, [3]bool{false, false, false}},
+	} {
+		got := [3]bool{
+			shouldApplyTextIndent(c.length, c.flags, true, false),
+			shouldApplyTextIndent(c.length, c.flags, false, true),
+			shouldApplyTextIndent(c.length, c.flags, false, false),
+		}
+		if got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// The expected lines below are Chrome 159's.
+
+// TestTextIndentOfEachLine checks that 'each-line' and 'hanging' choose the
+// indented lines, after soft wraps and forced breaks.
+func TestTextIndentOfEachLine(t *testing.T) {
+	const content = `xxxx xxxx<br>xxxx`
+	checkLinePositions(t, []linePositionCase{
+		{"80px", "text-indent:40px", content, "80x30 |0:@40xxxx |10:@0xxxx |20:@0xxxx"},
+		{"80px", "text-indent:40px each-line", content, "80x30 |0:@40xxxx |10:@0xxxx |20:@40xxxx"},
+		{"80px", "text-indent:40px hanging", content, "80x30 |0:@0xxxx |10:@40xxxx |20:@40xxxx"},
+		{"80px", "text-indent:40px each-line hanging", content, "80x30 |0:@0xxxx |10:@40xxxx |20:@0xxxx"},
+		{"80px", "text-indent:40px each-line;white-space:pre-wrap", "xxxx xxxx\nxxxx", "80x30 |0:@40xxxx |10:@0xxxx |20:@40xxxx"},
+		// A line of nothing but a <br> is the first formatted line.
+		{"80px", "text-indent:40px", `<br>xx`, "80x20 |10:@0xx"},
+		{"80px", "text-indent:40px each-line", `<br>xx`, "80x20 |10:@40xx"},
+		{"80px", "text-indent:40px hanging", `<br>xx`, "80x20 |10:@40xx"},
+		// A block-in-inline ends its line with a forced break.
+		{"80px", "text-indent:10px each-line", `<span><div>X</div>X</span>`, "80x20 |0:@10X |10:@10X"},
+		{"80px", "text-indent:10px hanging", `X<div>X</div>X<br>X`, "80x40 |0:@0X |10:@0X |20:@10X |30:@10X"},
+	})
+}
+
+// TestTextIndentOfAnonymousBlocks checks which anonymous blocks hold a first
+// formatted line (Blink LayoutBlockFlow::CanContainFirstFormattedLine,
+// core/layout/layout_block_flow.cc:157-168 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestTextIndentOfAnonymousBlocks(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"80px", "text-indent:10px", `X<div>X</div>X`, "80x30 |0:@10X |10:@10X |20:@0X"},
+		{"80px", "text-indent:40px", `<div>aa</div>bb<div>cc</div>dd`, "80x40 |0:@40aa |10:@0bb |20:@40cc |30:@0dd"},
+		// The float is in the anonymous block of the text after it.
+		{"80px", "text-indent:40px", `<div style="float:left;width:10px;height:5px"></div>bb<div>cc</div>`, "80x20 |0:@50bb |10:@40cc"},
+		// Anonymous flex and grid items.
+		{"200px", "display:flex;text-indent:10px", `X<div>Y</div>Z`, "200x10 |0:@10X@30Y@50Z"},
+		{"80px", "display:grid;text-indent:10px", `X`, "80x10 |0:@10X"},
+	})
+}
+
+// TestTextIndentAcrossColumns checks the lines of a block that resumes in the
+// next column: whether the line before ended with a forced break.
+func TestTextIndentAcrossColumns(t *testing.T) {
+	const columns = "columns:2;column-gap:0;column-fill:auto;height:20px;"
+	checkLinePositions(t, []linePositionCase{
+		{"160px", columns + "text-indent:40px each-line", `aa<br>bb<br>cc<br>dd`, "160x20 |0:@40aa@120cc |10:@40bb@120dd"},
+		{"160px", columns + "text-indent:40px each-line;white-space:pre", "aa\nbb\ncc\ndd", "160x20 |0:@40aa@120cc |10:@40bb@120dd"},
+		{"160px", columns + "text-indent:40px hanging", `aa<br>bb<br>cc<br>dd`, "160x20 |0:@0aa@120cc |10:@40bb@120dd"},
+	})
+}
+
+// TestTextIndentIntrinsicSizes checks the indents counted in min-content and
+// max-content. A min-content line without an indent takes all the words of its
+// text (HandleTextForFastMinContent), so no line after it is indented there.
+func TestTextIndentIntrinsicSizes(t *testing.T) {
+	const content, broken = `12 456 89012`, `12<br>456 89012`
+	checkLinePositions(t, []linePositionCase{
+		{"min-content", "text-indent:50px", content, "70x30 |0:@5012 |10:@0456 |20:@089012"},
+		{"max-content", "text-indent:50px", content, "170x10 |0:@5012@80456@12089012"},
+		{"min-content", "text-indent:50px hanging", content, "50x30 |0:@012 |10:@50456 |20:@5089012"},
+		{"max-content", "text-indent:50px hanging", content, "120x10 |0:@012@30456@7089012"},
+		{"min-content", "text-indent:50px hanging", broken, "100x30 |0:@012 |10:@50456 |20:@5089012"},
+		{"min-content", "text-indent:50px each-line", broken, "80x30 |0:@5012 |10:@50456 |20:@089012"},
+		{"max-content", "text-indent:50px each-line", broken, "140x20 |0:@5012 |10:@50456@9089012"},
+		{"max-content", "text-indent:50px each-line hanging", broken, "90x20 |0:@012 |10:@0456@4089012"},
+	})
+}
