@@ -940,7 +940,7 @@ func innerEditorCaretRect(box *layout.Box) geometry.RectF {
 		if text, _ := layout.ComputeInlineCaretPosition(box, editor.Children[0], 0); text != nil {
 			// The value is one line, all of it laid out, which the text at its
 			// start starts.
-			isRTL := text.Parent.IsRTLLine()
+			isRTL := text.Parent.BaseDirection == layout.DirectionRTL
 			text = layout.LastLogicalLeaf(text.Parent.FragmentItems(), !isRTL, true)
 			rect := geometry.NewRectF(text.X, text.Y, text.Width, text.Height)
 			size := layout.ToLogicalSize(layout.PhysicalSize{Width: text.Width, Height: text.Height}, layout.NewWritingDirectionMode(text.Style).WM)

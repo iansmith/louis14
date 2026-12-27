@@ -778,6 +778,13 @@ type PhysicalFragment struct {
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	IsEmptyLineBox bool
 
+	// BaseDirection is the base direction of a line box's line, the paragraph
+	// direction. It may be different from the direction of the container box
+	// when unicode-bidi: plaintext is used (PhysicalLineBoxFragment::
+	// BaseDirection, core/layout/inline/physical_line_box_fragment.h:59-64 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	BaseDirection Direction
+
 	// IsEllipsis marks the text fragment of a text-overflow ellipsis.
 	// Mirrors Blink's FragmentItem::IsEllipsis (StyleVariant
 	// kStandardEllipsis / kFirstLineEllipsis).

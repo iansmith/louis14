@@ -201,6 +201,9 @@ type Box struct {
 	// line, one without in-flow content.
 	IsEmptyLineBox bool
 
+	// BaseDirection forwards PhysicalFragment.BaseDirection.
+	BaseDirection Direction
+
 	// IsMulticolContainer forwards PhysicalFragment.IsMulticolContainer
 	// (Blink's LayoutObject::IsMulticolContainer): the paint layer paints
 	// column rules for it.

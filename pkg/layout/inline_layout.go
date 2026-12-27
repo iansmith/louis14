@@ -3424,6 +3424,7 @@ func createLineBoxEx(
 
 	result := lineBuilder.Build()
 	result.Fragment.IsEmptyLineBox = isEmptyLine
+	result.Fragment.BaseDirection = line.BaseDirection
 	result.Fragment.HasSoftWrapToNextLine = !line.IsLastLine && !line.HasForcedBreak
 	result.Fragment.HasForcedBreak = line.HasForcedBreak && slices.ContainsFunc(line.Results, func(r InlineItemResult) bool {
 		return r.Item.TextType == TextItemForcedLineBreak
