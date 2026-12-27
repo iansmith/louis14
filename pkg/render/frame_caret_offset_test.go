@@ -130,6 +130,15 @@ func TestFrameCaret_BlockBeforeRightToLeftText(t *testing.T) {
 	}
 }
 
+// A block caret inside a grapheme covers the next grapheme: before the shadda it
+// is on the teh. In right-to-left text its left edge, which is where Chrome 159
+// paints it, depends on its width.
+func TestFrameCaret_BlockInsideGrapheme(t *testing.T) {
+	runCaretCases(t, []caretCase{
+		{name: "a combining mark", css: "width:280px;font:40px/60px Ar;caret-shape:block", attr: ` dir="rtl"`, body: "\u0645\u062f\u0651\u062a", offsets: []int{2, 3}, want: image.Pt(203, 0)},
+	})
+}
+
 // The caret inside a text is where the glyphs of the text as it is drawn put
 // it: joined and kerned, at an even share of a glyph that several graphemes
 // share, and at the end of the grapheme it is inside of
