@@ -192,7 +192,8 @@ func TestFirstLineStyle_RelativeFontSizeBreaks(t *testing.T) {
 // first line; the one the block's first line inherits stays the computed
 // length. Chrome 159 gives these heights to the block of the two lines.
 func TestFirstLineStyle_LineHeightOfRelativeFont(t *testing.T) {
-	const sheet = `p { margin: 0; } p::first-line { font-size: 40px; }`
+	const sheet = `p { margin: 0; } p::first-line { font-size: 40px; } ` +
+		`.em::before { content: "X"; font-size: 2em; line-height: 2em; } .lh::before { content: "X"; line-height: 2em; }`
 	for _, tc := range []struct {
 		body string
 		want float64
@@ -201,6 +202,8 @@ func TestFirstLineStyle_LineHeightOfRelativeFont(t *testing.T) {
 		{`<p id=p><span style="line-height: 200%">X</span><br>X</p>`, 80 + 20},
 		{`<p id=p style="line-height: 2em"><span>X</span><br>X</p>`, 32 + 32},
 		{`<p id=p style="line-height: 200%"><span>X</span><br>X</p>`, 32 + 32},
+		{`<p id=p><span class=em></span><br>X</p>`, 160 + 20},
+		{`<p id=p><span class=lh></span><br>X</p>`, 80 + 20},
 	} {
 		root := layoutFirstLinePage(t, sheet, tc.body)
 		if got := findBoxByID(root, "p").Height; got != tc.want {

@@ -2170,19 +2170,26 @@ func isFirstLineComputedProperty(property string) bool {
 // 906a32d8634edf17db094507908f439bd9b52de5).
 //
 // Styles built outside the element cascade (anonymous boxes, pseudo-element
-// styles, hand-assembled styles) have nil CascadedProps; for those the
-// LOU-179 value-comparison fallback below (firstLineDirectlySpecified)
-// still applies, which reports only properties the ::first-line style sets.
+// styles, hand-assembled styles) have nil CascadedProps. For those the result
+// is what the LOU-179 value comparison below reports
+// (firstLineDirectlySpecified, only properties the ::first-line style sets),
+// plus font-size and font-weight where the value differs from parent's:
+// ResolveFirstLineFont computes them again at each element, whether or not the
+// ::first-line style sets them.
 func firstLineDeclaredProps(elem, parent, firstLine *css.Style) map[string]bool {
 	if elem == nil || firstLine == nil {
 		return nil
 	}
-	if elem.CascadedProps == nil {
-		return firstLineDirectlySpecified(elem, parent, firstLine)
-	}
 	var declared map[string]bool
+	if elem.CascadedProps == nil {
+		declared = firstLineDirectlySpecified(elem, parent, firstLine)
+	}
 	for _, prop := range firstLineAllowedProperties {
-		if !elem.CascadedProps[prop] {
+		own := elem.CascadedProps[prop]
+		if elem.CascadedProps == nil && parent != nil && isFirstLineComputedProperty(prop) {
+			own = elem.Properties[prop] != "" && elem.Properties[prop] != parent.Properties[prop]
+		}
+		if !own {
 			continue
 		}
 		if declared == nil {
