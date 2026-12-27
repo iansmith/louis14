@@ -6050,7 +6050,7 @@ func (r *Renderer) drawUprightClusters(dc textshape.DrawContext, layer *PaintLay
 		// cluster of several advancing glyphs (two .notdef of one
 		// grapheme) is drawn as one row at the top of its cell, not
 		// stacked down it.
-		x := baselineX + r.uprightClusterX(c.text, c.fontPath, fontID, layer.FontSize, in)
+		x := baselineX + r.uprightClusterX(c.text, c.fontPath, r.fonts.Registry, fontID, layer.FontSize, in)
 		// The baseline is the glyph's own font's vertical origin below
 		// the top of the cell, not the primary font's ascent
 		// (OpenTypeVerticalData::GetVerticalTranslationsForGlyphs,
@@ -6063,9 +6063,10 @@ func (r *Renderer) drawUprightClusters(dc textshape.DrawContext, layer *PaintLay
 
 // uprightClusterX is the distance from the line's alphabetic baseline to the
 // left edge of an upright cluster drawn as the string str: its glyphs, of
-// fontPath at size, are centred on that font's central baseline.
-func (r *Renderer) uprightClusterX(str, fontPath string, fontID int32, size float64, in fontFeatureInputs) float64 {
-	return verticalBaselineXOffset(fontPath, size) - r.measureTextStr(str, fontID, in)/2
+// fontPath at size, are centred on that font's central baseline. reg is
+// verticalBaselineXOffset's.
+func (r *Renderer) uprightClusterX(str, fontPath string, reg *text.FontRegistry, fontID int32, size float64, in fontFeatureInputs) float64 {
+	return verticalBaselineXOffset(fontPath, size, reg) - r.measureTextStr(str, fontID, in)/2
 }
 
 // concatRelativeToPhysical turns dc from physical space to the line-relative
@@ -6100,13 +6101,13 @@ func concatRelativeToPhysical(dc textshape.DrawContext, box *layout.Box, sideway
 // (style->GetFontBaseline(), ruby_utils.cc:920-929 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *Renderer) emHeightOverAdjustment(size float64, fontPath string, centralBaseline bool) float64 {
-	return text.EmHeightOverAdjustment(size, fontPath, centralBaseline)
+	return text.EmHeightOverAdjustment(size, fontPath, r.fonts.Registry, centralBaseline)
 }
 
 // emHeightAscent is text.EmHeightAscent, named apart from the text
 // parameters of the emphasis painters.
 func (r *Renderer) emHeightAscent(size float64, fontPath string, centralBaseline bool) float64 {
-	return text.EmHeightAscent(size, fontPath, centralBaseline)
+	return text.EmHeightAscent(size, fontPath, r.fonts.Registry, centralBaseline)
 }
 
 // emphasizedCharacter is a character of a text with emphasis marks: a cluster of
@@ -6284,15 +6285,15 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []emp
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	switch {
 	case geometry.central && geometry.under:
-		geometry.emHeight = layout.EmHeightDescent(layer.FontSize, fontPath, true)
-		if annotation := box.AnnotationMetrics.Descent; annotation != -layout.EmHeightUnderAdjustment(layer.FontSize, fontPath, true) {
-			_, descent := layout.FixedAscentAndDescent(layer.FontSize, fontPath, true)
+		geometry.emHeight = layout.EmHeightDescent(layer.FontSize, fontPath, r.fonts.Registry, true)
+		if annotation := box.AnnotationMetrics.Descent; annotation != -layout.EmHeightUnderAdjustment(layer.FontSize, fontPath, r.fonts.Registry, true) {
+			_, descent := layout.FixedAscentAndDescent(layer.FontSize, fontPath, r.fonts.Registry, true)
 			geometry.emHeight = descent + annotation
 		}
 	case geometry.central:
 		geometry.emHeight = r.emHeightAscent(layer.FontSize, fontPath, true)
 		if annotation := box.AnnotationMetrics.Ascent; annotation != -r.emHeightOverAdjustment(layer.FontSize, fontPath, true) {
-			ascent, _ := layout.FixedAscentAndDescent(layer.FontSize, fontPath, true)
+			ascent, _ := layout.FixedAscentAndDescent(layer.FontSize, fontPath, r.fonts.Registry, true)
 			geometry.emHeight = ascent + annotation
 		}
 	case geometry.under:
@@ -6306,10 +6307,15 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []emp
 	// alphabetic baseline. On the central baseline that is where a ruby
 	// annotation set in the text's font has it: the annotation's central
 	// baseline is in the middle of its em height, and its alphabetic one
-	// as far below that as the primary font has it.
+	// as far below that as the primary font has it. The mark's font has no
+	// ascent-override or descent-override, hence the nil registry here and
+	// for the upright mark below: SimpleFontData::EmphasisMarkFontData is a
+	// font data made without them (CreateScaledFontData,
+	// platform/fonts/simple_font_data.cc:301-318 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	markBaseline := emphAscent
 	if geometry.central {
-		markBaseline = float64(annotH)/2 + verticalBaselineXOffset(fontPath, emphFontSize)
+		markBaseline = float64(annotH)/2 + verticalBaselineXOffset(fontPath, emphFontSize, nil)
 	}
 
 	// drawMark draws one mark, which is markAdvance long, from inline on.
@@ -6335,7 +6341,7 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []emp
 		}
 		markCenter = func(advance float64) float64 { return advance / 2 }
 		markX := screenX + float64(annotH) - markBaseline +
-			r.uprightClusterX(mark, markFontPath, emphFontID, emphFontSize, markInputs)
+			r.uprightClusterX(mark, markFontPath, nil, emphFontID, emphFontSize, markInputs)
 		drawMark = func(inline float64) {
 			r.drawTextStr(mark, emphFontID, markX, box.Y+inline+markOffsetY, markInputs)
 		}

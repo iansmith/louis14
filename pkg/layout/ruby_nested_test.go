@@ -216,11 +216,11 @@ func TestTextEmphasis_AnnotationMetricsWithoutRuby(t *testing.T) {
 	_, texts := rubyTextBoxes(t, `<span style="font:32px serif;text-emphasis:circle">c</span>`)
 	c := oneTextBox(t, texts, "c")
 	fontPath := resolveFontPath(c.Style, text.DefaultFontConfig())
-	over := text.EmHeightOverAdjustment(32, fontPath, false)
+	over := text.EmHeightOverAdjustment(32, fontPath, nil, false)
 	if over <= 0 {
 		t.Fatalf("over adjustment of 32px serif = %v, want a font whose edge moves", over)
 	}
-	want := text.FontHeight{Ascent: -over, Descent: -EmHeightUnderAdjustment(32, fontPath, false)}
+	want := text.FontHeight{Ascent: -over, Descent: -EmHeightUnderAdjustment(32, fontPath, nil, false)}
 	if c.AnnotationMetrics != want {
 		t.Errorf("annotation metrics = %+v, want %+v", c.AnnotationMetrics, want)
 	}

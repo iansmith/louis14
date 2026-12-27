@@ -1041,8 +1041,8 @@ func MeasureTextVerticalFromFont(text string, fontSize float64, fontPath string)
 // usedFonts are the fonts the item's text is set in, whose smallest
 // difference counts (:51-72): none is the primary font alone. They do not
 // matter on the central baseline, where every font's em is split alike.
-func EmHeightOverAdjustment(fontSize float64, fontPath string, centralBaseline bool, usedFonts ...string) float64 {
-	ascent, normAscent := emHeightAscents(fontSize, fontPath, centralBaseline, usedFonts)
+func EmHeightOverAdjustment(fontSize float64, fontPath string, reg *FontRegistry, centralBaseline bool, usedFonts ...string) float64 {
+	ascent, normAscent := emHeightAscents(fontSize, fontPath, reg, centralBaseline, usedFonts)
 	return math.Floor(math.Max(0, ascent-normAscent))
 }
 
@@ -1056,8 +1056,8 @@ func EmHeightOverAdjustment(fontSize float64, fontPath string, centralBaseline b
 // the ascent Height() / 2 can be a half pixel and the two differ.
 // usedFonts are the fonts the base is set in, whose greatest em height
 // counts (:97-102), as in EmHeightOverAdjustment.
-func EmHeightAscent(fontSize float64, fontPath string, centralBaseline bool, usedFonts ...string) float64 {
-	ascent, normAscent := emHeightAscents(fontSize, fontPath, centralBaseline, usedFonts)
+func EmHeightAscent(fontSize float64, fontPath string, reg *FontRegistry, centralBaseline bool, usedFonts ...string) float64 {
+	ascent, normAscent := emHeightAscents(fontSize, fontPath, reg, centralBaseline, usedFonts)
 	return math.Ceil(ascent) - math.Max(0, ascent-math.Ceil(normAscent))
 }
 
@@ -1077,13 +1077,13 @@ func NormalizedTypoHeight(fontSize float64, fontPath string, usedFonts []string)
 // emHeightAscents returns the primary font's ascent, and the normalized typo
 // ascent of the fonts the text is set in, for the alphabetic or central
 // baseline.
-func emHeightAscents(fontSize float64, fontPath string, centralBaseline bool, usedFonts []string) (ascent, normAscent float64) {
-	ascent = FontAscentFromFont(fontSize, fontPath, nil)
+func emHeightAscents(fontSize float64, fontPath string, reg *FontRegistry, centralBaseline bool, usedFonts []string) (ascent, normAscent float64) {
+	ascent = FontAscentFromFont(fontSize, fontPath, reg)
 	if !centralBaseline {
 		return ascent, NormalizedTypoHeight(fontSize, fontPath, usedFonts).Ascent
 	}
 	normAscent, _ = CentralNormalizedTypoAscentAndDescent(fontSize)
-	return (ascent + FontDescentFromFont(fontSize, fontPath, nil)) / 2, normAscent
+	return (ascent + FontDescentFromFont(fontSize, fontPath, reg)) / 2, normAscent
 }
 
 // CentralNormalizedTypoAscentAndDescent is a font's normalized typo ascent

@@ -272,7 +272,7 @@ func TestEmHeightOverAdjustment(t *testing.T) {
 		{"LiberationSerif 20px central", serif, 20, true, 1},
 		{"Ahem 16px", "../../fonts/Ahem.ttf", 16, false, 0},
 	} {
-		if got := EmHeightOverAdjustment(tc.size, tc.path, tc.central); got != tc.want {
+		if got := EmHeightOverAdjustment(tc.size, tc.path, nil, tc.central); got != tc.want {
 			t.Errorf("%s: EmHeightOverAdjustment = %v, want %v", tc.name, got, tc.want)
 		}
 	}

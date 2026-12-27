@@ -110,7 +110,7 @@ func (r *Renderer) drawShapeResult(dc textshape.DrawContext, view *text.ShapeRes
 		}
 		dx, dy := x+offset.X, y+offset.Y
 		if !run.isHorizontal {
-			dx += verticalBaselineXOffset(run.fontPath, layer.FontSize)
+			dx += verticalBaselineXOffset(run.fontPath, layer.FontSize, r.fonts.Registry)
 		}
 		// The canvas is slanted about the baseline dy, so a glyph off that
 		// baseline is moved back by what the slant moves its origin.
@@ -137,10 +137,11 @@ func (r *Renderer) drawShapeResult(dc textshape.DrawContext, view *text.ShapeRes
 // line the central baseline of an upright glyph of a font lies: the font's
 // ascent less its ascent on the central baseline, of the integers Blink rounds
 // ascent and descent to (pending_vertical_baseline_x_offset_,
-// shaping/shape_result_bloberizer.h:148-153;
+// platform/fonts/shaping/shape_result_bloberizer.h:99-103;
 // FontMetrics::AscentDescentWithHacks, font_metrics.cc:117-118 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func verticalBaselineXOffset(fontPath string, size float64) float64 {
-	ascent, descent := layout.FixedAscentAndDescent(size, fontPath, false)
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). reg holds the font's
+// ascent-override and descent-override; nil is the font without them.
+func verticalBaselineXOffset(fontPath string, size float64, reg *text.FontRegistry) float64 {
+	ascent, descent := layout.FixedAscentAndDescent(size, fontPath, reg, false)
 	return (ascent - descent) / 2
 }
