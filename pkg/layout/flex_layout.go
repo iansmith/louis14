@@ -886,37 +886,12 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 	}
 
 	// §9.6 — align-content: distribute lines within container cross-size.
-	// Check for the "safe" keyword, which getAlignContent strips.
-	rawAlignContent := ""
-	if v, ok := fla.style.Get("align-content"); ok {
-		rawAlignContent = strings.TrimSpace(v)
-	}
-	alignContentSafe := strings.Contains(rawAlignContent, "safe")
-	var lineOffsets []float64
-	if wrapMode == "nowrap" && len(lines) == 1 {
-		// Single-line (nowrap) container: no multi-line alignment needed.
-		// But still respect reverseCross for single line.
-		if reverseCross {
-			lineOffsets = []float64{containerCrossSize - lines[0].crossSize}
-		} else {
-			lineOffsets = []float64{0}
-		}
-		// §5.3 Safe alignment: if the line overflows past the start edge,
-		// clamp to 0 so overflow goes toward the end edge.
-		if alignContentSafe && lineOffsets[0] < 0 {
-			lineOffsets[0] = 0
-		}
-	} else {
-		lineOffsets = computeAlignContent(lines, containerCrossSize, totalLinesCross, alignContent, reverseCross, crossGap)
-		// §5.3 Safe alignment: if any line overflows past the start edge,
-		// clamp to 0 so overflow goes toward the end edge.
-		if alignContentSafe {
-			for i := range lineOffsets {
-				if lineOffsets[i] < 0 {
-					lineOffsets[i] = 0
-				}
-			}
-		}
+	// The one line of a nowrap container has its cross size: no space is left.
+	lineOffsets := []float64{0}
+	if wrapMode != "nowrap" {
+		rawAlignContent, _ := fla.style.Get("align-content")
+		lineOffsets = computeAlignContent(lines, containerCrossSize, totalLinesCross, alignContent,
+			hasOverflowSafe(rawAlignContent), reverseCross, crossGap)
 	}
 	// §9.4 — Stretch items to line cross-size (align-self: stretch).
 	// Must happen AFTER align-content so multi-line containers use the final
@@ -986,10 +961,7 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 	// §9.8 — Main axis alignment (justify-content) and item positioning.
 	justifyContent := fla.getJustifyContent()
 	justifyContentSafe := fla.isJustifyContentSafe()
-	// Resolve physical/logical keywords (left/right/start/end) to flex-relative
-	// equivalents (flex-start/flex-end).
-	//
-	// Step 1: Resolve left/right to start/end.
+	// Resolve left/right to start/end.
 	// Per CSS Box Alignment §4.1:
 	//   - When the main axis is the inline axis (isRow): left/right resolve
 	//     based on the CSS direction property (LTR/RTL).
@@ -1015,25 +987,7 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 			justifyContent = "start"
 		}
 	}
-	// Step 2: Resolve start/end to flex-start/flex-end.
-	// "start" = main-axis start in the writing direction (inline-start for row,
-	// block-start for column). In a reversed flex container, the writing-direction
-	// start is the flex-end.
-	if justifyContent == "start" {
-		if reverseMain {
-			justifyContent = "flex-end"
-		} else {
-			justifyContent = "flex-start"
-		}
-	} else if justifyContent == "end" {
-		if reverseMain {
-			justifyContent = "flex-start"
-		} else {
-			justifyContent = "flex-end"
-		}
-	}
-
-	// Save the fully resolved justify-content so we can restore it after auto
+	// Save the resolved justify-content so we can restore it after auto
 	// margin overrides on individual lines.
 	resolvedJustifyContent := justifyContent
 
@@ -1337,8 +1291,7 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 
 		// Populate each line's crossAxisOffset with its physical cross-start
 		// offset from the container's border-box start. lineOffsets already
-		// reflects the wrap-reverse flip (applied inside computeAlignContent
-		// and in the nowrap single-line path above).
+		// reflects the wrap-reverse flip (applied inside computeAlignContent).
 		for i, line := range lines {
 			line.crossAxisOffset = crossBPStart + lineOffsets[i]
 		}
@@ -1666,12 +1619,13 @@ func (fla *FlexLayoutAlgorithm) collectItems(
 		// Its percentage size is childPercentageSize, as Blink's flex-basis
 		// and layout spaces' are (BuildSpaceForFlexBasis,
 		// flex/flex_layout_algorithm.cc:685-697; BuildSpaceForLayout :720,
-		// :802 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		// :802 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is not marked
+		// IsInsideFlexibleBox, with which the min and max lengths would skip a
+		// percentage in a math function (LOU-820).
 		itemSizingSpace := NewConstraintSpaceBuilder(wdm, childWDM, true).
 			SetAvailableSize(LogicalSize{InlineSize: contentInlineSize, BlockSize: Indefinite}).
 			SetPercentageResolutionSize(fla.childPercentageSize).
 			SetPercentageResolutionInlineSize(contentInlineSize).
-			SetIsInsideFlexibleBox(true).
 			Build()
 
 		// Compute flex-basis and hypothetical main size.
@@ -1684,13 +1638,8 @@ func (fla *FlexLayoutAlgorithm) collectItems(
 			containerMainSize, hasDefiniteMain)
 
 		// Compute CSS max main size for §9.7 freeze loop.
-		// A max with a percentage in a math function resolves like a plain
-		// percentage, which ResolveMaxInlineSize does not do for a space
-		// inside a flexible box (LOU-820).
-		maxSizeSpace := itemSizingSpace
-		maxSizeSpace.IsInsideFlexibleBox = false
 		maxMainSize := fla.itemMaxMainSize(child, childStyle, childWDM, childGeom,
-			maxSizeSpace, isRow, contentInlineSize, containerCrossSize, hasDefiniteCross)
+			itemSizingSpace, isRow, contentInlineSize, containerCrossSize, hasDefiniteCross)
 
 		// Per CSS Flexbox §9.2 step 4: "The hypothetical main size is the item's
 		// flex base size clamped according to its used min and max main sizes
@@ -2725,227 +2674,151 @@ func computeItemMainOffsets(
 	// §12: Filter out collapsed items for spacing calculations.
 	// Collapsed items are positioned at the same offset as their predecessor
 	// but occupy 0 main-axis space.
-	var visibleItems []*flexItem
+	visibleCount := 0
+	totalItemSize := 0.0 // of the outer sizes (content + border-padding + margins)
 	for _, item := range items {
 		if !item.collapsed {
-			visibleItems = append(visibleItems, item)
+			visibleCount++
+			totalItemSize += item.outerMainSize()
 		}
 	}
-
-	// Compute total outer item sizes (content + border-padding + margins).
-	totalItemSize := mainGap * float64(len(visibleItems)-1)
-	if len(visibleItems) == 0 {
-		totalItemSize = 0
-	}
-	for _, item := range visibleItems {
-		totalItemSize += item.outerMainSize()
+	if visibleCount > 1 {
+		totalItemSize += mainGap * float64(visibleCount-1)
 	}
 	freeSpace := containerMainSize - totalItemSize
 
-	// Per CSS Box Alignment §5.3: when free space is negative:
-	// - Distributing values (space-between, space-around, space-evenly) fall
-	//   back to flex-start per Flexbox Level 1 §8.2.
-	// - With "safe" overflow alignment, alignment falls back to the writing-mode
-	//   start edge to prevent start-edge overflow (data loss prevention). For a
-	//   reversed main axis (row-reverse/column-reverse), the writing-mode start
-	//   is the flex-end, so the safe fallback is flex-end there.
-	if freeSpace < 0 {
-		switch justifyContent {
-		case "space-between", "space-around", "space-evenly":
-			justifyContent = "flex-start"
-		case "center", "flex-end", "flex-start":
-			if justifyContentSafe {
-				if reverseMain {
-					justifyContent = "flex-end"
-				} else {
-					justifyContent = "flex-start"
-				}
-			}
-		}
-	}
+	cursor := initialContentPositionOffset(justifyContent, justifyContentSafe, freeSpace, visibleCount, reverseMain)
+	gap := contentDistributionSpace(justifyContent, freeSpace, visibleCount) + mainGap
 
-	var initialOffset, gap float64
-	switch justifyContent {
-	case "flex-end":
-		initialOffset = freeSpace
-		gap = mainGap
-	case "center":
-		initialOffset = freeSpace / 2
-		gap = mainGap
-	case "space-between":
-		initialOffset = 0
-		if len(visibleItems) > 1 {
-			gap = (freeSpace + mainGap*float64(len(visibleItems)-1)) / float64(len(visibleItems)-1)
-		} else {
-			gap = 0
+	// From the main-start edge, where a reversed axis has its last item.
+	visIdx := 0
+	for i := range items {
+		item := items[i]
+		if reverseMain {
+			item = items[len(items)-1-i]
 		}
-	case "space-around":
-		perItem := 0.0
-		if len(visibleItems) > 0 {
-			perItem = freeSpace / float64(len(visibleItems))
-		}
-		initialOffset = perItem / 2
-		gap = perItem + mainGap
-	case "space-evenly":
-		spacing := 0.0
-		if len(visibleItems)+1 > 0 {
-			spacing = freeSpace / float64(len(visibleItems)+1)
-		}
-		initialOffset = spacing
-		gap = spacing + mainGap
-	default: // flex-start
-		initialOffset = 0
-		gap = mainGap
-	}
-
-	if reverseMain {
-		// Place items right-to-left from the main-end.
-		// Use containerMainSize directly — items that overflow will get negative
-		// offsets, which is correct (overflow:hidden clips them).
-		cursor := containerMainSize - initialOffset
-		visIdx := 0
-		for _, item := range items {
-			if item.collapsed {
-				// Collapsed items are placed at the current cursor but take no space.
-				item.mainOffset = cursor + item.mainMarginStart()
-				continue
-			}
-			cursor -= item.outerMainSize()
+		if item.collapsed {
+			// Collapsed items are placed at the current cursor but take no space.
 			item.mainOffset = cursor + item.mainMarginStart()
-			visIdx++
-			if visIdx < len(visibleItems) {
-				cursor -= gap
-			}
+			continue
 		}
-	} else {
-		cursor := initialOffset
-		visIdx := 0
-		for _, item := range items {
-			if item.collapsed {
-				// Collapsed items are placed at the current cursor but take no space.
-				item.mainOffset = cursor + item.mainMarginStart()
-				continue
-			}
-			if visIdx > 0 {
-				cursor += gap
-			}
-			item.mainOffset = cursor + item.mainMarginStart()
-			cursor += item.outerMainSize()
-			visIdx++
+		if visIdx > 0 {
+			cursor += gap
 		}
+		item.mainOffset = cursor + item.mainMarginStart()
+		cursor += item.outerMainSize()
+		visIdx++
 	}
 }
 
-// computeAlignContent distributes flex lines for multi-line containers.
+// computeAlignContent returns where the flex lines of a multi-line container
+// start, from its cross-start edge.
 func computeAlignContent(
 	lines []*flexLine,
 	containerCrossSize float64,
 	totalLinesCross float64,
 	alignContent string,
+	alignContentSafe bool,
 	reverseCross bool,
 	crossGap float64,
 ) []float64 {
-	offsets := make([]float64, len(lines))
 	freeSpace := containerCrossSize - totalLinesCross
-
-	var initialOffset, gap float64
-	switch alignContent {
-	case "flex-end":
-		if freeSpace < 0 {
-			initialOffset = 0
-		} else {
-			initialOffset = freeSpace
+	if alignContent == "stretch" && freeSpace > 0 && len(lines) > 1 {
+		// Layout has already grown the one line of a wrapping container.
+		extra := freeSpace / float64(len(lines))
+		for _, line := range lines {
+			line.crossSize += extra
 		}
-		gap = crossGap
-	case "end":
-		if reverseCross {
-			initialOffset = 0 // acts like flex-start under wrap-reverse
-		} else {
-			initialOffset = freeSpace // acts like flex-end
-		}
-		gap = crossGap
-	case "start":
-		if reverseCross {
-			initialOffset = freeSpace // acts like flex-end under wrap-reverse
-		} else {
-			initialOffset = 0 // acts like flex-start
-		}
-		gap = crossGap
-	case "center":
-		initialOffset = freeSpace / 2
-		gap = crossGap
-	case "space-between":
-		if freeSpace < 0 {
-			// Fallback to flex-start.
-			initialOffset = 0
-			gap = crossGap
-		} else {
-			initialOffset = 0
-			if len(lines) > 1 {
-				gap = (freeSpace + crossGap*float64(len(lines)-1)) / float64(len(lines)-1)
-			} else {
-				gap = 0
-			}
-		}
-	case "space-around":
-		if freeSpace < 0 {
-			// Fallback to center.
-			initialOffset = freeSpace / 2
-			gap = crossGap
-		} else {
-			perLine := 0.0
-			if len(lines) > 0 {
-				perLine = freeSpace / float64(len(lines))
-			}
-			initialOffset = perLine / 2
-			gap = perLine + crossGap
-		}
-	case "space-evenly":
-		if freeSpace < 0 {
-			// Fallback to center.
-			initialOffset = freeSpace / 2
-			gap = crossGap
-		} else {
-			spacing := 0.0
-			if len(lines)+1 > 0 {
-				spacing = freeSpace / float64(len(lines)+1)
-			}
-			initialOffset = spacing
-			gap = spacing + crossGap
-		}
-	case "stretch":
-		if freeSpace > 0 && len(lines) > 1 {
-			// Distribute positive free space to lines (multi-line only).
-			// Layout has already grown the one line of a wrapping container.
-			extra := freeSpace / float64(len(lines))
-			for i := range lines {
-				lines[i].crossSize += extra
-			}
-		}
-		// Fallback alignment for stretch is flex-start.
-		initialOffset = 0
-		gap = crossGap
-	default: // flex-start, start
-		initialOffset = 0
-		gap = crossGap
+		freeSpace = 0
 	}
 
-	// Compute offsets in normal (non-reversed) order first.
-	cursor := initialOffset
-	for i, line := range lines {
-		offsets[i] = cursor
-		cursor += line.crossSize + gap
-	}
-
-	// For wrap-reverse, flip all offsets: each line's offset becomes
-	// containerCrossSize - offset - lineCrossSize, per Blink's approach.
+	cursor := initialContentPositionOffset(alignContent, alignContentSafe, freeSpace, len(lines), reverseCross)
+	between := contentDistributionSpace(alignContent, freeSpace, len(lines))
 	if reverseCross {
-		for i, line := range lines {
-			offsets[i] = containerCrossSize - offsets[i] - line.crossSize
+		// The first line is the last one from the cross-start edge.
+		cursor = containerCrossSize - freeSpace + cursor + between*float64(len(lines)-1)
+	}
+	offsets := make([]float64, len(lines))
+	for i, line := range lines {
+		if reverseCross {
+			cursor -= line.crossSize
+			offsets[i] = cursor
+			cursor -= between + crossGap
+		} else {
+			offsets[i] = cursor
+			cursor += line.crossSize + between + crossGap
 		}
 	}
-
 	return offsets
+}
+
+// initialContentPositionOffset is where align-content or justify-content,
+// without its overflow keyword, puts the first of count lines or items from
+// the start edge of the container; with isReverse, for a reversed axis, that
+// one is the last in order. Mirrors Blink's InitialContentPositionOffset
+// (flex/flex_layout_algorithm.cc:1610-1663 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1668-1723 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func initialContentPositionOffset(content string, safe bool, freeSpace float64, count int, isReverse bool) float64 {
+	flexStart, flexEnd := 0.0, freeSpace
+	if isReverse {
+		flexStart, flexEnd = flexEnd, flexStart
+	}
+	hasSpace := freeSpace > 0 && count > 0
+	switch content {
+	case "space-between":
+		if hasSpace && count > 1 {
+			return 0
+		}
+		return flexStart
+	case "space-around":
+		if hasSpace {
+			return freeSpace / float64(2*count)
+		}
+		return 0 // safe center
+	case "space-evenly":
+		if hasSpace {
+			return freeSpace / float64(count+1)
+		}
+		return 0 // safe center
+	case "stretch":
+		return flexStart
+	}
+	if safe && freeSpace <= 0 {
+		return 0
+	}
+	switch content {
+	case "center":
+		return freeSpace / 2
+	case "start":
+		return 0
+	case "end":
+		return freeSpace
+	case "flex-end":
+		return flexEnd
+	}
+	return flexStart
+}
+
+// contentDistributionSpace is the space align-content or justify-content adds
+// to the gap between two of count lines or items. Mirrors Blink's
+// ContentDistributionSpace (flex/flex_layout_algorithm.cc:1665-1683 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1725-1743 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), without its rounding to layout
+// units.
+func contentDistributionSpace(content string, freeSpace float64, count int) float64 {
+	if freeSpace <= 0 || count <= 1 {
+		return 0
+	}
+	switch content {
+	case "space-between":
+		return freeSpace / float64(count-1)
+	case "space-around":
+		return freeSpace / float64(count)
+	case "space-evenly":
+		return freeSpace / float64(count+1)
+	}
+	return 0
 }
 
 // getFlexDirection returns the flex-direction value (default: "row").
@@ -3817,9 +3690,7 @@ func (fla *FlexLayoutAlgorithm) stretchFlexItems(
 			// item's lengths resolve against childPercentageSize, not the
 			// container's own percentage size (BuildSpaceForLayout,
 			// flex/flex_layout_algorithm.cc:720, :802 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not collectItems'
-			// itemSizingSpace: its IsInsideFlexibleBox would skip calc()
-			// min/max lengths (LOU-820).
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 			availCross := LogicalSize{InlineSize: line.crossSize, BlockSize: Indefinite}
 			if isRow {
 				availCross = LogicalSize{InlineSize: Indefinite, BlockSize: line.crossSize}

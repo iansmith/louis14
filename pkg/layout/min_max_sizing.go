@@ -620,7 +620,7 @@ func computeMinMaxSizesWithAlgorithm(node *LayoutInputNode, ctx *LayoutContext, 
 		return MinMaxSizes{MinContent: override, MaxContent: override}
 	}
 	// A default size does not come from the children either (length_utils.cc:
-	// 1917-1926).
+	// 1917-1926 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	if size, ok := defaultIntrinsicContentInlineSize(node); ok {
 		return singleMinMaxSize(size)
 	}
