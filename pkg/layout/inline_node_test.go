@@ -45,14 +45,20 @@ func registerTestFont(t testing.TB, fonts text.FontConfig, family, file string) 
 // rule and open another: see firstLine.
 func collectShapedItems(t testing.TB, fonts text.FontConfig, style, content string) *InlineItemsData {
 	t.Helper()
+	tree := shapedItemsTree(t, fonts, style, content)
+	data, _ := prepareInlineLayout(tree, fonts, NewWritingDirectionMode(tree.Style()).Dir)
+	return data
+}
+
+// shapedItemsTree returns collectShapedItems' #m.
+func shapedItemsTree(t testing.TB, fonts text.FontConfig, style, content string) *LayoutInputNode {
+	t.Helper()
 	page := `<!DOCTYPE html><html lang="en"><style>#m { font:20px ` + notoSerifFamily + `;` + style + `}</style><div id="m">` + content + `</div>`
 	doc, err := html.Parse(page)
 	if err != nil {
 		t.Fatalf("parse %q: %v", page, err)
 	}
-	tree := layoutTreeOf(doc, doc.Root.ElementByID("m"), fonts)
-	data, _ := prepareInlineLayout(tree, fonts, NewWritingDirectionMode(tree.Style()).Dir)
-	return data
+	return layoutTreeOf(doc, doc.Root.ElementByID("m"), fonts)
 }
 
 // collectShapedInlines returns the inline items of node with their shape
