@@ -411,11 +411,15 @@ func TestWithoutSizeAdjust(t *testing.T) {
 	fr := NewFontRegistry()
 	path := sizeAdjustFace(t, fr, "size-adjust: 150%;")
 	const position = variedPathSeparator + "77676874" + "700"
-	if got, want := fr.withoutSizeAdjust(path+position), fr.withoutSizeAdjust(path)+position; got != want || fr.withoutSizeAdjust(path) == path {
-		t.Errorf("path = %q, want %q", got, want)
+	unadjusted := withoutSizeAdjust(path)
+	if unadjusted == path {
+		t.Errorf("path = %q, still with the size-adjust descriptor", path)
+	}
+	if got := withoutSizeAdjust(path + position); got != unadjusted+position {
+		t.Errorf("path = %q, want %q", got, unadjusted+position)
 	}
 	latin := latinFont().PrimaryFontPath()
-	if got := fr.withoutSizeAdjust(latin + position); got != latin+position {
+	if got := withoutSizeAdjust(latin + position); got != latin+position {
 		t.Errorf("path = %q, want %q", got, latin+position)
 	}
 }

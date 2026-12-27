@@ -392,9 +392,10 @@ func (rc *rangeContext) shapeRangeOf(text string, size float64, features []texts
 
 // shapeRangeWithCaps is shapeRange for text of the case behavior in a
 // font-variant-caps other than normal, with font at the path and size of
-// adjustedFont, which supports the property as support says (HarfBuzzShaper::ShapeSegment, :1035-1064 @
-// feb46ee808abee961e9321277b70b55697d3f8ad): the text is put in the case, and the
-// features of the property go before the others.
+// adjustedFont, which supports the property as support says: the text is put in
+// the case, and the features of the property go before the others
+// (HarfBuzzShaper::ShapeSegment, :1035-1064 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (rc *rangeContext) shapeRangeWithCaps(support openTypeCapsSupport, behavior SmallCapsBehavior, font FontDataForRangeSet, adjustedFont fontPlatformData, start, end int, direction textshape.Direction, script language.Script, mode variationSelectorMode, hanKerning []FontFeatureRange) []ShapeResultGlyph {
 	mapped := rc.caps.caseMapping.fill(support.needsCaseChange(behavior), start, end)
 	features := append(support.fontFeatureToUse(behavior).features(), rc.caps.features...)

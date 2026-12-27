@@ -214,25 +214,7 @@ func (f *Font) smallCapsFontData(fontPath string, description FontDescription) s
 		computedSize = fc.sizeAdjust.computedSize
 	}
 	return simpleFontData{platformData: fontPlatformData{
-		fontPath: fc.Registry.withoutSizeAdjust(UnsizedFontPath(fontPath)),
+		fontPath: withoutSizeAdjust(UnsizedFontPath(fontPath)),
 		size:     math.Round(float64(float32(computedSize) * kSmallCapsFontSizeMultiplier)),
 	}}
-}
-
-// withoutSizeAdjust returns the path of the font at fontPath, which has no
-// sizes (UnsizedFontPath), without the size-adjust descriptor of its face, and
-// at the same variation position.
-func (fr *FontRegistry) withoutSizeAdjust(fontPath string) string {
-	base := baseFontPath(fontPath)
-	if _, ok := sizeAdjustByPath.Load(base); !ok || fr == nil {
-		return fontPath
-	}
-	fr.mu.Lock()
-	defer fr.mu.Unlock()
-	for i := range fr.entries {
-		if e := &fr.entries[i]; e.path() == base {
-			return e.unadjustedPath() + fontPath[len(base):]
-		}
-	}
-	return fontPath
 }
