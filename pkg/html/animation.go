@@ -387,7 +387,7 @@ const (
 // (core/animation/animation.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The
 // script binding that hands the promise to JS observes it through Bind.
 type AnimationPromise struct {
-	timeline                     *DocumentTimeline
+	executionContext             *ExecutionContext
 	state                        AnimationPromiseState
 	onResolve, onReject, onReset func()
 }
@@ -405,12 +405,12 @@ func (p *AnimationPromise) Bind(onResolve, onReject, onReset func()) {
 // (bindings/core/v8/script_promise_property.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (p *AnimationPromise) GetState() AnimationPromiseState { return p.state }
 
-// IsContextDestroyed reports whether the script context the promise belongs to
-// has ended with its document (Document.Shutdown): it settles no more, and
-// script gets none. Mirrors ScriptPromiseProperty::GetExecutionContext, which
+// IsContextDestroyed reports whether the execution context of the promise's
+// animation has ended (Document.Shutdown): it settles no more, and script
+// gets none. Mirrors ScriptPromiseProperty::GetExecutionContext, which
 // is null then (bindings/core/v8/script_promise_property.h:154-159 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (p *AnimationPromise) IsContextDestroyed() bool { return p.timeline.contextDestroyed }
+func (p *AnimationPromise) IsContextDestroyed() bool { return p.executionContext.IsContextDestroyed() }
 
 // Resolve mirrors ScriptPromiseProperty::Resolve
 // (bindings/core/v8/script_promise_property.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A promise that is not
@@ -1090,7 +1090,7 @@ func (a *Animation) CommitFinishNotification() {
 // on first use.
 func (a *Animation) Finished() *AnimationPromise {
 	if a.finishedPromise == nil {
-		a.finishedPromise = &AnimationPromise{timeline: a.timeline}
+		a.finishedPromise = &AnimationPromise{executionContext: a.GetExecutionContext()}
 		// Defer resolving the finished promise if the finish notification
 		// task is pending.
 		if a.CalculateAnimationPlayState() == AnimationPlayStateFinished && !a.pendingFinishNotification {
@@ -1106,7 +1106,7 @@ func (a *Animation) Finished() *AnimationPromise {
 func (a *Animation) Ready() *AnimationPromise {
 	isPending := a.PendingInternal()
 	if a.readyPromise == nil {
-		a.readyPromise = &AnimationPromise{timeline: a.timeline}
+		a.readyPromise = &AnimationPromise{executionContext: a.GetExecutionContext()}
 		if !isPending {
 			a.readyPromise.Resolve()
 		}
@@ -1120,6 +1120,18 @@ func (a *Animation) Ready() *AnimationPromise {
 func (a *Animation) rejectAndResetPromise(p *AnimationPromise) {
 	p.Reject()
 	p.Reset()
+}
+
+// GetExecutionContext mirrors Animation::GetExecutionContext
+// (core/animation/animation.cc:2331 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): nil for an animation with no
+// timeline. Once it has ended the animation sends no event and settles no
+// promise.
+func (a *Animation) GetExecutionContext() *ExecutionContext {
+	if a.timeline == nil {
+		return nil
+	}
+	return a.timeline.executionContext
 }
 
 // SetOutdated mirrors Animation::SetOutdated
@@ -1142,7 +1154,7 @@ func (a *Animation) SetOutdated() {
 // servicing in later frames. content_->UpdateInheritedTime lets the effect
 // notify its event delegate; louis14 samples the effect's values from the
 // animation's current time during style resolution instead of caching them
-// there.
+// there. An animation whose execution context has ended notifies nobody.
 //
 // Blink returns `!inactive_ || TimeToEffectChange()`. An inactive animation is
 // idle or finished: an idle one has no start time and a finished one has a
@@ -1155,7 +1167,7 @@ func (a *Animation) Update(reason TimingUpdateReason) bool {
 	if !idle && reason == TimingUpdateForAnimationFrame {
 		a.UpdateFinishedState(updateTypeContinuous, notificationTypeAsync)
 	}
-	if a.content != nil {
+	if a.content != nil && !a.GetExecutionContext().IsContextDestroyed() {
 		var inheritedTime AnimationTimeDelta
 		if !idle {
 			inheritedTime, _ = a.CurrentTimeInternal()

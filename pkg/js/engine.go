@@ -74,8 +74,12 @@ type Engine struct {
 	// isChildFrame is true for the engine of a child frame's document
 	// (loadChildFrame).
 	isChildFrame bool
-	// destroyed is true once that frame is gone (isContextDestroyed).
+	// destroyed is true once that frame has another document, or its owner
+	// another source (isContextDestroyed).
 	destroyed bool
+	// executionContext is the one of the document that its timers run in
+	// (resume).
+	executionContext *html.ExecutionContext
 
 	// frameCallbacks are the requestAnimationFrame callbacks waiting for
 	// their frame, callbacksToInvoke the ones the frame in progress is
@@ -340,7 +344,7 @@ func (e *Engine) postTask(fn func()) *postedTask {
 
 // runPostedTasks runs the queued tasks in order, including any they post. An
 // image a style requested in one task has loaded in the next. The tasks of a
-// document whose frame is gone do not run.
+// document whose frame is out of the page wait until it is back.
 func (e *Engine) runPostedTasks() {
 	e.finishStyleImageLoads()
 	for len(e.tasks) > 0 && !e.isContextDestroyed() {
@@ -351,7 +355,6 @@ func (e *Engine) runPostedTasks() {
 			e.finishStyleImageLoads()
 		}
 	}
-	e.tasks = nil
 }
 
 // CurrentSelection returns the document's current DOM Selection/Range
@@ -498,6 +501,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 // scripts left waiting is the event loop's.
 func (e *Engine) load(doc *html.Document) {
 	e.doc = doc
+	e.executionContext = doc.GetExecutionContext()
 	// The document starts with nothing of the document an earlier Execute
 	// ran: an ImageLoader belongs to its element, a document's destruction
 	// revokes its blob: URLs (PublicURLManager::ContextDestroyed,

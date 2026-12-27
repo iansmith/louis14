@@ -1,6 +1,7 @@
 package js
 
 import (
+	"cmp"
 	"container/heap"
 	"errors"
 	"fmt"
@@ -39,7 +40,7 @@ type eventLoop struct {
 	// page is the engine of the page's top-level document, and engines the
 	// engines of all its documents that have script, page first, in tree
 	// order. A frame's engine is in it from the start of its document's load
-	// until the frame is gone (Engine.isContextDestroyed).
+	// until the frame is gone for good (Engine.isContextDestroyed).
 	page    *Engine
 	engines []*Engine
 	// documents are the documents of the page, its own first, in tree
@@ -84,7 +85,7 @@ type eventLoop struct {
 
 	// frameOwners has the element that embeds each document a layout pass
 	// loaded into a frame of the page (noteDocuments), or did until another
-	// document replaced it (currentDocument) or the frame was removed.
+	// document replaced it (currentDocument). A removed owner embeds it still.
 	frameOwners map[*html.Document]*html.Node
 
 	// styleImages holds the images the styles of each document requested, by
@@ -117,7 +118,7 @@ func newEventLoop(page *Engine, documentTime time.Duration, timeOrigin int64) *e
 	}
 }
 
-// shutdown ends the script contexts of the page and lets go of all but the
+// shutdown takes the page's documents off the loop and lets go of all but the
 // page's own engine, which its caller may keep.
 func (l *eventLoop) shutdown() {
 	l.stopDocument(l.page.doc)
@@ -158,12 +159,14 @@ func (l *eventLoop) forEachDocument(step func(doc *html.Document)) {
 }
 
 // delayedTask is a task the event loop runs at a time of its own (schedule):
-// a timer that fires, a message that arrives. It does not run once the
-// context of its engine is destroyed, as a task of a document's
-// FrameScheduler does not.
+// a timer that fires, a message that arrives. It does not run once
+// executionContext, the one its engine's document had when it was made, is
+// destroyed, as a task of a document's FrameScheduler does not; a timer is
+// given the next one (Engine.resume).
 type delayedTask struct {
-	engine *Engine
-	run    func() error
+	engine           *Engine
+	executionContext *html.ExecutionContext
+	run              func() error
 	// due is the time the task is due at, and sequence the order it was
 	// scheduled in among those due at the same time. heapIndex is its place
 	// in the queue, -1 while it is not queued.
@@ -172,9 +175,14 @@ type delayedTask struct {
 	heapIndex int
 }
 
+// compare orders tasks as they run: by due time, then as they were scheduled.
+func (t *delayedTask) compare(other *delayedTask) int {
+	return cmp.Or(cmp.Compare(t.due, other.due), cmp.Compare(t.sequence, other.sequence))
+}
+
 // newDelayedTask returns a task of e that runs step, not yet scheduled.
 func newDelayedTask(e *Engine, step func() error) delayedTask {
-	return delayedTask{engine: e, run: step, heapIndex: -1}
+	return delayedTask{engine: e, executionContext: e.doc.GetExecutionContext(), run: step, heapIndex: -1}
 }
 
 // delayedTaskQueue is a heap of tasks by due time, then by the order they
@@ -184,10 +192,7 @@ type delayedTaskQueue []*delayedTask
 
 func (q delayedTaskQueue) Len() int { return len(q) }
 func (q delayedTaskQueue) Less(i, j int) bool {
-	if q[i].due != q[j].due {
-		return q[i].due < q[j].due
-	}
-	return q[i].sequence < q[j].sequence
+	return q[i].compare(q[j]) < 0
 }
 func (q delayedTaskQueue) Swap(i, j int) {
 	q[i], q[j] = q[j], q[i]
@@ -223,11 +228,12 @@ func (l *eventLoop) unschedule(task *delayedTask) {
 }
 
 // nextDelayedTask returns the task that is due first, or nil when there is
-// none.
+// none. The timers of a frame that is back in the page are due again.
 func (l *eventLoop) nextDelayedTask() *delayedTask {
+	l.forEachEngine((*Engine).resume)
 	for len(l.delayedTasks) > 0 {
 		task := l.delayedTasks[0]
-		if !task.engine.isContextDestroyed() {
+		if !task.engine.isContextDestroyed() && !task.executionContext.IsContextDestroyed() {
 			return task
 		}
 		l.unschedule(task)
@@ -426,6 +432,11 @@ func (c *domTimerCoordinator) install(timer *domTimer) {
 		c.timers = make(map[int64]*domTimer)
 	}
 	c.timers[timer.id] = timer
+}
+
+// inDueOrder returns the timers in the order they fire in.
+func (c *domTimerCoordinator) inDueOrder() []*domTimer {
+	return slices.SortedFunc(maps.Values(c.timers), func(a, b *domTimer) int { return a.compare(&b.delayedTask) })
 }
 
 // clearTimer is clearTimeout and clearInterval. Mirrors DOMTimer::RemoveByID

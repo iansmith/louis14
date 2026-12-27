@@ -17,7 +17,7 @@ import (
 // Engine of its own, so a goja runtime of its own: its scripts see their own
 // globals, document and named elements, and nothing of the embedding page's.
 // Its tasks, timers and animation frames run on the page's event loop
-// (eventLoop), until the frame is gone (isContextDestroyed).
+// (eventLoop) while the frame is there (isContextDestroyed).
 //
 // A value belongs to the runtime that made it, so nothing crosses the two
 // scopes but the DOM itself, which a scope reaches through contentDocument,
@@ -31,8 +31,9 @@ import (
 //     scripts registered (domContext.eventListeners), so an event the page
 //     dispatches at a node of the frame's document does not reach the
 //     frame's listeners, nor the other way round. Blink keeps listeners on
-//     the node. A frame without script has no engine: the page's dispatches
-//     the events of its animations.
+//     the node. The events of transitions and animations do reach the
+//     listeners of every scope, those of the document's own first
+//     (dispatchAnimationFrameEvents); stopPropagation holds in one scope.
 //   - The computed style of an element in a frame that is not displayed:
 //     getComputedStyle has none, where Element::EnsureComputedStyle
 //     (core/dom/element.cc:10094 @
@@ -48,8 +49,11 @@ import (
 //     the window of a frame navigated by then receives no message. A frame
 //     whose source is taken away, or cannot be fetched, has no document,
 //     where Blink shows an empty one or an error page.
-//   - The window of a frame that is removed and inserted again: Blink makes
-//     another, here the frame's document is another and its window the same.
+//   - Another document and window for a frame that is removed and inserted
+//     again: Blink loads its source anew. Here it keeps the ones it had,
+//     without the animations that ran (html.Document.Shutdown), and its
+//     scripts go on (isContextDestroyed). contentDocument is that document,
+//     not null, while the frame is out of the page.
 //   - The time origin of a frame's document (DocumentLoadTiming::
 //     ReferenceMonotonicTime, which DocumentTimeline::CalculateZeroTime,
 //     core/animation/document_timeline.cc:150-157 @
@@ -103,24 +107,29 @@ func (l *eventLoop) noteDocuments(doc *html.Document) {
 }
 
 // startDocument puts doc on the event loop, a document new to the page or one
-// that is still in its frame after its script context ended, its owner's
-// source having changed and changed back (isContextDestroyed): its animation
+// that is still in its frame after it was taken off, its owner's source having
+// changed and changed back (isContextDestroyed): its animation
 // clock follows the loop's time between frames, its animations notify a
 // finished state in a microtask, and its transitions and animations queue an
-// event only when a listener for it exists. A frame's document needs these
-// with no script of its own: the page's script can reach its animations and add
-// listeners in it. They are the page's engine's then (engineOf).
+// event only when a listener for it exists, in any document's script. A
+// frame's document needs these with no script of its own: the page's script can
+// reach its animations and add listeners in it.
 func (l *eventLoop) startDocument(doc *html.Document) {
 	doc.AnimationClock.SetTickClock(func() time.Duration { return l.now })
 	doc.AnimationClock.SetAllowedToDynamicallyUpdateTime(true)
 	doc.EnqueueMicrotask = func(fn func()) { l.engineOf(doc).enqueueMicrotask(fn) }
-	doc.HasListenerType = func(eventType string) bool { return l.engineOf(doc).ctx.hasListenerType(eventType) }
+	doc.HasListenerType = func(eventType string) bool {
+		return slices.ContainsFunc(l.engines, func(e *Engine) bool { return e.ctx.hasListenerType(eventType) })
+	}
 }
 
-// stopDocument takes doc off the event loop and so ends its script context
-// (html.Document.NotifyContextDestroyed): Execute has returned.
+// stopDocument takes doc off the event loop, for good: its frame has another
+// document, or Execute has returned. Its animation clock stands still between
+// frames, and it queues no microtask or event.
 func (l *eventLoop) stopDocument(doc *html.Document) {
-	doc.NotifyContextDestroyed()
+	doc.AnimationClock.SetAllowedToDynamicallyUpdateTime(false)
+	doc.HasListenerType = nil
+	doc.EnqueueMicrotask = nil
 	// For the caller's post-script layout (updateStyleAndLayout), on every
 	// path, including a script error.
 	doc.UpdateActiveStyleSheets()
@@ -193,18 +202,24 @@ func (e *Engine) nameFrame(err error) error {
 	return fmt.Errorf("frame %q: %w", e.doc.Source.URL, err)
 }
 
-// frameOwner returns the element that embeds doc as its content document. nil
-// is the answer for a top-level document, for one that another has replaced in
-// its frame, and for the document of a frame that is gone, or in one that is
-// (html.Node.DisconnectContentFrame). Mirrors Document::LocalOwner →
-// Frame::DeprecatedLocalOwner, which a frame detached from its owner no longer
-// has (Frame::Detach, core/frame/frame.cc:112 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// frameOwner returns the element that embeds doc as its content document,
+// while it is in a document. nil is the answer for a top-level document, for
+// one that another has replaced in its frame, and for the document of a frame
+// that is gone. Mirrors Document::LocalOwner → Frame::DeprecatedLocalOwner,
+// which a frame detached from its owner no longer has (Frame::Detach,
+// core/frame/frame.cc:112 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (l *eventLoop) frameOwner(doc *html.Document) *html.Node {
-	if owner := l.frameOwners[doc]; owner != nil && owner.NestedDocument == doc {
+	if owner := l.frameOwners[doc]; owner != nil && owner.NestedDocument == doc && isInItsDocument(owner) {
 		return owner
 	}
 	return nil
+}
+
+// isInItsDocument reports whether owner, a frame owner, is in a document's
+// tree, not removed from it.
+func isInItsDocument(owner *html.Node) bool {
+	container := owner.GetDocument()
+	return container != nil && isInDocument(owner, container)
 }
 
 // currentDocument returns the document now in the frame doc was loaded into:
@@ -217,16 +232,20 @@ func (l *eventLoop) currentDocument(doc *html.Document) *html.Document {
 	return doc
 }
 
-// awaitsDocument reports whether a frame of the page that had a document has
-// none now, or one its owner's source no longer names, so that a layout pass
-// would load another (layout.AwaitsContentDocument). It goes on doing so while
-// the frame is not displayed, or its source does not load. No Blink analog:
-// Blink loads a frame when its owner is inserted or its source set.
-func (l *eventLoop) awaitsDocument() bool {
+// frameAwaitsLayout reports whether a layout pass would change the documents of
+// the page: a frame that had one has none now, or one its owner's source no
+// longer names (layout.AwaitsContentDocument), or it was inserted again after
+// the last pass, which did not reach it (noteDocuments). The first goes on
+// being so while the source does not load. No Blink analog: Blink loads a frame
+// when its owner is inserted or its source set.
+func (l *eventLoop) frameAwaitsLayout() bool {
 	for _, owner := range l.frameOwners {
 		container := owner.GetDocument()
-		if container != nil && l.isCurrent(container) && isInDocument(owner, container) &&
-			layout.AwaitsContentDocument(owner, container.BaseDir) {
+		if container == nil || !isInDocument(owner, container) || !l.isCurrent(container) {
+			continue
+		}
+		if layout.AwaitsContentDocument(owner, container.BaseDir) ||
+			owner.NestedDocument != nil && !slices.Contains(l.documents, owner.NestedDocument) {
 			return true
 		}
 	}
@@ -243,44 +262,94 @@ func (l *eventLoop) parentDocument(doc *html.Document) *html.Document {
 }
 
 // isAttached reports whether doc is shown in a frame of the page: whether it
-// is the page's top-level document, or its frame is still there, and so those
-// around it. A frame pointed at another source shows the document it has until
+// is the page's top-level document, or the frames around it are all still
+// there. A frame pointed at another source shows the document it has until
 // the next one is loaded.
 func (l *eventLoop) isAttached(doc *html.Document) bool {
-	return doc == l.page.doc || l.frameOwner(doc) != nil
-}
-
-// isCurrent reports whether doc is attached and no frame around it has been
-// pointed at another source (layout.FrameOwnerAttributeSet).
-func (l *eventLoop) isCurrent(doc *html.Document) bool {
 	for doc != nil && doc != l.page.doc {
-		if doc.Source.Container == nil {
-			return false
-		}
 		doc = l.parentDocument(doc)
 	}
 	return doc != nil
 }
 
+// frameState is what has become of the frame a document is in (frameState).
+type frameState int
+
+const (
+	// frameGone: the frame has another document, or its owner another source
+	// (layout.FrameOwnerAttributeSet), or a frame around it has. That is for
+	// good.
+	frameGone frameState = iota
+	// frameRemoved: the frame, or one around it, is out of the page. Its
+	// document is shown again when that one is inserted.
+	frameRemoved
+	// frameCurrent: the document is shown in the page, or is the page's.
+	frameCurrent
+)
+
+// frameState returns the state of doc's frame. Where a frame is out of the page
+// what became of those around it does not matter yet.
+func (l *eventLoop) frameState(doc *html.Document) frameState {
+	for doc != l.page.doc {
+		owner := l.frameOwners[doc]
+		if doc.Source.Container == nil || owner == nil || owner.NestedDocument != doc {
+			return frameGone
+		}
+		if !isInItsDocument(owner) {
+			return frameRemoved
+		}
+		doc = owner.GetDocument()
+	}
+	return frameCurrent
+}
+
+// isCurrent reports whether doc is attached and no frame around it has been
+// pointed at another source.
+func (l *eventLoop) isCurrent(doc *html.Document) bool { return l.frameState(doc) == frameCurrent }
+
 // isContextDestroyed reports whether the engine's document is a frame's that
 // is gone, or about to be (isCurrent): removed from its page, pointed at
-// another source, or in a frame that is. The first call to find that takes the
-// engine from the event loop, for good, and ends the script context, as the
-// document's end does (html.Document.Shutdown). Mirrors ContextLifecycleNotifier::IsContextDestroyed
+// another source, or in a frame that is. No script of it runs then. Mirrors
+// ContextLifecycleNotifier::IsContextDestroyed
 // (platform/context_lifecycle_notifier.h:26), which is true from
 // LocalDOMWindow::FrameDestroyed on (core/frame/local_dom_window.cc:1116-1148
 // @ feb46ee808abee961e9321277b70b55697d3f8ad, :1114-1147 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
-// Divergence: a navigated frame's document lives on in Blink until the next
-// one is ready; here its scripts stop at once.
+// Divergences: a frame that is only removed keeps its document, and its scripts
+// go on when it is inserted again (resume); Blink loads another document. For
+// the others the first call to find the frame gone takes the engine from the
+// event loop, for good. A navigated frame's document lives on in Blink until
+// the next one is ready; here its scripts stop at once.
 func (e *Engine) isContextDestroyed() bool {
-	if e.destroyed || !e.isChildFrame || e.isCurrent(e.doc) {
+	if e.destroyed || !e.isChildFrame {
 		return e.destroyed
+	}
+	switch e.frameState(e.doc) {
+	case frameCurrent:
+		return false
+	case frameRemoved:
+		return true
 	}
 	e.destroyed = true
 	// A new slice: the loop may be going over the old one.
 	e.engines = slices.DeleteFunc(slices.Clone(e.engines), func(engine *Engine) bool { return engine == e })
-	e.doc.NotifyContextDestroyed()
+	e.stopDocument(e.doc)
 	return true
+}
+
+// resume lets the timers of the engine's document go on in the execution
+// context it has now, if its frame was removed and inserted again. A timer that
+// came due in between fires now, once.
+func (e *Engine) resume() {
+	if !e.executionContext.IsContextDestroyed() {
+		return
+	}
+	e.executionContext = e.doc.GetExecutionContext()
+	for _, timer := range e.timers.inDueOrder() {
+		timer.executionContext = e.executionContext
+		if timer.heapIndex < 0 {
+			e.schedule(&timer.delayedTask, max(timer.due, e.now))
+		}
+	}
 }
