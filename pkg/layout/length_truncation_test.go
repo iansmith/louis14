@@ -155,16 +155,20 @@ func TestResolveMarginsAndPadding_TruncateTowardZero(t *testing.T) {
 	}
 }
 
-// fit-content()'s argument is a length like any other.
-func TestResolveFitContentInlineSize_TruncatesArgument(t *testing.T) {
-	minMax := MinMaxSizes{MaxContent: 1000}
-	for value, want := range map[string]float64{
-		"fit-content(0.2px)":             12.0 / 64,
-		"fit-content(66.67%)":            4266.0 / 64,
-		"fit-content(calc(10% + 0.2px))": 652.0 / 64,
+// The argument of a track's fit-content() is a length like any other. Each
+// width is Chrome 159's.
+func TestFitContentTrack_TruncatesArgument(t *testing.T) {
+	const float = `<div style="float:left;width:40px;height:5px"></div>`
+	for track, want := range map[string]float64{
+		"fit-content(0.2px)":              12.0 / 64,
+		"fit-content(66.67px)":            4266.0 / 64,
+		"fit-content(calc(10px + 0.2px))": 652.0 / 64,
+		"fit-content(90px)":               80, // the max-content size
 	} {
-		if got := ResolveFitContentInlineSize(value, makeStyle(), minMax, 100); got != want {
-			t.Errorf("%s = %v, want %v", value, got, want)
+		fl := layoutFallbackHTML(t, `<!DOCTYPE html><body><div style="display:grid;width:100px;grid-template-columns:`+track+`">`+
+			`<div id=d style="overflow:hidden">`+float+float+`</div></div></body>`, nil)
+		if d := findBox(fl.root, byID("d")); d == nil || d.Width != want {
+			t.Errorf("%s: %s, want %v wide", track, boxDims(d), want)
 		}
 	}
 }
