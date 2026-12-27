@@ -10,17 +10,20 @@
 <input id="vertical" style="writing-mode: vertical-rl; width: 30px; height: 160px" value="X  XpX">
 <input id="ellipsis" style="text-overflow: ellipsis" value="X  XpX"><input id="rtl-ellipsis" dir="rtl" style="text-overflow: ellipsis" value="XpX  X"><input id="rtl-override" dir="rtl" style="text-overflow: ellipsis" value="&#x202e;X  XpX">
 <input id="override" value="&#x202e;X  XpX">
+<!-- The direction of the text, not of the field, says where the line starts. -->
+<input id="plaintext" style="unicode-bidi: plaintext" value="&#x200f;&#x202e;X  XpX"><input id="rtl-plaintext" dir="rtl" style="unicode-bidi: plaintext" value="X  XpX">
 <pre id="log"></pre>
 <script>
 	function id(name) { return document.getElementById(name); }
 	var entries = [];
 
 	// Each is scrolled to its end, and then what is named happens to it.
-	["ltr", "rtl", "end", "short", "password", "vertical", "ellipsis", "rtl-ellipsis", "rtl-override", "override"].forEach(function(name) {
+	["ltr", "rtl", "end", "short", "password", "vertical", "ellipsis", "rtl-ellipsis", "rtl-override", "override", "plaintext", "rtl-plaintext"].forEach(function(name) {
 		var field = id(name);
 		function after(action, act) {
 			field.blur();
-			field.scrollLeft = field.dir === "rtl" ? -1000 : 1000;
+			field.scrollLeft = 1000;
+			if (field.scrollLeft === 0) field.scrollLeft = -1000;
 			field.scrollTop = 1000;
 			var before = field.scrollLeft + "," + field.scrollTop;
 			act();
