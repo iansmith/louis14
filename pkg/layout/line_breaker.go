@@ -1532,7 +1532,6 @@ func (lb *LineBreaker) newShapingLineBreaker(item *InlineItem, settings lineBrea
 		func(start, end int, options text.ShapeOptions) *text.ShapeResult {
 			return shaper.shape(item, 0, start, end, options)
 		})
-	// S7 (closing punctuation): SetTextSpacingTrim (:1687 @ feb46ee8).
 	breaker.SetLineStart(lb.lineStartOffset)
 	breaker.SetIsAfterForcedBreak(lb.previousLineHadForcedBreak)
 	// "Reshaping between the last character and trailing spaces is needed only

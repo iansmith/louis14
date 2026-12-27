@@ -249,10 +249,10 @@ func TestLineBreaker_TextSpacingTrimLineEdges(t *testing.T) {
 
 		{"width:780px;letter-spacing:20px;", "国国国）国国", "国<220>国<220>国<220>）<120>/国<220>国<220>"},
 		{"width:780px;letter-spacing:20px;" + trimStart, "国国国（国国国", "国<220>国<220>国<220>/（<120>国<220>国<220>国<220>"},
-		{"width:760px;text-align:justify;", "国国国）国国国）", "国<220>国<220>国<220>）*/国国国）*"},
+		{"width:760px;text-align:justify;text-justify:inter-word;", "国国国）国国国）国国", "国国国）*/国国国）*/国国"},
 		{"width:900px;text-wrap:balance;" + trimStart, "国国国国（国国国国（国国国国", "国国国国/（*国国国国/（*国国国国"},
-		{"width:1100px;text-wrap:pretty;", "国国国国国）国国国国国）国", "国国国国/国）国国国/国国）国"},
-		{"width:750px;", "<bdo dir=rtl>国国国）国国国）</bdo>", "国国国）*/国国/国）"},
+		{"width:1100px;text-wrap:pretty;", "国）国国国国国国国国）国）", "国）国国国/国国国国国）*/国）"},
+		{"width:750px;", "<bdo dir=rtl>国国国）国国国）国</bdo>", "国国国）*/国国国）*/国"},
 		{"width:750px;" + trimStart, "<bdo dir=rtl>国国国（国国国国</bdo>", "国国国/（*国国国/国"},
 		{vertical + "height:700px;", "国国国）国国国）", "国国国）*/国国国）*"},
 		{vertical + "height:700px;" + trimStart, "国国国（国国国）国国", "国国国/（*国国/国）国/国"},

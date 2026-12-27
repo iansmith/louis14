@@ -37,16 +37,22 @@ type ShapingLineBreakerResult struct {
 	// HasTrailingSpaces says that the line has trailing spaces only.
 	HasTrailingSpaces bool
 	// IsOverflow says that no break opportunity fits. When it is false, the
-	// line is at most as wide as the available space, but for a line of
-	// trailing spaces (:454-466), for one whose start was shaped again:
-	// that can be shaped whole without a check (:511-526), or checked against
-	// the space less what its start grew by (:322-326 with :552-556), for one
-	// with an auto-spacing at the end of the breaker's result, which stays in
-	// the line and is not counted (:337-343 with :378-391), and for a
-	// right-to-left one that ends at an auto-spacing: it can be one character
-	// too wide, in Chrome 159 too (fitsWithoutAutoSpacingRTL). Any line
-	// can also be wider by less than one LayoutUnit: the breaker compares the
-	// difference of two positions, each rounded up.
+	// line is at most as wide as the available space, but for:
+	//
+	//   - a line of trailing spaces (:454-466);
+	//   - one whose start was shaped again: it can be shaped whole without a
+	//     check (:511-526), or checked against the space less what its start
+	//     grew by (:322-326 with :552-556);
+	//   - one shaped whole to halve both its start and its end: the space has
+	//     what halving the start gave, and the line has it too (:322-326 with
+	//     :365-368), in Chrome 159 too;
+	//   - one with an auto-spacing at the end of the breaker's result, which
+	//     stays in the line and is not counted (:337-343 with :378-391);
+	//   - a right-to-left one that ends at an auto-spacing: it can be one
+	//     character too wide, in Chrome 159 too (fitsWithoutAutoSpacingRTL).
+	//
+	// Any line can also be wider by less than one LayoutUnit: the breaker
+	// compares the difference of two positions, each rounded up.
 	IsOverflow bool
 	// IsHyphenated says that the break is hyphenated, by the dictionary or by
 	// a soft hyphen. The line has no glyph for the hyphen, and adding one may
@@ -64,7 +70,10 @@ type ShapingLineBreaker struct {
 	breakIterator *LazyLineBreakIterator
 	hyphenation   *Hyphenation
 	// font and description are Blink's font_, for the width of the
-	// auto-spacing in result.
+	// auto-spacing in result. The text-spacing-trim of font is Blink's
+	// text_spacing_trim_ (shaping_line_breaker.h:81), which the line breaker
+	// sets from the same style as font_ (core/layout/inline/
+	// line_breaker.cc:1666-1669 and :1687).
 	font        *Font
 	description FontDescription
 	// spacingWidth is what textAutoSpaceInlineSize returns, once
@@ -119,9 +128,6 @@ func (b *ShapingLineBreaker) SetNoResultIfOverflow() { b.noResultIfOverflow = tr
 // SetIsAfterForcedBreak says whether the current line follows a forced break
 // (shaping_line_breaker.h:80).
 func (b *ShapingLineBreaker) SetIsAfterForcedBreak(value bool) { b.isAfterForcedBreak = value }
-
-// S7 (closing punctuation): SetTextSpacingTrim (shaping_line_breaker.h:81)
-// and its text_spacing_trim_ go here.
 
 // breakOpportunity is a break opportunity offset and its properties
 // (ShapingLineBreaker::BreakOpportunity, shaping_line_breaker.h:111-126).
@@ -236,17 +242,37 @@ func (b *ShapingLineBreaker) isStartOfWrappedLine(offset int) bool {
 	return offset != 0 && offset == b.lineStart && !b.isAfterForcedBreak
 }
 
+// edgeOffset is where the start of a line that is shaped again ends
+// (ShapingLineBreaker::EdgeOffset, shaping_line_breaker.h:97-100).
+type edgeOffset struct {
+	offset int
+	// hanKerning says that the line starts with an opening character that may
+	// be halved.
+	hanKerning bool
+}
+
+// lineStartOptions are the options that shape a line, or its start, up to
+// firstSafe or before.
+func (firstSafe edgeOffset) lineStartOptions() ShapeOptions {
+	return ShapeOptions{IsLineStart: true, HanKerningStart: firstSafe.hanKerning}
+}
+
 // firstSafeOffset is ShapingLineBreaker::FirstSafeOffset (:93-111).
-func (b *ShapingLineBreaker) firstSafeOffset(start int) int {
+func (b *ShapingLineBreaker) firstSafeOffset(start int) edgeOffset {
 	if !b.isStartOfWrappedLine(start) {
 		// When it's not at the start of a wrapped line, disable reshaping.
-		return start
+		return edgeOffset{offset: start}
 	}
-	// S7 (closing punctuation): an opening character at the start of a
-	// wrapped line that may be trimmed is shaped again too (:99-109), which
-	// the han_kerning of Blink's EdgeOffset (shaping_line_breaker.h:97-100)
-	// tells the shape function.
-	return b.result.CachedNextSafeToBreakOffset(start)
+	if b.font.TextSpacingTrim().ShouldTrimStartOfWrappedLine() && MaybeHanKerningOpen(characterAt(b.text(), start)) {
+		// Shape the character again to halve it. That may not happen, if the
+		// font has no features for it or the glyph is not full-width.
+		next := b.breakIterator.endOfCharacterAt(start)
+		if next < b.result.EndIndex() {
+			next = b.result.CachedNextSafeToBreakOffset(next)
+		}
+		return edgeOffset{offset: next, hanKerning: true}
+	}
+	return edgeOffset{offset: b.result.CachedNextSafeToBreakOffset(start)}
 }
 
 // hyphenateWord returns where the word of wordStart to wordEnd is hyphenated
@@ -381,9 +407,9 @@ func (b *ShapingLineBreaker) ShapeLine(start int, availableSpace layoutunit.Layo
 
 	// Early return if it's obvious that breaking isn't necessary, before
 	// EnsurePositionData (:284-300).
-	// S7 (closing punctuation): not when the start of this wrapped line may
-	// be trimmed (:287-289).
 	if start == rangeStart && b.result.SnappedWidth().LessEqual(availableSpace) &&
+		// Disable if the line start may be trimmed. See firstSafeOffset.
+		!(b.isStartOfWrappedLine(start) && b.font.TextSpacingTrim().ShouldTrimStartOfWrappedLine()) &&
 		// Disable if the line start needs reshape.
 		b.result.IsStartSafeToBreak() {
 		setBreakOffset(atRangeEnd, text, resultOut)
@@ -403,9 +429,9 @@ func (b *ShapingLineBreaker) ShapeLine(start int, availableSpace layoutunit.Layo
 	// reshaped (:310-327).
 	var lineStartResult *ShapeResult
 	firstSafe := b.firstSafeOffset(start)
-	if firstSafe != start {
-		firstSafePosition := b.result.CachedPositionForOffset(firstSafe - rangeStart)
-		lineStartResult = b.shape(start, firstSafe, ShapeOptions{IsLineStart: true})
+	if firstSafe.offset != start {
+		firstSafePosition := b.result.CachedPositionForOffset(firstSafe.offset - rangeStart)
+		lineStartResult = b.shape(start, firstSafe.offset, firstSafe.lineStartOptions())
 		// Adjust the available space to take the reshaping into account.
 		oldWidth := flipRtl(rtl, firstSafePosition.Sub(startPosition))
 		if diff := oldWidth.Sub(lineStartResult.SnappedWidth()); !diff.IsZero() {
@@ -426,24 +452,50 @@ func (b *ShapingLineBreaker) ShapeLine(start int, availableSpace layoutunit.Layo
 		candidateBreak = b.result.AdjustOffsetForAutoSpacing(text, b.textAutoSpaceInlineSize(), candidateBreak, endPosition)
 	}
 
-	// S7 (closing punctuation): extend candidateBreak if the next character
-	// fits by applying the HanKerning at the line end (:345-376). It sets
-	// lastSafe and lineEndResult, and may drop lineStartResult.
+	// candidateBreak should be >= start, but rounding errors can chime in
+	// when comparing floats. See ShapeLineZeroAvailableWidth. Blink does this
+	// only after the block below (:393-395), which would then shape text
+	// before the line.
+	candidateBreak = max(candidateBreak, start)
+
+	// Extend candidateBreak if the next character can fit by halving it at
+	// the line end (:345-376).
 	var lastSafe int
 	var lineEndResult *ShapeResult
+	if candidateBreak < rangeEnd && MaybeHanKerningClose(characterAt(text, candidateBreak)) && b.font.TextSpacingTrim().ShouldTrimEnd() {
+		if adjusted := b.breakIterator.endOfCharacterAt(candidateBreak); b.breakIterator.IsBreakable(adjusted) {
+			lastSafe = b.result.CachedPreviousSafeToBreakOffset(candidateBreak)
+			var options ShapeOptions
+			if lastSafe < firstSafe.offset {
+				// The line is shaped whole.
+				lastSafe = start
+				if firstSafe.offset != start {
+					options = firstSafe.lineStartOptions()
+				}
+			}
+			options.HanKerningEnd = true
+			lineEndResult = b.shape(lastSafe, adjusted, options)
+			widthToLastSafe := flipRtl(rtl, b.result.CachedPositionForOffset(lastSafe-rangeStart).Sub(startPosition))
+			// The space has what the start of the line shrank by, also when
+			// lineEndResult has that start: see IsOverflow.
+			if widthToLastSafe.Float64()+lineEndResult.Width <= availableSpace.Float64() {
+				candidateBreak = adjusted
+			} else {
+				lineEndResult = nil
+			}
+		}
+	}
 
 	if candidateBreak >= rangeEnd {
 		// The result does not have glyphs to fill the available space, and
 		// thus unable to compute. Return the result up to rangeEnd (:378-391).
 		setBreakOffset(atRangeEnd, text, resultOut)
-		// S7 (closing punctuation): with a lineEndResult of the hook above,
-		// the line is concatShapeResults's (:383-388).
-		return b.shapeToEnd(start, lineStartResult, firstSafe, rangeStart, rangeEnd)
+		if lineEndResult != nil {
+			return b.concatShapeResults(firstSafe.offset, lastSafe, lineStartResult, lineEndResult)
+		}
+		return b.shapeToEnd(start, lineStartResult, firstSafe.offset, rangeStart, rangeEnd)
 	}
 
-	// candidateBreak should be >= start, but rounding errors can chime in
-	// when comparing floats. See ShapeLineZeroAvailableWidth.
-	candidateBreak = max(candidateBreak, start)
 	// Blink's start + 1: no break is before it.
 	afterStart := b.breakIterator.endOfCharacterAt(start)
 
@@ -506,7 +558,7 @@ func (b *ShapingLineBreaker) ShapeLine(start int, availableSpace layoutunit.Layo
 	if opportunity.offset >= rangeEnd {
 		setBreakOffset(atRangeEnd, text, resultOut)
 		if resultOut.IsOverflow {
-			return b.shapeToEnd(start, lineStartResult, firstSafe, rangeStart, rangeEnd)
+			return b.shapeToEnd(start, lineStartResult, firstSafe.offset, rangeStart, rangeEnd)
 		}
 		opportunity.offset = rangeEnd
 		// Avoid re-shape if at the end of the range.
@@ -542,12 +594,14 @@ func (b *ShapingLineBreaker) ShapeLine(start int, availableSpace layoutunit.Layo
 
 	// If there are no safe-to-break between the start and the break
 	// opportunity, reshape the whole range (:511-526).
-	if firstSafe >= opportunity.offset {
+	if firstSafe.offset >= opportunity.offset {
 		setBreakOffset(opportunity, text, resultOut)
 		checkBreakOffset(resultOut.BreakOffset, start, rangeEnd)
-		// S7 (closing punctuation): a lineEndResult of the hook above is the
-		// whole line here (:517-522).
-		return b.shape(start, opportunity.offset, ShapeOptions{IsLineStart: true}).View()
+		if lineEndResult != nil {
+			// It is the whole line, as no safe offset is before its end.
+			return lineEndResult.View()
+		}
+		return b.shape(start, opportunity.offset, firstSafe.lineStartOptions()).View()
 	}
 
 	if reshapeLineEnd {
@@ -572,8 +626,9 @@ func (b *ShapingLineBreaker) ShapeLine(start int, availableSpace layoutunit.Layo
 			}
 
 			// Moved the opportunity back enough to require reshaping the
-			// whole line. Blink drops lineStartResult here (:555); see below.
-			if lastSafe < firstSafe {
+			// whole line. Blink drops lineStartResult here (:555); see
+			// concatShapeResults.
+			if lastSafe < firstSafe.offset {
 				lastSafe = start
 			}
 
@@ -613,7 +668,7 @@ func (b *ShapingLineBreaker) ShapeLine(start int, availableSpace layoutunit.Layo
 				opportunity = b.nextBreakOpportunity(max(candidateBreak, afterStart), start, rangeEnd)
 				if opportunity.offset >= rangeEnd {
 					setBreakOffset(atRangeEnd, text, resultOut)
-					return b.shapeToEnd(start, lineStartResult, firstSafe, rangeStart, rangeEnd)
+					return b.shapeToEnd(start, lineStartResult, firstSafe.offset, rangeStart, rangeEnd)
 				}
 			}
 			// Loop once more to compute lastSafe for the new break
@@ -628,7 +683,7 @@ func (b *ShapingLineBreaker) ShapeLine(start int, availableSpace layoutunit.Layo
 			_, before := characterBefore(text, lastSafe)
 			// Blink has no max, and DCHECKs (:620-625) that fail when firstSafe
 			// is not safe, as the start of a line that is not shaped again.
-			lastSafe = max(firstSafe, b.result.CachedPreviousSafeToBreakOffset(before))
+			lastSafe = max(firstSafe.offset, b.result.CachedPreviousSafeToBreakOffset(before))
 			lineEndResult = b.result.UnapplyAutoSpacing(b.textAutoSpaceInlineSize(), lastSafe, opportunity.offset)
 		}
 	}
@@ -638,17 +693,9 @@ func (b *ShapingLineBreaker) ShapeLine(start int, availableSpace layoutunit.Layo
 	checkBreakOffset(opportunity.offset, start, rangeEnd)
 	setBreakOffset(opportunity, text, resultOut)
 
-	// A line shaped whole has its start in lineEndResult. Blink drops
-	// lineStartResult in the loop above, and does not have it back when the
-	// line overflows and breaks after firstSafe again: the text before
-	// firstSafe is then missing, against its DCHECKs (:620-625, :653).
-	if lastSafe < firstSafe {
-		lineStartResult = nil
-	}
-
 	// Create shape results for the line by copying from the re-shaped result
 	// (if reshaping was needed) and the original shape results.
-	return b.concatShapeResults(firstSafe, lastSafe, lineStartResult, lineEndResult)
+	return b.concatShapeResults(firstSafe.offset, lastSafe, lineStartResult, lineEndResult)
 }
 
 // concatShapeResults is the line of lineStartResult, the breaker's result
@@ -656,7 +703,11 @@ func (b *ShapingLineBreaker) ShapeLine(start int, availableSpace layoutunit.Layo
 // (ShapingLineBreaker::ConcatShapeResults, :632-655).
 func (b *ShapingLineBreaker) concatShapeResults(firstSafe, lastSafe int, lineStartResult, lineEndResult *ShapeResult) *ShapeResultView {
 	segments := make([]ShapeResultViewSegment, 0, 3)
-	if lineStartResult != nil {
+	// A line shaped whole has its start in lineEndResult. Blink drops
+	// lineStartResult in ShapeLine (:370, :555), and does not have it back when
+	// the line overflows and breaks after firstSafe again: the text before
+	// firstSafe is then missing, against its DCHECKs (:620-625, :653).
+	if lineStartResult != nil && lastSafe >= firstSafe {
 		segments = append(segments, ShapeResultViewSegment{lineStartResult, 0, math.MaxInt})
 	}
 	if lastSafe > firstSafe {
@@ -700,13 +751,13 @@ func (b *ShapingLineBreaker) ShapeLineAt(start, end int) *ShapeResultView {
 	b.result.EnsurePositionData()
 	firstSafe := b.firstSafeOffset(start)
 	var lineStartResult *ShapeResult
-	if firstSafe != start {
-		options := ShapeOptions{IsLineStart: true}
-		if firstSafe >= end {
+	if firstSafe.offset != start {
+		options := firstSafe.lineStartOptions()
+		if firstSafe.offset >= end {
 			// There is no safe-to-break, reshape the whole range.
 			return b.shape(start, end, options).View()
 		}
-		lineStartResult = b.shape(start, firstSafe, options)
+		lineStartResult = b.shape(start, firstSafe.offset, options)
 	}
 
 	var lastSafe int
@@ -717,11 +768,11 @@ func (b *ShapingLineBreaker) ShapeLineAt(start, end int) *ShapeResultView {
 		// A start that is not safe and not the line's can have no safe offset
 		// between it and end: the line is then shaped whole, as in ShapeLine
 		// (:552-556). Blink has a DCHECK here (:720).
-		lastSafe = max(firstSafe, b.result.CachedPreviousSafeToBreakOffset(end))
+		lastSafe = max(firstSafe.offset, b.result.CachedPreviousSafeToBreakOffset(end))
 		if lastSafe != end {
 			lineEndResult = b.shape(lastSafe, end, ShapeOptions{})
 		}
 	}
 
-	return b.concatShapeResults(firstSafe, lastSafe, lineStartResult, lineEndResult)
+	return b.concatShapeResults(firstSafe.offset, lastSafe, lineStartResult, lineEndResult)
 }
