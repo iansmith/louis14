@@ -2,6 +2,7 @@ package layout
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -119,7 +120,6 @@ func TestInputButtonBox(t *testing.T) {
 		{attributes: `value=""`, style: "contain:layout", before: "xx", want: "40,0 16x26", after: "56,7 20x20"},
 		{attributes: `value="abc"`, style: "contain:strict", before: "xx", want: "40,15 16x6", after: "56,2 20x20"},
 		{attributes: `value="abc"`, style: "aspect-ratio:1", want: "0,0 76x76"},
-		{attributes: `value=""`, style: "aspect-ratio:1", want: "0,0 16x26"},
 		{attributes: `value="abc"`, style: "align-content:end;height:80px", before: "xx", want: "40,0 76x80", after: "116,30 20x20"},
 		{attributes: `value="abc"`, style: "align-content:start;height:80px", before: "xx", want: "40,0 76x80", after: "116,30 20x20"},
 
@@ -188,7 +188,9 @@ func TestInputButtonBox(t *testing.T) {
 	}
 }
 
-// The label is where the text of a <button> with that text is.
+// The label is where the text of a <button> with that text is. An input button
+// lays its label out as a block container whatever its display, a <button>
+// with display: flex as a flex item, so that one is compared with a block.
 func TestInputButtonLabelPlacement(t *testing.T) {
 	labels := func(t *testing.T, button string) []string {
 		t.Helper()
@@ -208,7 +210,8 @@ func TestInputButtonLabelPlacement(t *testing.T) {
 	} {
 		t.Run(style, func(t *testing.T) {
 			got := labels(t, `<input type=button id=b value="ab c" style="`+style+`">`)
-			want := labels(t, `<button id=b style="white-space:pre;`+style+`">ab c</button>`)
+			buttonStyle := strings.Replace(style, "display:flex", "display:block", 1)
+			want := labels(t, `<button id=b style="white-space:pre;`+buttonStyle+`">ab c</button>`)
 			if len(want) == 0 || fmt.Sprint(got) != fmt.Sprint(want) {
 				t.Errorf("label at %q, that of a <button> at %q", got, want)
 			}

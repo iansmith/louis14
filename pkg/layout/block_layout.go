@@ -1,12 +1,14 @@
 package layout
 
 import (
+	"math"
 	"strings"
 	"sync/atomic"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/html"
+	"louis14/pkg/text"
 )
 
 // BlockLayoutAlgorithm implements the block formatting context layout.
@@ -2137,6 +2139,16 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			blockCursor = clearedBlock
 		}
 	}
+	// An empty button is as high as a line and has that line's baseline
+	// (block_layout_algorithm.cc:1212-1230 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	if !breaksBeforeEnd && hasLineEvenIfEmpty(bla.node, bla.style) {
+		blockCursor = max(blockCursor, emptyLineBlockSize(bla.style, incomingBreakToken))
+		firstChildBaseline = baselineForEmptyLine(bla.style, wdm, bla.ctx.FontConfig, geom.Border.BlockStart+geom.Padding.BlockStart)
+		lastChildBaseline = firstChildBaseline
+		firstChildBlockOffset, lastChildBlockOffset = 0, 0
+		hasFirstChildBaseline, hasLastChildBaseline = true, true
+	}
 	// Compute final block-size.
 	intrinsicBlockSize := blockCursor
 	// CSS Contain 1 §4.2: size containment — collapse intrinsic block-size to 0
@@ -3594,4 +3606,38 @@ func (bla *BlockLayoutAlgorithm) setupSpaceBuilderForFragmentation(b *Constraint
 // 160-162 @ a9f50e522efa).
 func (bla *BlockLayoutAlgorithm) fragmentainerCapacityForChildren() float64 {
 	return FragmentainerCapacity(bla.containerBuilder, true)
+}
+
+// hasLineEvenIfEmpty reports whether node, without a child, still has the
+// height of a line. Mirrors HasLineEvenIfEmpty (core/layout/
+// block_layout_algorithm.cc:51-99) over LayoutBlock::HasLineIfEmpty
+// (layout_block.cc:361-368), both @ feb46ee808abee961e9321277b70b55697d3f8ad.
+// Not ported: root editable elements, and a node whose inline children are
+// all out of flow, which an input button cannot have.
+func hasLineEvenIfEmpty(node *LayoutInputNode, style *css.Style) bool {
+	return len(node.children) == 0 && style.HasLineIfEmpty()
+}
+
+// emptyLineBlockSize is the block-size of the line hasLineEvenIfEmpty speaks
+// of, which only a first fragment has. Mirrors BlockNode::EmptyLineBlockSize
+// (core/layout/block_node.cc:1231-1237 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func emptyLineBlockSize(style *css.Style, breakToken *BlockBreakToken) float64 {
+	if breakToken.IsBreakInside() {
+		return 0
+	}
+	return style.GetLineHeight()
+}
+
+// baselineForEmptyLine is that line's baseline, from the content edge that is
+// borderPaddingBlockStart into the box. The offset in the border box is a
+// whole number. Mirrors BlockLayoutAlgorithm::BaselineForEmptyLine
+// (core/layout/block_layout_algorithm.cc:3743-3761 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Unlike a line's
+// (leadingAscentDescent), its half-leading is not rounded to a whole number.
+func baselineForEmptyLine(style *css.Style, wdm WritingDirectionMode, fonts text.FontConfig, borderPaddingBlockStart float64) float64 {
+	fontSize, _, _, _, _ := fontPropsFromStyle(style)
+	ascent, descent := blockAscentDescent(fontSize, resolvePrimaryFontPath(style, fonts), fonts.Registry, wdm, wdm.UsesCentralBaselineWithStyle(style))
+	leading := layoutunit.FromFloat64Trunc((style.GetLineHeight() - (ascent + descent)) / 2).Float64()
+	return math.Trunc(borderPaddingBlockStart+ascent+leading) - borderPaddingBlockStart
 }
