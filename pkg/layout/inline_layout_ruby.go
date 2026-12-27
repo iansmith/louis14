@@ -108,9 +108,6 @@ type subLinePlacement struct {
 	// atomicBaseline is the baseline atomic inlines are placed from:
 	// blockBaseline before it is rounded for text.
 	atomicBaseline float64
-	// boxBandTop and boxBandHeight are the line band an inline box fills; a
-	// zero band is the font-box model (emitInlineBox).
-	boxBandTop, boxBandHeight float64
 	// isBaseLine marks a line whose items are items of the line box: the
 	// base line of a column of the line, or of a column in such a base
 	// line. Its text is part of the line's in-flow content: Blink adds the
@@ -245,10 +242,9 @@ func (c rubyColumnEmitter) emitRubyColumnFragments(
 		// baseline lands where the renderer paints any other text fragment
 		// and where emphasis-mark Y is measured from.
 		//
-		// Annotation inline boxes keep the font-box (baseline-anchored)
-		// model: a zero band. The marks of an annotation's own text clear
-		// nothing: the columns in an annotation line are matched against
-		// that line's items only (SetTextEmphasisAnnotationMetrics,
+		// The marks of an annotation's own text clear nothing: the columns
+		// in an annotation line are matched against that line's items only
+		// (SetTextEmphasisAnnotationMetrics,
 		// ruby_utils.cc:942-946 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		subLineEmitter{
 			rubyColumnEmitter: c,
@@ -624,34 +620,26 @@ func (e subLineEmitter) emitInlineBox(boxStack []openSubLineBox, inlinePos float
 	// A self-painting box is in its own paint group, as on any line
 	// (createLineBoxEx's span backgrounds).
 	paintGroup := e.paintGroup(ob.item.EnclosingPaintGroup)
-	selfPainting := IsInlinePaintGroup(ob.item.Style, node)
-	if selfPainting {
+	if IsInlinePaintGroup(ob.item.Style, node) {
 		paintGroup = ob.item
 	}
-	// Vertical model from createLineBoxEx (spanContentBlock): fill the line band
-	// when the font is shorter than the line, else a font box on the baseline.
-	// A self-painting box is always its font box, as every inline box is in
-	// Blink (InlineLayoutStateStack::AddBoxFragmentPlaceholder, core/layout/
-	// inline/inline_box_state.cc:503-544 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the band reaches into the
-	// annotation lines, which its layer would paint over.
+	// As high as its font, on the baseline, like every inline box
+	// (createLineBoxEx; InlineLayoutStateStack::AddBoxFragmentPlaceholder,
+	// core/layout/inline/inline_box_state.cc:503-544 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	boxAscent, boxTextHeight := textFragmentMetrics(ob.style, e.fonts, e.wdm, e.centralBaseline)
-	boxTop, boxBlockSize := e.blockBaseline-boxAscent, boxTextHeight
-	if !selfPainting && e.boxBandHeight > 0 && boxTextHeight < e.boxBandHeight {
-		boxTop, boxBlockSize = e.boxBandTop, e.boxBandHeight
-	}
 	// The box goes before its content, which was added first: it paints
 	// under the content when both are in the box's own layer.
 	e.lineBox.InsertChild(ob.lineIndex, LogicalLineItem{Fragment: &PhysicalFragment{
 		Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
 			InlineSize: inlinePos - ob.startInline,
-			BlockSize:  boxBlockSize,
+			BlockSize:  boxTextHeight,
 		}, e.wdm.WM)),
 		Type:             FragmentBox,
 		PaintGroup:       paintGroup,
 		Node:             node,
 		Style:            ob.style,
 		WritingDirection: e.wdm,
-	}, Offset: LogicalOffset{InlineOffset: ob.startInline, BlockOffset: boxTop}, RelativeOffset: e.relativeOffset, InlineSize: inlinePos - ob.startInline})
+	}, Offset: LogicalOffset{InlineOffset: ob.startInline, BlockOffset: e.blockBaseline - boxAscent}, RelativeOffset: e.relativeOffset, InlineSize: inlinePos - ob.startInline})
 	return boxStack
 }
