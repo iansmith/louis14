@@ -233,6 +233,23 @@ func TestFindTextFragmentMatches_SkipsNonRenderedSubtrees(t *testing.T) {
 	}
 }
 
+// The text of an element html.css hides is no page text, so a text fragment
+// does not match there.
+func TestFindTextFragmentMatches_SkipsHiddenElements(t *testing.T) {
+	for _, tag := range []string{"datalist", "noembed", "noframes", "rp", "template"} {
+		root := &Node{Type: ElementNode, TagName: "body"}
+		hidden, p := buildPara("match "), buildPara("match me")
+		hidden.TagName = tag
+		hidden.Parent, p.Parent = root, root
+		root.Children = []*Node{hidden, p}
+
+		matches := FindTextFragmentMatches(root, []TextFragmentSelector{{Start: "match"}})
+		if len(matches) != 1 || matches[0].StartContainer != p.Children[0] {
+			t.Errorf("<%s>: matches = %v, want one in the <p>", tag, matches)
+		}
+	}
+}
+
 // TestFindTextFragmentMatches_WordBoundaryRequired is a regression test for
 // target-text-003.html's exact bug: the document's own visible text "PASS
 // if there are two segments..." contains "me" as a SUBSTRING of "segments"
