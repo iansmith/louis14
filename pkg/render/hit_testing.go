@@ -1,0 +1,880 @@
+package render
+
+import (
+	"math"
+	"slices"
+
+	"louis14/pkg/css"
+	"louis14/pkg/geometry"
+	"louis14/pkg/geometry/layoutunit"
+	"louis14/pkg/html"
+	"louis14/pkg/layout"
+	"louis14/pkg/layout/svg"
+)
+
+// Hit testing: which node is at a point. It walks the paint tree back to
+// front, as Blink's PaintLayer::HitTest walks the PaintLayers and
+// BoxFragmentPainter::NodeAtPoint their fragments (core/paint/paint_layer.cc
+// and core/paint/box_fragment_painter.cc). Lines of those two files are cited @
+// feb46ee808abee961e9321277b70b55697d3f8ad (Chrome 159).
+
+// hitTestPhase is a phase of the hit test of a layer's own content (Blink
+// HitTestPhase, core/layout/hit_test_phase.h @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+type hitTestPhase int
+
+const (
+	hitTestForeground hitTestPhase = iota
+	hitTestFloat
+	hitTestDescendantBlockBackgrounds
+	hitTestSelfBlockBackground
+)
+
+// hitTestLocation is the tested point in the space of some box: the point, and
+// the rect of one CSS pixel at it that boxes are tested with (HitTestLocation,
+// core/layout/hit_test_location.cc:150-248 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; RectForPoint,
+// core/layout/hit_test_location.h:85 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type hitTestLocation struct {
+	point       geometry.PointF
+	boundingBox geometry.PhysicalRect
+}
+
+// intersects reports whether the pixel at the point intersects rect
+// (HitTestLocation::Intersects(const PhysicalRect&)).
+func (l *hitTestLocation) intersects(rect geometry.PhysicalRect) bool {
+	return !rect.Intersect(l.boundingBox).IsEmpty()
+}
+
+// intersectsRounded reports whether the pixel at the point intersects r
+// (HitTestLocation::Intersects(const ContouredRect&)).
+func (l *hitTestLocation) intersectsRounded(r FloatRoundedRect) bool {
+	return r.intersectsRect(l.boundingBox.ToRectF())
+}
+
+// intersectsRect mirrors FloatRoundedRect::IntersectsQuad
+// (platform/geometry/float_rounded_rect.cc:276-334 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for a quad that is a rect, the
+// only kind a hit test location has. Edges are inside.
+func (r FloatRoundedRect) intersectsRect(rect geometry.RectF) bool {
+	touches := func(x, y, right, bottom float64) bool {
+		return rect.X() <= right && x <= rect.Right() && rect.Y() <= bottom && y <= rect.Bottom()
+	}
+	left, top, right, bottom := r.Rect.X(), r.Rect.Y(), r.Rect.Right(), r.Rect.Bottom()
+	if !touches(left, top, right, bottom) {
+		return false
+	}
+	for i, radii := range r.Radii {
+		rx, ry := radii.Rx, radii.Ry
+		if rx <= 0 || ry <= 0 {
+			continue
+		}
+		// The corner's rect, and the center of its ellipse.
+		x, y := left, top
+		cx, cy := left+rx, top+ry
+		if i == 1 || i == 2 { // right
+			x, cx = right-rx, right-rx
+		}
+		if i >= 2 { // bottom
+			y, cy = bottom-ry, bottom-ry
+		}
+		if !touches(x, y, x+rx, y+ry) {
+			continue
+		}
+		dx := (min(max(cx, rect.X()), rect.Right()) - cx) / rx
+		dy := (min(max(cy, rect.Y()), rect.Bottom()) - cy) / ry
+		if dx*dx+dy*dy > 1 {
+			return false
+		}
+	}
+	return true
+}
+
+// hitTestingTransformState is the tested point on its way down the transform
+// tree (Blink HitTestingTransformState,
+// core/paint/hit_testing_transform_state.cc:30-81 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): the point and the pixel at it in
+// the last plane that flattened, and the transform from there.
+type hitTestingTransformState struct {
+	lastPlanarPoint geometry.PointF
+	lastPlanarQuad  geometry.QuadF
+	accumulated     geometry.Transform
+	// invertible is false when nothing painted with the state can be hit: a
+	// transform on the way has no inverse
+	// (PaintLayer::HitTestLayerByApplyingTransform).
+	invertible bool
+	location   hitTestLocation
+}
+
+func newHitTestingTransformState(point geometry.PointF, quad geometry.QuadF, accumulated geometry.Transform) *hitTestingTransformState {
+	s := &hitTestingTransformState{lastPlanarPoint: point, lastPlanarQuad: quad, accumulated: accumulated}
+	s.invertible = accumulated.IsInvertible()
+	inverse := accumulated.InverseOrIdentity()
+	s.location.point, _ = inverse.ProjectPoint(point)
+	s.location.boundingBox = geometry.PhysicalRectEnclosingRect(quadBoundingBox(projectQuad(inverse, quad)))
+	return s
+}
+
+// projectQuad mirrors gfx::Transform::ProjectQuad (ui/gfx/geometry/
+// transform.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func projectQuad(t geometry.Transform, q geometry.QuadF) geometry.QuadF {
+	project := func(p geometry.PointF) geometry.PointF {
+		p, _ = t.ProjectPoint(p)
+		return p
+	}
+	return geometry.QuadF{P1: project(q.P1), P2: project(q.P2), P3: project(q.P3), P4: project(q.P4)}
+}
+
+// quadBoundingBox mirrors gfx::QuadF::BoundingBox (ui/gfx/geometry/quad_f.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func quadBoundingBox(q geometry.QuadF) geometry.RectF {
+	left, right := min(q.P1.X, q.P2.X, q.P3.X, q.P4.X), max(q.P1.X, q.P2.X, q.P3.X, q.P4.X)
+	top, bottom := min(q.P1.Y, q.P2.Y, q.P3.Y, q.P4.Y), max(q.P1.Y, q.P2.Y, q.P3.Y, q.P4.Y)
+	return geometry.NewRectF(left, top, right-left, bottom-top)
+}
+
+// flattened returns s with its transform applied to the point
+// (HitTestingTransformState::Flatten).
+func (s *hitTestingTransformState) flattened() *hitTestingTransformState {
+	if s.accumulated.IsIdentity() {
+		return s
+	}
+	flat := newHitTestingTransformState(s.location.point, projectQuad(s.accumulated.InverseOrIdentity(), s.lastPlanarQuad), geometry.Transform{})
+	flat.invertible = s.invertible
+	return flat
+}
+
+// zOffset is the depth of the hit point in the 3D rendering context
+// (ComputeZOffset, paint_layer.cc:1141).
+func (s *hitTestingTransformState) zOffset() float64 {
+	if s.accumulated.Is2dTransform() {
+		return 0
+	}
+	return s.accumulated.MapPoint3F(geometry.Point3F{X: s.location.point.X, Y: s.location.point.Y}).Z
+}
+
+// hitTester is the hit test of one point of a page. It reads the paint tree
+// and the property trees that painting builds, through a Renderer that draws
+// nothing.
+type hitTester struct {
+	r     *Renderer
+	root  *hitTestingTransformState
+	state map[*TransformPaintPropertyNode]*hitTestingTransformState
+	clips map[*ClipPaintPropertyNode]bool
+	// floats has the hit of each float tested so far, nil for none.
+	floats map[*PaintLayer]*html.Node
+}
+
+// HitTest returns the element the page shows at the point (x, y) of its
+// viewport, in CSS pixels (Blink LayoutView::HitTest and
+// HitTestResult::InnerNode): the element whose box or text is there, or the
+// pseudo-element generating it, and the document element where nothing is hit
+// (PaintLayer::HitTest). root is the document element's box. The content of a
+// frame and the shapes of an <svg> are not tested: the point hits the frame
+// owner or the <svg>.
+func HitTest(root *layout.Box, x, y float64) *html.Node {
+	if root == nil {
+		return nil
+	}
+	// The set-up of Renderer.paintBoxes.
+	boxes := []*layout.Box{root}
+	r := &Renderer{}
+	r.buildNodeBoxIndex(boxes)
+	r.transformTree = newTransformTreeBuilder(r.parentPerspective, r.layoutParentBox)
+	solveSVGResourceCycles(boxes)
+	layer := BuildPaintTree(root)
+	r.paintingLayer = layer
+	r.clipTree = newClipTreeBuilder(layer)
+
+	left, top := layoutunit.FromFloat64Floor(x), layoutunit.FromFloat64Floor(y)
+	pixel := geometry.PhysicalRect{
+		Offset: geometry.PhysicalOffset{Left: left, Top: top},
+		Size:   geometry.PhysicalSize{Width: layoutunit.New(1), Height: layoutunit.New(1)},
+	}
+	h := &hitTester{
+		r:      r,
+		root:   newHitTestingTransformState(geometry.PointF{X: x, Y: y}, geometry.QuadFFromRect(pixel.ToRectF()), geometry.Transform{}),
+		state:  make(map[*TransformPaintPropertyNode]*hitTestingTransformState),
+		clips:  make(map[*ClipPaintPropertyNode]bool),
+		floats: make(map[*PaintLayer]*html.Node),
+	}
+	if hit := h.hitTestLayer(layer, nil); hit != nil {
+		return hit
+	}
+	return root.Node
+}
+
+// transformState returns the state of the point for what paints with the
+// transform node n (PaintLayer::CreateLocalTransformState,
+// paint_layer.cc:1156): a node in the 3D rendering context of its parent goes
+// on from the parent's transform, any other from the point in its parent's
+// plane.
+func (h *hitTester) transformState(n *TransformPaintPropertyNode) *hitTestingTransformState {
+	if n == nil {
+		return h.root
+	}
+	if s := h.state[n]; s != nil {
+		return s
+	}
+	var container *hitTestingTransformState
+	if n.participatesInRenderingContext() && n.Parent != nil {
+		container = h.transformState(n.Parent)
+	} else {
+		container = h.transformState(h.r.transformTree.localBorderBoxTransform(h.r.transformTree.paintParent(n.Box))).flattened()
+	}
+	s := newHitTestingTransformState(container.lastPlanarPoint, container.lastPlanarQuad, container.accumulated.Mul(n.Matrix))
+	s.invertible = s.invertible && container.invertible
+	h.state[n] = s
+	return s
+}
+
+// boxState returns the state of the point for box's own painting.
+func (h *hitTester) boxState(box *layout.Box) *hitTestingTransformState {
+	return h.transformState(h.r.transformTree.localBorderBoxTransform(box))
+}
+
+// insideClip reports whether the point is inside the clip n and those above
+// it, each tested in the space of the box it belongs to.
+func (h *hitTester) insideClip(n *ClipPaintPropertyNode) bool {
+	if n == nil {
+		return true
+	}
+	inside, ok := h.clips[n]
+	if !ok {
+		inside = h.insideClip(n.Parent) && h.insideOwnClip(n.Layer, n.Kind)
+		h.clips[n] = inside
+	}
+	return inside
+}
+
+// locationInClip returns the point in the space of box, nil when it is outside
+// clip or nothing box paints can be hit.
+func (h *hitTester) locationInClip(box *layout.Box, clip *ClipPaintPropertyNode) *hitTestLocation {
+	state := h.boxState(box)
+	if !state.invertible || !h.insideClip(clip) {
+		return nil
+	}
+	return &state.location
+}
+
+// insideOwnClip reports whether the point is inside the clip of the given kind
+// that layer has. Hit testing uses the clip rects before pixel snapping, and
+// the snapped border with rounded corners (NodeAtPoint,
+// box_fragment_painter.cc:2433).
+func (h *hitTester) insideOwnClip(layer *PaintLayer, kind clipNodeKind) bool {
+	location := &h.boxState(layer.Box).location
+	switch kind {
+	case clipNodePixelMovingFilterClipExpander:
+		return true // clips nothing
+	case clipNodeCssClip:
+		c := layer.CSSClipRect
+		return location.intersects(toLayoutRect(c[0], c[1], c[2], c[3]))
+	}
+	c := layer.ClipRect
+	rect := toLayoutRect(c[0], c[1], c[2], c[3])
+	if !location.intersects(rect) {
+		return false
+	}
+	box := layer.Box
+	switch {
+	case !hasBorderRadius(layer):
+		return true
+	case layer.HasClipMargin:
+		return location.intersectsRounded(FloatRoundedRect{Rect: rect.ToRectF(), Radii: overflowClipRadii(layer)})
+	case box.ClipContentToBorderBox:
+		return location.intersectsRounded(FloatRoundedRect{Rect: rect.ToRectF(), Radii: layer.BorderRadius})
+	}
+	return location.intersectsRounded(PixelSnappedContouredInnerBorder(layer.BorderRadius, fragmentRect(box), toLayoutStrut(box.Border)))
+}
+
+// insideClipPath reports whether the point is inside layer's clip-path
+// (ClipPathClipper::HitTest, core/paint/clip_path_clipper.cc:489-530 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose reference box is not pixel
+// snapped here. The shapes are those applyClipPath clips to.
+func (h *hitTester) insideClipPath(layer *PaintLayer) bool {
+	ref := layer.clipPathReferenceBox()
+	point := h.boxState(layer.Box).location.point
+	if layer.ClipPath.Type == css.ClipPathReference {
+		clipper, _ := h.r.lookupSVGResources().LookupClipper(layer.ClipPath.ReferenceID)
+		if clipper == nil || clipper.CycleState() == svg.SVGCycleHasCycle {
+			return true
+		}
+		if !clipper.HasContent() {
+			return false
+		}
+		// Content that is not one path is not tested: it clips to the
+		// bounding box of what it draws (applySVGClipPathContent).
+		path, ok := clipper.AsPath(ref)
+		return !ok || svgPathContains(&path, point)
+	}
+
+	x, y := point.X-ref.X(), point.Y-ref.Y()
+	cp := layer.ClipPath.ResolveClipPath(ref.Width(), ref.Height())
+	switch cp.Type {
+	case css.ClipPathCircle:
+		return math.Hypot(x-cp.Cx, y-cp.Cy) <= cp.Radius
+	case css.ClipPathEllipse:
+		return cp.Rx > 0 && cp.Ry > 0 && math.Hypot((x-cp.Cx)/cp.Rx, (y-cp.Cy)/cp.Ry) <= 1
+	case css.ClipPathPolygon:
+		if len(cp.Points) < 4 {
+			return true
+		}
+		var polygon svg.Path
+		for i := 0; i+1 < len(cp.Points); i += 2 {
+			kind := svg.SegLine
+			if i == 0 {
+				kind = svg.SegMove
+			}
+			polygon.Segments = append(polygon.Segments, svg.PathSegment{Kind: kind, End: geometry.PointF{X: cp.Points[i], Y: cp.Points[i+1]}})
+		}
+		return svgPathContains(&polygon, geometry.PointF{X: x, Y: y})
+	case css.ClipPathInset:
+		top, right, bottom, left := cp.Insets[0], cp.Insets[1], cp.Insets[2], cp.Insets[3]
+		inset := FloatRoundedRect{
+			Rect:  geometry.NewRectF(left, top, max(ref.Width()-left-right, 0), max(ref.Height()-top-bottom, 0)),
+			Radii: cp.InsetRadii,
+		}
+		inset.ConstrainRadii()
+		return !inset.IsEmpty() && inset.intersectsRect(geometry.NewRectF(x, y, 0, 0))
+	}
+	return true
+}
+
+// svgPathContains reports whether p is inside path under the nonzero winding
+// rule (Path::Contains).
+func svgPathContains(path *svg.Path, p geometry.PointF) bool {
+	winding := 0
+	var start, current geometry.PointF
+	lineTo := func(to geometry.PointF) {
+		a, b := current, to
+		current = to
+		if (a.Y <= p.Y) == (b.Y <= p.Y) {
+			return
+		}
+		if side := (b.X-a.X)*(p.Y-a.Y) - (p.X-a.X)*(b.Y-a.Y); b.Y > a.Y && side < 0 {
+			winding++
+		} else if b.Y < a.Y && side > 0 {
+			winding--
+		}
+	}
+	// curveTo flattens the cubic Bézier curve with the control points c1, c2.
+	curveTo := func(c1, c2, to geometry.PointF) {
+		const steps = 64
+		from := current
+		for i := 1; i < steps; i++ {
+			t := float64(i) / steps
+			u := 1 - t
+			a, b, c, d := u*u*u, 3*u*u*t, 3*u*t*t, t*t*t
+			lineTo(geometry.PointF{
+				X: a*from.X + b*c1.X + c*c2.X + d*to.X,
+				Y: a*from.Y + b*c1.Y + c*c2.Y + d*to.Y,
+			})
+		}
+		lineTo(to)
+	}
+	for _, seg := range path.Segments {
+		switch seg.Kind {
+		case svg.SegMove:
+			lineTo(start) // a subpath is closed for filling
+			start, current = seg.End, seg.End
+		case svg.SegLine:
+			lineTo(seg.End)
+		case svg.SegQuad:
+			toward := func(q, end geometry.PointF) geometry.PointF {
+				return geometry.PointF{X: end.X + (q.X-end.X)*2/3, Y: end.Y + (q.Y-end.Y)*2/3}
+			}
+			curveTo(toward(seg.C1, current), toward(seg.C1, seg.End), seg.End)
+		case svg.SegCubic:
+			curveTo(seg.C1, seg.C2, seg.End)
+		case svg.SegClose:
+			lineTo(start)
+		}
+	}
+	lineTo(start)
+	return winding != 0
+}
+
+// hitTestLayer hit tests layer and everything it paints, front to back
+// (PaintLayer::HitTestLayer, paint_layer.cc:1300-1669). In a 3D rendering
+// context zOffset is the depth of the front-most hit so far, and what is behind
+// it is not hit.
+func (h *hitTester) hitTestLayer(layer *PaintLayer, zOffset *float64) *html.Node {
+	if layer.HiddenFrameDocument || h.isHitTestCulled(layer) {
+		return nil
+	}
+	if layer.ClipPath != nil && !h.insideClipPath(layer) {
+		return nil
+	}
+	state := h.boxState(layer.Box)
+	if !state.invertible {
+		return nil
+	}
+
+	// The hits of the child layers of a layer that preserves 3D have to be
+	// compared, and so do those of a layer in a 3D rendering context with the
+	// rest of the context (paint_layer.cc:1471-1488).
+	depthSort := layer.Box.Preserves3D()
+	var zOffsetForDescendants *float64
+	if depthSort {
+		if zOffset == nil {
+			local := math.Inf(-1)
+			zOffset = &local
+		}
+		zOffsetForDescendants = zOffset
+	}
+
+	var candidate *html.Node
+	// consider takes hit unless it is behind an earlier one, and reports
+	// whether the test is over: with depth sorting a later hit can be in front
+	// (IsHitCandidateForDepthOrder, paint_layer.cc:1215).
+	consider := func(hit *html.Node, canDepthSort bool) (done bool) {
+		if hit == nil {
+			return false
+		}
+		if !canDepthSort && zOffset != nil {
+			z := state.zOffset()
+			if z <= *zOffset {
+				return false
+			}
+			*zOffset = z
+		}
+		candidate = hit
+		return !depthSort
+	}
+
+	if consider(h.hitTestOverflowControls(layer), false) {
+		return candidate
+	}
+	positive, negative, flow := stackingChildren(layer)
+	for _, c := range slices.Backward(positive) {
+		if consider(h.hitTestLayer(c, zOffsetForDescendants), depthSort) {
+			return candidate
+		}
+	}
+	for phase := hitTestForeground; phase <= hitTestDescendantBlockBackgrounds; phase++ {
+		if hit := h.hitTestContents(layer, flow, phase); hit != nil {
+			if consider(hit, false) {
+				return candidate
+			}
+			break
+		}
+	}
+	for _, c := range slices.Backward(negative) {
+		if consider(h.hitTestLayer(c, zOffsetForDescendants), depthSort) {
+			return candidate
+		}
+	}
+	consider(h.hitTestContents(layer, flow, hitTestSelfBlockBackground), false)
+	return candidate
+}
+
+// stackingChildren returns the layers in layer's stacking context that are
+// tested before and after its own content, in paint order, and its other flow
+// children. The paint tree keeps the stacking contexts among the children of a
+// box that preserves 3D with its flow children (collectContextUnits).
+func stackingChildren(layer *PaintLayer) (positive, negative, flow []*PaintLayer) {
+	if !layer.Box.Preserves3D() || !slices.ContainsFunc(layer.FlowChildren, isStackedFlowChild) {
+		return slices.Concat(layer.AutoZero, layer.PositiveZ), layer.NegativeZ, layer.FlowChildren
+	}
+	stacked := &PaintLayer{
+		NegativeZ: slices.Clone(layer.NegativeZ),
+		AutoZero:  slices.Clone(layer.AutoZero),
+		PositiveZ: slices.Clone(layer.PositiveZ),
+	}
+	for _, c := range layer.FlowChildren {
+		if isStackedFlowChild(c) {
+			stacked.addToZOrderList(c)
+		} else {
+			flow = append(flow, c)
+		}
+	}
+	stacked.sortZLists()
+	return slices.Concat(stacked.AutoZero, stacked.PositiveZ), stacked.NegativeZ, flow
+}
+
+// isStackedFlowChild reports whether the flow child c is a stacking context.
+func isStackedFlowChild(c *PaintLayer) bool {
+	return paintsAsLayer(c) && createsStackingContext(c.Box)
+}
+
+// isHitTestCulled reports whether layer's back face is toward the viewer and
+// hidden, which leaves out its whole subtree (paint_layer.cc:1463-1469).
+func (h *hitTester) isHitTestCulled(layer *PaintLayer) bool {
+	n := h.r.transformTree.node(layer.Box)
+	return n != nil && n.BackfaceVisibility == BackfaceVisibilityHidden && h.transformState(n).accumulated.IsBackFaceVisible()
+}
+
+// hitTestContents hit tests in one phase what layer paints itself: its flow
+// children, its line boxes, its floats and its own box
+// (HitTestFragmentsWithPhase and BoxFragmentPainter::NodeAtPoint,
+// box_fragment_painter.cc:2433).
+func (h *hitTester) hitTestContents(layer *PaintLayer, flow []*PaintLayer, phase hitTestPhase) *html.Node {
+	if !isReplacedForHitTest(layer) {
+		if hit := h.hitTestChildren(layer, flow, phase); hit != nil {
+			return hit
+		}
+	}
+	self := hitTestSelfBlockBackground
+	if isHitInForeground(layer) {
+		self = hitTestForeground
+	}
+	if phase != self {
+		return nil
+	}
+	return h.hitTestSelf(layer)
+}
+
+// isReplacedForHitTest reports whether nothing inside layer's box is tested:
+// a frame's document and SVG shapes are not here yet.
+func isReplacedForHitTest(layer *PaintLayer) bool {
+	return isInlineSVGLayer(layer) || layer.Box.Node != nil && html.IsReplacedElement(layer.Box.Node)
+}
+
+// isHitInForeground reports whether layer's box is hit in the foreground phase
+// and not in a background one: LayoutBlock is hit as a background, an inline or
+// replaced box as content (IsInSelfHitTestingPhase, core/layout/
+// layout_block.h:212, layout_box.h:448 and layout_replaced.h:139 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isHitInForeground(layer *PaintLayer) bool {
+	return isInlineItemOfLine(layer) || isReplacedForHitTest(layer)
+}
+
+// hitTestChildren hit tests layer's flow children, line boxes and floats.
+func (h *hitTester) hitTestChildren(layer *PaintLayer, flow []*PaintLayer, phase hitTestPhase) *html.Node {
+	if phase == hitTestFloat {
+		for _, c := range slices.Backward(layer.FloatChildren) {
+			if hit := h.hitTestFloatChild(c); hit != nil {
+				return hit
+			}
+		}
+	}
+	if phase == hitTestSelfBlockBackground {
+		if defersLineBoxHits(layer) {
+			for _, line := range slices.Backward(lineBoxes(layer.Box)) {
+				if hit := h.hitTestLineBox(layer, line); hit != nil {
+					return hit
+				}
+			}
+		}
+		return nil
+	}
+
+	// A line box is hit after its children and before the line before it.
+	var lines []*layout.Box
+	if phase == hitTestForeground {
+		lines = lineBoxes(layer.Box)
+	}
+	hitTestLine := func(line *layout.Box) *html.Node {
+		if hit := h.hitTestCulledInlines(layer, line); hit != nil || defersLineBoxHits(layer) {
+			return hit
+		}
+		return h.hitTestLineBox(layer, line)
+	}
+	for _, c := range slices.Backward(flow) {
+		if line := lineBoxOf(c.Box, layer.Box); line != nil && len(lines) > 0 && lines[len(lines)-1] != line {
+			if at := slices.Index(lines, line); at >= 0 {
+				for _, later := range slices.Backward(lines[at+1:]) {
+					if hit := hitTestLine(later); hit != nil {
+						return hit
+					}
+				}
+				lines = lines[:at+1]
+			}
+		}
+		if hit := h.hitTestFlowChild(c, phase); hit != nil {
+			return hit
+		}
+	}
+	for _, line := range slices.Backward(lines) {
+		if hit := hitTestLine(line); hit != nil {
+			return hit
+		}
+	}
+	return nil
+}
+
+// hitTestFloatChild hit tests the float c, once: its line asks for it too
+// (hitsFloatOfLine).
+func (h *hitTester) hitTestFloatChild(c *PaintLayer) *html.Node {
+	hit, ok := h.floats[c]
+	if !ok {
+		hit = h.hitTestLayer(c, nil)
+		h.floats[c] = hit
+	}
+	return hit
+}
+
+// hitTestFlowChild hit tests in one phase the flow child c of a layer, as
+// paintDescendantPhase paints it: a self-painting one, or an atomic inline,
+// whole in the foreground (HitTestBlockChildren, box_fragment_painter.cc:2901, and
+// HitTestInlineChildBoxFragment, box_fragment_painter.cc:2779).
+func (h *hitTester) hitTestFlowChild(c *PaintLayer, phase hitTestPhase) *html.Node {
+	if isFrameDocumentRoot(c.Box) {
+		return nil
+	}
+	if paintsAsLayer(c) {
+		if phase == hitTestForeground {
+			return h.hitTestLayer(c, nil)
+		}
+		return nil
+	}
+	if h.isHitTestCulled(c) {
+		return nil
+	}
+	if phase == hitTestForeground {
+		if hit := h.hitTestOverflowControls(c); hit != nil {
+			return hit
+		}
+	}
+	hit := h.hitTestContents(c, c.FlowChildren, phase)
+	if hit == nil && phase == hitTestDescendantBlockBackgrounds {
+		hit = h.hitTestContents(c, c.FlowChildren, hitTestSelfBlockBackground)
+	}
+	return hit
+}
+
+// hitTestSelf hit tests layer's own box, or its text. A table cell that
+// empty-cells hides is hidden for paint and not hit.
+func (h *hitTester) hitTestSelf(layer *PaintLayer) *html.Node {
+	box := layer.Box
+	// Table rows and row groups are never hit (box_fragment_painter.cc:2524-2530).
+	if layer.inlinePaintGroup != nil || layer.documentElementLayer != nil || layer.EmptyCellHide ||
+		isTableRow(box) || isTableRowGroup(box.Style) {
+		return nil
+	}
+	// The box's own rect is tested first, as few boxes are at the point.
+	location := &h.boxState(box).location
+	border := fragmentRect(box)
+	rect := border
+	inline := isInlineItemOfLine(layer)
+	if inline {
+		s := geometry.ToPixelSnappedRect(border)
+		rect = toLayoutRect(float64(s.Min.X), float64(s.Min.Y), float64(s.Dx()), float64(s.Dy()))
+	}
+	if !location.intersects(rect) || !h.isVisibleToHitTest(layer) {
+		return nil
+	}
+	// An inline item is only hit where its line box is, which is not snapped
+	// (box_fragment_painter.cc:2682).
+	if line := box.Parent; inline && line != nil && line.IsLineBox && !location.intersects(lineOverflowRect(line)) {
+		return nil
+	}
+	if h.locationInClip(box, h.r.clipTree.localBorderBoxClip(box)) == nil || layer.HasCSSClip && !h.insideOwnClip(layer, clipNodeCssClip) {
+		return nil
+	}
+	if hasBorderRadius(layer) && !location.intersectsRounded(PixelSnappedContouredBorder(layer.BorderRadius, border)) {
+		return nil
+	}
+	return nodeForHitTest(box)
+}
+
+// isInlineItemOfLine reports whether layer is of a text or an inline box
+// fragment.
+func isInlineItemOfLine(layer *PaintLayer) bool {
+	return isTextFragment(layer.Box) || isPureInlineForPaint(layer)
+}
+
+// hitTestCulledInlines hit tests the inlines on a line of layer's box that have
+// no box fragment there, over the area of the texts and boxes in them
+// (HitTestCulledInlineAncestors, box_fragment_painter.cc:202-272, and
+// LayoutInline::HitTestCulledInline, core/layout/layout_inline.cc:602 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is for a point where none of
+// those was hit, as they are hidden or take no pointer events.
+func (h *hitTester) hitTestCulledInlines(layer *PaintLayer, line *layout.Box) *html.Node {
+	location := h.locationInClip(layer.Box, h.r.clipTree.contentsClip(layer.Box))
+	if location == nil {
+		return nil
+	}
+	hasBox := func(node *html.Node) bool {
+		return slices.ContainsFunc(line.Children, func(c *layout.Box) bool { return c.Node == node && isInlineBoxFragment(c) })
+	}
+	container := nodeForHitTest(layer.Box)
+	for _, c := range slices.Backward(line.Children) {
+		if c.Node == nil || c.IsEllipsis || isFloat(c) || isOutOfFlow(c) || !location.intersects(fragmentRect(c)) {
+			continue
+		}
+		node := c.Node
+		if !isTextFragment(c) {
+			node = html.LayoutTreeBuilderTraversalParent(node)
+		}
+		for ; node != nil && node != container && !hasBox(node); node = html.LayoutTreeBuilderTraversalParent(node) {
+			style := h.styleOf(node)
+			if style != nil && style.GetDisplay() != css.DisplayContents && style.GetVisibility() == "visible" && h.takesPointerEvents(node) {
+				return node
+			}
+		}
+	}
+	return nil
+}
+
+// nodeForHitTest returns the node a hit on box is one on: its own, for an
+// anonymous box that of the box it is in, which for a block in an inline is the
+// inline (LayoutObject::NodeForHitTest, core/layout/layout_object.cc:4244 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, and HitTestBlockChildren,
+// box_fragment_painter.cc:2901).
+func nodeForHitTest(box *layout.Box) *html.Node {
+	for ; box != nil; box = box.Parent {
+		if box.Node != nil {
+			return box.Node
+		}
+		if box.IsBlockInInline {
+			if node := anonymousBoxParent(box); node != nil {
+				return node
+			}
+		}
+	}
+	return nil
+}
+
+// isVisibleToHitTest reports whether layer's box is visible and takes pointer
+// events (ComputedStyle::VisibleToHitTesting).
+func (h *hitTester) isVisibleToHitTest(layer *PaintLayer) bool {
+	return layer.Visible && h.takesPointerEvents(nodeForHitTest(layer.Box))
+}
+
+// takesPointerEvents reports whether the used pointer-events of node is not
+// none (ComputedStyle::UsedPointerEvents): an inert element has none.
+// pointer-events inherits, which css.Style does not do for it, so the nearest
+// declared value is looked up here.
+func (h *hitTester) takesPointerEvents(node *html.Node) bool {
+	if node == nil {
+		return true
+	}
+	if html.IsInert(node) {
+		return false
+	}
+	for ; node != nil; node = html.LayoutTreeBuilderTraversalParent(node) {
+		style := h.styleOf(node)
+		if style == nil {
+			continue
+		}
+		switch value, _ := style.Get("pointer-events"); value {
+		case "", "inherit", "unset":
+		default:
+			return value != "none"
+		}
+	}
+	return true
+}
+
+// styleOf returns the computed style of node: that of its box, or, for an
+// element without one, such as a display: contents one, that of the latest
+// style recalc. It is nil when neither exists.
+func (h *hitTester) styleOf(node *html.Node) *css.Style {
+	if box := h.r.nodeBoxIndex[node]; box != nil && box.Style != nil {
+		return box.Style
+	}
+	style, _ := node.ComputedStyle.(*css.Style)
+	return style
+}
+
+// hitTestOverflowControls hit tests layer's scrollbars, which are over its
+// content (LayoutBox::HitTestOverflowControl, core/layout/layout_box.cc:1914 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; PaintLayerScrollableArea::
+// HitTestOverflowControls, core/paint/paint_layer_scrollable_area.cc:2212 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Which boxes have one is
+// paintScrollbars' rule.
+func (h *hitTester) hitTestOverflowControls(layer *PaintLayer) *html.Node {
+	box := layer.Box
+	if box.Node == nil || box.Text != "" || box.Node.TagName == "html" || IsViewportDefiningBody(box) || html.NeverScrolls(box.Node) {
+		return nil
+	}
+	sb := box.ComputeScrollbars(layout.ExcludeScrollbarGutter)
+	if sb.Right <= 0 && sb.Left <= 0 && sb.Bottom <= 0 {
+		return nil
+	}
+	location := h.locationInClip(box, h.r.clipTree.localBorderBoxClip(box))
+	if location == nil || !h.isVisibleToHitTest(layer) {
+		return nil
+	}
+	padding := fragmentRect(box).Contract(toLayoutStrut(box.Border))
+	content := padding.Contract(toLayoutStrut(sb))
+	point := geometry.PhysicalRectEnclosingRect(geometry.NewRectF(math.Floor(location.point.X), math.Floor(location.point.Y), 1, 1))
+	if padding.Contains(point) && !content.Contains(point) {
+		return box.Node
+	}
+	return nil
+}
+
+// lineBoxes returns the line boxes of the inline formatting context of box.
+func lineBoxes(box *layout.Box) []*layout.Box {
+	var lines []*layout.Box
+	for _, c := range box.Children {
+		if c.IsLineBox {
+			lines = append(lines, c)
+		} else if c.Style == nil {
+			lines = append(lines, lineBoxes(c)...)
+		}
+	}
+	return lines
+}
+
+// lineOverflowRect returns the area of line and the boxes on it, for Blink's ink
+// overflow of a line box, which also has their glyphs and shadows.
+func lineOverflowRect(line *layout.Box) geometry.PhysicalRect {
+	rect := fragmentRect(line)
+	for _, c := range line.Children {
+		rect = rect.Unite(fragmentRect(c))
+	}
+	return rect
+}
+
+// lineBoxOf returns the line box of container that box is in, nil for none.
+func lineBoxOf(box, container *layout.Box) *layout.Box {
+	var line *layout.Box
+	for ; box != nil && box != container; box = box.Parent {
+		if box.IsLineBox {
+			line = box
+		}
+	}
+	return line
+}
+
+// defersLineBoxHits reports whether the line boxes of layer's box are hit after
+// its negative z-index children (ShouldDeferLineBoxHitToBackground,
+// box_fragment_painter.cc:502).
+func defersLineBoxHits(layer *PaintLayer) bool {
+	return len(layer.NegativeZ) > 0 && createsStackingContext(layer.Box)
+}
+
+// hitTestLineBox hit tests the area of a line box of layer's box, a hit on the
+// box itself (HitTestLineBoxFragment, box_fragment_painter.cc:2682).
+func (h *hitTester) hitTestLineBox(layer *PaintLayer, line *layout.Box) *html.Node {
+	box := layer.Box
+	location := &h.boxState(box).location
+	rect := fragmentRect(line)
+	if layer.inlinePaintGroup != nil || !location.intersects(rect) || !h.isVisibleToHitTest(layer) ||
+		h.locationInClip(box, h.r.clipTree.contentsClip(box)) == nil {
+		return nil
+	}
+	// HitTestClippedOutByBorder (box_fragment_painter.cc:3196) puts the block's
+	// border box at the line box, so of a line box larger than its block only
+	// that much is hit.
+	border := geometry.PhysicalRect{Offset: rect.Offset, Size: fragmentRect(box).Size}
+	if !location.intersectsRounded(PixelSnappedContouredBorder(layer.BorderRadius, border)) ||
+		hasBorderRadius(layer) && !location.intersectsRounded(PixelSnappedContouredBorder(layer.BorderRadius, rect)) {
+		return nil
+	}
+	if slices.ContainsFunc(line.Children, func(c *layout.Box) bool { return c.IsBlockInInline }) || h.hitsFloatOfLine(layer, line) {
+		return nil
+	}
+	return nodeForHitTest(box)
+}
+
+// hitsFloatOfLine reports whether a float in the line box line of layer is hit:
+// the float is tested in a later phase than the line
+// (box_fragment_painter.cc:2749-2763).
+func (h *hitTester) hitsFloatOfLine(layer *PaintLayer, line *layout.Box) bool {
+	for _, c := range layer.FloatChildren {
+		if containingLineBox(c.Box) == line && h.hitTestFloatChild(c) != nil {
+			return true
+		}
+	}
+	for _, c := range layer.FlowChildren {
+		if isPureInlineForPaint(c) && h.hitsFloatOfLine(c, line) {
+			return true
+		}
+	}
+	return false
+}

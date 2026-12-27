@@ -30,6 +30,8 @@ type Engine struct {
 	// svgImageForCanvas draws an SVG image for a canvas. See
 	// SetSVGImageForCanvas.
 	svgImageForCanvas func(svg *images.SVGImage, defaultObjectSize geometry.SizeF) image.Image
+	// hitTest returns the node at a point of the page. See SetHitTest.
+	hitTest func(root *layout.Box, x, y float64) *html.Node
 	// imageLoaders holds each <img>'s ImageLoader state
 	// (html_image_element.go).
 	imageLoaders map[*html.Node]*imageLoader
@@ -558,6 +560,7 @@ func (e *Engine) load(doc *html.Document) {
 	e.registerXMLSerializer(ctx)
 	registerWindowViewportSize(e.vm, ctx)
 	registerWindowScroll(ctx, e.vm.GlobalObject(), doc)
+	registerElementFromPoint(ctx, doc)
 	registerNamedFrames(ctx)
 	registerDOMWindow(ctx, e.vm.GlobalObject(), doc)
 	registerMessageEvent(ctx)

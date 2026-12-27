@@ -129,6 +129,7 @@ func RenderHTMLToFileWithSettings(htmlContent string, outputPath string, width, 
 		// blob: URLs the script made.
 		fetcher = jsEng.ImageFetcher()
 		jsEng.SetSVGImageForCanvas(render.SVGImageForCanvas(fonts.Config()))
+		jsEng.SetHitTest(render.HitTest)
 		if scriptTaskBudget > 0 {
 			jsEng.SetTaskBudget(scriptTaskBudget)
 		}
