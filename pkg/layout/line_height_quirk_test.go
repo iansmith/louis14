@@ -523,14 +523,76 @@ var lineHeightQuirkRubyRows = []quirksRow{
 		`a=0,31 10x10 t=0,0 800x70`},
 }
 
+// lineHeightQuirkTextFitRows: a box has its text-fit scale from where it starts,
+// whether or not it has text metrics then: sub, super and a percentage move what
+// is in it by that scale (InlineLayoutStateStack::OnBeginPlaceItems and
+// OnOpenTag, core/layout/inline/inline_box_state.cc:338, :373 and :395 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+var lineHeightQuirkTextFitRows = []quirksRow{
+	{`<div id=t style="width:200px;text-fit:grow"><sup class=s>x</sup><span class=s>y</span></div>`,
+		`t=0,0 200x77.65625`,
+		`t=0,0 200x77.65625`},
+	{`<div id=t style="width:200px;text-fit:grow"><sub class=s>x</sub><span class=s>y</span></div>`,
+		`t=0,0 200x51`,
+		`t=0,0 200x96`},
+	{`<div id=t style="width:200px;text-fit:grow"><sub><canvas id=a width=10 height=10></canvas></sub><span class=s>y</span></div>`,
+		`a=0,129 10x10 t=0,0 200x139`,
+		`a=0,201 10x10 t=0,0 200x226`},
+	// Before the text of the box.
+	{`<div id=t style="width:200px;text-fit:grow"><span><canvas id=a width=10 height=10 style="vertical-align:sub"></canvas><b class=s>y</b>z</span></div>`,
+		`a=0,73.65625 10x10 t=0,0 200x83.65625`,
+		`a=0,73.65625 10x10 t=0,0 200x83.65625`},
+	// An atomic inline has the scale of the box it is in.
+	{`<div id=t style="width:200px;text-fit:grow"><sub><canvas id=a width=10 height=10 style="vertical-align:sub"></canvas></sub>y</div>`,
+		`a=0,110.328125 10x10 t=0,0 200x120.328125`,
+		`a=0,110.328125 10x10 t=0,0 200x131`},
+	// A percentage, in a box with the text metrics of a <wbr>, which are not
+	// scaled.
+	{`<div id=t style="width:200px;text-fit:grow"><span class=s style="vertical-align:50%;line-height:2"><wbr>y</span>z</div>`,
+		`t=0,0 200x60`,
+		`t=0,0 200x133.328125`},
+	// In a box that opened on an earlier line, and has text of its own on this
+	// one. Without: TestLineHeightQuirkTextFitBoxWithoutText.
+	{`<div id=t style="width:200px;text-fit:grow"><span>x<br><sub class=s>x</sub>z</span></div>`,
+		`t=0,0 200x112.984375`,
+		`t=0,0 200x112.984375`},
+	{`<div id=t style="width:200px;text-fit:grow"><span class=s>x<br><canvas id=a width=10 height=10 style="vertical-align:sub"></canvas>y</span></div>`,
+		`a=0,101 10x10 t=0,0 200x111`,
+		`a=0,245 10x10 t=0,0 200x255`},
+	{`<div id=t style="width:200px;text-fit:grow per-line-all"><span class=s>xx<br><canvas id=a width=10 height=10 style="vertical-align:sub"></canvas>y</span></div>`,
+		`a=0,101 10x10 t=0,0 200x111`,
+		`a=0,218 10x10 t=0,0 200x228`},
+	{`<div id=t style="width:200px;text-fit:grow"><span class=s>x<br><sub><canvas id=a width=10 height=10></canvas></sub>y</span></div>`,
+		`a=0,101 10x10 t=0,0 200x111`,
+		`a=0,245 10x10 t=0,0 200x258`},
+	// A list item's strut, in the innermost box open where the line starts, has
+	// the scale of the first text directly in that box, and none without one
+	// (LogicalLineBuilder::CreateLine,
+	// core/layout/inline/logical_line_builder.cc:149-155 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	{`<div id=t style="width:200px;text-fit:grow;display:list-item"><span class=s>x</span></div>`,
+		`t=0,0 200x79`,
+		`t=0,0 200x85`},
+	{`<div id=t style="width:200px;text-fit:grow;display:list-item;line-height:2">x<br><span class=s>x</span></div>`,
+		`t=0,0 200x449`,
+		`t=0,0 200x800`},
+}
+
+var lineHeightQuirkElements = []string{"a", "t"}
+
+// checkLineHeightQuirkPage checks page in the two modes that have the quirk.
+func checkLineHeightQuirkPage(t *testing.T, page, want string) {
+	t.Helper()
+	page = lineHeightQuirkHead + page
+	checkQuirksPage(t, "quirks", "", page, lineHeightQuirkElements, want)
+	checkQuirksPage(t, "limited-quirks", limitedQuirksDoctype, page, lineHeightQuirkElements, want)
+}
+
 func testLineHeightQuirkRows(t *testing.T, rows []quirksRow) {
 	t.Helper()
-	elements := []string{"a", "t"}
 	for _, row := range rows {
-		page := lineHeightQuirkHead + row.page
-		checkQuirksPage(t, "quirks", "", page, elements, row.quirks)
-		checkQuirksPage(t, "limited-quirks", limitedQuirksDoctype, page, elements, row.quirks)
-		checkQuirksPage(t, "no-quirks", "<!DOCTYPE html>", page, elements, row.noQuirks)
+		checkLineHeightQuirkPage(t, row.page, row.quirks)
+		checkQuirksPage(t, "no-quirks", "<!DOCTYPE html>", lineHeightQuirkHead+row.page, lineHeightQuirkElements, row.noQuirks)
 	}
 }
 
@@ -561,11 +623,8 @@ func TestLineHeightQuirkOutOfFlow(t *testing.T) {
 // the margins put it from the line's left edge. No-quirks mode is not checked:
 // the line is not empty there, and louis14 does not do this yet for such a line.
 func TestLineHeightQuirkNegativeLineInlineSize(t *testing.T) {
-	const page = lineHeightQuirkHead + `<div id=t style="direction:rtl"><span style="margin:0 -9px 0 -4px"><i id=a class=o></i></span></div>`
-	elements := []string{"a", "t"}
-	const want = `a=806,0 3x3 t=0,0 800x0`
-	checkQuirksPage(t, "quirks", "", page, elements, want)
-	checkQuirksPage(t, "limited-quirks", limitedQuirksDoctype, page, elements, want)
+	checkLineHeightQuirkPage(t, `<div id=t style="direction:rtl"><span style="margin:0 -9px 0 -4px"><i id=a class=o></i></span></div>`,
+		`a=806,0 3x3 t=0,0 800x0`)
 }
 
 func TestLineHeightQuirkListItem(t *testing.T) {
@@ -574,4 +633,28 @@ func TestLineHeightQuirkListItem(t *testing.T) {
 
 func TestLineHeightQuirkRuby(t *testing.T) {
 	testLineHeightQuirkRows(t, lineHeightQuirkRubyRows)
+}
+
+func TestLineHeightQuirkTextFit(t *testing.T) {
+	testLineHeightQuirkRows(t, lineHeightQuirkTextFitRows)
+}
+
+// A box that opened on an earlier line, and has no text of its own on this one,
+// has no text-fit scale, though its box fragment has the line's
+// (InlineLayoutAlgorithm::PrepareBoxStates,
+// core/layout/inline/inline_layout_algorithm.cc:289-312, and
+// InlineLayoutStateStack::OnBeginPlaceItems,
+// core/layout/inline/inline_box_state.cc:299 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). No-quirks mode is not checked:
+// louis14 gives the box the line's scale there, and Chrome has
+// `a=0,209 10x10 t=0,0 200x219` and `a=0,82 10x10 t=0,0 200x94`.
+func TestLineHeightQuirkTextFitBoxWithoutText(t *testing.T) {
+	for _, row := range []struct{ page, want string }{
+		{`<div id=t style="width:200px;text-fit:grow"><span class=s>x<br><canvas id=a width=10 height=10 style="vertical-align:sub"></canvas><b>y</b></span></div>`,
+			`a=0,65 10x10 t=0,0 200x75`},
+		{`<div id=t style="width:200px;text-fit:grow"><span class=s style="vertical-align:top">x<br><canvas id=a width=10 height=10></canvas><sub>z</sub></span></div>`,
+			`a=0,52 10x10 t=0,0 200x62`},
+	} {
+		checkLineHeightQuirkPage(t, row.page, row.want)
+	}
 }
