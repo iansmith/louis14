@@ -25,6 +25,11 @@ type DocumentTimeline struct {
 
 	// pendingAnimations mirrors Document::GetPendingAnimations().
 	pendingAnimations PendingAnimations
+
+	// contextDestroyed is true once the document was shut down
+	// (Document.Shutdown). Mirrors ExecutionContext::IsContextDestroyed of
+	// the document's context.
+	contextDestroyed bool
 }
 
 // GetDocument mirrors AnimationTimeline::GetDocument

@@ -198,9 +198,6 @@ func (e *ElementAnimations) TransitionProperties() []string {
 // which ContainerNode::NotifyNodeRemoved calls on every node of the removed
 // subtree, each host's shadow tree included (core/dom/container_node.cc:
 // 1408-1424 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-//
-// The document in a frame owner's frame is not displayed any more either
-// (Document.DisplayNoneChangedForFrame).
 func (n *Node) removedFrom() {
 	n.HasDisplayedStyle = false
 	n.ComputedStyle = nil
@@ -208,9 +205,6 @@ func (n *Node) removedFrom() {
 		n.ElementAnimations.Cancel()
 	}
 	n.ClearPseudoElements()
-	if n.NestedDocument != nil {
-		n.NestedDocument.DisplayNoneChangedForFrame()
-	}
 	n.ForEachShadowIncludingChild((*Node).removedFrom)
 }
 
@@ -393,6 +387,7 @@ const (
 // (core/animation/animation.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The
 // script binding that hands the promise to JS observes it through Bind.
 type AnimationPromise struct {
+	timeline                     *DocumentTimeline
 	state                        AnimationPromiseState
 	onResolve, onReject, onReset func()
 }
@@ -410,11 +405,18 @@ func (p *AnimationPromise) Bind(onResolve, onReject, onReset func()) {
 // (bindings/core/v8/script_promise_property.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (p *AnimationPromise) GetState() AnimationPromiseState { return p.state }
 
+// IsContextDestroyed reports whether the script context the promise belongs to
+// has ended with its document (Document.Shutdown): it settles no more, and
+// script gets none. Mirrors ScriptPromiseProperty::GetExecutionContext, which
+// is null then (bindings/core/v8/script_promise_property.h:154-159 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (p *AnimationPromise) IsContextDestroyed() bool { return p.timeline.contextDestroyed }
+
 // Resolve mirrors ScriptPromiseProperty::Resolve
 // (bindings/core/v8/script_promise_property.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A promise that is not
 // pending is left alone.
 func (p *AnimationPromise) Resolve() {
-	if p.state != AnimationPromisePending {
+	if p.state != AnimationPromisePending || p.IsContextDestroyed() {
 		return
 	}
 	p.state = AnimationPromiseResolved
@@ -428,7 +430,7 @@ func (p *AnimationPromise) Resolve() {
 // the only reason an Animation rejects with. A promise that is not pending is
 // left alone.
 func (p *AnimationPromise) Reject() {
-	if p.state != AnimationPromisePending {
+	if p.state != AnimationPromisePending || p.IsContextDestroyed() {
 		return
 	}
 	p.state = AnimationPromiseRejected
@@ -1088,7 +1090,7 @@ func (a *Animation) CommitFinishNotification() {
 // on first use.
 func (a *Animation) Finished() *AnimationPromise {
 	if a.finishedPromise == nil {
-		a.finishedPromise = &AnimationPromise{}
+		a.finishedPromise = &AnimationPromise{timeline: a.timeline}
 		// Defer resolving the finished promise if the finish notification
 		// task is pending.
 		if a.CalculateAnimationPlayState() == AnimationPlayStateFinished && !a.pendingFinishNotification {
@@ -1104,7 +1106,7 @@ func (a *Animation) Finished() *AnimationPromise {
 func (a *Animation) Ready() *AnimationPromise {
 	isPending := a.PendingInternal()
 	if a.readyPromise == nil {
-		a.readyPromise = &AnimationPromise{}
+		a.readyPromise = &AnimationPromise{timeline: a.timeline}
 		if !isPending {
 			a.readyPromise.Resolve()
 		}

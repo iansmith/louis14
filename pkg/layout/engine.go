@@ -310,6 +310,17 @@ func CurrentContentDocument(owner *html.Node, baseDir string) *html.Document {
 	return nil
 }
 
+// AwaitsContentDocument reports whether a layout pass that reaches owner would
+// give it another content document (openFrameOwnerURL) or, when its source was
+// taken away, end the one it has. It would try again when a source does not
+// load.
+func AwaitsContentDocument(owner *html.Node, baseDir string) bool {
+	if src, ok := frameOwnerSource(baseDir, owner); ok {
+		return loadedContentDocument(owner, src) == nil
+	}
+	return owner.NestedDocument != nil
+}
+
 // loadedContentDocument returns owner's content document if it was loaded
 // from src, else nil. A location that now completes to another URL is still
 // the same source while owner stays in the document it was last set in: a
@@ -420,6 +431,7 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 		container = ctx.ImageFetcher.CreateRequest("").RequestorOrigin
 	}
 	doc.CommitSecurityOrigin(container)
+	owner.DisconnectContentFrame()
 	owner.NestedDocument = doc
 	return doc
 }
@@ -464,8 +476,9 @@ func isSelfReferentialURL(uri string, ancestorURLs []string) bool {
 // transition of a viewport-relative length.
 //
 // A frame owner with no box is not displayed (display: none), nor is the
-// document in it (html.Document.DisplayNoneChangedForFrame). Nor is a document
-// whose owner's source was changed or taken away (CurrentContentDocument).
+// document in it (html.Document.DisplayNoneChangedForFrame). An owner whose
+// source was taken away, or changed to one that did not load
+// (CurrentContentDocument), loses its document (DisconnectContentFrame).
 //
 // Divergence: every pass updates every frame. In Blink a pass that script
 // forces (Document::UpdateStyleAndLayout, core/dom/document.cc:3053-3085 @
@@ -481,7 +494,11 @@ func updateStyleAndLayoutOfChildFrames(ctx *LayoutContext, doc *html.Document, r
 	fragments := frameOwnerFragments(root)
 	for _, owner := range owners {
 		boxes, child := fragments[owner], CurrentContentDocument(owner, ctx.BaseDir)
-		if len(boxes) == 0 || child == nil {
+		if child == nil {
+			owner.DisconnectContentFrame()
+			continue
+		}
+		if len(boxes) == 0 {
 			owner.NestedDocument.DisplayNoneChangedForFrame()
 			continue
 		}

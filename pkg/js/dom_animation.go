@@ -159,15 +159,9 @@ func (w *animationWrapper) Get(key string) goja.Value {
 		w.flushStyles()
 		return vm.ToValue(a.PendingInternal())
 	case "ready":
-		if w.ready == nil {
-			w.ready = w.promise(a.Ready(), func() { w.ready = nil })
-		}
-		return w.ready
+		return w.promise(a.Ready(), &w.ready)
 	case "finished":
-		if w.finished == nil {
-			w.finished = w.promise(a.Finished(), func() { w.finished = nil })
-		}
-		return w.finished
+		return w.promise(a.Finished(), &w.finished)
 	case "effect":
 		if w.effectObject == nil {
 			w.effectObject = w.effect()
@@ -279,13 +273,21 @@ func (w *animationWrapper) flushStyles() {
 	}
 }
 
-// promise returns a JS promise that follows p, the animation's current ready
-// or finished promise: already settled when p is, otherwise settled when p
-// settles. When the Animation resets p, forget runs so the next read builds
-// the new promise. Mirrors ScriptPromiseProperty::Promise
+// promise returns the JS promise that follows p, the animation's current ready
+// or finished promise, and keeps it in jsPromise: already settled when p is,
+// otherwise settled when p settles. When the Animation resets p, jsPromise is
+// forgotten so the next read builds the new promise. There is none, not even
+// one script asked for before, once the animation's document has ended.
+// Mirrors ScriptPromiseProperty::Promise
 // (bindings/core/v8/script_promise_property.h @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (w *animationWrapper) promise(p *html.AnimationPromise, forget func()) goja.Value {
+func (w *animationWrapper) promise(p *html.AnimationPromise, jsPromise *goja.Value) goja.Value {
+	if p.IsContextDestroyed() {
+		return goja.Undefined()
+	}
+	if *jsPromise != nil {
+		return *jsPromise
+	}
 	vm := w.ctx.vm
 	promise, resolve, reject := vm.NewPromise()
 	settle := func() {
@@ -301,8 +303,9 @@ func (w *animationWrapper) promise(p *html.AnimationPromise, forget func()) goja
 		w.ctx.engine.needsLayoutTreeUpdate = true
 	}
 	settle()
-	p.Bind(settle, settle, forget)
-	return vm.ToValue(promise)
+	p.Bind(settle, settle, func() { *jsPromise = nil })
+	*jsPromise = vm.ToValue(promise)
+	return *jsPromise
 }
 
 // effect returns the animation's effect: its target and pseudoElement, and
@@ -440,6 +443,9 @@ func (e *Engine) runInScript(fn func()) {
 //     what computedStyleMap() returns can tell: no update is skipped when
 //     the text of a script or of an event handler attribute names it, or
 //     script has called it (mayReadStyleImages).
+//   - A frame that script removed and inserted again, or navigated, has no
+//     document until a layout pass loads one, so no update is skipped
+//     until then (awaitsDocument).
 //
 // Two differences remain:
 //
@@ -451,7 +457,7 @@ func (e *Engine) runInScript(fn func()) {
 //     waits for the next layout.
 func (l *eventLoop) updateAllLifecyclePhases() {
 	if l.needsLayoutTreeUpdate {
-		mayChange := false
+		mayChange := l.awaitsDocument()
 		l.forEachEngine(func(e *Engine) { mayChange = mayChange || e.mayReadStyleImages })
 		l.forEachDocument(func(doc *html.Document) {
 			doc.UpdateActiveStyleSheets()

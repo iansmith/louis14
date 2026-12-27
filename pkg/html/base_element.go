@@ -159,11 +159,13 @@ func insertedWithBase(n *Node, document *Document) {
 // a document that lost a <base> processes those it has left
 // (HTMLBaseElement::RemovedFrom, core/html/html_base_element.cc:56-60 @
 // feb46ee808abee961e9321277b70b55697d3f8ad, :53-57 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A removed frame owner
+// loses its frame (DisconnectContentFrame).
 func childrenRemoved(parent *Node, removed ...*Node) {
 	parent.styleSheetBase = nil
 	for _, n := range removed {
 		forgetStyleSheetBases(n)
+		n.forEachFrameOwner((*Node).DisconnectContentFrame)
 	}
 	if document := parent.documentInTree(); document != nil && slices.ContainsFunc(removed, holdsBaseHref) {
 		document.ProcessBaseElement()
