@@ -2,7 +2,10 @@ package render_test
 
 import (
 	"fmt"
+	"image"
 	"testing"
+
+	"louis14/pkg/render"
 )
 
 // overridingAhem is Ahem with an ascent of 14px and a descent of 5px at 12px,
@@ -45,5 +48,43 @@ func TestInlineBoxHasOverriddenFontHeight(t *testing.T) {
 	first, last := inkRows(t, overridingAhem+`<div style="position:absolute;top:20px;font:12px/1 Over;color:transparent"><span style="background:black">A</span></div>`)
 	if first != 16 || last != 34 {
 		t.Errorf("background on rows %d-%d, want 16-34", first, last)
+	}
+}
+
+// Upright vertical text, emphasis marks and ruby annotations are placed by
+// the overridden ascent and descent too: an upright glyph by the font's
+// ascent less its central one (ShapeResultBloberizer::Add,
+// platform/fonts/shaping/shape_result_bloberizer.h:100-103), marks and
+// annotations by the base's em height within its ascent and descent
+// (AdjustTextOverUnderOffsetsForEmHeight and ComputeEmHeight,
+// core/layout/inline/ruby_utils.cc:36-107, all @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The rectangles are Chrome 159's.
+func TestOverriddenAscentPlacesUprightTextMarksAndAnnotations(t *testing.T) {
+	const (
+		tall  = "ascent-override:200%;descent-override:0%"
+		short = "ascent-override:50%;descent-override:50%"
+		ruby  = `<ruby>A<rt>B</rt></ruby>`
+	)
+	for _, c := range []struct {
+		name, override, style, body string
+		want                        image.Rectangle
+	}{
+		{"upright, tall", tall, "writing-mode:vertical-rl;text-orientation:upright", "A", image.Rect(20, 60, 40, 80)},
+		{"upright, short", short, "writing-mode:vertical-rl;text-orientation:upright", "A", image.Rect(20, 60, 40, 80)},
+		{"upright with a mark, tall", tall, "writing-mode:vertical-rl;text-orientation:upright;text-emphasis:'X'", "A", image.Rect(20, 60, 50, 80)},
+		{"rotated with a mark, tall", tall, "writing-mode:vertical-rl;text-emphasis:'X'", "A", image.Rect(6, 60, 50, 80)},
+		{"mark over, tall", tall, "text-emphasis:'X'", "A", image.Rect(0, 84, 20, 114)},
+		{"mark over, short", short, "text-emphasis:'X'", "A", image.Rect(0, 70, 20, 94)},
+		{"mark under, short", short, "text-emphasis:'X';text-emphasis-position:under right", "A", image.Rect(0, 74, 20, 104)},
+		{"annotation over, short", short, "", ruby, image.Rect(0, 70, 20, 94)},
+		{"annotation under, tall", tall, "ruby-position:under", ruby, image.Rect(0, 94, 20, 120)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			img := render.RenderPage(t, `<!DOCTYPE html><style>@font-face{font-family:Over;src:url(Ahem.ttf);`+c.override+`}
+div{position:absolute;top:60px;left:0;font:20px/60px Over}</style><div style="`+c.style+`">`+c.body+`</div>`, 100, 160)
+			if got := inkBounds(img); got != c.want {
+				t.Errorf("painted %v, want %v", got, c.want)
+			}
+		})
 	}
 }
