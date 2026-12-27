@@ -101,12 +101,24 @@ func (l *domTokenList) Index(index uint32) *string {
 	return nil
 }
 
-func (l *domTokenList) Contains(token string) bool { return slices.Contains(l.tokens(), token) }
+// domTokens is tokens, of script, as the DOM has them: its strings are UTF-8,
+// which has no surrogate that is not half of a pair, and Blink's are UTF-16.
+func domTokens(tokens []string) []string {
+	converted := make([]string, len(tokens))
+	for i, token := range tokens {
+		converted[i] = jsbinding.USVString(token)
+	}
+	return converted
+}
+
+func (l *domTokenList) Contains(token string) bool {
+	return slices.Contains(l.tokens(), jsbinding.USVString(token))
+}
 
 // Add is dom_token_list.cc:109.
 func (l *domTokenList) Add(tokens ...string) {
 	l.checkSyntax("add", tokens...)
-	l.update(appendTokens(l.tokens(), tokens))
+	l.update(appendTokens(l.tokens(), domTokens(tokens)))
 }
 
 // Remove is dom_token_list.cc:123: an element with no class attribute is not
@@ -114,7 +126,7 @@ func (l *domTokenList) Add(tokens ...string) {
 func (l *domTokenList) Remove(tokens ...string) {
 	l.checkSyntax("remove", tokens...)
 	if _, has := l.element.node.GetAttribute("class"); has {
-		l.remove(tokens)
+		l.remove(domTokens(tokens))
 	}
 }
 
@@ -127,6 +139,7 @@ func (l *domTokenList) remove(tokens []string) {
 // :155): force is nil where script gave none.
 func (l *domTokenList) Toggle(token string, force *bool) bool {
 	l.checkSyntax("toggle", token)
+	token = jsbinding.USVString(token)
 	has := l.Contains(token)
 	want := !has
 	if force != nil {
@@ -146,6 +159,7 @@ func (l *domTokenList) Toggle(token string, force *bool) bool {
 func (l *domTokenList) Replace(token, newToken string) bool {
 	l.checkNotEmpty("replace", token, newToken)
 	l.checkNoSpaces("replace", token, newToken)
+	token, newToken = jsbinding.USVString(token), jsbinding.USVString(newToken)
 	tokens := l.tokens()
 	if !slices.Contains(tokens, token) {
 		return false
@@ -172,6 +186,8 @@ func (l *domTokenList) ValueAttr() string {
 	return value
 }
 
-func (l *domTokenList) SetValueAttr(value string) { l.element.setAttribute("class", value) }
+func (l *domTokenList) SetValueAttr(value string) {
+	l.element.setAttribute("class", jsbinding.USVString(value))
+}
 
 func (l *domTokenList) String() string { return l.ValueAttr() }
