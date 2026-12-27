@@ -264,7 +264,7 @@ func layoutObjectDisplay(node *html.Node, style *css.Style) css.DisplayType {
 		return css.DisplayInline
 	case node.HasSVGTagName("foreignobject"):
 		return css.DisplayBlock
-	case html.IsTextButton(node):
+	case html.IsTextButton(node) || html.IsTextField(node):
 		return css.TextButtonLayoutDisplay(display)
 	case html.IsRangeInput(node):
 		return css.RangeInputLayoutDisplay(display)
@@ -324,21 +324,21 @@ func isThemedFormControl(node *html.Node, style *css.Style) bool {
 }
 
 // canHaveGeneratedChildren reports whether node's box can have a ::before,
-// ::after or ::first-letter: an input button's cannot. Mirrors
-// CanHaveGeneratedChildren (core/layout/generated_children.h:18-35 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). Not ported: media elements, text
-// controls and menu lists, which are replaced here.
+// ::after or ::first-letter: an input button's and a text field's cannot.
+// Mirrors CanHaveGeneratedChildren (core/layout/generated_children.h:18-35 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Not ported: media elements,
+// textareas and menu lists, which are replaced here.
 func canHaveGeneratedChildren(node *html.Node) bool {
-	return !html.IsTextButton(node)
+	return !html.IsTextButton(node) && !html.IsTextField(node)
 }
 
 // canHaveFirstLine reports whether ::first-line rules apply to the box of node
-// with style: it is a block container, and not an input button, which is a
-// TextControlElement. Mirrors LayoutObject::CanHaveFirstLineOrLetter
+// with style: it is a block container, and not an input button or a text field,
+// which are TextControlElements. Mirrors LayoutObject::CanHaveFirstLineOrLetter
 // (core/layout/layout_object.cc:4842-4854 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func canHaveFirstLine(node *html.Node, style *css.Style) bool {
-	return isBlockContainerStyle(style) && !html.IsTextButton(node)
+	return isBlockContainerStyle(style) && !html.IsTextButton(node) && !html.IsTextField(node)
 }
 
 // isTextLayoutObjectNeeded reports whether text, a child of parent whose box

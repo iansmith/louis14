@@ -830,7 +830,7 @@ func firstMatch(root *html.Node, matches func(*html.Node) bool) (match *html.Nod
 // scrolled into view, then the caret in a text field, and nothing for an
 // element whose content is a frame.
 func (ctx *domContext) scrollFocusedElementIntoView(boxes map[*html.Node]*layout.Box, element *html.Node, target scrollTarget) {
-	isTextField := element.TagName == "input" && html.IsTextControl(element)
+	isTextField := html.IsTextField(element)
 	if !isTextField && (html.IsTextControl(element) || html.IsRootEditableElement(element)) {
 		// In a <textarea> and in editable content Blink reveals the caret or
 		// the selection, not the element. LOU-1352 is to do that; until then
@@ -855,7 +855,12 @@ func (ctx *domContext) scrollFocusedElementIntoView(boxes map[*html.Node]*layout
 	}
 	// FrameSelection::RevealSelection with its default alignment
 	// (core/editing/frame_selection.cc:1441-1478, frame_selection.h:317-319).
-	scrollRectToVisible(boxes, target.box, innerEditorCaretRect(target.box), params)
+	// It scrolls from the box the caret is in, so the inner editor first.
+	from := target.box
+	if editor := boxes[html.InnerEditor(element)]; editor != nil {
+		from = editor
+	}
+	scrollRectToVisible(boxes, from, innerEditorCaretRect(target.box), params)
 }
 
 // isLayoutEmbeddedContent reports whether the layout object of element, which
@@ -921,14 +926,31 @@ func (ctx *domContext) hidesContents(boxes map[*html.Node]*layout.Box, element *
 	return true
 }
 
-// innerEditorCaretRect is the caret at the start of the inner editor of an
-// <input> whose box is box, at whole pixels: in the middle of the content box,
-// as tall as the font, and 1px wide (LocalFrameView::BarCaretWidth). louis14
-// lays out no text in an <input>, so it is the caret of an empty line. Mirrors
-// LayoutBoxModelObject::
+// innerEditorCaretRect is the caret at the start of the text field whose box is
+// box, at whole pixels: before its text, or without one in the middle of the
+// content box, where its line would be, as tall as the font. It is 1px wide
+// (LocalFrameView::BarCaretWidth). Text against the direction of the field has
+// it where the line starts (AdjustInlineCaretPositionForBidiText, core/editing/
+// bidi_adjustment.cc:437-456 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// Mirrors LayoutBoxModelObject::
 // LocalCaretRectForEmptyElement (core/layout/layout_box_model_object.cc:
-// 849-965).
+// 849-965). Not ported: a selection that is not at the start of the text.
 func innerEditorCaretRect(box *layout.Box) geometry.RectF {
+	if editor := html.InnerEditor(box.Node); editor != nil && len(editor.Children) > 0 {
+		if text, _ := layout.ComputeInlineCaretPosition(box, editor.Children[0], 0); text != nil {
+			// The value is one line, all of it laid out, which the text at its
+			// start starts.
+			isRTL := text.Parent.BaseDirection == layout.DirectionRTL
+			text = layout.LastLogicalLeaf(text.Parent.FragmentItems(), !isRTL, true)
+			rect := geometry.NewRectF(text.X, text.Y, text.Width, text.Height)
+			size := layout.ToLogicalSize(layout.PhysicalSize{Width: text.Width, Height: text.Height}, layout.NewWritingDirectionMode(text.Style).WM)
+			var start layout.LogicalOffset
+			if isRTL {
+				start.InlineOffset = size.InlineSize
+			}
+			return wholePixelRect(lineRelativeRect(rect, text.Style, start, layout.LogicalSize{InlineSize: 1, BlockSize: size.BlockSize}))
+		}
+	}
 	content, style := contentBoxRect(box), box.Style
 	size := layout.ToLogicalSize(layout.PhysicalSize{Width: content.Width(), Height: content.Height()}, layout.NewWritingDirectionMode(style).WM)
 	caret := layout.LogicalSize{InlineSize: 1, BlockSize: box.LayoutNode.DocumentElement().LayoutView().PrimaryFontHeight(style)}
@@ -950,7 +972,12 @@ func innerEditorCaretRect(box *layout.Box) geometry.RectF {
 			offset = maxOffset
 		}
 	}
-	r := geometry.ToEnclosingRect(lineRelativeRect(content, style,
+	return wholePixelRect(lineRelativeRect(content, style,
 		layout.LogicalOffset{InlineOffset: offset, BlockOffset: (size.BlockSize - caret.BlockSize) / 2}, caret))
+}
+
+// wholePixelRect is the smallest rect at whole pixels around rect.
+func wholePixelRect(rect geometry.RectF) geometry.RectF {
+	r := geometry.ToEnclosingRect(rect)
 	return geometry.NewRectF(float64(r.Min.X), float64(r.Min.Y), float64(r.Dx()), float64(r.Dy()))
 }

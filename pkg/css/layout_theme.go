@@ -50,13 +50,18 @@ func nativeAppearance(style *Style) (string, bool) {
 }
 
 // adjustInputStyle makes the changes of the theme to the computed style of an
-// input button (html.IsTextButton) or a range input that has an `appearance`.
+// input button (html.IsTextButton), a range input or a text field
+// (html.IsTextField) that has an `appearance`.
 // Its display is that of a widget (IsLaidOutAsWidget, :164-171). Unless
 // `appearance` is button (AdjustAppearanceWithElementType, :254-258) or the
 // author gave it a background or a border (hasAuthorLook; IsControlStyled,
 // :490-497), an input button is drawn as a push button, whose line-height is
 // normal (AdjustPushButtonStyle, :566-568). Mirrors LayoutTheme::AdjustStyle
 // (:293-350), which does so for every form control.
+//
+// A text field without a look of its author's, or a box-shadow
+// (IsControlStyled, :502-507), is drawn by ThemePainter with a flat border,
+// which is here a solid one.
 func adjustInputStyle(node *html.Node, style *Style, hasAuthorLook bool) {
 	appearance, ok := nativeAppearance(style)
 	if !ok {
@@ -72,6 +77,11 @@ func adjustInputStyle(node *html.Node, style *Style, hasAuthorLook bool) {
 	}
 	if html.IsTextButton(node) && !hasAuthorLook && !strings.EqualFold(appearance, "button") {
 		style.Set("line-height", "normal")
+	}
+	if html.IsTextField(node) && !hasAuthorLook && len(style.GetBoxShadow()) == 0 {
+		for _, side := range physicalSides {
+			style.Set("border-"+side+"-style", "solid")
+		}
 	}
 }
 
@@ -127,10 +137,10 @@ func isBackgroundOrBorder(property string) bool {
 	return strings.HasPrefix(property, "background") || strings.HasPrefix(property, "border")
 }
 
-// formControlTextStyle is what a button or a range input does not take from
-// its parent, next to the longhands of `font` (core/html/resources/html.css:
-// 424-440 and, for a button, :896-908). The other form controls of louis14
-// still inherit it.
+// formControlTextStyle is what a button, a range input or a text field does not
+// take from its parent, next to the longhands of `font` (core/html/resources/
+// html.css:424-440 and, for a button, :896-908). The other form controls of
+// louis14 still inherit it.
 var formControlTextStyle = []struct{ property, value string }{
 	{"line-height", "normal"},
 	{"letter-spacing", "normal"},
@@ -198,11 +208,12 @@ func applyInputButtonUserAgentStyles(node *html.Node, style *Style) {
 	style.Set("white-space", "pre")
 }
 
-// TextButtonLayoutDisplay returns the display an input button whose computed
-// display is d is laid out with: the button always makes a LayoutBlockFlow,
-// inline-level or block-level as d is (BaseButtonInputType::
+// TextButtonLayoutDisplay returns the display an input button or a text field
+// whose computed display is d is laid out with: either always makes a
+// LayoutBlockFlow, inline-level or block-level as d is (BaseButtonInputType::
 // CreateLayoutObject, core/html/forms/base_button_input_type.cc:86-89 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; TextFieldInputType's,
+// text_field_input_type.cc:455-458 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func TextButtonLayoutDisplay(d DisplayType) DisplayType {
 	switch d {
 	case DisplayInlineListItem, DisplayMath, DisplayRubyText:
@@ -228,20 +239,22 @@ func RangeInputLayoutDisplay(d DisplayType) DisplayType {
 }
 
 // respectsHeightAndWidthAttributes reports whether the width and height
-// attributes size node: not an input button or a range input. Mirrors InputType::
-// ShouldRespectHeightAndWidthAttributes (core/html/forms/input_type.cc:972 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which only image and hidden
-// inputs override; the other types are not ported.
+// attributes size node: not an input button, a range input or a text field.
+// Mirrors InputType::ShouldRespectHeightAndWidthAttributes (core/html/forms/
+// input_type.cc:972 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which only
+// image and hidden inputs override; the other types are not ported.
 func respectsHeightAndWidthAttributes(node *html.Node) bool {
-	return !html.IsTextButton(node) && !html.IsRangeInput(node)
+	return !html.IsTextButton(node) && !html.IsRangeInput(node) && !html.IsTextField(node)
 }
 
 // textButtonOrElementDirectionality returns the directionality of node with an
-// auto dir: an input button's is that of its value (Element::
-// ResolveAutoDirectionality, core/dom/element.cc:6417-6420 @
+// auto dir: that of an input button or a text field, but for a number, is that
+// of its value (Element::ResolveAutoDirectionality, core/dom/element.cc:
+// 6417-6420, with the IsAutoDirectionalityFormAssociated of BaseTextInputType,
+// core/html/forms/base_text_input_type.cc:150-152, both @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func textButtonOrElementDirectionality(node *html.Node) Direction {
-	if !html.IsTextButton(node) {
+	if !html.IsTextButton(node) && (!html.IsTextField(node) || html.InputTypeName(node) == "number") {
 		return elementDirectionality(node)
 	}
 	value, _ := node.GetAttribute("value")

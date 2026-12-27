@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<pre id="log"></pre>
+<script>
+	var entries = [];
+	function log(name, value) { entries.push(name + ": " + value); }
+	function resolved(value) { return new Promise(function(done) { setTimeout(function() { done(value); }, 0); }); }
+	var declared = "classic";
+	log("classic this", this === window);
+</script>
+<script type="module">
+	log("module this", this);
+	log("strict", (function() { return this; })());
+	var declared = "module";
+	let own = "own";
+	function helper() {}
+	log("await a value", await 1);
+	log("await a promise", await Promise.resolve(2));
+	log("await a timer", await resolved(3));
+	log("end of first", own);
+	// A last line that is a comment.</script>
+<script type="module">
+	log("second", declared + " " + typeof own + " " + typeof helper);
+	throw new Error("thrown by a module");
+</script>
+<script type="module">
+	await null;
+	log("before the error", "");
+	await Promise.reject(new Error("rejected in a module"));
+	log("after the error", "");
+</script>
+<script type="module">
+	await resolved(0);
+	await resolved(0);
+	await resolved(0);
+	log("last", declared);
+	document.getElementById("log").textContent = entries.join(";");
+	document.documentElement.classList.remove("reftest-wait");
+</script>
+</html>

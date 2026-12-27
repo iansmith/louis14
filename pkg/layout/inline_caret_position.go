@@ -109,7 +109,7 @@ func canResolveInlineCaretPositionAfterFragment(fragment, line, leaf *Box) bool 
 }
 
 // LastLogicalLeaf returns the last leaf of a line's items in logical order:
-// the last at every level of a left-to-right line, the first of a
+// the last at every level of a line in a left-to-right block, the first in a
 // right-to-left one, not descending into atomic inlines (InlineCursor::
 // MoveToLastLogicalLeaf, core/layout/inline/inline_cursor.cc:1107 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). louis14 lists the fragment of
@@ -138,15 +138,15 @@ func LastLogicalLeaf(items []*Box, rtl, skipInlineBoxes bool) *Box {
 // ported, so the end does not resolve and the fragment that starts there
 // holds the caret.
 func (b *Box) againstLine(line *Box) bool {
-	base := 0
-	if line.IsRTLLine() {
-		base = 1
+	base := DirectionLTR
+	if line != nil {
+		base = line.BaseDirection
 	}
-	return b.BidiLevel != base
+	return b.BidiLevel != base.level()
 }
 
-// IsRTLLine reports whether the base direction of line box b, its block's
-// direction, is right to left.
+// IsRTLLine reports whether the block of line box b is right to left, which is
+// what LastLogicalLeaf goes by. The line itself has a BaseDirection.
 func (b *Box) IsRTLLine() bool {
 	return b != nil && b.Parent != nil && b.Parent.Style != nil && b.Parent.Style.GetDirection() == css.DirectionRTL
 }

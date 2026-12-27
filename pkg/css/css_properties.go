@@ -289,6 +289,7 @@ var cssProperties = append([]cssProperty{
 	{"-webkit-box-decoration-break", false, nil}, // :6952
 	{"-webkit-line-clamp", false, nil},           // :7507
 	{"-webkit-text-fill-color", true, nil},       // :7874
+	{"-webkit-text-security", true, nil},         // :8140 @ feb46ee808abee961e9321277b70b55697d3f8ad
 	{"-webkit-mask-image", false, nil},           // :7655 alias_for mask-image
 	{"font-kerning", true, nil},                  // :1431
 	{"direction", true, nil},                     // :1393

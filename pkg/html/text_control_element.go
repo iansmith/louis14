@@ -32,23 +32,13 @@ func InputTypeName(input *Node) string {
 // a <textarea>, or an <input> whose type is a text field. Mirrors
 // Element::IsTextControl, which HTMLTextAreaElement overrides to true
 // (html_text_area_element.h:138) and HTMLInputElement to IsTextField()
-// (html_input_element.h:432), that is InputType::IsTextFieldInputType
-// (core/html/forms/input_type.h:162-169 @
+// (html_input_element.h:432, both @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func IsTextControl(node *Node) bool {
 	if node == nil || node.Type != ElementNode {
 		return false
 	}
-	switch node.TagName {
-	case "textarea":
-		return true
-	case "input":
-		switch InputTypeName(node) {
-		case "email", "password", "search", "tel", "url", "text", "number":
-			return true
-		}
-	}
-	return false
+	return node.TagName == "textarea" || IsTextField(node)
 }
 
 // SelectTextControl selects all the text of a text control and focuses it.
@@ -72,11 +62,8 @@ func IsTextControl(node *Node) bool {
 // SetSelectionRange only caches the range of an unfocused control
 // (:593-598).
 //
-// louis14 has no inner editor element. A <textarea>'s text children are
-// laid out as its content, so the range covers the control's children; an
-// <input> has none, which leaves its range collapsed until text fields
-// render their value. The cached range itself (selectionStart and
-// selectionEnd) and the select event are not ported.
+// The cached range itself (selectionStart and selectionEnd) and the select
+// event are not ported.
 func (d *Document) SelectTextControl(control *Node) {
 	if !d.isConnected(control) || !isFocusableFormControl(control) {
 		return
@@ -85,13 +72,28 @@ func (d *Document) SelectTextControl(control *Node) {
 	if d.FocusedElement != control || !IsTextControl(control) {
 		return
 	}
-	d.Selection = textControlRange(control, 0, len(control.Children))
+	editor := d.ensureInnerEditor(control)
+	d.Selection = textControlRange(control, editor, 0, len(editor.Children))
 }
 
-// textControlRange is the range from start to end of the children of control,
-// in its inner editor.
-func textControlRange(control *Node, start, end int) *Range {
-	return &Range{StartContainer: control, StartOffset: start, EndContainer: control, EndOffset: end, TextControl: control}
+// ensureInnerEditor returns the element that holds the text of the text control
+// control, with its present value: the inner editor of an <input>, which a
+// script may need before the next layout makes it (TextControlElement::
+// EnsureInnerEditorElement, core/html/forms/text_control_element.h:280 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A <textarea> has none here: its
+// text children are laid out as its content.
+func (d *Document) ensureInnerEditor(control *Node) *Node {
+	if !IsTextField(control) {
+		return control
+	}
+	d.updateInputShadowTree(control)
+	return InnerEditor(control)
+}
+
+// textControlRange is the range from start to end of the children of editor,
+// the element that holds the text of control (ensureInnerEditor).
+func textControlRange(control, editor *Node, start, end int) *Range {
+	return &Range{StartContainer: editor, StartOffset: start, EndContainer: editor, EndOffset: end, TextControl: control}
 }
 
 // IsDisabledFormControl reports whether the form control control is disabled,
@@ -139,6 +141,6 @@ func (d *Document) SetTextAreaValue(textarea *Node, value string) {
 	// As on focus, a frame's textarea takes none of this document's selection.
 	if d.isConnected(textarea) && (d.FocusedElement == textarea || d.Selection != nil && d.Selection.TextControl == textarea) {
 		end := len(textarea.Children)
-		d.Selection = textControlRange(textarea, end, end)
+		d.Selection = textControlRange(textarea, textarea, end, end)
 	}
 }

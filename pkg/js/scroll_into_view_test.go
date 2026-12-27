@@ -348,6 +348,10 @@ func TestFocusScrollsIntoView(t *testing.T) {
 <input id="target"><input id="end" style="text-align: end"><input id="rtl" dir="rtl">`), `
 			function to(s) { id(s).blur(); reset(); id(s).focus(); return offsets(); }
 			check(to("target"), "0,1750", "start"); check(to("end"), "1200,1850", "end"); check(to("rtl"), "1200,1950", "right-to-left");`},
+		{"wide text field with a value", betweenFillers(`<style>input { display: block; box-sizing: border-box; width: 2000px; height: 100px; font: 20px Ahem }</style>
+<input id="center" style="text-align: center" value="abcdefghij"><input id="end" style="text-align: end" value="abcdefghij"><input id="start" value="abcdefghij"><input id="password" type="password" style="text-align: end" value="abcdefghij"><div style="width: 3000px; height: 1px"></div>`), `
+			function to(s) { id(s).blur(); reset(); id(s).focus(); return offsets(); }
+			check(to("center"), "501,1750", "center"); check(to("end"), "1397,1850", "end"); check(to("start"), "0,1950", "start"); check(to("password"), "1397,2050", "password");`},
 		{"tall text field", betweenFillers(`<input id="target" style="display: block; box-sizing: border-box; height: 1500px; padding-top: 700px">`), `
 			id("target").focus(); check(offsets(), "0,2800", "offset");`},
 		{"vertical text field", betweenFillers(`<input id="target" style="display: block; border: 0; padding: 0; writing-mode: vertical-rl; height: 1500px; text-align: end">`), `

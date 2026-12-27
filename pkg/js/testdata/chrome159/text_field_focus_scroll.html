@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<meta charset="utf-8">
+<style>
+	body { margin: 0; font: 20px/25px Ahem; }
+	input { box-sizing: border-box; width: 160px; padding: 0; padding-inline: 20px 60px; border: 0; font: 20px/1 Ahem; }
+</style>
+<input id="ltr" value="X  XpX"><input id="rtl" dir="rtl" value="XpX  X"><input id="end" style="text-align: end" value="X  XpX">
+<input id="short" value="X"><input id="password" type="password" value="abcdefghijkl">
+<input id="vertical" style="writing-mode: vertical-rl; width: 30px; height: 160px" value="X  XpX">
+<input id="ellipsis" style="text-overflow: ellipsis" value="X  XpX"><input id="rtl-ellipsis" dir="rtl" style="text-overflow: ellipsis" value="XpX  X"><input id="rtl-override" dir="rtl" style="text-overflow: ellipsis" value="&#x202e;X  XpX">
+<input id="override" value="&#x202e;X  XpX">
+<!-- The direction of the text, not of the field, says where the line starts. -->
+<input id="plaintext" style="unicode-bidi: plaintext" value="&#x200f;&#x202e;X  XpX"><input id="rtl-plaintext" dir="rtl" style="unicode-bidi: plaintext" value="X  XpX">
+<pre id="log"></pre>
+<script>
+	function id(name) { return document.getElementById(name); }
+	var entries = [];
+
+	// Each is scrolled to its end, and then what is named happens to it.
+	["ltr", "rtl", "end", "short", "password", "vertical", "ellipsis", "rtl-ellipsis", "rtl-override", "override", "plaintext", "rtl-plaintext"].forEach(function(name) {
+		var field = id(name);
+		function after(action, act) {
+			field.blur();
+			field.scrollLeft = 1000;
+			if (field.scrollLeft === 0) field.scrollLeft = -1000;
+			field.scrollTop = 1000;
+			var before = field.scrollLeft + "," + field.scrollTop;
+			act();
+			entries.push(name + " " + action + ": " + before + " " + field.scrollLeft + "," + field.scrollTop);
+		}
+		after("focus", function() { field.focus(); });
+		after("focus without scrolling", function() { field.focus({ preventScroll: true }); });
+		after("select", function() { field.select(); });
+		after("scrollIntoView", function() { field.scrollIntoView(); });
+	});
+
+	id("log").textContent = entries.join(";");
+	document.documentElement.classList.remove("reftest-wait");
+</script>
+</html>

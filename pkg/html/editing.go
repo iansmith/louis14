@@ -306,18 +306,24 @@ func ParseHTMLInteger(s string) (int, bool) {
 // FirstPositionInOrBeforeNode is (element, 0) for an element that can hold
 // children.
 //
-// A <textarea> gets the selection inside itself, as its override restores the
-// range the control cached (HTMLTextAreaElement::UpdateSelectionOnFocus,
+// A text control gets the selection inside itself, as its override restores
+// the range the control cached (HTMLTextAreaElement::UpdateSelectionOnFocus,
 // core/html/forms/html_text_area_element.cc:402-417 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). louis14 does not store that
-// range: a selection already in the control stays, and any other gives a
-// caret at (0, 0). An <input> is not ported: its value is not rendered.
+// feb46ee808abee961e9321277b70b55697d3f8ad, and HTMLInputElement::
+// UpdateSelectionOnFocus, html_input_element.cc:349-378 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 does not store that
+// range: a selection already in the control stays, and any other gives a caret
+// at (0, 0).
 func (d *Document) UpdateSelectionOnFocus(element *Node) {
-	if element.HasHTMLTagName("textarea") {
-		// A frame's textarea, focused from this document's script, is not in
-		// this document's tree and takes none of its selection.
-		if d.isConnected(element) && (d.Selection == nil || d.Selection.TextControl != element) {
-			d.Selection = textControlRange(element, 0, 0)
+	if element.IsHTMLElement() && IsTextControl(element) {
+		// A frame's text control, focused from this document's script, is not
+		// in this document's tree and takes none of its selection.
+		if !d.isConnected(element) {
+			return
+		}
+		editor := d.ensureInnerEditor(element)
+		if d.Selection == nil || d.Selection.TextControl != element || !editor.Contains(d.Selection.StartContainer) {
+			d.Selection = textControlRange(element, editor, 0, 0)
 		}
 		return
 	}

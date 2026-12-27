@@ -204,6 +204,7 @@ var cssValueFromComputedStyle = map[string]func(*css.Style) string{
 	"row-rule-color":              colorCSSValue("row-rule-color"),
 	"-webkit-tap-highlight-color": colorCSSValue("-webkit-tap-highlight-color"),
 	"-webkit-text-fill-color":     colorCSSValue("-webkit-text-fill-color"),
+	"-webkit-text-security":       (*css.Style).GetTextSecurity,
 	"-webkit-text-stroke-color":   colorCSSValue("-webkit-text-stroke-color"),
 
 	"fill":   paintCSSValue("fill"),

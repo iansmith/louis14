@@ -644,12 +644,12 @@ func (data *InlineItemsData) lastTransformedCharacter(text *LayoutInputNode) run
 }
 
 // transformedTextAfter is the text of the text n as its text-transform
-// makes it after the character previous, without the walk for that
-// character.
+// makes it after the character previous, and masked, without the walk for
+// that character.
 func (n *LayoutInputNode) transformedTextAfter(previous rune) string {
 	original := originalText(n.DOMNode)
 	if style := n.textStyle(); style != nil {
-		return style.ApplyTextTransform(original, previous, nil)
+		return transformAndSecureTextAfter(previous, style, original, nil)
 	}
 	return original
 }
@@ -675,10 +675,11 @@ func (data *InlineItemsData) recordTransformedText(text *LayoutInputNode, transf
 // layout/layout_text.cc:859-888 @ feb46ee808abee961e9321277b70b55697d3f8ad;
 // :888 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): original, the text of
 // the layout text, as the text-transform of style makes it, with the
-// changes of length in offsetMap, which may be nil. -webkit-text-security
-// is not ported. The walk for the character before the text is left out
-// where that character does not matter (previousCharacterMatters): for the
-// transforms other than capitalize, and for a text of white space, of which
+// changes of length in offsetMap, which may be nil, and masked by
+// -webkit-text-security (secureText). The walk for the character before the
+// text is left out where that character does not matter
+// (previousCharacterMatters): for the transforms other than capitalize, and
+// for a text of white space, of which
 // the tree here has many that Blink's has not (textLayoutObjectIsNeeded)
 // and which would each walk over the others.
 func (data *InlineItemsData) transformAndSecureText(text *LayoutInputNode, style *css.Style, original string, offsetMap *wtf.TextOffsetMap) string {
@@ -689,7 +690,56 @@ func (data *InlineItemsData) transformAndSecureText(text *LayoutInputNode, style
 	if previousCharacterMatters(style, original) {
 		previous = data.previousCharacter(text)
 	}
-	return style.ApplyTextTransform(original, previous, offsetMap)
+	return transformAndSecureTextAfter(previous, style, original, offsetMap)
+}
+
+// transformAndSecureTextAfter is transformAndSecureText for a text after the
+// character previous.
+func transformAndSecureTextAfter(previous rune, style *css.Style, original string, offsetMap *wtf.TextOffsetMap) string {
+	mask := textSecurityMask(style)
+	if mask == 0 {
+		return style.ApplyTextTransform(original, previous, offsetMap)
+	}
+	var transformMap, secureMap wtf.TextOffsetMap
+	transformed := style.ApplyTextTransform(original, previous, &transformMap)
+	secured := secureText(transformed, mask, &secureMap)
+	if offsetMap != nil {
+		*offsetMap = wtf.NewTextOffsetMap(len(original), &transformMap, len(transformed), &secureMap, len(secured))
+	}
+	return secured
+}
+
+// textSecurityMask is the character that the -webkit-text-security of style
+// shows in place of each of a text's, or 0 for none (LayoutText::
+// TransformAndSecureText, core/layout/layout_text.cc:888-920 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func textSecurityMask(style *css.Style) rune {
+	switch style.GetTextSecurity() {
+	case "circle":
+		return '◦'
+	case "disc":
+		return '•'
+	case "square":
+		return '■'
+	}
+	return 0
+}
+
+// secureText returns one mask for each grapheme cluster of plain, with the
+// changes of length in offsetMap. Mirrors LayoutText::SecureText (core/layout/
+// layout_text.cc:922 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); not ported:
+// the last typed character, which a password field shows for a moment.
+func secureText(plain string, mask rune, offsetMap *wtf.TextOffsetMap) string {
+	var masked strings.Builder
+	start := 0
+	for _, end := range textpkg.GraphemeClusterEnds(plain) {
+		masked.WriteRune(mask)
+		if end-start != utf8.RuneLen(mask) {
+			offsetMap.Append(end, masked.Len())
+		}
+		start = end
+	}
+	return masked.String()
 }
 
 // previousCharacterMatters reports whether what the text-transform of style
@@ -712,14 +762,21 @@ func previousCharacterMatters(style *css.Style, original string) bool {
 // the map kept is that of the transform of Text: the transform of the one
 // is the transform of the other but for its white space.
 //
-// A text without a transform, as most are, keeps nothing but the removal of
-// the map of an earlier layout: lastTransformedCharacter transforms it when
-// a text after it asks.
+// White space that Blink has no LayoutText for (textLayoutObjectIsNeeded)
+// has no mask either, and is dropped.
+//
+// A text without a transform or a mask, as most are, keeps nothing but the
+// removal of the map of an earlier layout: lastTransformedCharacter transforms
+// it when a text after it asks.
 func (data *InlineItemsData) transformLayoutText(layoutText *LayoutInputNode, style *css.Style, content string) string {
 	node := layoutText.DOMNode
-	if style == nil || style.GetTextTransform() == css.TextTransformNone {
+	if style == nil || style.GetTextTransform() == css.TextTransformNone && textSecurityMask(style) == 0 {
 		layoutText.setVariableLengthTransformResult(len(node.Text), nil)
 		return content
+	}
+	if textSecurityMask(style) != 0 && !data.textLayoutObjectIsNeeded(layoutText) {
+		layoutText.setVariableLengthTransformResult(len(node.Text), nil)
+		return ""
 	}
 	var offsetMap wtf.TextOffsetMap
 	transformed := data.transformAndSecureText(layoutText, style, content, &offsetMap)

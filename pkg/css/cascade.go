@@ -466,7 +466,11 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		case "range":
 			applyRangeInputUserAgentStyles(node, style)
 		default:
-			// text, password, email, number, search, etc.
+			if html.IsTextField(node) {
+				applyTextFieldUserAgentStyles(node, style)
+				break
+			}
+			// date, time, color, file, etc.
 			// UA uses border-box sizing (matches real browser UA stylesheets)
 			style.Set("box-sizing", "border-box")
 			if _, ok := style.Get("width"); !ok {
@@ -633,7 +637,8 @@ var popoverDeclarations = [...]struct{ property, value string }{
 // tag name, or by !important (core/html/resources/html.css @
 // feb46ee808abee961e9321277b70b55697d3f8ad; every <input> type but checkbox,
 // radio and range has overflow: clip !important, :1062). Of the ones for
-// :disabled only a range input's is here, as louis14 has no other.
+// :disabled those of a range input and a text field are here, as louis14 has
+// no other.
 func propertiesKeptFromPopover(node *html.Node) []string {
 	switch node.TagName {
 	case "a": // a:-webkit-any-link, :1849
@@ -661,14 +666,22 @@ func propertiesKeptFromPopover(node *html.Node) []string {
 			return []string{"border", "padding", "overflow", "color", "background-color"}
 		case "color": // :1101
 			return []string{"width", "height", "border", "padding", "overflow", "color", "background-color"}
-		case "text":
+		default:
+			if !html.IsTextField(node) {
+				break
+			}
+			kept := []string{"overflow"}
 			// The rule is for the keyword, not for the type an input without
 			// one has (:548).
-			if keyword, _ := node.GetAttribute("type"); !strings.EqualFold(keyword, inputType) {
-				return []string{"overflow"}
+			if keyword, _ := node.GetAttribute("type"); strings.EqualFold(keyword, inputType) {
+				kept = append(kept, "padding")
 			}
+			if html.IsDisabledFormControl(node) { // :1042
+				kept = append(kept, "color", "background-color")
+			}
+			return kept
 		}
-		// :548, and for the dates and times input_multiple_fields.css:12-29.
+		// For the dates and times input_multiple_fields.css:12-29.
 		return []string{"padding", "overflow"}
 	}
 	return nil
@@ -797,8 +810,10 @@ func layerPriority(layerName string, layerOrder []string) int {
 //	  overflow-clip-margin: 0px !important;
 //	}
 //
-// The last is only applied to the input buttons (html.IsTextButton); the
-// other inputs here are replaced and have an overflow of their own.
+// The last is only applied to the input buttons and the text fields
+// (html.IsTextButton, html.IsTextField); the other inputs here are replaced
+// and have an overflow of their own. A password's -webkit-text-security: disc
+// !important (:743-745) hides its value.
 //
 // No dialog is modal here (html.TopLayerReason).
 //
@@ -820,7 +835,7 @@ func applyUserAgentImportantStyles(node *html.Node, style *Style) []string {
 	case "iframe", "embed", "object", "fencedframe":
 		overflowClipMargin = "content-box"
 	case "input":
-		if html.IsTextButton(node) {
+		if html.IsTextButton(node) || html.IsTextField(node) {
 			overflowClipMargin = "0px"
 		}
 	}
@@ -830,6 +845,10 @@ func applyUserAgentImportantStyles(node *html.Node, style *Style) []string {
 			style.Set(p, "clip")
 		}
 		style.Set("overflow-clip-margin", overflowClipMargin)
+	}
+	if node.HasHTMLTagName("input") && html.InputTypeName(node) == "password" {
+		set = append(set, textSecurityProperty)
+		style.Set(textSecurityProperty, "disc")
 	}
 	if isPopover := hasAttribute(node, "popover"); isPopover || node.HasHTMLTagName("dialog") {
 		set = append(set, "overlay")
@@ -1399,7 +1418,8 @@ type collectedDeclarations struct {
 	resolver  *styleResolver
 	layers    *revertLayerResolver
 	collector elementRuleCollector
-	// authorLook is of an input button (html.IsTextButton) only.
+	// authorLook is of an input button or a text field (html.IsTextButton,
+	// html.IsTextField) only.
 	authorLook authorLook
 	// importantProps are the properties an !important declaration won, which
 	// no animation overrides.
@@ -1464,7 +1484,7 @@ func (r *styleResolver) collectDeclarations(node *html.Node, frame *styleScopeFr
 	// gating at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 	layers := newRevertLayerResolver(node, finalStyle, revertSnap)
 	var look authorLook
-	if html.IsTextButton(node) {
+	if html.IsTextButton(node) || html.IsTextField(node) {
 		look = make(authorLook)
 	}
 	applyRules := func(rules []Rule, important bool, rank int8) {
@@ -4343,10 +4363,11 @@ func (r *styleResolver) finishStyle(declarations *collectedDeclarations, styles 
 	// AdjustComputedStyle order (style_adjuster.cc:1196-1199 vs :1278 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	AdjustComputedStyle(node, style, LayoutParentStyle(parent, styles))
-	if html.IsTextButton(node) || html.IsRangeInput(node) {
+	if html.IsTextButton(node) || html.IsRangeInput(node) || html.IsTextField(node) {
 		adjustInputStyle(node, style, declarations.authorLook.hasBackgroundOrBorder())
 	}
 	adjustSliderStyle(node, style, styles)
+	adjustInnerEditorStyle(node, style, styles)
 	// CSS Text Decor 3 §2: accumulate AppliedTextDecorations from parent.
 	// Must run AFTER longhand resolution so this element's contribution sees
 	// final text-decoration-line/style/color/thickness values. Mirrors

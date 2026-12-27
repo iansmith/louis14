@@ -53,6 +53,7 @@ var inheritedNonInitialValues = map[string]string{
 	"word-break":                  "break-all",
 	"word-spacing":                "3px",
 	"writing-mode":                "vertical-rl",
+	"-webkit-text-security":       "disc",
 
 	"-webkit-locale":          "'en'",
 	"font-language-override":  "'TRK'",

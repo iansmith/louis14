@@ -319,9 +319,15 @@ func TestIsReplacedElement_Disposition(t *testing.T) {
 	if IsReplacedElement(fallback) {
 		t.Errorf("fallback-content img: IsReplacedElement = true, want false")
 	}
-	for _, tag := range []string{"video", "canvas", "iframe", "input"} {
+	for _, tag := range []string{"video", "canvas", "iframe"} {
 		if !IsReplacedElement(&Node{Type: ElementNode, TagName: tag}) {
 			t.Errorf("%s: IsReplacedElement = false, want true", tag)
+		}
+	}
+	// An <input> without a type is a text field, which holds its inner editor.
+	for kind, want := range map[string]bool{"": false, "password": false, "checkbox": true, "date": true} {
+		if got := IsReplacedElement(&Node{Type: ElementNode, TagName: "input", Attributes: map[string]string{"type": kind}}); got != want {
+			t.Errorf("input type=%q: IsReplacedElement = %v, want %v", kind, got, want)
 		}
 	}
 	if IsReplacedElement(&Node{Type: ElementNode, TagName: "div"}) {

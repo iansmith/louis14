@@ -10,6 +10,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
+	"louis14/pkg/html"
 )
 
 const flexDebug = false
@@ -3540,10 +3541,10 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 	}
 
 	// A size-contained item has none either. Blink's rule (:427-429) is for
-	// every item; here it is for sliders only until the sizing of contained
-	// items with an aspect-ratio is right (LOU-1568, flex and grid part):
-	// they get a wrong size without the minimum.
-	if child.IsSlider() {
+	// every item; here it is for sliders and text fields only until the
+	// sizing of contained items with an aspect-ratio is right (LOU-1568, flex
+	// and grid part): they get a wrong size without the minimum.
+	if child.IsSlider() || html.IsTextField(child.DOMNode) {
 		if _, contained := automaticMinContainedSize(style, childWDM, false); contained || style.ShouldApplySizeContainment() {
 			return 0
 		}

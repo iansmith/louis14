@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<meta charset="utf-8">
+<style>
+	body { margin: 0; font: 20px/30px DejaVu Sans; }
+	#masked { -webkit-text-security: disc; }
+</style>
+<div id="masked">ab <b id="child">cd</b>  ef
+	<b id="none" style="-webkit-text-security: none">cd</b>
+	<b id="initial" style="-webkit-text-security: initial">cd</b>
+	<b id="inherit" style="-webkit-text-security: inherit">cd</b>
+	<b id="unset" style="-webkit-text-security: unset">cd</b>
+	<b id="all-initial" style="all: initial">cd</b>
+	<b id="all-unset" style="all: unset">cd</b>
+	<b id="invalid" style="-webkit-text-security: foo">cd</b>
+	<b id="case" style="-webkit-text-security: SQUARE">cd</b>
+	<input id="text" value="ab c"><input id="password" type="password" value="ab c"><button id="button">ab c</button>
+</div>
+<p id="outside">cd</p>
+<div style="-webkit-text-security: none">
+	<input id="password-in-none" type="password" value="ab c">
+	<input id="password-none" type="password" value="ab c" style="-webkit-text-security: none !important">
+	<input id="password-circle" type="password" value="ab c" style="-webkit-text-security: circle">
+</div>
+<pre id="log"></pre>
+<script>
+	function id(name) { return document.getElementById(name); }
+	var entries = [];
+	function log(name, value) { entries.push(name + ": " + value); }
+
+	["masked", "child", "none", "initial", "inherit", "unset", "all-initial", "all-unset", "invalid", "case", "text", "password",
+		"button", "outside", "password-in-none", "password-none", "password-circle"].forEach(function(name) {
+		log(name, getComputedStyle(id(name)).getPropertyValue("-webkit-text-security"));
+	});
+
+	// A mask is of what is shown, not of what a script reads.
+	log("textContent", JSON.stringify(id("masked").textContent.slice(0, 5)));
+	log("innerHTML", id("child").innerHTML);
+	log("data", id("child").firstChild.data);
+	log("value", id("text").value + "|" + id("password").value + "|" + id("password-none").value);
+
+	id("log").textContent = entries.join(";");
+	document.documentElement.classList.remove("reftest-wait");
+</script>
+</html>

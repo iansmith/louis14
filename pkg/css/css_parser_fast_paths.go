@@ -30,7 +30,8 @@ var keywordPropertyValues = map[string][]string{
 		"normal", "embed", "bidi-override", "-webkit-isolate", "-webkit-isolate-override", "-webkit-plaintext",
 		"isolate", "isolate-override", "plaintext",
 	},
-	"vector-effect": vectorEffectKeywords[:], // :1449-1451
+	"vector-effect":         vectorEffectKeywords[:],              // :1449-1451
+	"-webkit-text-security": {"none", "disc", "circle", "square"}, // :1638-1640 @ feb46ee808abee961e9321277b70b55697d3f8ad
 	"writing-mode": { // :1676-1684
 		"horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr",
 		"lr-tb", "rl-tb", "tb-rl", "lr", "rl", "tb",

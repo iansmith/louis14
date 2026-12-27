@@ -10,6 +10,7 @@ import (
 	"louis14/pkg/graphics"
 	"louis14/pkg/html"
 	"louis14/pkg/images"
+	"louis14/pkg/text"
 	urlpkg "louis14/pkg/url"
 )
 
@@ -87,8 +88,8 @@ func getNaturalDimensions(ctx *LayoutContext, node *LayoutInputNode) NaturalSizi
 		if isCheckboxOrRadio(node.DOMNode) {
 			return toggleNaturalDimensions(node.Style())
 		}
-		// Text input default: ~173×19 border-box per UA stylesheet; content-box
-		// is 165×11 (minus 2×2px border + 2×(1+2)px padding).
+		// The date, time, color and file inputs, which are not text fields and
+		// show nothing: 173×19 with the UA stylesheet's border and padding.
 		return MakeSizeNaturalSizingInfo(geometry.SizeF{Width: 165, Height: 11})
 	case "select":
 		// Select default: ~173×19 border-box; content-box is 167×13.
@@ -110,7 +111,7 @@ const sliderIntrinsicInlineSize = 129
 // LayoutBox::DefaultIntrinsicContentInlineSize (core/layout/layout_box.cc:
 // 1338-1385 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the other controls
 // with one are replaced here (getNaturalDimensions).
-func defaultIntrinsicContentInlineSize(node *LayoutInputNode) (float64, bool) {
+func defaultIntrinsicContentInlineSize(node *LayoutInputNode, fonts text.FontConfig) (float64, bool) {
 	if node.DOMNode == nil {
 		return 0, false
 	}
@@ -118,7 +119,27 @@ func defaultIntrinsicContentInlineSize(node *LayoutInputNode) (float64, bool) {
 	if node.IsSlider() || part == html.SliderPartContainer {
 		return sliderIntrinsicInlineSize, true
 	}
+	if html.IsTextField(node.DOMNode) {
+		return textFieldIntrinsicInlineSize(node.DOMNode, node.Style(), fonts), true
+	}
 	return 0, false
+}
+
+// intrinsicBlockSizeIgnoringChildren returns the content block-size a
+// non-replaced box with a default one has, size containment included: its
+// contain-intrinsic length comes before the default size. Mirrors
+// CalculateIntrinsicBlockSizeIgnoringChildren (core/layout/length_utils.cc:
+// 1938-1967 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for a node with a
+// LayoutBox::DefaultIntrinsicContentBlockSize, of which only a text field is
+// not replaced here.
+func intrinsicBlockSizeIgnoringChildren(node *LayoutInputNode, wdm WritingDirectionMode) (float64, bool) {
+	if node.DOMNode == nil || !html.IsTextField(node.DOMNode) {
+		return 0, false
+	}
+	if size, hasLength, _ := overrideIntrinsicContentBlockSize(node.Style(), wdm); hasLength {
+		return size, true
+	}
+	return textFieldIntrinsicBlockSize(node), true
 }
 
 // textareaNaturalSizingInfo is a textarea's default size, with no aspect

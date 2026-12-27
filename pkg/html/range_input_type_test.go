@@ -13,16 +13,18 @@ import "testing"
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 func TestInputTypeChangeReplacesShadowTree(t *testing.T) {
 	const slider, button, none = "input#input([div(div#track(div#thumb))])", "input#input(['30'])", "input#input([])"
+	const innerEditor = "input#input([div('30')])"
 	want := map[string]string{
 		"range": slider, "RANGE": slider, "button": button, "submit": button, "reset": button,
-		"text": none, "checkbox": none, "hidden": none, "": none,
+		"text": innerEditor, "": innerEditor, "password": innerEditor, "number": innerEditor,
+		"checkbox": none, "hidden": none, "date": none,
 	}
 	doc := editingTestDoc(t, `<input id=input value=30>`)
 	input := doc.Root.ElementByID("input")
 	previous := ""
 	for _, kind := range []string{
 		"range", "RANGE", "button", "range", "text", "range", "submit", "reset", "range", "checkbox",
-		"button", "text", "range", "hidden", "range", "",
+		"button", "text", "range", "hidden", "range", "", "date", "password", "number", "button", "number", "checkbox",
 	} {
 		input.Attributes["type"] = kind
 		// A second pass changes nothing.

@@ -1,0 +1,1 @@
+classic this: true;module this: undefined;strict: undefined;await a value: 1;await a promise: 2;second: classic undefined undefined;before the error: ;await a timer: 3;end of first: own;last: classic

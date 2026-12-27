@@ -88,12 +88,14 @@ func TestUpdateSelectionOnFocusTextArea(t *testing.T) {
 		t.Errorf("selection after focusing the control again = %+v, want %+v", doc.Selection, selected)
 	}
 
-	// An <input> is left out on purpose: it has no rendered inner text yet, so
-	// a selection in it would paint a caret in a box that looks empty.
+	// A text field has its text in its inner editor.
+	in := doc.Root.ElementByID("in")
 	doc.Selection = nil
-	doc.UpdateSelectionOnFocus(doc.Root.ElementByID("in"))
-	if doc.Selection != nil {
-		t.Errorf("focusing an <input> set the selection to %+v", *doc.Selection)
+	doc.UpdateSelectionOnFocus(in)
+	editor := innerEditorOfTest(t, in)
+	want := Range{StartContainer: editor, EndContainer: editor, TextControl: in}
+	if doc.Selection == nil || *doc.Selection != want {
+		t.Errorf("selection after focusing an <input> = %+v, want collapsed at (inner editor, 0)", doc.Selection)
 	}
 }
 

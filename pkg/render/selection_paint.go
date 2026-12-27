@@ -1120,9 +1120,9 @@ func textParentBox(textBox *layout.Box) *layout.Box {
 // inline-block exclusion (IsLastLineInInlineBlock, :351-365), which
 // selectsSoftLineBreak checks: the text fragment must be its line's last
 // logical leaf (MoveToLastLogicalLeaf,
-// :1107-1120 — the last child at every level of an LTR line, the first of
-// an RTL one, not descending into atomic inlines) with a resolved direction
-// equal to the line's base direction, its block's direction.
+// :1107-1120 — the last child at every level of a line in an LTR block, the
+// first in an RTL one, not descending into atomic inlines) with a resolved
+// direction equal to the line's base direction.
 //
 // Blink ends a forced-break line with a line-break item, so its text is
 // not the last leaf; the selected break item instead gets a space-width
@@ -1137,7 +1137,7 @@ func isBeforeSoftLineBreak(textBox, line *layout.Box) bool {
 // runsInBaseDirection reports whether textBox's resolved direction is the
 // base direction of line, its line box.
 func runsInBaseDirection(textBox, line *layout.Box) bool {
-	return line.IsRTLLine() == (layout.DirectionFromLevel(textBox.BidiLevel) == layout.DirectionRTL)
+	return line.BaseDirection == layout.DirectionFromLevel(textBox.BidiLevel)
 }
 
 // isLastLineInBlock reports whether no line box follows line among its
