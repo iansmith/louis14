@@ -537,12 +537,11 @@ func isSelfReferentialURL(uri string, ancestorURLs []string) bool {
 // feb46ee808abee961e9321277b70b55697d3f8ad), so one that layout reached no
 // box of is loaded here. An <object> is loaded only when layout reaches its
 // box. A frame owner with no box is not displayed (display: none), nor is the
-// document in it (html.Document.DisplayNoneChangedForFrame); nothing lays
-// that document out, and this loads its frames in turn. An owner whose source
-// was taken away, or changed to one that did not load
-// (CurrentContentDocument), loses its document (DisconnectContentFrame).
-// root is nil when doc has no fragment: nothing lays it out, or its root
-// element has no box.
+// document in it (html.Document.DisplayNoneChangedForFrame). That document is
+// styled, in an empty viewport, for script to read, but not laid out, and
+// this loads its frames in turn. An owner whose source was taken away, or
+// changed to one that did not load (CurrentContentDocument), loses its
+// document (DisconnectContentFrame). root is nil when nothing lays doc out.
 //
 // Divergence: every pass updates every frame. In Blink a pass that script
 // forces (Document::UpdateStyleAndLayout, core/dom/document.cc:3053-3085 @
@@ -577,6 +576,11 @@ func updateStyleAndLayoutOfChildFrames(ctx *LayoutContext, doc *html.Document, r
 			continue
 		}
 		if len(boxes) == 0 {
+			// Not computeDocumentStyles: a document that is not displayed
+			// runs no transitions.
+			maps.Copy(ctx.ComputedStyles, css.ApplyStylesToDocumentWithFontSelector(child, 0, 0, text.NewCSSFontSelector(ctx.FontConfig)))
+			// After the recalc, which starts the animations of what it takes
+			// for displayed.
 			child.DisplayNoneChangedForFrame()
 			updateStyleAndLayoutOfChildFrames(frameLayoutContext(ctx, child), child, nil)
 			continue

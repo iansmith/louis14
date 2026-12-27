@@ -34,10 +34,6 @@ import (
 //     the node. The events of transitions and animations do reach the
 //     listeners of every scope, those of the document's own first
 //     (dispatchAnimationFrameEvents); stopPropagation holds in one scope.
-//   - The computed style of an element in a frame that is not displayed:
-//     getComputedStyle has none, where Element::EnsureComputedStyle
-//     (core/dom/element.cc:10094 @
-//     a9f50e522efa9005e6ec765a9a785c74f5c2c86b) computes one.
 //   - Loading a frame on insertion (HTMLFrameElementBase::
 //     DidNotifySubtreeInsertionsToDocument, core/html/
 //     html_frame_element_base.cc:185-196 @
