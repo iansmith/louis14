@@ -3,6 +3,7 @@ package render_test
 import (
 	"fmt"
 	"image"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 // tab has widened the fragment, it is at the fragment's end. Every want is
 // where Chrome 159 paints it.
 func TestFrameCaret_OffsetAtTextEnd(t *testing.T) {
+	const justified = "width:200px;text-align-last:justify"
 	runCaretCases(t, []caretCase{
 		{name: "letter spacing", css: "width:280px;letter-spacing:5px", body: "abc", offsets: []int{3}, want: image.Pt(75, 0)},
 		{name: "negative letter spacing", css: "width:280px;letter-spacing:-5px", body: "abc", offsets: []int{3}, want: image.Pt(45, 0)},
@@ -31,8 +33,13 @@ func TestFrameCaret_OffsetAtTextEnd(t *testing.T) {
 		{name: "the end, after a tab and a newline", css: "width:280px;white-space:pre-wrap", body: "\t\nX", offsets: []int{3}, want: image.Pt(20, 20)},
 		{name: "the end, before a newline after a space", css: "width:280px;white-space:pre;letter-spacing:-5px", body: "XXX \n", offsets: []int{4}, want: image.Pt(60, 0)},
 		// Justification fills the line with widths that leave the spacing out.
-		{name: "the end of a justified line, with letter spacing", css: "width:200px;text-align-last:justify;text-align:justify;letter-spacing:5px", body: "aa bb", offsets: []int{5}, want: image.Pt(200, 0)},
+		{name: "the end of a justified line, with letter spacing", css: justified + ";text-align:justify;letter-spacing:5px", body: "aa bb", offsets: []int{5}, want: image.Pt(200, 0)},
 		{name: "a justified space at the end", css: "width:200px;text-align:justify", body: `aa <b style="font-weight:400">bb</b> cc ddddddd`, offsets: []int{3}, want: image.Pt(80, 0)},
+		// A widened space of right-to-left text starts at its right.
+		{name: "right to left, before a justified space", css: justified + ";unicode-bidi:bidi-override", attr: ` dir="rtl"`, body: "aa bb", offsets: []int{2}, want: image.Pt(160, 0)},
+		{name: "right to left, after a justified space", css: justified + ";unicode-bidi:bidi-override", attr: ` dir="rtl"`, body: "aa bb", offsets: []int{3}, want: image.Pt(40, 0)},
+		{name: "right to left in a justified left-to-right line", css: justified, body: "<bdo dir=rtl>aa bb</bdo>", offsets: []int{2}, want: image.Pt(160, 0)},
+		{name: "right to left in a justified vertical line", css: "height:110px;width:20px;writing-mode:vertical-rl;text-align-last:justify", body: "<bdo dir=rtl>aa bb</bdo>", offsets: []int{2}, want: image.Pt(0, 70)},
 	})
 }
 
@@ -135,9 +142,8 @@ func TestFrameCaret_BlockBeforeRightToLeftText(t *testing.T) {
 // At the ends of a text against the direction of its line Chrome puts the caret
 // at the other end (AdjustInlineCaretPositionForBidiText, core/layout/inline/
 // inline_caret_position.cc:247 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
-// which layout.ComputeInlineCaretPosition does not do. Those offsets are
-// notPorted here; Chrome has 0 and 89 in the left-to-right block, 109 and 21 in
-// sideways-lr.
+// which layout.ComputeInlineCaretPosition does not do: againstLine leaves the
+// two ends unchecked.
 func TestFrameCaret_OffsetInShapedText(t *testing.T) {
 	const (
 		kufi  = "font:40px/60px Ar;"
@@ -148,26 +154,26 @@ func TestFrameCaret_OffsetInShapedText(t *testing.T) {
 		slr   = "width:60px;height:110px;writing-mode:sideways-lr;"
 		rtl   = ` dir="rtl"`
 		salam = "\u0633\u0644\u0627\u0645"
-
-		notPorted = -1
 	)
 	for _, tc := range []struct {
 		name, css, attr, body string
 		want                  []int // for each UTF-16 offset
+		againstLine           bool
 	}{
-		{"joined, right to left", kufi + htb, rtl, salam, []int{279, 245, 231, 217, 191}},
-		{"joined, left-to-right block", kufi + htb, "", salam, []int{notPorted, 54, 40, 26, notPorted}},
-		{"a ligature of two letters", kufi + htb, rtl, "\u0628\u0644\u0627", []int{279, 268, 254, 240}},
-		{"a combining mark", kufi + htb, rtl, "\u0645\u062f\u0651\u062a", []int{279, 257, 234, 234, 203}},
-		{"a ligature", noto + htb, "", "office", []int{0, 23, 36, 49, 63, 83, 104}},
-		{"kerned", liber + htb, "", "AVAVA", []int{0, 32, 64, 96, 128, 167}},
-		{"vertical, a ligature", noto + vrl, "", "office", []int{0, 23, 36, 49, 63, 83, 104}},
-		{"vertical, joined", kufi + vrl, rtl, salam, []int{109, 75, 61, 47, 21}},
-		{"sideways-lr, joined", kufi + slr, "", salam, []int{notPorted, 56, 70, 84, notPorted}},
+		{"joined, right to left", kufi + htb, rtl, salam, []int{279, 245, 231, 217, 191}, false},
+		{"joined, left-to-right block", kufi + htb, "", salam, []int{0, 54, 40, 26, 89}, true},
+		{"a ligature of two letters", kufi + htb, rtl, "\u0628\u0644\u0627", []int{279, 268, 254, 240}, false},
+		{"a combining mark", kufi + htb, rtl, "\u0645\u062f\u0651\u062a", []int{279, 257, 234, 234, 203}, false},
+		{"a ligature", noto + htb, "", "office", []int{0, 23, 36, 49, 63, 83, 104}, false},
+		{"joined, justified", kufi + htb + "text-align-last:justify;", rtl, salam + " \u0628\u064a\u062a", []int{279, 245, 231, 217, 191, 61, 49, 33, 0}, false},
+		{"kerned", liber + htb, "", "AVAVA", []int{0, 32, 64, 96, 128, 167}, false},
+		{"vertical, a ligature", noto + vrl, "", "office", []int{0, 23, 36, 49, 63, 83, 104}, false},
+		{"vertical, joined", kufi + vrl, rtl, salam, []int{109, 75, 61, 47, 21}, false},
+		{"sideways-lr, joined", kufi + slr, "", salam, []int{109, 56, 70, 84, 21}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for offset, want := range tc.want {
-				if want == notPorted {
+				if tc.againstLine && (offset == 0 || offset == len(tc.want)-1) {
 					continue
 				}
 				caret := paintedCaret(t, caretCase{css: tc.css, attr: tc.attr, body: tc.body}, offset)
@@ -223,13 +229,20 @@ func runCaretCases(t *testing.T, cases []caretCase) {
 	}
 }
 
-// paintedCaret is where the caret at offset off of tc's text is painted.
+// paintedCaret is where the caret at offset off of tc's text is painted. The
+// page has the fonts Ar, S and L if tc's css names them.
 func paintedCaret(t *testing.T, tc caretCase, off int) image.Rectangle {
 	t.Helper()
 	// Chrome's UA style for contenteditable changes where lines break, which
 	// louis14 does not have: the page sets the two properties back.
-	const style = `<!doctype html><style>@font-face{font-family:Ar;src:url(NotoKufiArabic-Regular.ttf)}@font-face{font-family:S;src:url(NotoSerif-Regular.ttf)}@font-face{font-family:L;src:url(LiberationSerif-Regular.ttf)}body{margin:0;background:white}#t{font:20px/20px Ahem;color:transparent;outline:none;line-break:auto;overflow-wrap:normal;caret-color:lime;caret-animation:manual;hyphenate-character:"Z"}</style>`
-	img := render.RenderWithCaret(t, style+`<div id=t contenteditable `+tc.attr+` style="`+tc.css+`">`+tc.body+`</div>`, true,
+	const style = `body{margin:0;background:white}#t{font:20px/20px Ahem;color:transparent;outline:none;line-break:auto;overflow-wrap:normal;caret-color:lime;caret-animation:manual;hyphenate-character:"Z"}`
+	var faces string
+	for family, file := range map[string]string{"Ar": "NotoKufiArabic", "S": "NotoSerif", "L": "LiberationSerif"} {
+		if regexp.MustCompile(`\b` + family + `\b`).MatchString(tc.css) {
+			faces += "@font-face{font-family:" + family + ";src:url(" + file + "-Regular.ttf)}"
+		}
+	}
+	img := render.RenderWithCaret(t, `<!doctype html><style>`+faces+style+`</style><div id=t contenteditable `+tc.attr+` style="`+tc.css+`">`+tc.body+`</div>`, true,
 		func(target *html.Node) (*html.Node, int) { return render.CaretTextNode(target, tc.last), off })
 	return pixelBounds(img, isGreen)
 }
