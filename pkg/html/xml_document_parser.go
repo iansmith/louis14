@@ -22,6 +22,7 @@ func (p *Parser) startElementNs(node *Node) {
 	}
 	node.prefix, node.TagName = prefix, local
 	node.SetNamespaceURI(uri)
+	p.recordAttributeNamespaces(node)
 }
 
 // lookupNamespaceURI returns the namespace that prefix, "" for the default
