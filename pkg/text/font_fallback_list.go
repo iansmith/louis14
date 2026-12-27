@@ -19,6 +19,8 @@ import (
 type FontDataForRangeSet struct {
 	fontPath string
 	ranges   []css.UnicodeRange
+	// face is the @font-face the font is of, nil for any other font.
+	face *bufferEntry
 }
 
 // FontPath is the path of the font, "" when there is none.
@@ -168,7 +170,7 @@ func (l *FontFallbackList) getFontData() *fontData {
 			if faces := l.fc.Registry.segmentedFaces(fam, l.request, l.synthStyle, l.fc.hasSizeAdjust()); len(faces) > 0 {
 				l.declaredFamily = true
 				for i := range faces {
-					faces[i].fontPath = l.sizedByOwnAspect(faces[i].fontPath)
+					faces[i].fontPath = l.getFaceFontData(faces[i])
 				}
 				return &fontData{faces: faces, segmented: true}
 			}
@@ -211,34 +213,79 @@ func isFamilyFromSettings(entry string) bool {
 // font-size-adjust sizes it by its own aspect value: at value / aspect times
 // the computed size, where the size asked for is the adjusted one, which the
 // primary font gave. So are an @font-face face
-// (CSSFontFace::GetFontData, core/css/css_font_face.cc:174 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :178 @
-// feb46ee808abee961e9321277b70b55697d3f8ad) and a font of the settings
+// (getFaceFontData) and a font of the settings
 // (CSSFontSelector::GetFontData, core/css/css_font_selector.cc:247-266 @
-// both). A family listed by name is not found there, and
-// FontFallbackList::GetFontData asks the FontCache for it with the unchanged
-// description, the primary font's size (platform/fonts/
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :248-267 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A family listed by name is not
+// found there, and FontFallbackList::GetFontData asks the FontCache for it
+// with the unchanged description, the primary font's size (platform/fonts/
 // font_fallback_list.cc:168-174 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b);
 // so are the last resort font (:191-194) and the system's fallback for a
 // character (platform/fonts/font_fallback_iterator.cc:233 and :279 @ the
 // same, :247 and :308 @ feb46ee808abee961e9321277b70b55697d3f8ad). A font
 // whose metric measures 0 stays at that size too.
 func (l *FontFallbackList) sizedByOwnAspect(fontPath string) string {
-	size := l.fc.sizeAdjust
-	if math.Round(size.adjustedSize) <= 0 || !l.fc.hasSizeAdjust() || !size.adjust.IsActive() {
+	if !l.isAdjustedSizeKnown() {
 		return fontPath
+	}
+	if ownSize, ok := l.ownAspectSize(fontPath); ok {
+		return l.sizedAt(fontPath, ownSize)
+	}
+	return fontPath
+}
+
+// isAdjustedSizeKnown is false while CreateFont looks for the primary font,
+// which gives the adjusted size. No font has a size of its own then.
+func (l *FontFallbackList) isAdjustedSizeKnown() bool {
+	return math.Round(l.fc.sizeAdjust.adjustedSize) > 0
+}
+
+// getFaceFontData is sizedByOwnAspect for an @font-face face, at its
+// variation position (CSSFontFace::GetFontData, core/css/css_font_face.cc:
+// 137-185 @ feb46ee808abee961e9321277b70b55697d3f8ad). The aspect value is
+// that of the font at the style's adjusted size, and the font is then asked
+// for again at its own, where optical sizing gives it another position.
+func (l *FontFallbackList) getFaceFontData(face FontDataForRangeSet) string {
+	size := l.fc.sizeAdjust.computedSize
+	if l.fc.hasSizeAdjust() && l.fc.sizeAdjust.adjustedSize > 0 {
+		size = l.fc.sizeAdjust.adjustedSize
+	}
+	fontPath := l.getFontPlatformData(face, size)
+	if !l.isAdjustedSizeKnown() && !isVariedFontPath(fontPath) {
+		return fontPath
+	}
+	if ownSize, ok := l.ownAspectSize(fontPath); ok {
+		return l.sizedAt(l.getFontPlatformData(face, ownSize), ownSize)
+	}
+	return fontPath
+}
+
+// sizedAt is the path the font at fontPath is used as when it is instantiated
+// at ownSize.
+func (l *FontFallbackList) sizedAt(fontPath string, ownSize float64) string {
+	if !l.isAdjustedSizeKnown() || ownSize == l.fc.sizeAdjust.adjustedSize {
+		return fontPath
+	}
+	return sizedFontPath(fontPath, ownSize, l.fc.sizeAdjust.adjustedSize)
+}
+
+// ownAspectSize is the size that font-size-adjust gives the font at fontPath
+// by its own aspect value, and false when it gives none
+// (FontSizeFunctions::MetricsMultiplierAdjustedFontSize, core/css/
+// font_size_functions.cc:281-297 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b
+// and @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (l *FontFallbackList) ownAspectSize(fontPath string) (float64, bool) {
+	size := l.fc.sizeAdjust
+	if !l.fc.hasSizeAdjust() || !size.adjust.IsActive() {
+		return 0, false
 	}
 	aspect := firstFontAspectRatio(size.adjust.Metric, newSimpleFontData(fontPlatformData{
 		fontPath: fontPath, size: math.Round(size.computedSize), orientation: size.orientation,
 	}))
 	if aspect == 0 {
-		return fontPath
+		return 0, false
 	}
-	ownSize := sizeAdjustFactor(size.adjust.Value, aspect) * size.computedSize
-	if ownSize == size.adjustedSize {
-		return fontPath
-	}
-	return sizedFontPath(l.fc.Registry, fontPath, ownSize, size.adjustedSize)
+	return sizeAdjustFactor(size.adjust.Value, aspect) * size.computedSize, true
 }
 
 // lastFontFace is the bundled face of the fonts that follow the families

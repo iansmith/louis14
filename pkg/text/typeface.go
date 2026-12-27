@@ -3,11 +3,14 @@ package text
 import (
 	"bytes"
 	"encoding/binary"
+	"math"
 	"os"
 	"sync"
 
 	"github.com/go-text/typesetting/font"
 	"github.com/go-text/typesetting/font/opentype"
+	"github.com/go-text/typesetting/font/opentype/tables"
+	"mazarin/textshape"
 )
 
 // typeface is one font's table data, parsed once: its vertical metrics,
@@ -16,9 +19,10 @@ import (
 // platform/fonts/opentype/open_type_vertical_data.cc:144-152 @
 // 5992657f556bcd9d207a4aca187488462f027cab) and that HarfBuzzFace reads the
 // head table from. Like OpenTypeVerticalData, which copies what it reads out
-// of the typeface, it keeps only the parsed values, never the font bytes. No
-// Blink analog for the record itself: mazzy's GlyphProvider keeps font bytes
-// private, so louis14 parses them itself.
+// of the typeface, it keeps only the parsed values, never the font bytes, but
+// for the tables of a variable font (variable). No Blink analog for the record
+// itself: mazzy's GlyphProvider keeps font bytes private, so louis14 parses
+// them itself.
 type typeface struct {
 	once     sync.Once
 	path     string // builtin font file, read on first use; "" when registered
@@ -45,6 +49,25 @@ type typeface struct {
 	loaded bool
 	// italic: see isItalicFace.
 	italic bool
+	// axes are the font's variation axes, nil when it has none, and variable
+	// is the font as go-text reads it, nil when it has no axes or go-text
+	// does not load it. mvar is its MVAR table.
+	axes     []variationAxis
+	variable *font.Font
+	mvar     tables.MVAR
+	// xHeight and capHeight are OS/2's sxHeight and sCapHeight in font units,
+	// 0 when the table has none.
+	xHeight, capHeight int
+	// varied is the font at a variation position, for a typeface makeClone
+	// made; nil for any other.
+	varied *variedFace
+}
+
+// variedFace is a variable font at a position. go-text's face keeps what it
+// computes, so it is used by one caller at a time.
+type variedFace struct {
+	mu   sync.Mutex
+	face *font.Face
 }
 
 // headUnitsPerEmOffset is the offset of the head table's uint16 unitsPerEm.
@@ -109,6 +132,144 @@ func (t *typeface) parse(data []byte) {
 	t.ascender, t.descender = sfntFaceAscenderDescender(get(tagHhea), os2)
 	t.typoAscender, t.typoDescender = typoAscenderAndDescender(os2)
 	t.italic = isItalicFace(head, os2)
+	t.xHeight, t.capHeight = os2XHeightAndCapHeight(os2)
+	if t.axes = getVariationAxes(ld); len(t.axes) > 0 {
+		t.variable = newVariableFont(ld)
+		t.mvar, _, _ = tables.ParseMVAR(get(tagMVAR))
+	}
+}
+
+// newVariableFont is the font of ld, nil when go-text does not load it, which
+// it may also show by a panic.
+func newVariableFont(ld *opentype.Loader) (f *font.Font) {
+	defer func() {
+		if recover() != nil {
+			f = nil
+		}
+	}()
+	f, err := font.NewFont(ld)
+	if err != nil {
+		return nil
+	}
+	return f
+}
+
+// makeClone returns the typeface at a position of its axes:
+// SkTypeface::makeClone, as FontCustomPlatformData::GetFontPlatformData calls
+// it (platform/fonts/font_custom_platform_data.cc:261 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). What changes with the position is
+// the glyphs with their advances and bounds, and the metrics FreeType adds the
+// MVAR deltas to, in whole font units: the x-height and cap-height, and the
+// ascender and descender, whichever table they came from (tt_apply_mvar,
+// src/truetype/ttgxvar.c:1732-1838 @
+// a5877f48fff8dd6cf8d53c505ce055499376aee2). The rest Blink reads from the
+// font's tables as they are: the vertical metrics (OpenTypeVerticalData) and
+// OS/2's typographic ascender and descender
+// (SimpleFontData::TypoAscenderAndDescender, platform/fonts/
+// simple_font_data.cc:362-374 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (t *typeface) makeClone(position []textshape.FontVariation) (clone *typeface) {
+	clone = &typeface{
+		vertical: t.vertical, upem: t.upem, ascender: t.ascender, descender: t.descender,
+		typoAscender: t.typoAscender, typoDescender: t.typoDescender,
+		glyphYMax: t.glyphYMax, loaded: t.loaded, italic: t.italic,
+		xHeight: t.xHeight, capHeight: t.capHeight,
+	}
+	clone.once.Do(func() {}) // nothing to load
+	if t.variable == nil {
+		return clone
+	}
+	design := make([]float32, len(position))
+	for i, axis := range position {
+		design[i] = axis.Value
+	}
+	// go-text indexes the tables of a malformed font without checks.
+	defer func() { _ = recover() }()
+	coords := t.variable.NormalizeVariations(design)
+	face := font.NewFace(t.variable)
+	face.SetCoords(coords)
+	clone.varied = &variedFace{face: face}
+	if t.mvar.ItemVariationStore.AxisCount() != len(coords) {
+		return clone
+	}
+	for _, record := range t.mvar.ValueRecords {
+		delta := func() int {
+			return int(math.Round(float64(t.mvar.ItemVariationStore.GetDelta(record.Index, coords))))
+		}
+		switch record.ValueTag {
+		case mvarHorizontalAscender:
+			clone.ascender += delta()
+		case mvarHorizontalDescender:
+			clone.descender += delta()
+		case mvarXHeight:
+			clone.xHeight += delta()
+		case mvarCapHeight:
+			clone.capHeight += delta()
+		}
+	}
+	return clone
+}
+
+// The MVAR value tags hasc, hdsc, xhgt and cpht.
+const (
+	mvarHorizontalAscender  = 0x68617363
+	mvarHorizontalDescender = 0x68647363
+	mvarXHeight             = 0x78686774
+	mvarCapHeight           = 0x63706874
+)
+
+// The offsets of the OS/2 table's sxHeight and sCapHeight, which a table of
+// version 2 or later has.
+const (
+	os2SxHeightOffset   = 86
+	os2SCapHeightOffset = 88
+)
+
+// os2XHeightAndCapHeight reads the two heights from an OS/2 table, 0 for one
+// without them.
+func os2XHeightAndCapHeight(os2 []byte) (xHeight, capHeight int) {
+	if len(os2) < os2SCapHeightOffset+2 || binary.BigEndian.Uint16(os2) < 2 {
+		return 0, 0
+	}
+	return i16(os2, os2SxHeightOffset), i16(os2, os2SCapHeightOffset)
+}
+
+// read calls f with the face, and returns false when f panics: go-text indexes
+// the tables of a malformed font without checks.
+func (v *variedFace) read(f func(*font.Face)) (ok bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	f(v.face)
+	return true
+}
+
+// advanceWidthUnits is g's advance in font units: that of its variation
+// position, not rounded as FreeType rounds it, or the hmtx table's, where a
+// glyph at or past the last long metric reads that metric. The font has to be
+// OpenType.
+func (t *typeface) advanceWidthUnits(g Glyph) (advance float64) {
+	if t.varied != nil && t.varied.read(func(face *font.Face) { advance = float64(face.HorizontalAdvance(font.GID(g))) }) {
+		return advance
+	}
+	widths := t.vertical.advanceWidths
+	return float64(widths[min(int(g), len(widths)-1)])
+}
+
+// glyphTop returns the top of g's bounds in font units, 0 when it has none:
+// at the typeface's variation position if it has one, else glyphYMax's.
+func (t *typeface) glyphTop(g Glyph) float64 {
+	if int(g) >= len(t.glyphYMax) {
+		return 0
+	}
+	var extents font.GlyphExtents
+	if t.varied != nil && t.varied.read(func(face *font.Face) { extents, _ = face.GlyphExtents(font.GID(g)) }) {
+		return float64(extents.YBearing)
+	}
+	return t.glyphYMax[g]
 }
 
 // maxpNumGlyphsOffset is the offset of the maxp table's uint16 numGlyphs.
@@ -213,6 +374,13 @@ var (
 	// hot path takes no lock; written under typefacesMu, and cleared by
 	// every registration.
 	typefacesByPath sync.Map
+	// typefaceClones holds typefaceForPath's answers for varied paths, by
+	// unsized path; the path of an @font-face font names its bytes
+	// (registeredFontFamily), so no registration changes one. Animated
+	// settings make one for each frame, so they are as many as the open
+	// instances at most (maxOpenFontInstances).
+	typefaceClones   lruCache[string, *typeface]
+	typefaceClonesMu sync.Mutex
 )
 
 // registerTypeface records the typeface of a font buffer registered under
@@ -244,24 +412,44 @@ func registerFontBuffer(r interface {
 // typefaceForPath returns the loaded typeface openFont resolves fontPath to:
 // a registered buffer first, then the font file at fontPath — the provider's
 // own registered-before-filesystem order. A path that is neither yields a
-// typeface that did not load (VerticalData then uses FontMetrics).
+// typeface that did not load (VerticalData then uses FontMetrics). A varied
+// path yields the font's typeface at that position.
 func typefaceForPath(fontPath string) *typeface {
 	if t, ok := typefacesByPath.Load(fontPath); ok {
 		t := t.(*typeface)
 		t.load()
 		return t
 	}
+	if isVariedFontPath(fontPath) {
+		return typefaceClone(UnsizedFontPath(fontPath))
+	}
 	family, variant := FontPathToFamilyVariant(fontPath)
+	filePath := baseFontPath(fontPath)
 	typefacesMu.Lock()
 	t, ok := registeredTypefaces[typefaceKey{family, variant}]
 	if !ok {
-		if t, ok = fileTypefaces[fontPath]; !ok {
-			t = &typeface{path: fontPath}
-			fileTypefaces[fontPath] = t
+		if t, ok = fileTypefaces[filePath]; !ok {
+			t = &typeface{path: filePath}
+			fileTypefaces[filePath] = t
 		}
 	}
 	typefacesByPath.Store(fontPath, t)
 	typefacesMu.Unlock()
 	t.load()
+	return t
+}
+
+// typefaceClone returns the typeface of a varied, unsized path.
+func typefaceClone(fontPath string) *typeface {
+	typefaceClonesMu.Lock()
+	defer typefaceClonesMu.Unlock()
+	if t, ok := typefaceClones.Get(fontPath); ok {
+		return t
+	}
+	t := typefaceForPath(baseFontPath(fontPath)).makeClone(fontVariationsOfPath(fontPath))
+	if typefaceClones.Len() >= maxOpenFontInstances {
+		typefaceClones.RemoveOldest()
+	}
+	typefaceClones.Put(fontPath, t)
 	return t
 }

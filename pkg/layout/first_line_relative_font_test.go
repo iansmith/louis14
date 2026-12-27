@@ -167,7 +167,7 @@ func TestFirstLineStyle_RelativeFontSizeAcrossLines(t *testing.T) {
 func TestFirstLineStyle_RelativeFontSizeBreaks(t *testing.T) {
 	const page = `<!DOCTYPE html><style>p { font: 16px/1.25 Ahem; width: 330px; } p::first-line { font-size: 40px; }</style>` +
 		`<p id=t>XX <small>XX XX XX XX</small> XX</p><p id=r>XXX <big>XXX</big> XXX XXX</p>`
-	small, big := layoutWithFontFace(t, `@font-face { font-family: Ahem; src: url(Ahem.ttf); }`, "Ahem", page)
+	small, big := layoutWithFontFace(t, `@font-face { font-family: Ahem; src: url(Ahem.ttf); }`, page)
 	for _, tc := range []struct {
 		p    *Box
 		want string

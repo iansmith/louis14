@@ -66,17 +66,19 @@ type Renderer struct {
 	// Font ID cache: (path, size) → fontID
 	fontCache   map[fontCacheKey]int32
 	fontCacheMu sync.Mutex
-	// fontKeys is fontCache read the other way: a path and size openFont
-	// opened a font ID for, a sized path only where no unsized one got the ID.
+	// fontKeys is the path and size openFont last returned a font ID for, a
+	// sized path only where no unsized one of the font at that size got the
+	// ID: fontCache read the other way, with the instances of variable fonts
+	// (recordFont).
 	fontKeys map[int32]fontCacheKey
 	// faceFeatureSettings holds, per font ID openFont returned for a
 	// registered @font-face, that face's font-feature-settings descriptor —
 	// the face-level input shapeFeatures resolves against each run's
 	// description. Guarded by fontCacheMu.
 	faceFeatureSettings map[int32][]textshape.FontFeature
-	// hasFaceFeatureSettings is len(faceFeatureSettings) > 0, read without
-	// the lock so shapeFeatures' common case (no descriptor face open)
-	// skips the mutex.
+	// hasFaceFeatureSettings is whether faceFeatureSettings had an entry in
+	// this render, read without the lock so shapeFeatures' common case (no
+	// descriptor face opened) skips the mutex.
 	hasFaceFeatureSettings atomic.Bool
 	// shapeFeaturesMemo caches shapeFeatures results for the most recent
 	// (font ID, description) pairs, so the per-glyph measure/draw loops
@@ -85,13 +87,17 @@ type Renderer struct {
 	// without a lock.
 	shapeFeaturesMemo atomic.Pointer[[]shapeFeaturesMemoEntry]
 
-	// tempFontIDs collects fontIDs returned by openFont during the
-	// current Render call. Each public Render entry point resets this
+	// tempFontIDs collects the fontIDs that openFont opened during the
+	// current Render call, without those the text package closes
+	// (fontInstances). Each public Render entry point resets this
 	// to empty on entry and defers a closeTempFonts that releases each
 	// ID via dc.CloseTemporaryFont. Permanent-pool fontIDs (returned
 	// by the OpenTemporaryFont permanent-first dedupe) close to a no-op,
 	// so this list can include any fontID openFont produced.
 	tempFontIDs []int32
+	// fontInstances is what openFont opened of the instances of variable
+	// fonts, which outlive the render. Guarded by fontCacheMu.
+	fontInstances text.FontInstances
 
 	// Custom @counter-style rules, keyed by name.
 	counterStyles map[string]css.CounterStyleRule
@@ -383,7 +389,7 @@ func (r *Renderer) SetCounterStyles(rules []css.CounterStyleRule) {
 
 // openFont returns the fontID for the given path+size, opening it if needed.
 // The path is parsed into a logical (family, variant) pair before calling
-// dc.OpenTemporaryFont so that IPC-only providers (e.g. mazzy fontsvc) receive
+// OpenTemporaryFont so that IPC-only providers (e.g. mazzy fontsvc) receive
 // a resolvable family name rather than the raw filesystem path.
 //
 // Uses OpenTemporaryFont so that fontIDs returned during a single Render
@@ -396,8 +402,13 @@ func (r *Renderer) SetCounterStyles(rules []css.CounterStyleRule) {
 // The provider gives one fontID to every path of a face at one size, among
 // them the sized paths of font-size-adjust (text.IsSizedFontPath), which are
 // drawn at a size other than the one asked for. A sized path does not replace
-// an unsized path's fontKeys entry: fontRuns reads the entry for text set in
-// the font, which may not be opened again.
+// an unsized path's fontKeys entry at that size: fontRuns reads the entry for
+// text set in the font, which may not be opened again.
+//
+// An instance of a variable font is asked for each time
+// (text.FontInstances.Open) and is not in fontCache: its fontID can be another
+// font's later in the same render. The text package closes it, unless it is in
+// a host's own provider.
 func (r *Renderer) openFont(fontPath string, fontSize float64) int32 {
 	// The face is drawn at the size layout measured it at: fontSize with
 	// the face's @font-face size-adjust applied (text.EffectiveFontSize).
@@ -405,30 +416,59 @@ func (r *Renderer) openFont(fontPath string, fontSize float64) int32 {
 	key := fontCacheKey{path: fontPath, size: int32(math.Round(fontSize)), openedSize: size}
 	r.fontCacheMu.Lock()
 	defer r.fontCacheMu.Unlock()
+	tl := r.dc.TextLayout()
+	if metrics, ok := r.fontInstances.Open(tl, fontPath, size); ok {
+		if r.fontInstances.LayoutIsOnOtherProvider() {
+			r.tempFontIDs = append(r.tempFontIDs, metrics.FontID)
+		}
+		r.recordFont(metrics.FontID, key)
+		return metrics.FontID
+	}
 	if id, ok := r.fontCache[key]; ok {
 		return id
 	}
 	family, variant := text.FontPathToFamilyVariant(fontPath)
-	metrics, err := r.dc.OpenTemporaryFont(family, variant, size)
+	metrics, err := text.OpenInFreeSlot(tl.OpenTemporaryFont, textshape.OpenFontRequest{Family: family, Variant: variant, Size: size})
 	if err != nil {
 		return -1
 	}
 	r.fontCache[key] = metrics.FontID
-	if r.fontKeys == nil {
-		r.fontKeys = make(map[int32]fontCacheKey)
-	}
-	if held, ok := r.fontKeys[metrics.FontID]; !ok || !text.IsSizedFontPath(key.path) || text.IsSizedFontPath(held.path) {
-		r.fontKeys[metrics.FontID] = key
-	}
 	r.tempFontIDs = append(r.tempFontIDs, metrics.FontID)
-	if settings := r.fonts.Registry.FontFeatureSettingsForPath(fontPath); len(settings) > 0 {
-		if r.faceFeatureSettings == nil {
-			r.faceFeatureSettings = make(map[int32][]textshape.FontFeature)
-		}
-		r.faceFeatureSettings[metrics.FontID] = settings
-		r.hasFaceFeatureSettings.Store(true)
-	}
+	r.recordFont(metrics.FontID, key)
 	return metrics.FontID
+}
+
+// recordFont notes that fontID is the font of key: its fontKeys entry and its
+// face's font-feature-settings, in place of those of a font that had the ID
+// before. The caller holds fontCacheMu.
+func (r *Renderer) recordFont(fontID int32, key fontCacheKey) {
+	held, ok := r.fontKeys[fontID]
+	if held == key {
+		return
+	}
+	sameFont := ok && held.openedSize == key.openedSize && text.UnsizedFontPath(held.path) == text.UnsizedFontPath(key.path)
+	if !sameFont || !text.IsSizedFontPath(key.path) || text.IsSizedFontPath(held.path) {
+		if r.fontKeys == nil {
+			r.fontKeys = make(map[int32]fontCacheKey)
+		}
+		r.fontKeys[fontID] = key
+	}
+	if sameFont {
+		return
+	}
+	if ok {
+		r.shapeFeaturesMemo.Store(nil)
+	}
+	settings := r.fonts.Registry.FontFeatureSettingsForPath(key.path)
+	if len(settings) == 0 {
+		delete(r.faceFeatureSettings, fontID)
+		return
+	}
+	if r.faceFeatureSettings == nil {
+		r.faceFeatureSettings = make(map[int32][]textshape.FontFeature)
+	}
+	r.faceFeatureSettings[fontID] = settings
+	r.hasFaceFeatureSettings.Store(true)
 }
 
 // fontFeatureInputs is the feature state of a text run's font description
@@ -613,8 +653,8 @@ func resolveFontFeatures(descriptor, settings, alternates []textshape.FontFeatur
 	return append(slices.Clip(alternates), resolveFontFeatureSettingsDescriptor(alternates, resolved)...)
 }
 
-// closeTempFonts releases every fontID openFont produced during the
-// current Render call, then drops the per-render fontCache. Permanent-
+// closeTempFonts releases every fontID openFont opened during the
+// current Render call (tempFontIDs), then drops the per-render fontCache. Permanent-
 // range fontIDs close to no-op at the provider level. The cache is
 // cleared so the next Render re-opens (and re-defers-close) cleanly —
 // without this, a stale fontID could survive into the next render
@@ -630,8 +670,8 @@ func (r *Renderer) closeTempFonts() {
 	r.tempFontIDs = r.tempFontIDs[:0]
 	if len(r.fontCache) > 0 {
 		r.fontCache = make(map[fontCacheKey]int32)
-		r.fontKeys = nil
 	}
+	r.fontKeys = nil
 	r.faceFeatureSettings = nil
 	r.hasFaceFeatureSettings.Store(false)
 	r.shapeFeaturesMemo.Store(nil)
@@ -4906,7 +4946,7 @@ func (r *Renderer) fontOfLayer(layer *PaintLayer) *text.Font {
 		trim := css.TextSpacingTrimNormal
 		if layer.Box != nil && layer.Box.Style != nil {
 			trim = layer.Box.Style.GetTextSpacingTrim()
-			fonts = fonts.WithFontSizeAdjust(layer.Box.Style.GetFontSizeAdjust(), layer.Box.Style.GetFontSize(), layer.Box.Style.UsedFontSize, layer.Box.Style.ComputeFontOrientation())
+			fonts = fonts.WithStyle(layer.Box.Style)
 		}
 		layer.font = fonts.NewFont(
 			layer.FontFamily, layer.FontSelection, layer.FontMono, layer.FontAhem, layer.FontSynthesisWeight, layer.FontSynthesisStyle).

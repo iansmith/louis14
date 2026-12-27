@@ -121,16 +121,11 @@ var separatorsToSpaces = strings.NewReplacer("\u2028", " ", "\u2029", " ")
 // without subpixel positioning (platform/fonts/skia/skia_text_metrics.cc:
 // 144-154 @ the same SHA), which is how louis14 draws upright glyphs: the
 // top is floored. The bounds are those of the unhinted glyph (typeface.
-// glyphYMax), 0 for a glyph without any, as Skia's empty rect. Not checked:
+// glyphTop), 0 for a glyph without any, as Skia's empty rect. Not checked:
 // what hinting does to Skia's bounds at Chrome's font settings.
 func (h harfBuzzFace) glyphBoundsY(v openTypeVerticalData) func(Glyph) float64 {
-	yMax := typefaceForPath(h.platformData.fontPath).glyphYMax
-	return func(g Glyph) float64 {
-		if int(g) >= len(yMax) {
-			return 0
-		}
-		return math.Floor(-yMax[g] * v.sizePerUnit)
-	}
+	t := typefaceForPath(h.platformData.fontPath)
+	return func(g Glyph) float64 { return math.Floor(-t.glyphTop(g) * v.sizePerUnit) }
 }
 
 // kUnmatchedVsGlyphId is the glyph of a character its font has, but not in
@@ -160,8 +155,10 @@ var harfBuzzFontDataByPath sync.Map
 
 // harfBuzzFontDataForPath returns the data of the font at fontPath, nil when
 // it cannot be read. registry holds the @font-face fonts. That there is no
-// such font is not kept: another registry may have it.
+// such font is not kept: another registry may have it. The character map is
+// the same at every size and variation position.
 func harfBuzzFontDataForPath(registry *FontRegistry, fontPath string) *harfBuzzFontData {
+	fontPath = baseFontPath(fontPath)
 	if data, ok := harfBuzzFontDataByPath.Load(fontPath); ok {
 		return data.(*harfBuzzFontData)
 	}

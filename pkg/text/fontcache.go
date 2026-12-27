@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -61,6 +63,14 @@ type bufferEntry struct {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	UnicodeRanges []css.UnicodeRange // nil = all codepoints
 
+	// variationSettings is the font-variation-settings descriptor:
+	// FontFace::GetFontVariationSettings (core/css/font_face.cc:1130 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1195 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	variationSettings []css.FontVariationAxis
+	// axes are the font's variation axes, nil when it has none.
+	axes []variationAxis
+
 	// registeredFamily is the name Data is registered under with the
 	// GlyphProvider (registeredFontFamily).
 	registeredFamily string
@@ -104,7 +114,9 @@ func (e *bufferEntry) registeredFamilies() []string {
 // the name must stand for one font data: under the bare family, a rule that
 // gave the family another file (a script replacing the rule, or a later
 // document in the process) kept opening and measuring the first file, and
-// two rules naming one file shared one set of overrides.
+// two rules naming one file shared one set of overrides. The family is
+// escaped, as it may have any character, also one that means something else in
+// a path: "/" or a separator of a varied or a sized path.
 //
 // No Blink analog: a Blink FontFace owns its font data and
 // CSSFontFace::GetFontData applies its descriptors to it
@@ -124,7 +136,7 @@ func registeredFontFamily(family string, data []byte, face css.FontFaceRule) str
 		}
 	}
 	fmt.Fprintf(h, "|%s", face.FeatureSettings)
-	return fmt.Sprintf("%s.%x", family, h.Sum(nil)[:8])
+	return fmt.Sprintf("%s.%x", url.PathEscape(family), h.Sum(nil)[:8])
 }
 
 // FontRegistry holds fetched @font-face font buffers and applies them to a
@@ -161,6 +173,8 @@ type FontRegistry struct {
 	// font-feature-settings descriptor, parsed once at registration (see
 	// FontFeatureSettingsForPath).
 	featureSettingsByPath map[string][]textshape.FontFeature
+	// hasVariableFace is whether a face's font has variation axes.
+	hasVariableFace atomic.Bool
 }
 
 // NewFontRegistry creates a new FontRegistry.
@@ -209,7 +223,7 @@ func EffectiveFontSize(fontPath string, fontSize float64) float64 {
 		fontPath = path
 		fontSize = size * (math.Round(fontSize) / math.Round(adjustedSize))
 	}
-	if sizeAdjust, ok := sizeAdjustByPath.Load(fontPath); ok {
+	if sizeAdjust, ok := sizeAdjustByPath.Load(baseFontPath(fontPath)); ok {
 		fontSize *= sizeAdjust.(float64)
 	}
 	return fontSize
@@ -224,21 +238,10 @@ const sizedPathSeparator = "\x1d"
 // louis14 passes a font to its measuring and painting functions as a path and
 // the one size of the style, where Blink passes a SimpleFontData, whose
 // FontPlatformData has its own size. The font is the same one: what is looked
-// up by path ignores the sizes (unsizedFontPath), EffectiveFontSize applies
-// them. registry holds the @font-face fonts.
-func sizedFontPath(registry *FontRegistry, fontPath string, size, adjustedSize float64) string {
-	sized := fmt.Sprintf("%s%s%g%s%g", fontPath, sizedPathSeparator, size, sizedPathSeparator, adjustedSize)
-	// The caches of the font's tables, which read a file by its path.
-	if _, ok := harfBuzzFontDataByPath.Load(sized); !ok {
-		if data := harfBuzzFontDataForPath(registry, fontPath); data != nil {
-			harfBuzzFontDataByPath.Store(sized, data)
-		}
-		t := typefaceForPath(fontPath)
-		typefacesMu.Lock()
-		fileTypefaces[sized] = t
-		typefacesMu.Unlock()
-	}
-	return sized
+// up by path ignores the sizes (UnsizedFontPath, baseFontPath),
+// EffectiveFontSize applies them.
+func sizedFontPath(fontPath string, size, adjustedSize float64) string {
+	return fmt.Sprintf("%s%s%g%s%g", fontPath, sizedPathSeparator, size, sizedPathSeparator, adjustedSize)
 }
 
 // splitSizedFontPath returns the path and the two sizes of a sized path, and
@@ -259,8 +262,9 @@ func IsSizedFontPath(fontPath string) bool {
 	return strings.Contains(fontPath, sizedPathSeparator)
 }
 
-// unsizedFontPath is the path of the font a sized path stands for.
-func unsizedFontPath(fontPath string) string {
+// UnsizedFontPath is the path of the font a sized path stands for, at its
+// variation position if it has one.
+func UnsizedFontPath(fontPath string) string {
 	path, _, _ := strings.Cut(fontPath, sizedPathSeparator)
 	return path
 }
@@ -316,11 +320,12 @@ func (fr *FontRegistry) RegisterFontFace(face css.FontFaceRule, srcURL string, f
 		Variant: textshape.BoolsToVariant(
 			fontselection.IsFontWeightBold(capabilities.Weight.Minimum),
 			fontselection.IsItalic(capabilities.Slope.Maximum)),
-		Data:             data,
-		capabilities:     capabilities,
-		oblique:          face.IsObliqueStyle(),
-		UnicodeRanges:    face.UnicodeRanges,
-		registeredFamily: registeredFontFamily(lowerFamily, data, face),
+		Data:              data,
+		capabilities:      capabilities,
+		oblique:           face.IsObliqueStyle(),
+		UnicodeRanges:     face.UnicodeRanges,
+		variationSettings: face.VariationSettings,
+		registeredFamily:  registeredFontFamily(lowerFamily, data, face),
 	}
 	// Register the buffer with the shared GlyphProvider. Both layout-time
 	// measurement (via getLayout) and paint-time rendering (via the
@@ -342,11 +347,15 @@ func (fr *FontRegistry) RegisterFontFace(face css.FontFaceRule, srcURL string, f
 		}
 	}
 	path := entry.path()
+	entry.axes = typefaceForPath(path).axes
 	if face.SizeAdjust != nil {
 		sizeAdjustByPath.Store(path, *face.SizeAdjust)
 	}
 	fr.mu.Lock()
 	fr.entries = append(fr.entries, entry)
+	if len(entry.axes) > 0 {
+		fr.hasVariableFace.Store(true)
+	}
 	// A path stands for the font data with these descriptors applied
 	// (registeredFontFamily), so they are the path's.
 	mo, settings := metricsOverrideOf(face), parseFontFeatureSettingsDescriptor(face)
@@ -510,7 +519,7 @@ func (fr *FontRegistry) FontFeatureSettingsForPath(path string) []textshape.Font
 	}
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
-	return fr.featureSettingsByPath[unsizedFontPath(path)]
+	return fr.featureSettingsByPath[baseFontPath(path)]
 }
 
 // LookupForCodepoint returns the path of the face of family that serves
@@ -554,7 +563,7 @@ func (fr *FontRegistry) MetricsOverrideForPath(path string) MetricsOverride {
 	if fr == nil {
 		return MetricsOverride{}
 	}
-	path = unsizedFontPath(path)
+	path = baseFontPath(path)
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 	if mo, ok := fr.overridesByPath[path]; ok {
@@ -706,14 +715,14 @@ func (fr *FontRegistry) segmentedFaces(family string, request fontselection.Font
 	var faces []FontDataForRangeSet
 	for i := len(fr.entries) - 1; i >= 0; i-- {
 		e := &fr.entries[i]
-		if e.Family != lowerFamily || e.capabilities != selected.capabilities || e.oblique != selected.oblique {
+		if e.Family != lowerFamily || !e.capabilities.Equal(selected.capabilities) || e.oblique != selected.oblique {
 			continue
 		}
 		fontPath := e.path()
 		if hasSizeAdjust {
 			fontPath = e.unadjustedPath()
 		}
-		faces = append(faces, FontDataForRangeSet{fontPath: fontPath, ranges: e.UnicodeRanges})
+		faces = append(faces, FontDataForRangeSet{fontPath: fontPath, ranges: e.UnicodeRanges, face: e})
 	}
 	return faces
 }

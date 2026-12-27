@@ -272,7 +272,9 @@ func (d simpleFontData) widthForUnits(units, upem float64) float64 {
 // it, is not. The shaper rounds neither and gives the sum, in which the glyph's
 // own advance is the one at the opened size, to 1/64 of a pixel: what is left
 // without it is the kerning. Once the shaper rounds the glyph's own advance
-// itself, this is not needed.
+// itself, this is not needed. FreeType, not the shaper, also rounds the advance
+// of a variation position to font units (tt_hvadvance_adjust,
+// src/truetype/ttgxvar.c:1451-1467 @ a5877f48fff8dd6cf8d53c505ce055499376aee2).
 func (d simpleFontData) horizontalAdvance(g ShapeResultGlyph) float64 {
 	face := d.platformData.GetHarfBuzzFace()
 	vertical := face.VerticalData()
@@ -280,10 +282,10 @@ func (d simpleFontData) horizontalAdvance(g ShapeResultGlyph) float64 {
 		// No hmtx was read, so the glyph's own advance is not known.
 		return math.Round(g.Advance * d.openedScale())
 	}
-	units, upem := vertical.advanceWidthUnits(Glyph(g.Glyph)), float64(face.UnitsPerEmFromHeadTable())
+	units, upem := typefaceForPath(d.platformData.fontPath).advanceWidthUnits(Glyph(g.Glyph)), float64(face.UnitsPerEmFromHeadTable())
 	openedSize := math.Round(EffectiveFontSize(d.platformData.fontPath, d.platformData.size))
 	kerning := g.Advance - math.Round(units*openedSize*64/upem)/64
-	return math.Round(d.widthForUnits(units, upem)) + kerning*d.openedScale()
+	return math.Round(d.widthForUnits(math.Floor(units+0.5), upem)) + kerning*d.openedScale()
 }
 
 // markContextuallySpaced marks the glyphs that the font's chws, or vchw in
@@ -292,27 +294,22 @@ func (d simpleFontData) horizontalAdvance(g ShapeResultGlyph) float64 {
 // which no kerning takes. A glyph without an advance is a hidden character or a
 // mark.
 func (d simpleFontData) markContextuallySpaced(glyphs []ShapeResultGlyph, isHorizontal bool) {
-	vertical := d.platformData.GetHarfBuzzFace().VerticalData()
+	face := d.platformData.GetHarfBuzzFace()
+	vertical := face.VerticalData()
 	if !vertical.IsOpenType() {
 		return
 	}
-	scale := d.openedScale()
+	scale, typeface := d.openedScale(), typefaceForPath(d.platformData.fontPath)
 	for i := range glyphs {
 		g := &glyphs[i]
 		advance, own := g.Advance, vertical.AdvanceHeight(Glyph(g.Glyph))
 		if isHorizontal {
-			advance, own = advance*scale, vertical.advanceWidthUnits(Glyph(g.Glyph))*vertical.sizePerUnit
+			advance, own = advance*scale, typeface.advanceWidthUnits(Glyph(g.Glyph))*vertical.sizePerUnit
 		}
 		if advance > 0 && advance < own*3/4 {
 			g.isHanKerned = true
 		}
 	}
-}
-
-// advanceWidthUnits is g's hmtx advance in font units, where a glyph at or past
-// the last long metric reads that metric. The font has to be OpenType.
-func (v openTypeVerticalData) advanceWidthUnits(g Glyph) float64 {
-	return float64(v.advanceWidths[min(int(g), len(v.advanceWidths)-1)])
 }
 
 // hanKerningDataKey is what a hanKerningFontData depends on

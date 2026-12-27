@@ -10,8 +10,9 @@ func selectionValue(x float64) fontselection.FontSelectionValue {
 	return fontselection.NewFontSelectionValue(x)
 }
 
+// selectionRange is the range of a descriptor that is present.
 func selectionRange(from, to float64) fontselection.FontSelectionRange {
-	return fontselection.FontSelectionRange{Minimum: selectionValue(from), Maximum: selectionValue(to)}
+	return fontselection.FontSelectionRange{Minimum: selectionValue(from), Maximum: selectionValue(to), Type: fontselection.SetExplicitly}
 }
 
 // The computed font-weight, font-stretch and font-style as a
@@ -73,7 +74,22 @@ func TestFontFaceRuleGetFontSelectionCapabilities(t *testing.T) {
 		want fontselection.FontSelectionCapabilities
 	}{
 		{"no descriptors", FontFaceRule{}, normal},
-		{"normal and auto", FontFaceRule{Weight: "normal", Style: "auto", Stretch: "auto"}, normal},
+		{"normal and auto", FontFaceRule{Weight: "normal", Style: "auto", Stretch: "auto"},
+			with(func(c *fontselection.FontSelectionCapabilities) { c.Weight = selectionRange(400, 400) })},
+		{"weight auto and style normal", FontFaceRule{Weight: "auto", Style: "normal"},
+			with(func(c *fontselection.FontSelectionCapabilities) { c.Slope = selectionRange(0, 0) })},
+		// Blink's switch has no case for the keyword.
+		{"stretch normal is auto", FontFaceRule{Stretch: "normal"}, normal},
+		{"stretch 100%", FontFaceRule{Stretch: "100%"},
+			with(func(c *fontselection.FontSelectionCapabilities) { c.Width = selectionRange(100, 100) })},
+		{"weight 400", FontFaceRule{Weight: "400"},
+			with(func(c *fontselection.FontSelectionCapabilities) { c.Weight = selectionRange(400, 400) })},
+		{"style oblique 0deg", FontFaceRule{Style: "oblique 0deg"},
+			with(func(c *fontselection.FontSelectionCapabilities) { c.Slope = selectionRange(0, 0) })},
+		{"an invalid value of each", FontFaceRule{Stretch: "wide", Style: "slanted", Weight: "heavy"}, normal},
+		// The whole face is normal, not only its weight.
+		{"weight out of range beside the others", FontFaceRule{Stretch: "50%", Style: "italic", Weight: "calc(1001)"}, normal},
+		{"weight range that starts out of range", FontFaceRule{Weight: "calc(2000) 500"}, normal},
 		{"stretch keyword", FontFaceRule{Stretch: "extra-condensed"},
 			with(func(c *fontselection.FontSelectionCapabilities) { c.Width = selectionRange(62.5, 62.5) })},
 		{"stretch percentage", FontFaceRule{Stretch: "80%"},
@@ -128,7 +144,7 @@ func TestFontFaceRuleIsObliqueStyle(t *testing.T) {
 		}
 	}
 	italic, oblique := FontFaceRule{Style: "italic"}, FontFaceRule{Style: "oblique"}
-	if italic.GetFontSelectionCapabilities() != oblique.GetFontSelectionCapabilities() {
+	if !italic.GetFontSelectionCapabilities().Equal(oblique.GetFontSelectionCapabilities()) {
 		t.Errorf("italic and oblique descriptors must have equal capabilities")
 	}
 }

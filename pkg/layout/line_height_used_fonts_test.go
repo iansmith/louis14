@@ -13,7 +13,7 @@ import "testing"
 // Serif's own normal line, not Ahem's line spacing laid over Liberation
 // Serif's glyph box.
 func TestLineHeightNormal_UnitesUsedFontLeading(t *testing.T) {
-	tb, rb := layoutWithFontFace(t, `@font-face { font-family: SpaceOnly; src: url(Ahem.ttf); unicode-range: U+20 }`, "SpaceOnly", `<!doctype html><style>
+	tb, rb := layoutWithFontFace(t, `@font-face { font-family: SpaceOnly; src: url(Ahem.ttf); unicode-range: U+20 }`, `<!doctype html><style>
 body { margin: 0 }
 #t { font: 20px SpaceOnly, "Liberation Serif"; line-height: normal }
 #r { font: 20px "Liberation Serif"; line-height: normal }
