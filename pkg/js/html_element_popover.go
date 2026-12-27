@@ -16,12 +16,10 @@ import (
 // PopoverHintNewBehavior and PopoverHintNestedShowException on (both are
 // stable there); each function cites its lines.
 //
-// louis14 has no top layer: an open popover paints as the fixed-position box
-// its style makes it. ::backdrop, light dismiss, the popovertarget and
-// command invokers, and the focus an opening popover takes are not
-// implemented either. The events are fired in the script context that opens
-// or closes the popover, whose listeners alone hear them: a frame's do not
-// when its page does it (child_frame.go).
+// Light dismiss, the popovertarget and command invokers, and the focus an
+// opening popover takes are not implemented. The events are fired in the
+// script context that opens or closes the popover, whose listeners alone hear
+// them: a frame's do not when its page does it (child_frame.go).
 
 // popoverTypeFromAttribute returns the state element's popover attribute is
 // in: manual for a value that is not a keyword. Mirrors
@@ -226,6 +224,7 @@ func (ctx *domContext) showPopoverInternal(element, invoker *html.Node, exceptio
 		*appendTo = append(*appendTo, element)
 	}
 
+	document.AddToTopLayer(element, nil)
 	element.IsPopoverOpen = true
 	popovers.AllOpen = append(popovers.AllOpen, element)
 	document.HidePopoversOnRemoval = ctx.hidePopoversOnRemoval
@@ -345,6 +344,9 @@ func (ctx *domContext) hidePopoverInternal(element *html.Node, fireEvents bool, 
 			}
 		}
 		ctx.queueToggleEvent(element, popoverClosed, nil)
+		document.ScheduleForTopLayerRemoval(element, html.TopLayerReasonPopover)
+	} else {
+		element.RemoveFromTopLayerImmediately()
 	}
 
 	popovers.HintStack.Erase(element)

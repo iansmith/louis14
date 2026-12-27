@@ -32,6 +32,7 @@ var cssProperties = append([]cssProperty{
 	// Longhands (and louis14 single-value properties).
 	{"display", false, nil},                      // :3439
 	{"position", false, nil},                     // :5232
+	{"overlay", false, nil},                      // :6555
 	{"float", false, nil},                        // :3646
 	{"clear", false, nil},                        // :3044
 	{"visibility", true, nil},                    // :6815

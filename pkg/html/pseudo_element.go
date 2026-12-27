@@ -5,8 +5,9 @@ package html
 // its parent's children: the originating element owns it
 // (Element::GetPseudoElement) and its parent is the originating element.
 // louis14 creates one for a generated ::before or ::after box, to carry what
-// style resolution keeps for an element across recalcs: its computed style and
-// its animations.
+// style resolution keeps for an element across recalcs, its computed style and
+// its animations, and for a ::backdrop box, which has a place of its own in
+// the top layer (top_layer.go).
 
 // pseudoElementNamePrefix starts a pseudo-element node's TagName, which is the
 // pseudo-element's selector ("::before"), as PseudoElementTagName names it
@@ -16,7 +17,8 @@ const pseudoElementNamePrefix = "::"
 
 // GetPseudoElement mirrors Element::GetPseudoElement(PseudoId)
 // (core/dom/element.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): n's
-// pseudo-element pseudoID ("before", "after"), or nil when it has none.
+// pseudo-element pseudoID ("before", "after", PseudoIDBackdrop), or nil when it
+// has none.
 func (n *Node) GetPseudoElement(pseudoID string) *Node {
 	return n.pseudoElements[pseudoID]
 }
@@ -39,9 +41,11 @@ func (n *Node) EnsurePseudoElement(pseudoID string) *Node {
 }
 
 // ClearPseudoElement removes n's pseudo-element pseudoID, cancelling its
-// animations. Mirrors Element::UpdatePseudoElement's removal branch →
-// PseudoElement::Dispose, whose RemovedFrom cancels the animations
-// (core/dom/pseudo_element.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// animations and taking it out of the top layer. Mirrors
+// Element::UpdatePseudoElement's removal branch → PseudoElement::Dispose, whose
+// RemovedFrom does both (core/dom/pseudo_element.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; Element::RemovedFrom,
+// core/dom/element.cc:4781-4784 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (n *Node) ClearPseudoElement(pseudoID string) {
 	pseudo := n.pseudoElements[pseudoID]
 	if pseudo == nil {
@@ -49,6 +53,7 @@ func (n *Node) ClearPseudoElement(pseudoID string) {
 	}
 	delete(n.pseudoElements, pseudoID)
 	pseudo.removedFrom()
+	pseudo.RemoveFromTopLayerImmediately()
 	pseudo.Parent = nil
 }
 

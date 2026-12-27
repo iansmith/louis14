@@ -86,10 +86,14 @@ func newClipTreeBuilder(root *PaintLayer) *clipTreeBuilder {
 // UpdateForSelf), or, for a filtered box, paintLayerWithFilter around the
 // filter output.
 func (b *clipTreeBuilder) localBorderBoxClip(box *layout.Box) *ClipPaintPropertyNode {
-	if b == nil || box == nil || box.Parent == nil {
+	if b == nil || box == nil {
 		return nil
 	}
-	return b.contentsClip(box.Parent)
+	container := containerBox(box)
+	if container == nil {
+		return nil
+	}
+	return b.contentsClip(container)
 }
 
 // contentsClip returns the clip box's descendants paint under: its CSS clip,

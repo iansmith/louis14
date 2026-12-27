@@ -156,6 +156,7 @@ var cssValueFromComputedStyle = map[string]func(*css.Style) string{
 	"transform-box":  func(s *css.Style) string { return s.GetTransformBox().String() },
 	"text-anchor":    func(s *css.Style) string { return s.GetTextAnchor().String() },
 	"vector-effect":  func(s *css.Style) string { return s.VectorEffect().String() },
+	"overlay":        (*css.Style).OverlayCSSValue,
 
 	"display": initialCSSValue("display", string(css.DisplayBlock)),
 

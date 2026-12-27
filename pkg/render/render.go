@@ -1888,10 +1888,7 @@ func (r *Renderer) sampleBackdrop(region, box image.Rectangle, mapping filters.M
 
 // paintLayerIsolated renders a stacking-context layer's full subtree into an
 // offscreen buffer initialised to transparent black, then alpha-composites
-// the buffer through r.dc with normal (source-over) compositing. The buffer
-// is sized to cover both the layer's own box and the union of all descendant
-// border boxes, so an overflowing blended descendant still paints its full
-// extent inside the isolation group.
+// the buffer through r.dc with normal (source-over) compositing.
 //
 // This is the implementation of CSS Compositing 1 §8's "parent group" rule:
 // when a layer contains a descendant with mix-blend-mode != normal, that
@@ -1918,8 +1915,21 @@ func (r *Renderer) paintLayerIsolated(layer *PaintLayer) {
 	}
 
 	// Buffer extent: the layer's paint bounds, so an overflowing blended
-	// descendant is fully captured.
-	extent := filters.SnapRectOut(r.localBoundingBoxIncludingSelfPaintingDescendants(layer).ToRectF())
+	// descendant is fully captured. No Blink analog: its SaveLayerAlphaOp has
+	// no bounds (ConversionContext::StartEffect, platform/graphics/compositing/
+	// paint_chunks_to_cc_layer.cc:734 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	bounds := r.localBoundingBoxIncludingSelfPaintingDescendants(layer)
+	if r.paintsViewBackground(layer) {
+		// The view background is in the document element's effect but outside
+		// its transform (ViewPainter::PaintBoxDecorationBackground, core/paint/
+		// view_painter.cc:170-188 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+		// and covers the view, however short the element is. The buffer is in
+		// that same space, outside the layer's transform, and box positions
+		// there have the scroll offset applied, so the rect needs no mapping.
+		bounds = bounds.Unite(r.view.backgroundRect)
+	}
+	extent := filters.SnapRectOut(bounds.ToRectF())
 	bx, by := extent.Min.X, extent.Min.Y
 	bw, bh := extent.Dx(), extent.Dy()
 	if bw <= 0 || bh <= 0 || bw > 8000 || bh > 8000 {

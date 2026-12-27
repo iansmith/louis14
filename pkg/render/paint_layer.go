@@ -155,7 +155,11 @@ type PaintLayer struct {
 	// HiddenFrameDocument marks the root layer of a frame's document whose
 	// frame owner is hidden: nothing in it paints.
 	HiddenFrameDocument bool
-	Opacity             float64 // 0.0..1.0; 1.0 = fully opaque
+
+	// documentElementLayer is the layer of the document element when this is
+	// the one of its LayoutView (buildDocumentPaintTree), else nil.
+	documentElementLayer *PaintLayer
+	Opacity              float64 // 0.0..1.0; 1.0 = fully opaque
 
 	// Image (for <img> replaced elements):
 	ImageSrc string // <img> src completed against its owning document's base; empty if not an img element
@@ -474,7 +478,7 @@ func BuildPaintTree(root *layout.Box) *PaintLayer {
 		listItems: map[*html.Node]*layout.InlineItem{},
 		rubyTexts: map[*html.Node]bool{},
 	}
-	buildPaintSubtree(root, rootLayer, rootLayer, nil, groups)
+	rootLayer = buildDocumentPaintTree(rootLayer, nil, groups)
 	for _, g := range groups.layers {
 		g.finalizeInlineLayer()
 	}
@@ -636,7 +640,7 @@ func reparentZList(zlist []*PaintLayer, parent *PaintLayer, idx layerIndex, ance
 
 	filtered := make([]*PaintLayer, 0, len(zlist))
 	for _, child := range zlist {
-		if child == nil || child.Box == nil || child.Box.Node == nil {
+		if child == nil || child.Box == nil || child.Box.Node == nil || isInTopLayer(child.Box) {
 			filtered = append(filtered, child)
 			continue
 		}
@@ -2154,11 +2158,11 @@ func hasStackingContextLayer(box *layout.Box) bool {
 }
 
 // createsStackingContext reports whether box's element is a stacking context.
-// A <foreignObject> always is one (StyleAdjuster::AdjustComputedStyle,
-// core/css/resolver/style_adjuster.cc:1239-1271 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// A <foreignObject> and a box in the top layer always are one
+// (StyleAdjuster::AdjustComputedStyle, core/css/resolver/
+// style_adjuster.cc:1239-1271 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func createsStackingContext(box *layout.Box) bool {
-	return isSVGForeignObjectBox(box) || box.CreatesStackingContext()
+	return isSVGForeignObjectBox(box) || isInTopLayer(box) || box.CreatesStackingContext()
 }
 
 // isLayoutInline reports whether the layer is a non-atomic inline's
@@ -2311,10 +2315,93 @@ func noteCompositingDescendants(childLayer, enclosingSC, currentBackdropRoot *Pa
 	return currentBackdropRoot
 }
 
+// buildDocumentPaintTree builds the paint tree below rootLayer, the layer of a
+// document element that paints under backdropRoot, and returns the document's
+// top one: rootLayer, or with boxes in the top layer that of the LayoutView.
+// The view collects the document element, then every top layer box above it
+// whatever its z-index, in the order of the top layer
+// (PaintLayerStackingNode::RebuildZOrderLists,
+// core/paint/paint_layer_stacking_node.cc:311-323 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func buildDocumentPaintTree(rootLayer, backdropRoot *PaintLayer, groups *inlinePaintGroups) *PaintLayer {
+	root := rootLayer.Box
+	buildPaintSubtree(root, rootLayer, rootLayer, backdropRoot, groups)
+	var view *PaintLayer
+	for _, child := range root.Children {
+		if !isInTopLayer(child) {
+			continue
+		}
+		if view == nil {
+			view = newLayoutViewLayer(rootLayer)
+		}
+		childLayer := newPaintLayer(child)
+		childLayer.ZIndex = math.MaxInt
+		view.addToZOrderList(childLayer)
+		childBackdropRoot := noteCompositingDescendants(childLayer, view, backdropRoot)
+		buildPaintSubtree(child, childLayer, childLayer, childBackdropRoot, groups)
+	}
+	if view == nil {
+		return rootLayer
+	}
+	if root.Parent == nil {
+		// The main document's view is the group of the canvas, whose base
+		// background Render has filled.
+		view.HasBlendingDescendant = false
+	}
+	return view
+}
+
+// newLayoutViewLayer returns the layer of the LayoutView that holds the
+// document element of rootLayer. Layout makes no box for the view: this one has
+// its style (StyleResolver::StyleForViewport, core/css/resolver/
+// style_resolver.cc:1304-1321 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and
+// no size, and paints nothing.
+func newLayoutViewLayer(rootLayer *PaintLayer) *PaintLayer {
+	style := css.NewStyle()
+	style.Set("display", "block")
+	style.Set("position", "absolute")
+	style.Set("z-index", "0")
+	view := newPaintLayer(&layout.Box{Style: style, Position: css.PositionAbsolute, Parent: rootLayer.Box.Parent})
+	view.HiddenFrameDocument = rootLayer.HiddenFrameDocument
+	view.documentElementLayer = rootLayer
+	view.addToZOrderList(rootLayer)
+	return view
+}
+
+// isInTopLayer mirrors LayoutObject::IsInTopOrViewTransitionLayer
+// (core/layout/layout_object.cc:790 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), without view transitions. Text has
+// the style of its element, but is in no top layer itself. A document element
+// there is not counted: it is painted first in its view in any case
+// (newLayoutViewLayer).
+func isInTopLayer(box *layout.Box) bool {
+	return box.Style.IsRenderedInTopLayer() && box.LayoutNode != nil && !box.LayoutNode.IsDocumentElement()
+}
+
+// containerBox returns the box that contains box: its parent, but for a child
+// of the LayoutView the frame owner's box, nil in the main document. Layout
+// has no box for the view and puts its children in the document element's.
+func containerBox(box *layout.Box) *layout.Box {
+	if isChildOfLayoutView(box) {
+		return box.Parent.Parent
+	}
+	return box.Parent
+}
+
+// isChildOfLayoutView reports whether box is a child of the LayoutView other
+// than the document element: a box in the top layer, or a fixed one inside it.
+func isChildOfLayoutView(box *layout.Box) bool {
+	return box.Parent != nil && box.Parent.LayoutNode.HoldsForLayoutView(box.LayoutNode)
+}
+
 func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropRoot *PaintLayer, groups *inlinePaintGroups) {
 	alignSVGForeignObjects(box)
 	firstLine := firstLineGroup(box)
 	for _, child := range paintOrderChildren(box) {
+		if isInTopLayer(child) {
+			// A child of the LayoutView (buildDocumentPaintTree).
+			continue
+		}
 		if isSVGForeignObjectBox(child) {
 			childLayer := newPaintLayer(child)
 			parentLayer.SVGForeignObjects = append(parentLayer.SVGForeignObjects, childLayer)
@@ -2410,8 +2497,7 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 		// one (PaintLayer::ShouldBeSelfPaintingLayer, core/paint/
 		// paint_layer.cc:2308-2310 @ feb46ee8; :2274-2276 @ a9f50e52).
 		if isFrameDocumentRoot(child) {
-			parent.FlowChildren = append(parent.FlowChildren, childLayer)
-			buildPaintSubtree(child, childLayer, childLayer, childBackdropRoot, groups)
+			parent.FlowChildren = append(parent.FlowChildren, buildDocumentPaintTree(childLayer, childBackdropRoot, groups))
 			continue
 		}
 
@@ -3115,7 +3201,7 @@ func visualOverflowRect(box *layout.Box, scope overflowScope) geometry.PhysicalR
 	}
 	var contents geometry.PhysicalRect
 	for _, child := range box.Children {
-		if !scope.selfPainting[child] {
+		if !scope.selfPainting[child] && !isChildOfLayoutView(child) {
 			contents = contents.Unite(visualOverflowRect(child, scope))
 		}
 	}
@@ -3214,7 +3300,7 @@ func outOfFlowDescendantsContainedBy(l *PaintLayer, clipper *layout.Box) bool {
 // containing block, so that is box.Parent. Blink tracks the same thing with
 // flags up its layer tree.
 func containingBlockWithin(box, container *layout.Box) bool {
-	for a := box.Parent; a != nil; a = a.Parent {
+	for a := containerBox(box); a != nil; a = containerBox(a) {
 		if a == container {
 			return true
 		}
