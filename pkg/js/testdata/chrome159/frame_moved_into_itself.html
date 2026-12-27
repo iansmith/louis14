@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<!-- A frame whose element is moved into its own document, and two that are moved into each other's, are out of the page:
+     no frame around them leads to it. The page goes on, and can insert them again. Not compared: the document of such a
+     frame, which is null in Chrome and the one the frame had in Louis14. -->
+<iframe id="own" srcdoc="<!DOCTYPE html><p id='content'></p>"></iframe>
+<iframe id="one" srcdoc="<!DOCTYPE html><p id='content'></p>"></iframe>
+<iframe id="other" srcdoc="<!DOCTYPE html><p id='content'></p>"></iframe>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function loadedContent(owner) {
+  let content;
+  while (!(content = owner.contentDocument && owner.contentDocument.getElementById("content"))) await wait(20);
+  return content;
+}
+const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+(async () => {
+  const own = document.getElementById("own"), one = document.getElementById("one"), other = document.getElementById("other");
+  const inOwn = await loadedContent(own), inOne = await loadedContent(one), inOther = await loadedContent(other);
+  const ownWindow = own.contentWindow, oneWindow = one.contentWindow;
+  inOwn.append(own);
+  await wait(50);
+  await frame();
+  log("into itself: moved " + (own.parentNode === inOwn) + ", in the page " + document.body.contains(own) + ", window closed " + ownWindow.closed + ", frames " + length);
+  inOne.append(other);
+  inOther.append(one);
+  await wait(50);
+  await frame();
+  log("into each other: moved " + (other.parentNode === inOne && one.parentNode === inOther) + ", in the page " + document.body.contains(one) + " " + document.body.contains(other) + ", window closed " + oneWindow.closed + ", frames " + length);
+  for (const owner of [own, one, other]) document.body.append(owner);
+  await loadedContent(own); await loadedContent(one); await loadedContent(other);
+  await frame();
+  log("back in the page: " + [own, one, other].map(owner => document.body.contains(owner) + " " + owner.contentWindow.closed) + ", frames " + length);
+  document.documentElement.classList.remove("reftest-wait");
+})();
+</script>

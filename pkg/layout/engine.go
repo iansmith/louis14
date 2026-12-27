@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -112,8 +113,7 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 		fontConfig = text.DefaultFontConfig()
 	}
 	imageFetcher := images.FetcherForDocument(le.imageFetcher, doc)
-	// This is the document's style recalc: it runs its CSS transitions.
-	computedStyles := computeDocumentStyles(doc, le.viewport.width, le.viewport.height, imageFetcher, text.NewCSSFontSelector(fontConfig), css.ApplyStylesAndTransitionsToDocument)
+	computedStyles := computeDocumentStyles(doc, le.viewport.width, le.viewport.height, imageFetcher, text.NewCSSFontSelector(fontConfig))
 
 	// Phase 2: Build layout context.
 	ctx := &LayoutContext{
@@ -153,6 +153,7 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 	// Phases 5-7: Lay the root out in the view, then convert the fragment
 	// tree to the box tree with the root at its place in the view.
 	result, rootSpace, rootOffset := layoutRootInView(ctx, layoutRoot, true)
+	updateStyleAndLayoutOfChildFrames(ctx, doc, result.Fragment)
 	layoutRoot.TreeScopeSVGResources = treeScopeSVGResources(doc.Root, computedStyles, ctx.SVGRoots)
 	rootWDM := rootSpace.WritingDirection
 	rootRelative := rootRelativeOffset(result, rootSpace)
@@ -182,7 +183,8 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 }
 
 // ComputedStyles returns the per-node computed style map produced by the most
-// recent Layout() call. Used by JS bindings to back getComputedStyle().
+// recent Layout() call, of the document and of those in its frames. Used by JS
+// bindings to back getComputedStyle().
 func (le *LayoutEngine) ComputedStyles() map[*html.Node]*css.Style {
 	return le.lastStyles
 }
@@ -223,14 +225,6 @@ func buildNodeBoxIndex(boxes []*Box) map[*html.Node]*Box {
 		walk(b)
 	}
 	return idx
-}
-
-// NestedDocumentResult wraps the root layout result for a nested document
-// together with the physical offset of the root element's border box within
-// the viewport (placeRootInView).
-type NestedDocumentResult struct {
-	Result     *LayoutResult
-	RootOffset PhysicalOffset
 }
 
 // frameOwnerSource selects the document an <iframe> or <object> embeds.
@@ -312,6 +306,17 @@ func CurrentContentDocument(owner *html.Node, baseDir string) *html.Document {
 		return loadedContentDocument(owner, src)
 	}
 	return nil
+}
+
+// AwaitsContentDocument reports whether a layout pass that reaches owner would
+// give it another content document (openFrameOwnerURL) or, when its source was
+// taken away, end the one it has. It would try again when a source does not
+// load.
+func AwaitsContentDocument(owner *html.Node, baseDir string) bool {
+	if src, ok := frameOwnerSource(baseDir, owner); ok {
+		return loadedContentDocument(owner, src) == nil
+	}
+	return owner.NestedDocument != nil
 }
 
 // loadedContentDocument returns owner's content document if it was loaded
@@ -424,6 +429,7 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 		container = ctx.ImageFetcher.CreateRequest("").RequestorOrigin
 	}
 	doc.CommitSecurityOrigin(container)
+	owner.DisconnectContentFrame()
 	owner.NestedDocument = doc
 	return doc
 }
@@ -452,24 +458,109 @@ func isSelfReferentialURL(uri string, ancestorURLs []string) bool {
 	return false
 }
 
+// updateStyleAndLayoutOfChildFrames styles and lays out the document in each
+// child frame of doc, whose own layout is finished and gave root as its root
+// element's fragment, and makes the frame's root a child of the fragment of
+// the element that embeds it. Mirrors the end of
+// LocalFrameView::UpdateStyleAndLayoutIfNeededRecursive
+// (core/frame/local_frame_view.cc:3687-3750 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :3340-3403 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which updates the view's own
+// document first and then recurses into its child frame views. So a layout
+// pass updates the style of a frame's document once, at the size the
+// embedding document's finished layout gives the frame: the sizes that
+// layout tried on the way (a flex or grid item is measured before it is laid
+// out, a box or a page that gets a scrollbar is laid out again) start no
+// transition of a viewport-relative length.
+//
+// A frame owner with no box is not displayed (display: none), nor is the
+// document in it (html.Document.DisplayNoneChangedForFrame). An owner whose
+// source was taken away, or changed to one that did not load
+// (CurrentContentDocument), loses its document (DisconnectContentFrame).
+//
+// Divergence: every pass updates every frame. In Blink a pass that script
+// forces (Document::UpdateStyleAndLayout, core/dom/document.cc:3053-3085 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) updates the document that is
+// asked and those that embed it, and leaves the frames in it for the next
+// animation frame.
+func updateStyleAndLayoutOfChildFrames(ctx *LayoutContext, doc *html.Document, root *PhysicalFragment) {
+	var owners []*html.Node
+	doc.ForEachFrameOwner(func(owner *html.Node) { owners = append(owners, owner) })
+	if len(owners) == 0 {
+		return
+	}
+	fragments := frameOwnerFragments(root)
+	for _, owner := range owners {
+		boxes, child := fragments[owner], CurrentContentDocument(owner, ctx.BaseDir)
+		if child == nil {
+			owner.DisconnectContentFrame()
+			continue
+		}
+		if len(boxes) == 0 {
+			owner.NestedDocument.DisplayNoneChangedForFrame()
+			continue
+		}
+		// The frame's viewport is the content box of its owner. An owner
+		// that is repeated (in a table header, on each page) has one frame.
+		size, border, padding := geomSizeToOld(boxes[0].Size), boxes[0].BoxData.Border, boxes[0].BoxData.Padding
+		fragment, offset := layoutNestedDocument(ctx, owner, child,
+			max(0, size.Width-border.Left-border.Right-padding.Left-padding.Right),
+			max(0, size.Height-border.Top-border.Bottom-padding.Top-padding.Bottom))
+		if fragment == nil {
+			continue
+		}
+		link := ChildLink{Offset: geometry.PhysicalOffsetFromF64Round(offset.X, offset.Y), Fragment: fragment}
+		for _, box := range boxes {
+			box.Children = append(box.Children, link)
+		}
+	}
+}
+
+// frameOwnerFragments returns the box fragments under root of the elements
+// that embed a document, by element.
+func frameOwnerFragments(root *PhysicalFragment) map[*html.Node][]*PhysicalFragment {
+	fragments := make(map[*html.Node][]*PhysicalFragment)
+	var walk func(f *PhysicalFragment)
+	walk = func(f *PhysicalFragment) {
+		if f.Node != nil && f.Node.NestedDocument != nil && f.IsCSSBox() {
+			if boxes := fragments[f.Node]; !slices.Contains(boxes, f) {
+				fragments[f.Node] = append(boxes, f)
+			}
+		}
+		for _, child := range f.Children {
+			walk(child.Fragment)
+		}
+		for _, line := range f.unshown {
+			walk(line.link.Fragment)
+		}
+	}
+	walk(root)
+	return fragments
+}
+
 // layoutNestedDocument styles and lays out a nested (iframe/object)
 // document using the given physical dimensions as the viewport. Every
 // relative URL in the document is completed against doc.BaseDir where it is
 // used (Document::CompleteURL, document.cc:7553 @
 // d4ecdfed88f962439247c2ad36b8fe47805b1520), so the fetchers see URLs
-// already completed. Returns the root layout result, or nil if layout fails.
+// already completed. The document's frames are laid out after it
+// (updateStyleAndLayoutOfChildFrames). Returns the root element's fragment
+// and the physical offset of its border box in the viewport, scrolled; the
+// fragment is nil when the document has no root element or the root no box.
 //
 // owner is the frame's owner element: it may turn the frame's scrollbars off
 // (frameOwnerScrollbarsOff), and an <object> or <embed> sizes the root of an
 // SVG document (SVGRootFillsFrame).
-func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Document, vpWidth, vpHeight float64) *NestedDocumentResult {
+func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Document, vpWidth, vpHeight float64) (*PhysicalFragment, PhysicalOffset) {
 	// The document's images are requested from its own origin.
 	imageFetcher := images.FetcherForDocument(ctx.ImageFetcher, doc)
-	computedStyles := computeDocumentStyles(doc, vpWidth, vpHeight, imageFetcher, text.NewCSSFontSelector(ctx.FontConfig), css.ApplyStylesToDocumentWithFontSelector)
+	computedStyles := computeDocumentStyles(doc, vpWidth, vpHeight, imageFetcher, text.NewCSSFontSelector(ctx.FontConfig))
+	// The page's: what script reads of a frame's document it reads there.
+	maps.Copy(ctx.ComputedStyles, computedStyles)
 
 	rootElement := findRootElement(doc.Root)
 	if rootElement == nil {
-		return nil
+		return nil, PhysicalOffset{}
 	}
 
 	stylesheets := css.ActiveDocumentStylesheets(doc, vpWidth, vpHeight)
@@ -491,6 +582,7 @@ func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Docume
 		ImageFetcher:    imageFetcher,
 		DocumentFetcher: ctx.DocumentFetcher,
 		FontConfig:      ctx.FontConfig,
+		ComputedStyles:  ctx.ComputedStyles,
 
 		HideScrollbars:                ctx.HideScrollbars,
 		FrameViewCannotHaveScrollbars: frameOwnerScrollbarsOff(owner),
@@ -504,8 +596,9 @@ func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Docume
 
 	result, rootSpace, rootOffset := layoutRootInView(nestedCtx, layoutRoot, false)
 	if result == nil || result.Fragment == nil {
-		return nil
+		return nil, PhysicalOffset{}
 	}
+	updateStyleAndLayoutOfChildFrames(nestedCtx, doc, result.Fragment)
 	// The frame's LayoutView scrolls its document as the top-level one
 	// does (LayoutEngine.Layout): each LocalFrameView has its own layout
 	// viewport, its LayoutView's scrollable area
@@ -514,14 +607,11 @@ func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Docume
 	// offset is on the frame's Document node, and the scrolled content
 	// offset moves the root; fragmentToBox takes it back off the
 	// fixed-position boxes the view contains (shiftViewFixedBoxes).
-	scrollDX, scrollDY := nestedCtx.LayoutView.updateScrollBox(doc.Root, doc.Root.ScrollOffset, result.Fragment, rootOffset, rootRelativeOffset(result, rootSpace), rootSpace.WritingDirection)
-	rootOffset = PhysicalOffset{X: rootOffset.X - scrollDX, Y: rootOffset.Y - scrollDY}
+	rootRelative := rootRelativeOffset(result, rootSpace)
+	scrollDX, scrollDY := nestedCtx.LayoutView.updateScrollBox(doc.Root, doc.Root.ScrollOffset, result.Fragment, rootOffset, rootRelative, rootSpace.WritingDirection)
+	rootOffset = PhysicalOffset{X: rootOffset.X + rootRelative.X - scrollDX, Y: rootOffset.Y + rootRelative.Y - scrollDY}
 	layoutRoot.TreeScopeSVGResources = treeScopeSVGResources(doc.Root, computedStyles, nestedCtx.SVGRoots)
-
-	return &NestedDocumentResult{
-		Result:     result,
-		RootOffset: rootOffset,
-	}
+	return result.Fragment, rootOffset
 }
 
 // computeDocumentStyles is the style phase shared by the top-level and
@@ -541,14 +631,13 @@ func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Docume
 // logical-property resolution so it sees the final width/height, as
 // Blink's AdjustHostStyle does.
 //
-// applyStyles is the cascade: css.ApplyStylesAndTransitionsToDocument for a
-// document that runs CSS transitions, else
-// css.ApplyStylesToDocumentWithFontSelector.
-func computeDocumentStyles(doc *html.Document, vpWidth, vpHeight float64, fetcher images.ImageFetcher, fontSelector css.FontSelector, applyStyles func(doc *html.Document, vpWidth, vpHeight float64, fs css.FontSelector) map[*html.Node]*css.Style) map[*html.Node]*css.Style {
+// This is the document's style recalc: it runs its CSS transitions, so a
+// layout pass does it once.
+func computeDocumentStyles(doc *html.Document, vpWidth, vpHeight float64, fetcher images.ImageFetcher, fontSelector css.FontSelector) map[*html.Node]*css.Style {
 	doc.ProcessScheduledShadowTreeCreationsNow()
 	doc.UpdateUseShadowTreesIfNeeded()
 	resetImageLayoutDispositions(doc, doc.Root, vpWidth, vpHeight, fetcher)
-	styles := applyStyles(doc, vpWidth, vpHeight, fontSelector)
+	styles := css.ApplyStylesAndTransitionsToDocument(doc, vpWidth, vpHeight, fontSelector)
 	css.AdjustImageFallbackHostStylesInTree(doc.Root, styles)
 	return styles
 }

@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<style>iframe { display: block; border: 0; width: 200px; height: 50px }</style>
+<div id="log"></div>
+<!-- The page listens to the transitions of two elements of a frame. The listener that runs first takes the frame out of
+     the page, or moves it: the events still queued for its document are not sent. -->
+<iframe id="removed" srcdoc="<!DOCTYPE html><style>div { margin-left: 0; transition: margin-left 100s linear }</style><div id='a'></div><div id='box'></div>"></iframe>
+<iframe id="moved" srcdoc="<!DOCTYPE html><style>div { margin-left: 0; transition: margin-left 100s linear }</style><div id='a'></div><div id='box'></div>"></iframe>
+<div id="to"></div>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function test(name, act) {
+  const owner = document.getElementById(name);
+  let doc, called = 0;
+  do await wait(50); while (!(doc = owner.contentDocument) || !doc.getElementById("box"));
+  const targets = [doc.getElementById("a"), doc.getElementById("box")];
+  for (const target of targets) {
+    for (const type of ["transitionrun", "transitionstart"])
+      target.addEventListener(type, () => { called++; act(owner); });
+    getComputedStyle(target).marginLeft;
+  }
+  for (const target of targets) target.style.marginLeft = "100px";
+  await wait(200);
+  log(name + ": listeners called " + called);
+}
+(async () => {
+  await test("removed", owner => owner.remove());
+  await test("moved", owner => document.getElementById("to").append(owner));
+  document.documentElement.classList.remove("reftest-wait");
+})();
+</script>

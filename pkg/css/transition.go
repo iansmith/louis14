@@ -49,8 +49,12 @@ import (
 //     compares typed values).
 //   - `transition: all` covers the longhands either style sets, not Blink's
 //     PropertiesForTransitionAll list, and no custom property.
-//   - transition-behavior is not ported: a pair that does not interpolate
-//     never transitions.
+//   - Of transition-behavior: allow-discrete, only a transition of a property
+//     that Blink does not interpolate (isInterpolable) and whose values are
+//     lengths, numbers or colors is ported. Any other pair that does not
+//     interpolate, as two keywords, never transitions. The value is read from
+//     the longhand only, not from the `transition` shorthand, and the longhand
+//     applies also when the shorthand comes after it.
 //   - There are no registered custom properties (@property), and a custom
 //     property transitions when its two values interpolate as a length, a
 //     number or a color, as if it were registered with that syntax. Blink
@@ -64,15 +68,15 @@ import (
 //     longer applies, as in Blink, but script that seeks it back does not
 //     bring its value back: only the element's transitions are sampled, not
 //     an effect stack.
-//   - Only the top-level document runs transitions
-//     (ApplyStylesAndTransitionsToDocument), not a nested one.
 
 // resolvedTransition is one entry of a style's transition list: a property
-// name (a longhand, `all` or `none`) with its timing. Mirrors one index of
+// name (a longhand, `all` or `none`) with its timing and whether its
+// transition-behavior is allow-discrete. Mirrors one index of
 // Blink CSSTransitionData (core/animation/css/css_transition_data.h).
 type resolvedTransition struct {
-	property string
-	timing   Timing
+	property      string
+	timing        Timing
+	allowDiscrete bool
 }
 
 // resolveTransitions reads the transition-* longhands (falling back to the
@@ -93,6 +97,7 @@ func resolveTransitions(style *Style) []resolvedTransition {
 		}
 		return strings.TrimSpace(list[i%len(list)])
 	}
+	behaviors := SplitTopLevelCommas(getOr(style, "transition-behavior", "normal"))
 	var out []resolvedTransition
 	for i, p := range props {
 		// The value keeps an alias ident; the transition is its target's
@@ -110,6 +115,7 @@ func resolveTransitions(style *Style) []resolvedTransition {
 				Fill:              FillBackwards,
 				TimingFunction:    parseTimingFunction(repeated(timingFns, i, "ease")),
 			},
+			allowDiscrete: strings.EqualFold(repeated(behaviors, i, "normal"), "allow-discrete"),
 		})
 	}
 	return out
@@ -166,11 +172,12 @@ func transitionLonghands(style *Style) (props, durations, timingFns, delays []st
 	return props, durations, timingFns, delays
 }
 
-// transitionValuesInterpolable reports whether the from/to pair interpolates
-// for prop — the standard-behavior gate: a discrete pair does not start a
-// transition (Blink CanCalculateTransitionUpdateForProperty +
-// InterpolationTypesMap; css_animations.cc:2523 @ 906a32d8). The branches
-// mirror interpolateValue's non-discrete paths.
+// transitionValuesInterpolable reports whether from and to interpolate as values
+// of prop. The branches mirror interpolateValue's non-discrete paths. It does
+// not say whether Blink interpolates prop at all: isInterpolable does. Both
+// together are what InterpolationType::MaybeMergeSingles decides
+// (core/animation/css/css_animations.cc:2623-2645 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func transitionValuesInterpolable(prop, from, to string, base *Style) bool {
 	switch prop {
 	case "filter", "backdrop-filter":
@@ -296,6 +303,10 @@ func (e *TransitionEffect) sample(base *Style) (string, bool) {
 	progress, ok := e.progress()
 	if !ok {
 		return "", false
+	}
+	if !isInterpolable(e.Property) {
+		// A discrete transition, of CSSDefaultInterpolationType.
+		return flipAtMidpoint(e.From, e.To, progress), true
 	}
 	return interpolateValue(e.Property, e.From, e.To, progress, base), true
 }
@@ -514,6 +525,8 @@ type transitionUpdateState struct {
 	// ensuredAfterChangeStyle is the after-change style once it had to be
 	// resolved separately (Blink's after_change_style), nil until then.
 	ensuredAfterChangeStyle *Style
+	// ensuredAncestorStyles is what ensuredAfterChangeStyle inherits from.
+	ensuredAncestorStyles map[*html.Node]*Style
 	// activeTransitions is the element's CSSAnimations::transitions_.
 	activeTransitions map[string]*html.RunningTransition
 	// listedProperties collects the properties transition-property lists,
@@ -620,12 +633,19 @@ func calculateTransitionUpdateForProperty(state *transitionUpdateState, property
 
 // isAnimationAffectingProperty mirrors
 // CSSAnimations::IsAnimationAffectingProperty
-// (core/animation/css/css_animations.cc:3707-3709): the animation and
-// transition properties themselves never transition. Blink's generated
-// kAnimationAffectingProperties also holds direction, writing-mode and the
-// like, whose values do not interpolate here and so never transition either.
+// (core/animation/css/css_animations.cc:3707-3709): the animation, transition
+// and timeline properties themselves never transition. Every property with one
+// of these prefixes is marked `is_animation_affecting` in css_properties.json5
+// (@ feb46ee808abee961e9321277b70b55697d3f8ad). direction, writing-mode and the
+// like are too; their values do not interpolate here and so never transition
+// either.
 func isAnimationAffectingProperty(property string) bool {
-	return strings.HasPrefix(property, "animation") || strings.HasPrefix(property, "transition")
+	for _, prefix := range []string{"animation", "transition", "scroll-timeline", "timeline-", "view-timeline"} {
+		if strings.HasPrefix(property, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // canCalculateTransitionUpdateForProperty mirrors
@@ -657,8 +677,8 @@ func calculateTransitionUpdateForPropertyHandle(state *transitionUpdateState, pr
 		return
 	}
 
-	afterChangeStyle := state.calculateAfterChangeStyle(property)
-	afterChangeValue := transitionValue(afterChangeStyle, property)
+	afterChangeStyle, styles := state.calculateAfterChangeStyle(property)
+	afterChangeValue := transitionValue(state.animatingElement, afterChangeStyle, styles, property)
 
 	runningTransition := state.activeTransitions[property]
 	if runningTransition != nil {
@@ -685,16 +705,19 @@ func calculateTransitionUpdateForPropertyHandle(state *transitionUpdateState, pr
 		return
 	}
 
-	// If no smooth interpolation exists between the old and new values, then
-	// don't start a transition.
-	if !transitionValuesInterpolable(property, beforeChangeValue, afterChangeValue, afterChangeStyle) {
+	// If no smooth interpolation exists between the old and new values and
+	// transition-behavior didn't indicate that we should do a discrete
+	// transition, then don't start a transition.
+	transition := state.transitionData[transitionIndex]
+	if !isInterpolable(property) && !transition.allowDiscrete ||
+		!transitionValuesInterpolable(property, beforeChangeValue, afterChangeValue, afterChangeStyle) {
 		state.update.unstartTransition(property)
 		return
 	}
 
 	// If we have multiple transitions on the same property, we will use the
 	// last one since we iterate over them in order.
-	timing := state.transitionData[transitionIndex].timing
+	timing := transition.timing
 	if timing.StartDelay+timing.IterationDuration <= 0 {
 		// We may have started a transition in a prior CSSTransitionData
 		// update, this CSSTransitionData update needs to override them.
@@ -731,21 +754,18 @@ func calculateTransitionUpdateForPropertyHandle(state *transitionUpdateState, pr
 }
 
 // calculateAfterChangeStyle returns the after-change style to read property
-// from: baseStyle, unless the value it has for property is one that an
-// animation or a transition of an ancestor gave. Mirrors
-// CSSAnimations::CalculateAfterChangeStyle
+// from, and the styles of the element's ancestors that go with it: baseStyle,
+// unless the value it has for property is one that an animation or a transition
+// of an ancestor gave. Mirrors CSSAnimations::CalculateAfterChangeStyle
 // (core/animation/css/css_animations.cc:3293-3309).
-func (state *transitionUpdateState) calculateAfterChangeStyle(property string) *Style {
-	if !state.hasAnimatingAncestor {
-		return state.baseStyle
-	}
-	if state.ensuredAfterChangeStyle == nil {
+func (state *transitionUpdateState) calculateAfterChangeStyle(property string) (*Style, map[*html.Node]*Style) {
+	if state.hasAnimatingAncestor && state.ensuredAfterChangeStyle == nil {
 		state.ensuredAfterChangeStyle = state.ensureAfterChangeStyleIfNecessary(property)
 	}
 	if state.ensuredAfterChangeStyle != nil {
-		return state.ensuredAfterChangeStyle
+		return state.ensuredAfterChangeStyle, state.ensuredAncestorStyles
 	}
-	return state.baseStyle
+	return state.baseStyle, state.resolver.styles
 }
 
 // ensureAfterChangeStyleIfNecessary returns the element's after-change style,
@@ -762,20 +782,21 @@ func (state *transitionUpdateState) ensureAfterChangeStyleIfNecessary(property s
 	// The outermost ancestor with animations.
 	var root *html.Node
 	needsAfterChangeStyle := false
-	value := transitionValue(state.baseStyle, property)
+	styles := state.resolver.styles
+	value := transitionValue(state.animatingElement, state.baseStyle, styles, property)
 	for ancestor := inheritanceParent(state.animatingElement); ancestor != nil; ancestor = inheritanceParent(ancestor) {
-		ancestorStyle := state.resolver.styles[ancestor]
+		ancestorStyle := styles[ancestor]
 		if ancestorStyle == nil {
 			break
 		}
-		if !needsAfterChangeStyle && transitionValue(ancestorStyle, property) != value {
+		if !needsAfterChangeStyle && transitionValue(ancestor, ancestorStyle, styles, property) != value {
 			// The property was overridden in the child, no need to look
 			// further.
 			break
 		}
 		if element := styledElement(ancestor); hasRunningAnimations(element) {
 			root = ancestor
-			if hasActiveInterpolation(element, state.resolver.styles[element], property) {
+			if hasActiveInterpolation(element, styles[element], property) {
 				needsAfterChangeStyle = true
 			}
 		}
@@ -799,6 +820,7 @@ func (state *transitionUpdateState) ensureAfterChangeStyleIfNecessary(property s
 func (state *transitionUpdateState) ensureAfterChangeStyle(root *html.Node) *Style {
 	r := state.resolver
 	styles := r.ensureAncestorStyles(inheritanceParent(state.animatingElement), root)
+	state.ensuredAncestorStyles = styles
 	if state.animatingElement.IsPseudoElement() {
 		return r.pseudoElementStyle(state.animatingElement, state.baseStyle, nil, styles[state.animatingElement.Parent]).baseComputedStyleOrThis()
 	}
@@ -914,19 +936,98 @@ func calculateBeforeChangeValue(state *transitionUpdateState, property string) s
 			}
 		}
 	}
-	return transitionValue(baseStyle, property)
+	// The style of a pseudo-element has no resolver.
+	var styles map[*html.Node]*Style
+	if baseStyle.resolver != nil {
+		styles = baseStyle.resolver.styles
+	}
+	return transitionValue(state.animatingElement, baseStyle, styles, property)
 }
 
-// transitionValue is style's value of property for a transition. For
-// letter-spacing and word-spacing, `normal`, which a Style may also hold by
-// holding nothing, is the zero pixels it is to a transition (spacingPixels);
-// the computed value stays `normal`.
-func transitionValue(style *Style, property string) string {
+// transitionValue is the value of property for a transition of node in style,
+// its style in the recalc that gave its ancestors styles. For letter-spacing
+// and word-spacing, `normal`, which a Style may also hold by holding nothing,
+// is the zero pixels it is to a transition (spacingPixels); the computed value
+// stays `normal`. Relative lengths, which a Style keeps as written, are px, as
+// in a ComputedStyle: the styles of a frame before and after a new size differ
+// in a `50vw`. They are px of the font of the element that declares the value,
+// so that a new font size of node starts no transition of what node inherits.
+// A custom property keeps its text.
+//
+// Divergence: a pseudo-element's style does not record what it declares
+// (CascadedProps). So in its value of an inherited property the lengths that
+// depend on its own font stay as written, and a new font size starts no
+// transition of them; its value of another property counts as its own, though
+// it may be an explicit `inherit`.
+func transitionValue(node *html.Node, style *Style, styles map[*html.Node]*Style, property string) string {
 	value := strings.TrimSpace(style.Properties[property])
+	if isCustomProperty(property) {
+		return value
+	}
 	if value == "" && isSpacingProperty(property) {
 		value = absentPropertyInitialValues[property]
 	}
+	if mayHaveRelativeLength(value) {
+		mayBeInherited := node.IsPseudoElement() && inheritableProperties[property]
+		absolutizes := func(unit string) bool {
+			// rem, rex, rch, ric, rlh and rcap are of the root element's font.
+			ofOwnFont := isFontRelativeLength(unit) && unit[0] != 'r'
+			return relativeLengthUnits[unit] && !(mayBeInherited && ofOwnFont)
+		}
+		absolute := absolutizeLengths(style, value, absolutizes)
+		// Only a value that has a relative length needs its declaring element.
+		if absolute != value {
+			if declaring := declaringStyle(node, style, styles, property); declaring != style {
+				absolute = absolutizeLengths(declaring, value, absolutizes)
+			}
+		}
+		value = absolute
+	}
+	// The cascade computes the other line widths (computedLengthProperties)
+	// and leaves this one as written.
+	if property == "column-rule-width" {
+		value, _ = computeLengthComponents(style, value, ClampLineWidth)
+	}
 	return spacingPixels(property, value)
+}
+
+// declaringStyle returns the style of the element whose declaration gave node,
+// whose style is style, its value of property: node's own, or, for an inherited
+// value, that of an ancestor in styles. No Blink analog: a ComputedStyle holds
+// computed lengths, a Style inherits most of them as written.
+func declaringStyle(node *html.Node, style *Style, styles map[*html.Node]*Style, property string) *Style {
+	value, _ := style.Get(property)
+	for style.explicitInheritance[property] || inheritableProperties[property] && !style.CascadedProps[property] {
+		node = inheritanceParent(node)
+		// An ancestor with another value is one that an animation gave it.
+		parent := styles[node]
+		if parent == nil {
+			break
+		}
+		inherited, ok := parent.Get(property)
+		if !ok && slices.Contains(borderRadiusLonghands, property) {
+			inherited, _ = parent.Get("border-radius") // held whole (expandBorderRadiusProperty)
+		}
+		if inherited != value {
+			break
+		}
+		style = parent
+	}
+	return style
+}
+
+// mayHaveRelativeLength reports whether value can hold a relative length: a
+// digit with a unit other than `px` after it. It saves tokenizing the
+// keywords, numbers and pixels that most values are. The unit may start with an
+// escape.
+func mayHaveRelativeLength(value string) bool {
+	for i := 1; i < len(value); i++ {
+		if isASCIIDigit(value[i-1]) && (isASCIILetter(value[i]) || value[i] == '\\') &&
+			!strings.HasPrefix(value[i:], "px") {
+			return true
+		}
+	}
+	return false
 }
 
 // maybeApplyPendingTransitionUpdate applies update to animatingElement's

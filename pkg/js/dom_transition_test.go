@@ -600,3 +600,22 @@ func TestCustomPropertyTransitionReachesScriptAndLayout(t *testing.T) {
 		}
 	}
 }
+
+// A relative length is px of the font of the element that declares it: a new
+// font size starts transitions of the lengths the element declares and of
+// those inherited from an ancestor whose font changes, and of no others.
+func TestTransition_RelativeLengths(t *testing.T) {
+	if err := runChrome159Page(t, "transition_relative_lengths"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// `transition: all` starts a transition of a property that Blink interpolates,
+// also one declared under a logical, alias or shorthand name. Another property
+// needs transition-behavior: allow-discrete, and one that affects animations
+// never starts any.
+func TestTransition_InterpolableProperties(t *testing.T) {
+	if err := runChrome159Page(t, "transition_interpolable_properties"); err != nil {
+		t.Fatal(err)
+	}
+}

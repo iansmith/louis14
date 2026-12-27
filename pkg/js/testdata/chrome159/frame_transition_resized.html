@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe id="frame" style="width: 400px; height: 200px; border: 0" srcdoc='<!DOCTYPE html>
+<script>
+innerWidth; // Lays the page out: Chrome may else style a loading frame before it has a size.
+</script>
+<style>
+body { margin: 0 }
+#box { height: 50vh; transition: height 200ms linear }
+#held { height: 10vh; transition: height 100s -50s linear }
+#still { height: 50vh }
+</style>
+<div id="box"></div><div id="held"></div><div id="still"></div>
+<script>
+// Each element keeps its own list: Chrome does not always fire those of one frame in the same order.
+for (const type of ["transitionrun", "transitionstart", "transitionend", "transitioncancel"])
+  document.addEventListener(type, e => e.target.setAttribute("data-events", (e.target.getAttribute("data-events") || "") +
+    " " + type + " " + e.propertyName + " " + e.elapsedTime + " at " + innerHeight));
+</script>'></iframe>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+function height(id) { return getComputedStyle(frame.contentDocument.getElementById(id)).height; }
+function events(id) { return id + (frame.contentDocument.getElementById(id).getAttribute("data-events") || " none"); }
+// The heights at the start, three quarters and the middle of the transition of #held.
+function heldHeights() {
+  const animation = frame.contentDocument.getElementById("held").getAnimations()[0];
+  return [-50000, 25000, 0].map(time => { animation.currentTime = time; return height("held"); }).join();
+}
+var frame = document.getElementById("frame");
+frame.onload = () => setTimeout(() => {
+  log("before " + height("box") + " " + height("still"));
+  frame.style.height = "400px";
+  log("still " + height("still") + ", box " + parseInt(height("box")) + ", held " + heldHeights());
+  setTimeout(() => {
+    log("after " + height("box") + ", held " + (parseFloat(height("held")) >= 30) + "; " + ["box", "held", "still"].map(events).join("; "));
+    // The page's own style changes; the frame keeps its size.
+    document.body.style.color = "green";
+    setTimeout(() => {
+      frame.style.width = "300px";
+      setTimeout(() => {
+        log("narrower " + height("box") + ", animations " + ["box", "held", "still"].map(id => frame.contentDocument.getElementById(id).getAnimations().length) + "; " + events("box"));
+        document.documentElement.classList.remove("reftest-wait");
+      }, 100);
+    }, 100);
+  }, 600);
+}, 100);
+</script>

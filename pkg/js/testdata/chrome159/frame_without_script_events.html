@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<!-- The page listens for the events of a transition and an animation in a frame without script. -->
+<iframe id="frame" srcdoc='<!DOCTYPE html>
+<style>
+#box { width: 100px; transition: width 100ms linear }
+@keyframes fade { from { opacity: 0 } }
+</style>
+<div id="box"></div><div id="fading"></div>'></iframe>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+var frame = document.getElementById("frame");
+frame.onload = () => setTimeout(() => {
+  var d = frame.contentDocument, box = d.getElementById("box"), fading = d.getElementById("fading");
+  for (const type of ["transitionrun", "transitionstart", "transitionend"])
+    d.body.addEventListener(type, event => log(type + " " + event.target.id + " " + event.propertyName + " " + event.elapsedTime));
+  fading.addEventListener("animationend", event => log("animationend " + event.animationName + " " + event.elapsedTime));
+  getComputedStyle(box).width;
+  box.style.width = "200px";
+  fading.style.animation = "fade 300ms";
+  setTimeout(() => document.documentElement.classList.remove("reftest-wait"), 600);
+}, 50);
+</script>

@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<style>
+/* #log lists the transitions that a new font size starts, of lengths that are
+   the element's own or inherited. */
+.o, .t { font-size: 10px }
+.t, .before::before { transition: all 200ms linear }
+.before::before { content: "x"; font-size: 10px }
+.before.wide::before { width: 2em }
+.before.big::before { font-size: 20px }
+</style>
+<div id="log"></div>
+<div id="stage"></div>
+<script>
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const properties = {
+  "stroke-width": "1em", "stroke-dashoffset": "2em", "letter-spacing": "0.1em", "text-indent": "1em",
+  "width": "2em", "margin-left": "1em", "transform": "translateX(1em)", "border-top-left-radius": "1em",
+  "column-rule": "0.11em solid", "scroll-margin-top": "1em", "scroll-padding": "1em", "-webkit-text-stroke-width": "0.1em",
+};
+const runs = [];
+// run makes a chain of divs, of which the innermost has the transitions, lets
+// prepare set it up and logs the transitions that change starts.
+function run(name, depth, prepare, change) {
+  const chain = [];
+  for (let i = 0; i < depth; i++) {
+    const div = document.createElement("div");
+    div.className = i === depth - 1 ? "t" : "o";
+    (chain.at(-1) || document.getElementById("stage")).append(div);
+    chain.push(div);
+  }
+  const started = [];
+  chain.at(-1).addEventListener("transitionrun", e => {
+    if (e.propertyName !== "font-size") started.push(e.pseudoElement + e.propertyName);
+  });
+  prepare(...chain);
+  runs.push({ name, started, change: () => change(...chain) });
+}
+const big = element => element.style.fontSize = "20px";
+for (const [property, value] of Object.entries(properties)) {
+  run(property + ", own", 1, t => t.style.setProperty(property, value), big);
+  for (const inherit of ["inherit", "unset"]) {
+    const prepare = (o, ...rest) => {
+      o.style.setProperty(property, value);
+      for (const element of rest) element.style.setProperty(property, inherit);
+    };
+    run(property + ", " + inherit + ", new font", 2, prepare, (o, t) => big(t));
+    run(property + ", " + inherit + ", parent's new font", 2, prepare, big);
+    run(property + ", " + inherit + ", new font of the element between", 3, prepare, (o, m, t) => big(m));
+    run(property + ", " + inherit + ", grandparent's new font", 3, prepare, big);
+  }
+}
+const both = (o, t) => o.style.strokeWidth = t.style.strokeWidth = "1em";
+const inherits = (o, t) => t.style.strokeWidth = "inherit";
+run("inherits the length it had", 2, both, inherits);
+run("inherits the same em of another font", 2, (o, t) => { both(o, t); big(o); }, inherits);
+run("border-radius, inherit, new font", 2, (o, t) => { o.style.borderRadius = "1em"; t.style.borderRadius = "inherit"; }, (o, t) => big(t));
+run("column-rule, own, the same whole pixels", 1, t => t.style.columnRule = "0.11em solid", t => t.style.fontSize = "12px");
+run("::before, inherited, new font", 1, t => { t.style.strokeWidth = "1em"; t.classList.add("before"); }, t => t.classList.add("big"));
+run("::before, own, new font", 1, t => t.classList.add("before", "wide"), t => t.classList.add("big"));
+run("below a transition", 2, (o, t) => {
+  o.style.transition = "stroke-width 200ms linear";
+  o.style.strokeWidth = "1em";
+}, o => o.style.strokeWidth = "3em");
+(async () => {
+  await wait(50);
+  document.body.offsetWidth;
+  for (const run of runs) run.change();
+  await wait(100);
+  document.getElementById("log").textContent = runs.map(run => run.name + ": " + (run.started.sort().join(" ") || "none")).join(";");
+  document.documentElement.classList.remove("reftest-wait");
+})();
+</script>

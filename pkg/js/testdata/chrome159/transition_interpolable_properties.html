@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<style>
+/* #log says for each property whether `transition: all` starts a transition of
+   it, and with transition-behavior: allow-discrete (discrete). One value is
+   relative to the font, whose size changes; of two, the second replaces the
+   first. */
+.t { font-size: 10px; transition: all 200ms linear }
+.t.discrete { transition-behavior: allow-discrete }
+.t.listed {
+  transition-property: overflow-clip-margin, grid-auto-rows, scroll-margin-top;
+  transition-duration: 200ms; transition-behavior: allow-discrete, normal;
+}
+</style>
+<div id="log"></div>
+<div id="stage"></div>
+<script>
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const lengths = ["1em", "10px 20px"], numbers = ["1 2"], fractions = ["0.2 0.4"];
+const notInterpolable = {
+  "overflow-clip-margin": lengths, "grid-auto-rows": lengths, "grid-auto-columns": lengths,
+  "grid-row-start": numbers, "grid-row-end": numbers, "grid-column-start": numbers, "grid-column-end": numbers,
+  "hyphenate-limit-chars": ["5 6"], "initial-letter": ["2 3"], "-webkit-line-clamp": numbers,
+  "scroll-margin-top": lengths, "scroll-padding-top": lengths, "-webkit-text-stroke-width": lengths,
+};
+// No transition-behavior starts these.
+const affectsAnimations = {
+  "view-timeline-inset": lengths,
+  "timeline-trigger-activation-range-start": lengths, "timeline-trigger-activation-range-end": lengths,
+  "timeline-trigger-active-range-start": lengths, "timeline-trigger-active-range-end": lengths,
+};
+// Neither are these, and allow-discrete, which would start none in Chrome, is
+// not tried. page-margin-safety has no lengths.
+const plainOnly = {
+  "page-margin-safety": lengths, "size": lengths, "-webkit-box-flex": numbers, "-webkit-box-ordinal-group": numbers,
+};
+const interpolable = {
+  "shape-margin": lengths, "shape-image-threshold": fractions, "offset-distance": lengths, "mask-size": lengths,
+  "baseline-shift": lengths, "reading-order": numbers, "row-rule-width": lengths,
+  "background-position-x": lengths, "background-position-y": lengths,
+  "column-rule-inset-cap-start": lengths, "column-rule-inset-cap-end": lengths,
+  "column-rule-inset-junction-start": lengths, "column-rule-inset-junction-end": lengths,
+  "row-rule-inset-cap-start": lengths, "row-rule-inset-cap-end": lengths,
+  "row-rule-inset-junction-start": lengths, "row-rule-inset-junction-end": lengths,
+  "-webkit-border-horizontal-spacing": lengths, "-webkit-border-vertical-spacing": lengths,
+  "-webkit-mask-box-image-outset": lengths, "-webkit-mask-box-image-slice": ["10 20"], "-webkit-mask-box-image-width": lengths,
+  "-webkit-mask-position-x": lengths, "-webkit-mask-position-y": lengths,
+  "-webkit-perspective-origin-x": lengths, "-webkit-perspective-origin-y": lengths,
+  "-webkit-transform-origin-x": lengths, "-webkit-transform-origin-y": lengths, "-webkit-transform-origin-z": lengths,
+  // Logical longhands and shorthands.
+  "border-start-start-radius": lengths, "border-start-end-radius": lengths,
+  "border-end-start-radius": lengths, "border-end-end-radius": lengths, "border-radius": lengths, "border-spacing": lengths,
+  "border-block-width": lengths, "border-inline-width": lengths, "background-position": lengths,
+  "mask": ["10px 20px"], "mask-position": lengths, "-webkit-mask-box-image": ["10 20"], "offset": ["10px 20px"],
+  "rule": lengths, "rule-width": lengths, "row-rule": lengths,
+  "rule-inset": lengths, "rule-inset-start": lengths, "rule-inset-end": lengths, "rule-inset-cap": lengths, "rule-inset-junction": lengths,
+  "column-rule-inset": lengths, "column-rule-inset-start": lengths, "column-rule-inset-end": lengths,
+  "column-rule-inset-cap": lengths, "column-rule-inset-junction": lengths,
+  "row-rule-inset": lengths, "row-rule-inset-start": lengths, "row-rule-inset-end": lengths,
+  "row-rule-inset-cap": lengths, "row-rule-inset-junction": lengths,
+  // Aliases.
+  "-webkit-background-size": lengths, "-webkit-border-image": ["10 20"], "-webkit-border-radius": lengths,
+  "-webkit-border-top-left-radius": lengths, "-webkit-border-top-right-radius": lengths,
+  "-webkit-border-bottom-left-radius": lengths, "-webkit-border-bottom-right-radius": lengths,
+  "-webkit-border-before-width": lengths, "-webkit-border-after-width": lengths,
+  "-webkit-border-start-width": lengths, "-webkit-border-end-width": lengths,
+  "-webkit-border-before": lengths, "-webkit-border-after": lengths, "-webkit-border-start": lengths, "-webkit-border-end": lengths,
+  "-webkit-column-count": numbers, "-webkit-column-gap": lengths, "-webkit-column-width": lengths, "-webkit-columns": lengths,
+  "-webkit-column-rule": lengths, "-webkit-column-rule-width": lengths,
+  "-webkit-flex": numbers, "-webkit-flex-basis": lengths, "-webkit-flex-grow": numbers, "-webkit-flex-shrink": ["2 3"], "-webkit-order": numbers,
+  "-webkit-logical-width": lengths, "-webkit-logical-height": lengths,
+  "-webkit-min-logical-width": lengths, "-webkit-min-logical-height": lengths,
+  "-webkit-max-logical-width": lengths, "-webkit-max-logical-height": lengths,
+  "-webkit-margin-before": lengths, "-webkit-margin-after": lengths, "-webkit-margin-start": lengths, "-webkit-margin-end": lengths,
+  "-webkit-padding-before": lengths, "-webkit-padding-after": lengths, "-webkit-padding-start": lengths, "-webkit-padding-end": lengths,
+  "-webkit-mask": ["10px 20px"], "-webkit-mask-position": lengths, "-webkit-mask-size": lengths,
+  "-webkit-opacity": fractions, "-webkit-perspective-origin": lengths, "-webkit-transform-origin": lengths,
+  "-webkit-shape-image-threshold": fractions, "-webkit-shape-margin": lengths,
+  "-webkit-text-size-adjust": ["110% 120%"],
+};
+const runs = [];
+function run(name, className, property, values) {
+  const t = document.createElement("div");
+  t.className = "t " + className;
+  const [before, after] = values.split(" ");
+  t.style.setProperty(property, before);
+  document.getElementById("stage").append(t);
+  let started = false;
+  t.addEventListener("transitionrun", e => { if (e.propertyName !== "font-size") started = true; });
+  runs.push({
+    t, name, after, report: () => name + " " + values + ": " + (started ? "starts" : "none"),
+    change: () => { if (after) t.style.setProperty(property, after); else t.style.fontSize = "20px"; },
+  });
+}
+for (const [group, classNames] of [
+    [notInterpolable, ["", "discrete"]], [affectsAnimations, ["", "discrete"]], [plainOnly, [""]], [interpolable, [""]]])
+  for (const [property, list] of Object.entries(group))
+    for (const className of classNames)
+      for (const values of list) run((className + " " + property).trim(), className, property, values);
+for (const property of ["overflow-clip-margin", "grid-auto-rows", "scroll-margin-top"])
+  run("listed " + property, "listed", property, "10px 20px");
+(async () => {
+  await wait(50);
+  document.body.offsetWidth;
+  for (const run of runs) run.change();
+  // A discrete transition flips at its middle.
+  const flips = ["overflow-clip-margin", "scroll-margin-top", "scroll-padding-top"].map(property => {
+    const { t } = runs.find(run => run.name === "discrete " + property && run.after);
+    const [animation] = t.getAnimations();
+    if (!animation) return "none";
+    return [80, 120].map(time => { animation.currentTime = time; return getComputedStyle(t).getPropertyValue(property); }).join(" ");
+  });
+  await wait(100);
+  document.getElementById("log").textContent = runs.map(run => run.report()).join(";") + ";flips: " + flips.join(", ");
+  document.documentElement.classList.remove("reftest-wait");
+})();
+</script>

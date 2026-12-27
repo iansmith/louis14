@@ -25,6 +25,11 @@ type DocumentTimeline struct {
 
 	// pendingAnimations mirrors Document::GetPendingAnimations().
 	pendingAnimations PendingAnimations
+
+	// executionContext is the one the document had when the timeline was
+	// made (Document.GetExecutionContext): a document that gets another gets
+	// another timeline with it.
+	executionContext *ExecutionContext
 }
 
 // GetDocument mirrors AnimationTimeline::GetDocument
@@ -202,7 +207,7 @@ func (p *PendingAnimations) Update() {
 // document's default timeline.
 func (d *Document) Timeline() *DocumentTimeline {
 	if d.timeline == nil {
-		d.timeline = &DocumentTimeline{document: d}
+		d.timeline = &DocumentTimeline{document: d, executionContext: &ExecutionContext{}}
 	}
 	return d.timeline
 }

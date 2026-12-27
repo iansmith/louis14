@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<!-- The page seeks an animation in a frame without script to its start, long after it has ended. -->
+<iframe id="frame" srcdoc='<!DOCTYPE html>
+<style>
+@keyframes move { to { margin-left: 10px } }
+#box { animation: move 100ms forwards }
+</style>
+<div id="box"></div>'></iframe>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+var frame = document.getElementById("frame");
+frame.onload = () => setTimeout(() => {
+  var d = frame.contentDocument, box = d.getElementById("box"), animation = box.getAnimations()[0];
+  log(animation.playState + " " + getComputedStyle(box).marginLeft + ", at " + animation.currentTime);
+  animation.currentTime = 0;
+  log(animation.playState + " " + getComputedStyle(box).marginLeft);
+  animation.finished.then(() => log("finished"));
+  setTimeout(() => {
+    log(animation.playState + " " + getComputedStyle(box).marginLeft + " " + animation.currentTime);
+    document.documentElement.classList.remove("reftest-wait");
+  }, 200);
+}, 303);
+</script>

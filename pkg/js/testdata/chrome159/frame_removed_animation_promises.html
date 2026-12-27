@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<style>iframe { display: block; border: 0; width: 200px; height: 50px }</style>
+<div id="log"></div>
+<!-- Script keeps an animation of a removed frame: it has no promises any more, and the one script asked for before
+     settles no more, whatever the animation does. -->
+<iframe id="kept" srcdoc="<!DOCTYPE html><style>#box { margin-left: 0; transition: margin-left 100s linear }</style><div id='box'></div>"></iframe>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+(async () => {
+  const owner = document.getElementById("kept"), outcomes = [];
+  let box;
+  do await wait(50); while (!(box = owner.contentDocument.getElementById("box")));
+  getComputedStyle(box).marginLeft;
+  box.style.marginLeft = "100px";
+  await wait(50);
+  const animation = box.getAnimations()[0];
+  animation.finished.then(() => outcomes.push("finished resolved"), e => outcomes.push("finished rejected " + e.name));
+  await animation.ready;
+  log("before: " + [animation.playState, animation.finished, animation.ready]);
+  owner.remove();
+  document.body.offsetWidth;
+  await wait(50);
+  log("after: " + [animation.playState, animation.finished, animation.ready]);
+  for (const act of ["cancel", "play", "finish", "cancel"]) {
+    animation[act]();
+    await wait(50);
+    log(act + ": " + [animation.playState, animation.finished, animation.ready]);
+  }
+  log("outcomes " + outcomes);
+  document.documentElement.classList.remove("reftest-wait");
+})();
+</script>

@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<style>
+#box { width: 50vw; height: 50vh; transition: width 50ms, height 50ms }
+</style>
+<div id="box"></div>
+<script>
+innerWidth; // Lays the page out: Chrome may else style a loading frame before it has a size.
+document.addEventListener("transitionrun", e => {
+  document.body.setAttribute("data-runs", (document.body.getAttribute("data-runs") || "") + " " + e.propertyName);
+});
+</script>
