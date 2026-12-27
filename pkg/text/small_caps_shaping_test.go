@@ -2,7 +2,6 @@ package text
 
 import (
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -136,21 +135,15 @@ func exoWithoutGSUB(t *testing.T) []byte {
 	return data
 }
 
-// exoAATFont is exoWithoutGSUB as a font of the system:
-// typefaceForPath reads the file, and the provider shapes with the buffer of its
-// family. registerFontBuffer would make a web font of it.
+// exoAATFont is exoWithoutGSUB as a font of the system, which is not decoded as
+// a web font is (decodeWebFont).
 func exoAATFont(t *testing.T) *Font {
 	t.Helper()
 	const family = "LOU1313ExoAAT"
-	data := exoWithoutGSUB(t)
-	path := filepath.Join(t.TempDir(), family+"-Regular.otf")
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := registerFontBuffer(getLayout(), family, textshape.VariantRegular, exoWithoutGSUB(t)); err != nil {
 		t.Fatal(err)
 	}
-	if err := getLayout().RegisterBuffer(family, textshape.VariantRegular, data); err != nil {
-		t.Fatal(err)
-	}
-	return DefaultFontConfig().NewFontForPath(path)
+	return DefaultFontConfig().NewFontForPath(family + "-Regular.otf")
 }
 
 // A font without the feature of the property: the letters are split by their

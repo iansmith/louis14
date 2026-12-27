@@ -21,16 +21,19 @@ func isWOFF1(data []byte) bool {
 	return sig == woffSignature
 }
 
-// sfntSearchParams returns the SFNT offset-table binary-search fields for
-// numTables table records (OpenType spec, "Table Directory").
-func sfntSearchParams(numTables int) (searchRange, entrySelector, rangeShift int) {
-	searchRange = 1
+// putOffsetTable writes the SFNT offset table of a font with numTables table
+// records to the start of sfnt (OpenType spec, "Table Directory").
+func putOffsetTable(sfnt []byte, flavor uint32, numTables int) {
+	searchRange, entrySelector := 1, 0
 	for searchRange*2 <= numTables {
 		searchRange *= 2
 		entrySelector++
 	}
-	searchRange *= 16
-	return searchRange, entrySelector, numTables*16 - searchRange
+	searchRange *= sfntEntrySize
+	binary.BigEndian.PutUint32(sfnt, flavor)
+	for i, v := range []int{numTables, searchRange, entrySelector, numTables*sfntEntrySize - searchRange} {
+		binary.BigEndian.PutUint16(sfnt[4+2*i:], uint16(v))
+	}
 }
 
 // woffHeader is the WOFF file header (44 bytes).
@@ -87,8 +90,6 @@ func decompressWOFF1(data []byte) ([]byte, error) {
 	numTables := int(hdr.NumTables)
 	headerSize := 12 + 16*numTables
 
-	searchRange, entrySelector, rangeShift := sfntSearchParams(numTables)
-
 	// Decompress all tables first
 	tableData := make([][]byte, numTables)
 	for i, t := range tables {
@@ -134,12 +135,7 @@ func decompressWOFF1(data []byte) ([]byte, error) {
 
 	// Write output
 	out := make([]byte, offset)
-	// TrueType header
-	binary.BigEndian.PutUint32(out[0:], hdr.Flavor)
-	binary.BigEndian.PutUint16(out[4:], hdr.NumTables)
-	binary.BigEndian.PutUint16(out[6:], uint16(searchRange))
-	binary.BigEndian.PutUint16(out[8:], uint16(entrySelector))
-	binary.BigEndian.PutUint16(out[10:], uint16(rangeShift))
+	putOffsetTable(out, hdr.Flavor, numTables)
 
 	// Table directory entries
 	for i, t := range tables {
