@@ -170,6 +170,13 @@ func transitionLonghands(style *Style) (props, durations, timingFns, delays []st
 // InterpolationTypesMap; css_animations.cc:2523 @ 906a32d8). The branches
 // mirror interpolateValue's non-discrete paths.
 func transitionValuesInterpolable(prop, from, to string, base *Style) bool {
+	// These hold lengths, which would interpolate below, but Blink does not
+	// mark them, nor any other scroll-margin-* or scroll-padding-*,
+	// `interpolable` (core/css/css_properties.json5:5641, :5771, :7933 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if strings.HasPrefix(prop, "scroll-margin") || strings.HasPrefix(prop, "scroll-padding") || prop == "-webkit-text-stroke-width" {
+		return false
+	}
 	switch prop {
 	case "filter", "backdrop-filter":
 		_, ok := interpolateFilterValue(from, to, 0.5, base)
@@ -512,6 +519,8 @@ type transitionUpdateState struct {
 	// ensuredAfterChangeStyle is the after-change style once it had to be
 	// resolved separately (Blink's after_change_style), nil until then.
 	ensuredAfterChangeStyle *Style
+	// ensuredAncestorStyles is what ensuredAfterChangeStyle inherits from.
+	ensuredAncestorStyles map[*html.Node]*Style
 	// activeTransitions is the element's CSSAnimations::transitions_.
 	activeTransitions map[string]*html.RunningTransition
 	// listedProperties collects the properties transition-property lists,
@@ -655,8 +664,8 @@ func calculateTransitionUpdateForPropertyHandle(state *transitionUpdateState, pr
 		return
 	}
 
-	afterChangeStyle := state.calculateAfterChangeStyle(property)
-	afterChangeValue := transitionValue(afterChangeStyle, property)
+	afterChangeStyle, styles := state.calculateAfterChangeStyle(property)
+	afterChangeValue := transitionValue(state.animatingElement, afterChangeStyle, styles, property)
 
 	runningTransition := state.activeTransitions[property]
 	if runningTransition != nil {
@@ -729,21 +738,18 @@ func calculateTransitionUpdateForPropertyHandle(state *transitionUpdateState, pr
 }
 
 // calculateAfterChangeStyle returns the after-change style to read property
-// from: baseStyle, unless the value it has for property is one that an
-// animation or a transition of an ancestor gave. Mirrors
-// CSSAnimations::CalculateAfterChangeStyle
+// from, and the styles of the element's ancestors that go with it: baseStyle,
+// unless the value it has for property is one that an animation or a transition
+// of an ancestor gave. Mirrors CSSAnimations::CalculateAfterChangeStyle
 // (core/animation/css/css_animations.cc:3293-3309).
-func (state *transitionUpdateState) calculateAfterChangeStyle(property string) *Style {
-	if !state.hasAnimatingAncestor {
-		return state.baseStyle
-	}
-	if state.ensuredAfterChangeStyle == nil {
+func (state *transitionUpdateState) calculateAfterChangeStyle(property string) (*Style, map[*html.Node]*Style) {
+	if state.hasAnimatingAncestor && state.ensuredAfterChangeStyle == nil {
 		state.ensuredAfterChangeStyle = state.ensureAfterChangeStyleIfNecessary(property)
 	}
 	if state.ensuredAfterChangeStyle != nil {
-		return state.ensuredAfterChangeStyle
+		return state.ensuredAfterChangeStyle, state.ensuredAncestorStyles
 	}
-	return state.baseStyle
+	return state.baseStyle, state.resolver.styles
 }
 
 // ensureAfterChangeStyleIfNecessary returns the element's after-change style,
@@ -760,20 +766,21 @@ func (state *transitionUpdateState) ensureAfterChangeStyleIfNecessary(property s
 	// The outermost ancestor with animations.
 	var root *html.Node
 	needsAfterChangeStyle := false
-	value := transitionValue(state.baseStyle, property)
+	styles := state.resolver.styles
+	value := transitionValue(state.animatingElement, state.baseStyle, styles, property)
 	for ancestor := inheritanceParent(state.animatingElement); ancestor != nil; ancestor = inheritanceParent(ancestor) {
-		ancestorStyle := state.resolver.styles[ancestor]
+		ancestorStyle := styles[ancestor]
 		if ancestorStyle == nil {
 			break
 		}
-		if !needsAfterChangeStyle && transitionValue(ancestorStyle, property) != value {
+		if !needsAfterChangeStyle && transitionValue(ancestor, ancestorStyle, styles, property) != value {
 			// The property was overridden in the child, no need to look
 			// further.
 			break
 		}
 		if element := styledElement(ancestor); hasRunningAnimations(element) {
 			root = ancestor
-			if hasActiveInterpolation(element, state.resolver.styles[element], property) {
+			if hasActiveInterpolation(element, styles[element], property) {
 				needsAfterChangeStyle = true
 			}
 		}
@@ -797,6 +804,7 @@ func (state *transitionUpdateState) ensureAfterChangeStyleIfNecessary(property s
 func (state *transitionUpdateState) ensureAfterChangeStyle(root *html.Node) *Style {
 	r := state.resolver
 	styles := r.ensureAncestorStyles(inheritanceParent(state.animatingElement), root)
+	state.ensuredAncestorStyles = styles
 	if state.animatingElement.IsPseudoElement() {
 		return r.pseudoElementStyle(state.animatingElement, state.baseStyle, nil, styles[state.animatingElement.Parent]).baseComputedStyleOrThis()
 	}
@@ -912,17 +920,30 @@ func calculateBeforeChangeValue(state *transitionUpdateState, property string) s
 			}
 		}
 	}
-	return transitionValue(baseStyle, property)
+	// The style of a pseudo-element has no resolver.
+	var styles map[*html.Node]*Style
+	if baseStyle.resolver != nil {
+		styles = baseStyle.resolver.styles
+	}
+	return transitionValue(state.animatingElement, baseStyle, styles, property)
 }
 
-// transitionValue is style's value of property for a transition. For
-// letter-spacing and word-spacing, `normal`, which a Style may also hold by
-// holding nothing, is the zero pixels it is to a transition (spacingPixels);
-// the computed value stays `normal`. Relative lengths, which a Style keeps as
-// written, are px of style's own font and viewport, as in a ComputedStyle: the
-// styles of a frame before and after a new size differ in a `50vw`. A custom
-// property keeps its text.
-func transitionValue(style *Style, property string) string {
+// transitionValue is the value of property for a transition of node in style,
+// its style in the recalc that gave its ancestors styles. For letter-spacing
+// and word-spacing, `normal`, which a Style may also hold by holding nothing,
+// is the zero pixels it is to a transition (spacingPixels); the computed value
+// stays `normal`. Relative lengths, which a Style keeps as written, are px, as
+// in a ComputedStyle: the styles of a frame before and after a new size differ
+// in a `50vw`. They are px of the font of the element that declares the value,
+// so that a new font size of node starts no transition of what node inherits.
+// A custom property keeps its text.
+//
+// Divergence: a pseudo-element's style does not record what it declares
+// (CascadedProps). So in its value of an inherited property the lengths that
+// depend on its own font stay as written, and a new font size starts no
+// transition of them; its value of another property counts as its own, though
+// it may be an explicit `inherit`.
+func transitionValue(node *html.Node, style *Style, styles map[*html.Node]*Style, property string) string {
 	value := strings.TrimSpace(style.Properties[property])
 	if isCustomProperty(property) {
 		return value
@@ -931,9 +952,52 @@ func transitionValue(style *Style, property string) string {
 		value = absentPropertyInitialValues[property]
 	}
 	if mayHaveRelativeLength(value) {
-		value = absolutizeLengths(style, value, func(unit string) bool { return relativeLengthUnits[unit] })
+		mayBeInherited := node.IsPseudoElement() && inheritableProperties[property]
+		absolutizes := func(unit string) bool {
+			// rem, rex, rch, ric, rlh and rcap are of the root element's font.
+			ofOwnFont := isFontRelativeLength(unit) && unit[0] != 'r'
+			return relativeLengthUnits[unit] && !(mayBeInherited && ofOwnFont)
+		}
+		absolute := absolutizeLengths(style, value, absolutizes)
+		// Only a value that has a relative length needs its declaring element.
+		if absolute != value {
+			if declaring := declaringStyle(node, style, styles, property); declaring != style {
+				absolute = absolutizeLengths(declaring, value, absolutizes)
+			}
+		}
+		value = absolute
+	}
+	// The cascade computes the other line widths (computedLengthProperties)
+	// and leaves this one as written.
+	if property == "column-rule-width" {
+		value, _ = computeLengthComponents(style, value, ClampLineWidth)
 	}
 	return spacingPixels(property, value)
+}
+
+// declaringStyle returns the style of the element whose declaration gave node,
+// whose style is style, its value of property: node's own, or, for an inherited
+// value, that of an ancestor in styles. No Blink analog: a ComputedStyle holds
+// computed lengths, a Style inherits most of them as written.
+func declaringStyle(node *html.Node, style *Style, styles map[*html.Node]*Style, property string) *Style {
+	value, _ := style.Get(property)
+	for style.explicitInheritance[property] || inheritableProperties[property] && !style.CascadedProps[property] {
+		node = inheritanceParent(node)
+		// An ancestor with another value is one that an animation gave it.
+		parent := styles[node]
+		if parent == nil {
+			break
+		}
+		inherited, ok := parent.Get(property)
+		if !ok && slices.Contains(borderRadiusLonghands, property) {
+			inherited, _ = parent.Get("border-radius") // held whole (expandBorderRadiusProperty)
+		}
+		if inherited != value {
+			break
+		}
+		style = parent
+	}
+	return style
 }
 
 // mayHaveRelativeLength reports whether value can hold a relative length: a
