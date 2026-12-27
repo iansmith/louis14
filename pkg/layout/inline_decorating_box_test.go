@@ -224,3 +224,32 @@ func TestDecorationTakesTheStyleOfItsDecoratingBox(t *testing.T) {
 		})
 	}
 }
+
+// An underline is where the text-underline-position of its decorating box has
+// it, not the declaring element's; in a vertical writing mode the text's own
+// (TextDecorationInfo::ResolveDecorationAt, core/paint/
+// text_decoration_info.cc:187-229 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestDecorationTakesTheUnderlinePositionOfItsDecoratingBox(t *testing.T) {
+	for _, tc := range []struct {
+		name, html string
+		want       css.TextUnderlinePosition
+	}{
+		{"block", `<div class="u"><p class="under">b</p></div>`, css.TextUnderlinePositionUnder},
+		{"block of auto", `<div class="u under"><p class="auto">b</p></div>`, css.TextUnderlinePositionAuto},
+		{"inline", `<div class="u"><i class="under">b</i></div>`, css.TextUnderlinePositionAuto},
+		{"vertical writing mode", `<div class="u" style="writing-mode: vertical-rl"><i class="under">b</i></div>`, css.TextUnderlinePositionUnder},
+	} {
+		fl := layoutFallbackHTML(t, `<!DOCTYPE html><style>
+			.u { text-decoration: underline }
+			.under { text-underline-position: under }
+			.auto { text-underline-position: auto }
+		</style>`+tc.html, nil)
+		b := findTextBox(fl.root, "b")
+		if b == nil {
+			t.Fatalf("%s: no text box", tc.name)
+		}
+		if got := effectiveDecorations(b)[0].UnderlinePosition; got != tc.want {
+			t.Errorf("%s: underline position %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

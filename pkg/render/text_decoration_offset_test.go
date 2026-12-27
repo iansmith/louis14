@@ -75,6 +75,10 @@ func TestTextDecorationLinePosition(t *testing.T) {
 		{"auto, inner block", "font: 48px/60px Far", "display: block; font: 20px/60px Close", "", 39, 3},
 		{"from-font, inner block", "font: 48px/60px Far; " + fromFont, "display: block; font: 20px/60px Close", "", 37, 3},
 		{"under, inner block", "font: 48px/60px Far; " + under, "display: block; font: 20px/60px Close", "", 42, 3},
+		{"auto, inner block of an under one", "font: 48px/60px Far; " + under, "display: block; font: 20px/60px Close; text-underline-position: auto", "", 39, 3},
+		{"from-font, inner block of an auto one", "font: 48px/60px Far", "display: block; font: 20px/60px Close; " + fromFont, "", 37, 3},
+		{"under, inner block of an auto one", "font: 48px/60px Far", "display: block; font: 20px/60px Close; " + under, "", 42, 3},
+		{"auto, under inline", "font: 48px/60px Far", under, "", 48, 3},
 		{"line-through, inner block", "font: 48px/60px Far; text-decoration-line: line-through", "display: block; font: 20px/60px Close", "", 29, 3},
 		{"thickness 10%, inner block", "font: 48px/60px Far; text-decoration-thickness: 10%", "display: block; font: 20px/60px Close", "", 38, 2},
 		{"offset 25%, inner block", "font: 48px/60px Far; text-underline-offset: 25%", "display: block; font: 20px/60px Close", "", 42, 3},
@@ -107,6 +111,52 @@ func TestTextDecorationLinePosition(t *testing.T) {
 		lines[i] = decorationLineCase{tc.name, html, tc.top, tc.rows}
 	}
 	checkDecorationLines(t, lines)
+}
+
+// The fragments of a right-to-left decorating box each paint their own part of
+// its line, in one even coat, whether the box declares the decoration or an
+// ancestor does. Only its ends go beyond them, with a negative inset. The
+// extents are Chrome 159's.
+func TestDecorationOfRightToLeftBoxIsPaintedOnce(t *testing.T) {
+	const (
+		height = 100
+		words  = "aaa<b>bb</b>aa"
+		broken = "aaa<br>aaaa"
+	)
+	cases := []struct {
+		name, html string
+		lines      [][2]int // the extent of the decoration on each
+	}{
+		{"right-to-left block in a left-to-right one", `<div><p dir="rtl">` + words + `</p></div>`, [][2]int{{110, 250}}},
+		{"right-to-left block", `<div dir="rtl">` + words + `</div>`, [][2]int{{110, 250}}},
+		{"right-to-left inline", `<div dir="rtl" style="text-decoration: none"><u>` + words + `</u></div>`, [][2]int{{110, 250}}},
+		{"left-to-right block in a right-to-left one", `<div dir="rtl"><p dir="ltr">` + words + `</p></div>`, [][2]int{{50, 190}}},
+		{"negative inset", `<div style="text-decoration-inset: -10px -20px"><p dir="rtl">` + broken + `</p></div>`, [][2]int{{190, 260}, {150, 250}}},
+		{"positive inset", `<div dir="rtl" style="text-decoration-inset: 10px 20px">` + broken + `</div>`, [][2]int{{190, 240}, {190, 250}}},
+	}
+	page := `<!DOCTYPE html><style>
+		body, p { margin: 0 }
+		section { height: 100px; width: 200px; padding: 0 50px }
+		div { font: 20px/40px Ahem; color: transparent; text-decoration: underline rgba(0, 0, 255, 0.5) 6px; text-decoration-skip-ink: none }
+		u { text-decoration: underline rgba(0, 0, 255, 0.5) 6px }
+	</style>`
+	for _, tc := range cases {
+		page += "<section>" + tc.html + "</section>"
+	}
+	img := render.RenderPage(t, page, 300, height*len(cases))
+	for i, tc := range cases {
+		for j, extent := range tc.lines {
+			top := i*height + j*40
+			line := img.SubImage(image.Rect(0, top, 300, top+40)).(*image.RGBA)
+			want := image.Rect(extent[0], top+29, extent[1], top+35)
+			if got := pixelBounds(line, func(c color.RGBA) bool { return c.R != 255 }); got != want {
+				t.Errorf("%s, line %d: the decoration is %v, want %v", tc.name, j+1, got, want)
+			}
+			if more := pixelBounds(line, func(c color.RGBA) bool { return c.R != 255 && c != halfBlue }); !more.Empty() {
+				t.Errorf("%s, line %d: not one coat in %v", tc.name, j+1, more)
+			}
+		}
+	}
 }
 
 // The base of a ruby is in the line's items, so its decorating boxes are those
