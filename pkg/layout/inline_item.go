@@ -175,6 +175,10 @@ type InlineItem struct {
 	// line_breaker.cc:2034 @ a9f50e52, :2075 @ feb46ee8).
 	collapsedTextAfter bool
 
+	// withoutLayoutText is set on a text of white space that has no LayoutText,
+	// and so no item, in Blink (textLayoutObjectIsNeeded).
+	withoutLayoutText bool
+
 	// TextShapeResult is the shape result of a text item's characters, with
 	// the offsets of TextContent. The item's neighbours were shaped with it, so
 	// it may start or end inside a ligature, whose glyph the item with the
@@ -317,6 +321,23 @@ type InlineItemsData struct {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :349, :1336, :1348 and :1780 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	isBisectLineBreakDisabled bool
+
+	// isScoreLineBreakDisabled is set by what ScoreLineBreaker does not balance
+	// (scoreLineBreaker): the width of a line does not add up from its parts,
+	// or the first line has other widths. Mirrors InlineItemsBuilder's
+	// is_score_line_break_disabled_, set at a tab, a ruby column and an initial
+	// letter box, and what the items for ::first-line set (core/layout/inline/
+	// inline_items_builder.cc:1126, :1602, :1632, :1733 and :1787 and
+	// inline_node.cc:1884 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+	// inline_items_builder.cc:1131, :1598, :1628, :1727 and :1781 and
+	// inline_node.cc:1854 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	isScoreLineBreakDisabled bool
+
+	// hasFloats is whether one of the items is a float (InlineItemsData::
+	// has_floats_, set at inline_items_builder.cc:1339 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1345 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	hasFloats bool
 
 	// opaqueToCollapsing holds, in ascending order, the TextContent byte
 	// offsets of the bidi controls the builder wrote (appendOpaque) while the
@@ -517,6 +538,10 @@ func collectInlinesRecursive(
 		// Floats within inline content.
 		if childStyle.IsFloating() {
 			data.isBisectLineBreakDisabled = true
+			data.hasFloats = true
+			if childStyle.GetInitialLetter().Set {
+				data.isScoreLineBreakDisabled = true
+			}
 			offset := text.Len()
 			data.Items = append(data.Items, &InlineItem{
 				Type:        InlineItemFloat,
@@ -661,6 +686,7 @@ func collectInlinesRecursive(
 			// kDisableForcedBreakInRubyColumn gate.
 			childRubyState.textNestingLevel++
 			childRubyState.hasColumn = true
+			data.isScoreLineBreakDisabled = true
 			childRubyState.currentColumnCheckpoint = openRubyColumn(
 				data, text, childStyle, child.DOMNode, true, /* isPrimaryBase */
 			)
@@ -834,6 +860,51 @@ func (item *InlineItem) fragmentItemType() InlineItemType {
 // a9f50e52).
 func (item *InlineItem) isOpaqueToCollapsing() bool {
 	return item.StartOffset == item.EndOffset || item.isBreakOpportunity()
+}
+
+// startOfText returns the offset after the collapsible spaces that start the
+// paragraph. Blink's text does not have them (InlineItemsBuilder::
+// AppendCollapseWhitespace, core/layout/inline/inline_items_builder.cc:885-889
+// @ a9f50e52, :889-893 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (data *InlineItemsData) startOfText() int {
+	for _, item := range data.Items {
+		if item.isOpaqueToCollapsing() {
+			continue
+		}
+		if item.Type != InlineItemText || cssPreservesWhitespace(item.Style) {
+			return item.StartOffset
+		}
+		if rest := strings.TrimLeftFunc(data.TextContent[item.StartOffset:item.EndOffset], textpkg.IsCollapsibleSpace); rest != "" {
+			return item.EndOffset - len(rest)
+		}
+	}
+	return len(data.TextContent)
+}
+
+// isInBlinkItems reports whether item i is an item in Blink too. White space
+// without a LayoutText is not, nor are the spaces that start the paragraph where
+// their bidi level cut them off the rest of their text.
+func (data *InlineItemsData) isInBlinkItems(i int) bool {
+	item := data.Items[i]
+	if item.withoutLayoutText {
+		return false
+	}
+	if item.Type != InlineItemText || i+1 == len(data.Items) || item.EndOffset > data.startOfText() {
+		return true
+	}
+	next := data.Items[i+1]
+	return next.Type != InlineItemText || next.Node != item.Node
+}
+
+// placeInBlinkItems returns place without what Blink's items lack: the items
+// that are only here, and the spaces that start the paragraph. Two places that
+// are one in Blink become equal.
+func (data *InlineItemsData) placeInBlinkItems(place InlineItemTextIndex) InlineItemTextIndex {
+	for place.ItemIndex < len(data.Items) && !data.isInBlinkItems(place.ItemIndex) {
+		place.ItemIndex++
+	}
+	place.TextOffset = max(place.TextOffset, data.startOfText())
+	return place
 }
 
 // lastNonEmptyItem returns the last item with text content that is not opaque
@@ -1087,7 +1158,9 @@ func collectTextNode(
 	}
 
 	if text.Len() > startOffset {
-		data.appendTextItem(text, startOffset, node, parentStyle).endCollapsibleNewline = endCollapsibleNewline
+		item := data.appendTextItem(text, startOffset, node, parentStyle)
+		item.endCollapsibleNewline = endCollapsibleNewline
+		item.withoutLayoutText = !data.textLayoutObjectIsNeeded(layoutText)
 	} else if n := len(data.Items); n > 0 && content != "" {
 		data.Items[n-1].collapsedTextAfter = true
 	}
@@ -1275,6 +1348,7 @@ func (data *InlineItemsData) appendPreserveWhitespace(text *strings.Builder, nod
 			after := strings.TrimLeft(rest, "\t")
 			text.WriteString(rest[:len(rest)-len(after)])
 			data.appendFlowControl(text, start, '\t', node, style)
+			data.isScoreLineBreakDisabled = true
 			rest = after
 		default:
 			n := strings.IndexAny(rest, "\n\t")

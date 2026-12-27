@@ -413,17 +413,6 @@ func (f floatFreeExtent) within(o floatFreeExtent) bool {
 	return f.left >= o.left && f.right <= o.right
 }
 
-// only returns the opportunity at o, which has no block size, if there is no
-// other one.
-func (l lineOpportunities) only(space *ExclusionSpace, o lineOpportunity) (_ lineOpportunity, ok bool) {
-	first, ok := l.next(space, o)
-	if !ok {
-		return lineOpportunity{}, false
-	}
-	_, hasMore := l.next(space, first)
-	return first, !hasMore
-}
-
 // next returns the opportunity in space after o, or the first one from
 // o.blockStart on where o has no block size. ok is false after the last.
 func (l *lineOpportunities) next(space *ExclusionSpace, o lineOpportunity) (_ lineOpportunity, ok bool) {
@@ -550,26 +539,146 @@ func (l *lineOpportunities) nextBlockEnd() float64 {
 	return next
 }
 
-// balancedLineWidth returns the inline size to break the lines of the paragraph
-// at for text-wrap-style: balance, or 0 to break them at their opportunity's.
-// lb is at the start of the paragraph, current is the opportunity there, and
-// opportunities finds those of space.
-//
+// lineBreakStrategy decides where the lines of a paragraph of text-wrap-style:
+// balance end, before the first of them is created: at points, or where they fit
+// in balancedWidth, or, with neither, where they fit in their opportunities.
 // Mirrors LineBreakStrategy (inline/inline_layout_algorithm.cc:59-223 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b and
-// feb46ee808abee961e9321277b70b55697d3f8ad). Its ScoreLineBreaker, which goes
-// before the bisection (:140-173), is not here yet.
-func (bla *BlockLayoutAlgorithm) balancedLineWidth(lb *LineBreaker, space *ExclusionSpace, current lineOpportunity, opportunities lineOpportunities) float64 {
-	if lb.itemsData.isBisectLineBreakDisabled {
-		return 0 // AttemptParagraphBalancing asks this first.
+// feb46ee808abee961e9321277b70b55697d3f8ad) and the ScoreLineBreakContext it
+// has (inline/score_line_break_context.h:28-95 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+type lineBreakStrategy struct {
+	bla *BlockLayoutAlgorithm
+	lb  *LineBreaker
+	// opportunities finds those of a space.
+	opportunities lineOpportunities
+	// isUndecided is whether the first line is still to be created
+	// (initiate_balancing_).
+	isUndecided bool
+	// isScoreSuspended is whether the scores were tried and are not to be in
+	// another opportunity (is_suspended_). Blink does not set it if there are
+	// more lines than it balances, but then the first line stays where it is.
+	isScoreSuspended bool
+
+	// points are the ends of the lines to come. areGreedy is whether they were
+	// not chosen by their scores (scoreLineBreaker.greedyBreakPoints). isFirstUsed
+	// is whether the first point was used in an opportunity; in another one, no
+	// point is a greedy line any more.
+	points                 []lineBreakPoint
+	areGreedy, isFirstUsed bool
+	balancedWidth          float64
+}
+
+// canDecide reports whether prepare may still decide where the lines end.
+func (s *lineBreakStrategy) canDecide() bool {
+	return s.isUndecided && (s.canScore() || !s.lb.itemsData.isBisectLineBreakDisabled)
+}
+
+// canScore reports whether scoreLineBreaker may still decide it.
+func (s *lineBreakStrategy) canScore() bool {
+	return !s.lb.itemsData.isScoreLineBreakDisabled && !s.isScoreSuspended
+}
+
+// prepare decides where the lines end, if the first can start in space at
+// current, or in the opportunity there where current has no block size. space has
+// all of the floats that start the paragraph (LineBreakStrategy::Prepare and
+// Balance, inline/inline_layout_algorithm.cc:101-116 and :140-188 @ feb46ee8).
+func (s *lineBreakStrategy) prepare(space *ExclusionSpace, current lineOpportunity) {
+	// More than two are like three (newLineWidths).
+	var opportunities []lineOpportunity
+	if current.blockStart != current.blockEnd {
+		opportunities = append(opportunities, current)
 	}
-	// "Exclusions and negative inline sizes are not supported." (:174-187)
-	opportunity, ok := opportunities.only(space, current)
-	if !ok || opportunity.inlineSize() <= 0 {
-		return 0
+	for len(opportunities) < 3 {
+		o, ok := s.opportunities.next(space, current)
+		if !ok {
+			break
+		}
+		opportunities = append(opportunities, o)
+		current = o
 	}
-	availableWidth := layoutunit.FromFloat64Round(opportunity.inlineSize())
-	return paragraphLineBreaker{lb, bla.linesUntilClamp()}.attemptParagraphBalancing(availableWidth).Float64()
+
+	if s.canScore() {
+		hasOutsideMarker := s.bla.containerBuilder.GetUnpositionedListMarker().IsValid()
+		if widths, ok := newLineWidths(s.lb, opportunities, hasOutsideMarker); ok {
+			s.isScoreSuspended = true
+			s.points, s.areGreedy = scoreLineBreaker{s.lb, widths, s.bla.linesUntilClamp()}.balanceBreakPoints()
+			if !s.areGreedy {
+				return
+			}
+		}
+	}
+	// "Exclusions and negative inline sizes are not supported."
+	// (LineBreakStrategy::Balance, inline/inline_layout_algorithm.cc:174-187 @ feb46ee8)
+	if s.lb.itemsData.isBisectLineBreakDisabled || len(opportunities) != 1 || opportunities[0].inlineSize() <= 0 {
+		return
+	}
+	availableWidth := layoutunit.FromFloat64Round(opportunities[0].inlineSize())
+	s.balancedWidth = paragraphLineBreaker{s.lb, s.bla.linesUntilClamp()}.attemptParagraphBalancing(availableWidth).Float64()
+	if s.balancedWidth > 0 {
+		s.points = nil
+	}
+}
+
+// setUpLineBreaker makes the breaker end the next line where it is decided to
+// (LineBreakStrategy::SetupLineBreaker, inline/inline_layout_algorithm.cc:118-131
+// @ feb46ee8; LineInfoList::Get, inline/line_info_list.h:93-110 @ feb46ee8, which
+// has each line once). A greedy line is broken in its opportunityOf instead, unless
+// it is empty.
+func (s *lineBreakStrategy) setUpLineBreaker() {
+	if s.isFirstUsed {
+		if s.areGreedy {
+			s.points = nil
+		}
+		for i := range s.points {
+			s.points[i].isGreedy = false
+		}
+	}
+	s.lb.overrideAvailableWidth = s.balancedWidth
+	if len(s.points) == 0 {
+		return
+	}
+	s.isFirstUsed = true
+	if first := &s.points[0]; !first.isGreedy || first.isEmpty {
+		s.lb.setBreakAt(first)
+	}
+}
+
+// isUnindented reports whether the next line has no text-indent even if only
+// floats are before it: it was not the first one of the breaker that made it.
+func (s *lineBreakStrategy) isUnindented() bool {
+	return !s.isUndecided && s.isLineGreedy()
+}
+
+// isLineGreedy reports whether the next line ends where a greedy one does.
+func (s *lineBreakStrategy) isLineGreedy() bool {
+	return len(s.points) > 0 && s.points[0].isGreedy
+}
+
+// opportunityOf returns the room that the next line is broken for and aligned in,
+// which is o but for a greedy line. Blink moves that to the line-left edge of its
+// opportunity (InlineLayoutAlgorithm::Layout, inline/inline_layout_algorithm.cc:
+// 1238-1244 @ feb46ee8), but keeps the width that it was broken for
+// (LineBreaker::ComputeLineLocation, inline/line_breaker.cc:1164-1170 @ feb46ee8).
+func (s *lineBreakStrategy) opportunityOf(o lineOpportunity, wdm WritingDirectionMode) lineOpportunity {
+	if !s.isLineGreedy() {
+		return o
+	}
+	width := s.points[0].greedyWidth
+	if wdm.IsRTL() {
+		o.inlineStart += o.inlineSize() - width
+	}
+	o.inlineEnd = o.inlineStart + width
+	return o
+}
+
+// didCreateLine goes on to the next line (LineBreakStrategy::DidCreateLine,
+// inline/inline_layout_algorithm.cc:133-137 @ feb46ee8).
+func (s *lineBreakStrategy) didCreateLine() {
+	s.isUndecided, s.isFirstUsed = false, false
+	if len(s.points) > 0 {
+		s.points = s.points[1:]
+	}
 }
 
 // linesUntilClamp returns the number of lines the -webkit-line-clamp of the
@@ -669,19 +778,11 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	pendingFloats := maps.Clone(floats)
 
 	// placeFloat positions a pending float at the top of the current line
-	// (floatOriginBFC). Returns the new exclusion-space pointer and whether
-	// the float was placed here (it was not when it broke before).
+	// (floatOriginBFC), or below the floats in es. Returns the new
+	// exclusion-space pointer and whether the float was placed here (it was not
+	// when it broke before).
 	placeFloat := func(pf *pendingFloat, floatOriginBFC float64, es *ExclusionSpace) (*ExclusionSpace, bool) {
-		// The initial-letter float is exempt from the block-start shift: the
-		// surrounding text is pushed down by initialLetterAdjust (blockOffset
-		// starts there) but the letter stays at the unshifted visual top.
-		// (No-op for a drop initial letter, where initialLetterAdjust is 0.)
-		if pf.isInitialLetter {
-			floatOriginBFC -= initialLetterAdjust
-		} else {
-			floatOriginBFC = max(floatOriginBFC, lastFloatBlockStart(es))
-		}
-		pf.unpositioned.OriginBfcBlockOffset = floatOriginBFC
+		pf.setOrigin(floatOriginBFC, initialLetterAdjust, es)
 		return bla.placeInlineFloat(pf.item, pf.itemIndex, pf.unpositioned, es, bfcBlockOrigin, bfcInlineOrigin, context)
 	}
 
@@ -782,6 +883,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	// retryAfterFloats is lb.afterLeadingFloats of the next pass.
 	retryAfterFloats := false
 	var line LineInfo
+	strategy := lineBreakStrategy{bla: bla, lb: lb, opportunities: opportunities}
 	lb.floatContext = &inlineFloatContext{
 		shouldPush: func(item *InlineItem, position float64) bool {
 			pf, ok := pendingFloats[item]
@@ -827,7 +929,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			// Below 0 where the indent alone does not fit (position_ starts at
 			// applied_text_indent_, inline/line_breaker.cc:879 @ a9f50e52,
 			// :883 @ feb46ee8).
-			return opportunity.inlineSize() - lb.appliedTextIndent
+			return strategy.opportunityOf(opportunity, wdm).inlineSize() - lb.appliedTextIndent
 		},
 		floatOffset: func() float64 {
 			// The opportunity is in offsets from the block's inline-start.
@@ -851,10 +953,27 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	// fragmentainer (inline/inline_layout_algorithm.cc:70-73 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
-	balancedWidth := 0.0
-	if isFirstLine && lb.currentItemIndex == 0 && lb.currentTextOffset == 0 &&
-		bla.style != nil && bla.style.GetTextWrapStyle() == css.TextWrapStyleBalance {
-		balancedWidth = bla.balancedLineWidth(lb, exclusionSpace, lineOpportunityAt(exclusionSpace), opportunities)
+	strategy.isUndecided = isFirstLine && lb.currentItemIndex == 0 && lb.currentTextOffset == 0 &&
+		bla.style != nil && bla.style.GetTextWrapStyle() == css.TextWrapStyleBalance
+	// besideLeadingFloats returns space with the floats that start the paragraph
+	// and are not placed yet. Blink positions them all before the first line
+	// (InlineLayoutAlgorithm::PositionLeadingFloats, inline/
+	// inline_layout_algorithm.cc:1732-1780 @ a9f50e52, :1745-1801 @ feb46ee8); here
+	// the line breaker places those that are on the line.
+	besideLeadingFloats := func(space *ExclusionSpace) *ExclusionSpace {
+		if len(pendingFloats) == 0 {
+			return space
+		}
+		for _, item := range itemsData.Items {
+			if !lb.isEmptyItem(item, item.EndOffset) {
+				break
+			}
+			if pf, ok := pendingFloats[item]; ok {
+				pf.setOrigin(bfcBlockOrigin+blockOffset, initialLetterAdjust, space)
+				PositionFloat(pf.unpositioned, &space)
+			}
+		}
+		return space
 	}
 	firstLineAscent := -1.0 // the first line's ascent, for the list marker; -1 means not yet set
 	// Whether an in-flow child placed so far left a breakpoint before the
@@ -941,8 +1060,11 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		passOpportunity := opportunity
 		lb.afterLeadingFloats, retryAfterFloats = retryAfterFloats, false
 
-		lb.overrideAvailableWidth = balancedWidth
-		lb.setLineOpportunity(opportunity.inlineSize(), isFirstLine)
+		if strategy.canDecide() {
+			strategy.prepare(besideLeadingFloats(exclusionSpace), opportunity)
+		}
+		strategy.setUpLineBreaker()
+		lb.setLineOpportunity(strategy.opportunityOf(opportunity, wdm).inlineSize(), isFirstLine && !strategy.isUnindented())
 		// Each line breaks against the exclusion space current at it, as
 		// Blink constructs each line's LineBreaker with it
 		// (inline/line_breaker.cc:492 @ a9f50e522efa).
@@ -972,6 +1094,20 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			break
 		}
 
+		leading, leadingSpace := lb.leadingFloats(&line, exclusionSpace)
+		// retry breaks what follows the floats that start the line again in
+		// another opportunity, undoing any float placed among it.
+		retry := func(o lineOpportunity) {
+			retryAfterFloats = lb.afterLeadingFloats
+			if leading > 0 {
+				retryAfterFloats = lb.resultCanBreakAfter(&line, leading-1)
+			}
+			lb.rewind(&line, leading)
+			retryOpportunity = &o
+			if o.blockStart != passOpportunity.blockStart {
+				blockOffset = o.blockStart - bfcBlockOrigin
+			}
+		}
 		line.TextAlign = textAlign
 
 		// CSS Text §9.7: text-align-last controls alignment of the last line
@@ -999,8 +1135,9 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		if slices.ContainsFunc(line.Results, func(r InlineItemResult) bool { return r.PositionedFloat }) {
 			finalOpportunity = opportunity
 		}
-		lineInlineOffset := finalOpportunity.inlineStart - bfcInlineOrigin
-		lineAvailableInline := finalOpportunity.inlineSize() - lb.appliedTextIndent
+		alignOpportunity := strategy.opportunityOf(finalOpportunity, wdm)
+		lineInlineOffset := alignOpportunity.inlineStart - bfcInlineOrigin
+		lineAvailableInline := alignOpportunity.inlineSize() - lb.appliedTextIndent
 		// The text-indent is at the line's own start edge, so it moves the
 		// line only where that is the block's start edge too
 		// (InlineLayoutAlgorithm::CreateLine, inline/
@@ -1030,6 +1167,11 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :576-581 @
 		// feb46ee808abee961e9321277b70b55697d3f8ad).
 		if lineHasOnlyOutOfFlow(&line, itemsData, wdm, lineSpace.PercentageResolutionInlineSize) {
+			// Also where the line was broken again further down
+			// (BlockLayoutAlgorithm::ComputeInflowPosition,
+			// block_layout_algorithm.cc:2895-2898 @ a9f50e52, :2942-2945 @
+			// feb46ee8).
+			blockOffset = lineStartBlockOffset
 			// The base items of a ruby without ruby-text are this line's
 			// own (forEachLineItemResult); a column with ruby-text never
 			// reaches here, as it makes lineHasOnlyOutOfFlow false.
@@ -1068,6 +1210,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			// feb46ee808abee961e9321277b70b55697d3f8ad; :1487-1492 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 			bla.containerBuilder.AddChild(lineFragment, lineOffset)
+			strategy.didCreateLine()
 			continue
 		}
 
@@ -1098,33 +1241,29 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// did not fit at its top may reach into it: the line moves on from
 		// an opportunity it is taller than, too (:1470-1477 @ feb46ee8).
 		if len(line.Results) > 0 {
-			leading, leadingSpace := lb.leadingFloats(&line, exclusionSpace)
-			canBreakAfterFloats := lb.afterLeadingFloats
-			if leading > 0 {
-				canBreakAfterFloats = lb.resultCanBreakAfter(&line, leading-1)
-			}
-			// retry breaks what follows the leading floats again in
-			// another opportunity, undoing any float placed among it.
-			retry := func(o lineOpportunity) {
-				lb.rewind(&line, leading)
-				retryOpportunity, retryAfterFloats = &o, canBreakAfterFloats
-				if o.blockStart != passOpportunity.blockStart {
-					blockOffset = o.blockStart - bfcBlockOrigin
-				}
-			}
 			current := passOpportunity
 			next := func() (lineOpportunity, bool) {
 				return opportunities.next(leadingSpace, current)
 			}
 			if current.blockEnd == current.blockStart {
 				current, _ = next()
-				if current.blockStart != passOpportunity.blockStart {
+				if current.blockStart != passOpportunity.blockStart ||
+					// A line of a decided end stays in an opportunity too narrow
+					// for it, whose edge can be that of a float further down.
+					len(strategy.points) > 0 && current.inlineStart != finalOpportunity.inlineStart {
+					// Blink breaks the line only now, in its first opportunity.
+					strategy.isFirstUsed = false
 					retry(current)
 					continue
 				}
 			}
 			if containerWraps && line.HasOverflow && current.inlineSize() < contentInlineSize {
 				if o, ok := next(); ok {
+					if lb.afterLeadingFloats {
+						// In Blink the line is all of the floats before it, which
+						// it can break after, and so the first one is created.
+						strategy.didCreateLine()
+					}
 					retry(o)
 					continue
 				}
@@ -1156,6 +1295,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// decorating-box metadata per CSS Text Decor 4 §3.6).
 		isFirstLineForCreate := isFirstLine
 		isFirstLine = false
+		strategy.didCreateLine()
 
 		// Collect out-of-flow candidates from inline items on this line.
 		// The floats on the line were positioned by the line breaker, or
@@ -1759,6 +1899,21 @@ type pendingFloat struct {
 	unpositioned        *UnpositionedFloat
 	marginBoxInlineSize float64
 	isInitialLetter     bool
+}
+
+// setOrigin has the float positioned at the top of the current line
+// (floatOriginBFC), or below the floats in es.
+func (pf *pendingFloat) setOrigin(floatOriginBFC, initialLetterAdjust float64, es *ExclusionSpace) {
+	// The initial-letter float is exempt from the block-start shift: the
+	// surrounding text is pushed down by initialLetterAdjust (blockOffset
+	// starts there) but the letter stays at the unshifted visual top.
+	// (No-op for a drop initial letter, where initialLetterAdjust is 0.)
+	if pf.isInitialLetter {
+		floatOriginBFC -= initialLetterAdjust
+	} else {
+		floatOriginBFC = max(floatOriginBFC, lastFloatBlockStart(es))
+	}
+	pf.unpositioned.OriginBfcBlockOffset = floatOriginBFC
 }
 
 // prepareInlineItems collects this block's inline items, resolves their bidi
@@ -3411,6 +3566,35 @@ func CentralBaselineUnderSide(height float64) float64 {
 	return math.Floor(height / 2)
 }
 
+// textMetricsWithUsedFonts is the height that a text set in usedFonts gives its
+// box: the text metrics of its style, and under line-height: normal those of
+// each other font it is drawn in, with the leading of its own line spacing
+// (InlineBoxState::AccumulateUsedFonts, core/layout/inline/
+// inline_box_state.cc:248-264, called per text item by LogicalLineBuilder,
+// logical_line_builder.cc:239-240 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// CSS Pseudo 4 §3.2.1: font-size and line-height are first-line allowed, so
+// style is the effective one of the text on its line.
+func (s *InlineLayoutStateStack) textMetricsWithUsedFonts(style *css.Style, usedFonts []string) text.FontHeight {
+	if style == nil {
+		return s.fontHeight(style)
+	}
+	metrics, _ := s.textMetricsOf(style)
+	if !style.IsLineHeightNormal() {
+		return metrics
+	}
+	fontSize, _, _, _, _ := fontPropsFromStyle(style)
+	primaryPath := resolvePrimaryFontPath(style, s.fonts)
+	for _, font := range usedFonts {
+		if font == primaryPath {
+			continue
+		}
+		ascent, descent := lineRelativeAscentDescent(fontSize, font, s.fonts.Registry, s.centralBaseline)
+		over, under := calculateLeadingSpace(text.FontHeightFromFont(fontSize, font, s.fonts.Registry), ascent+descent)
+		metrics.Unite(text.FontHeight{Ascent: ascent + over, Descent: descent + under})
+	}
+	return metrics
+}
+
 // growLineForAnnotations grows a line's metrics (computeLineMetricsEx's) to
 // hold its ruby annotations and text-emphasis marks. The line's height is
 // then what Blink calls its total block size, with the overflow of the
@@ -3600,38 +3784,6 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	lineRelative := func(blockStart, blockEnd float64) text.FontHeight {
 		return lineRelativeFontHeight(wdm, blockStart, blockEnd)
 	}
-	// textResultMetrics is the height a text result gives its box. CSS
-	// Pseudo 4 §3.2.1: font-size and line-height are first-line allowed, so
-	// rStyle is the result's effective style: a first-line item contributes
-	// the overridden metrics.
-	textResultMetrics := func(r *InlineItemResult, rStyle *css.Style) text.FontHeight {
-		fontSize, _, _, _, _ := fontPropsFromStyle(rStyle)
-		// The box's text metrics are the primary font's, with the
-		// line-height's leading (InlineBoxState::ComputeTextMetrics,
-		// core/layout/inline/inline_box_state.cc:109-163 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). CSS 2.1 §10.8.1:
-		// a negative half-leading (line-height < font height) is valid.
-		primaryPath := resolvePrimaryFontPath(rStyle, fonts)
-		ascent, descent := blockAscentDescent(fontSize, primaryPath, fonts.Registry, wdm, centralBaseline)
-		if rStyle != nil {
-			ascent, descent = leadingAscentDescent(fontSize, primaryPath, rStyle.GetLineHeight(), fonts.Registry, wdm, centralBaseline)
-		}
-		// Under line-height: normal, each font the run is drawn in joins
-		// with its own line-spacing leading (AccumulateUsedFonts,
-		// :248-264, called per text item by LogicalLineBuilder,
-		// logical_line_builder.cc:239-240).
-		if rStyle == nil || rStyle.IsLineHeightNormal() {
-			for _, usedPath := range r.usedFonts() {
-				if usedPath == primaryPath {
-					continue
-				}
-				ua, ud := leadingAscentDescent(fontSize, usedPath, text.FontHeightFromFont(fontSize, usedPath, fonts.Registry), fonts.Registry, wdm, centralBaseline)
-				ascent, descent = max(ascent, ua), max(descent, ud)
-			}
-		}
-		return lineRelative(ascent, descent)
-	}
-
 	// atomicInlineMetrics is an atomic inline's box around its baseline,
 	// with its block margins: blink::LogicalBoxFragment::BaselineMetrics, as
 	// LogicalLineBuilder::PlaceLayoutResult unites it into the atomic
@@ -3714,7 +3866,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 				}
 			case InlineItemText:
 				if r.TextEnd > r.TextStart && topBottomDepth == 0 && !isTopOrBottomAligned(rStyle) {
-					states.current().metrics.Unite(textResultMetrics(r, rStyle))
+					states.current().metrics.Unite(states.textMetricsWithUsedFonts(rStyle, r.usedFonts()))
 				}
 			case InlineItemAtomicInline:
 				metrics, ok := atomicInlineMetrics(r)
@@ -3759,7 +3911,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			if r.TextEnd <= r.TextStart {
 				continue
 			}
-			states.current().metrics.Unite(textResultMetrics(r, rStyle))
+			states.current().metrics.Unite(states.textMetricsWithUsedFonts(rStyle, r.usedFonts()))
 			resultItems[i] = states.AddItem()
 
 		case InlineItemControl:

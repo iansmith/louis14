@@ -17,11 +17,10 @@ func checkBisectedLines(t *testing.T, cases []linePositionCase) {
 	t.Helper()
 	balanced := make([]linePositionCase, len(cases))
 	for i, c := range cases {
-		c.style = "text-wrap:balance;" + c.style
 		c.content = scoreLineBreakOff + c.content + "</span>"
 		balanced[i] = c
 	}
-	checkLinePositions(t, balanced)
+	checkBalancedLines(t, balanced)
 }
 
 // TestBalancedLines checks that text-wrap-style: balance breaks a paragraph of
