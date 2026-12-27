@@ -3,6 +3,7 @@ package layout
 import (
 	"testing"
 
+	"louis14/pkg/css"
 	"louis14/pkg/html"
 )
 
@@ -77,6 +78,46 @@ func TestFrameOwner_LoadsInDocumentWithoutBox(t *testing.T) {
 		}
 		if outer.Root.ElementByID("o").NestedDocument != nil {
 			t.Errorf("<iframe %s> of %s: the <object> in it, which has no box, has a content document", tc.attribute, tc.outer)
+		}
+	}
+}
+
+// Script reads computed styles in a frame's document whether or not the frame
+// has a box (Chrome 159).
+func TestFrameOwner_StylesDocumentWithoutBox(t *testing.T) {
+	const child = `<style>p { color: rgb(1, 2, 3) }</style><p id=p>child</p>`
+	for _, outer := range []string{
+		`<iframe id=f hidden src=child.html></iframe>`,
+		`<iframe id=f style="display:none" src=child.html></iframe>`,
+		`<iframe id=f hidden src=outer.html></iframe>`,
+	} {
+		doc, err := html.Parse(`<!doctype html><body>` + outer + `</body>`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := NewLayoutEngine(400, 400)
+		e.SetDocumentFetcher(func(uri string) (string, string, error) {
+			if uri == "outer.html" {
+				return `<iframe id=f src=child.html></iframe>`, "", nil
+			}
+			return child, "", nil
+		})
+		e.Layout(doc)
+		frame := doc.Root.ElementByID("f").NestedDocument
+		if inner := frame.Root.ElementByID("f"); inner != nil {
+			frame = inner.NestedDocument
+		}
+		p := frame.Root.ElementByID("p")
+		style := e.ComputedStyles()[p]
+		if style == nil {
+			t.Errorf("%s: the <p> in the frame has no computed style", outer)
+			continue
+		}
+		if color, _ := style.Get("color"); color != "rgb(1, 2, 3)" || style.GetDisplay() != css.DisplayBlock {
+			t.Errorf("%s: the <p> in the frame has color %q, display %v; want rgb(1, 2, 3), block", outer, color, style.GetDisplay())
+		}
+		if p.ComputedStyle != nil || p.HasDisplayedStyle {
+			t.Errorf("%s: the <p> in the frame keeps a displayed style", outer)
 		}
 	}
 }
