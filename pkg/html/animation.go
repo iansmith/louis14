@@ -510,9 +510,6 @@ type Animation struct {
 	// finished at its last animation-frame update and needs no further
 	// servicing until it is played or seeked again.
 	inactive bool
-	// attached is true while the animation is in its timeline's animations
-	// (AnimationTimeline::animations_).
-	attached bool
 
 	// owningElement mirrors Animation::OwningElement(): the element whose
 	// style created a CSS animation, nil once the animation is cancelled by

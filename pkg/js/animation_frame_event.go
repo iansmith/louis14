@@ -19,10 +19,11 @@ type animationFrameEvent struct {
 	name          string
 	elapsedTime   float64
 	pseudoElement string
-	// animation is that of an event of the engine's, and scriptAnimation the
-	// object script made its event with: at most one is not nil.
+	// animation is that of an event of the engine's. animationObject is what
+	// script made its event with, or was given for animation when it first
+	// read it, nil for neither.
 	animation       *html.Animation
-	scriptAnimation goja.Value
+	animationObject goja.Value
 }
 
 // transitionEvent and animationEvent are reached through the generated
@@ -53,13 +54,13 @@ func (ev *animationFrameEvent) PseudoElementAttr() string { return ev.pseudoElem
 func (ev *animationFrameEvent) PseudoTargetAttr() bindings.CSSPseudoElement { return nil }
 
 func (ev *animationFrameEvent) AnimationAttr() bindings.Animation {
-	switch {
-	case ev.scriptAnimation != nil:
-		return ev.scriptAnimation
-	case ev.animation != nil:
-		return ev.ctx.animationWrapper(ev.animation)
+	if ev.animationObject == nil {
+		if ev.animation == nil {
+			return nil
+		}
+		ev.animationObject = ev.ctx.animationWrapper(ev.animation)
 	}
-	return nil
+	return ev.animationObject
 }
 
 // isAnimation reports whether object is an Animation: one getAnimations()
@@ -83,7 +84,7 @@ func (ctx *domContext) makeAnimationFrameEvent(iface, typ string, init bindings.
 		if !isAnimation(object) {
 			ctx.throwInitMemberNotConverted(iface, "animation", "Animation")
 		}
-		ev.scriptAnimation = object
+		ev.animationObject = object
 	}
 	return ev
 }

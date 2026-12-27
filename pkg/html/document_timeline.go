@@ -59,29 +59,13 @@ func (t *DocumentTimeline) CurrentTime() AnimationTimeDelta {
 func (t *DocumentTimeline) AnimationAttached(animation *Animation) {
 	t.animations = append(t.animations, weak.Make(animation))
 	t.hasHadAnimations = true
-	animation.attached = true
-}
-
-// AnimationDetached mirrors AnimationTimeline::AnimationDetached
-// (core/animation/animation_timeline.cc:36-42 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (t *DocumentTimeline) AnimationDetached(animation *Animation) {
-	if i := slices.Index(t.animations, weak.Make(animation)); i >= 0 {
-		t.animations = slices.Delete(t.animations, i, i+1)
-	}
-	delete(t.animationsNeedingUpdate, animation)
-	animation.attached = false
 }
 
 // SetOutdatedAnimation mirrors AnimationTimeline::SetOutdatedAnimation
 // (core/animation/animation_timeline.cc:183-190 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the animation is serviced at the
-// next frame. An animation detachUnreachableAnimations dropped is attached
-// again.
+// next frame.
 func (t *DocumentTimeline) SetOutdatedAnimation(animation *Animation) {
-	if !animation.attached {
-		t.AnimationAttached(animation)
-	}
 	if t.animationsNeedingUpdate == nil {
 		t.animationsNeedingUpdate = make(map[*Animation]struct{})
 	}
@@ -133,7 +117,6 @@ func (t *DocumentTimeline) ServiceAnimations(reason TimingUpdateReason) {
 			delete(t.animationsNeedingUpdate, animation)
 		}
 	}
-	t.detachUnreachableAnimations()
 }
 
 // AnimationsNeedingUpdateCount mirrors
@@ -149,23 +132,6 @@ func (t *DocumentTimeline) AnimationsNeedingUpdateCount() int {
 		}
 	}
 	return count
-}
-
-// detachUnreachableAnimations detaches the idle animations with no owning
-// element: CSS animations style cancelled, which neither style nor
-// getAnimations() can reach again. No Blink analog: there they go once script
-// holds none. A script that does hold one and plays it attaches it again
-// (SetOutdatedAnimation).
-func (t *DocumentTimeline) detachUnreachableAnimations() {
-	var unreachable []*Animation
-	for _, animation := range t.GetAnimations() {
-		if animation.owningElement == nil && animation.CalculateAnimationPlayState() == AnimationPlayStateIdle {
-			unreachable = append(unreachable, animation)
-		}
-	}
-	for _, animation := range unreachable {
-		t.AnimationDetached(animation)
-	}
 }
 
 // GetPendingAnimations mirrors Document::GetPendingAnimations()

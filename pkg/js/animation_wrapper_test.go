@@ -4,12 +4,26 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"weak"
 
 	"louis14/pkg/html"
 
 	"github.com/dop251/goja"
 )
+
+// collectUntil collects garbage until done, for a while: one collection can
+// leave what a stack, a finalizer or a pool still held. It reports whether
+// done was.
+func collectUntil(done func() bool) bool {
+	for range 100 {
+		if runtime.GC(); done() {
+			return true
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return false
+}
 
 // The object script has for an animation is one for as long as the animation
 // or script is there, and goes with the animation: neither is kept for having
@@ -54,15 +68,17 @@ func TestAnimationObjectIsLetGo(t *testing.T) {
 	if got := bodyAttr(t, doc, "data-log"); got != "10,10,1,finished" {
 		t.Errorf("transitions heard, those with the object script had, what script kept = %q", got)
 	}
-	runtime.GC()
-	runtime.GC() // what a cleanup held in the first
 	alive := 0
-	for _, animation := range animations {
-		if animation.Value() != nil {
-			alive++
-		}
-	}
 	// Script has the first, and the element may still have the last.
+	collectUntil(func() bool {
+		alive = 0
+		for _, animation := range animations {
+			if animation.Value() != nil {
+				alive++
+			}
+		}
+		return alive <= 2
+	})
 	if len(animations) != transitions || alive > 2 {
 		t.Errorf("%d of %d animations are alive, want at most 2", alive, len(animations))
 	}
@@ -151,9 +167,12 @@ func TestAnimationObjectsOfFrames(t *testing.T) {
 			document.body.setAttribute("data-page", lines.join());
 			kept = f.contentDocument.getElementById("t").getAnimations()[0];
 			note();
-			f.setAttribute("srcdoc", "<p>another");
-			f.getBoundingClientRect();
-			setTimeout(function () { document.body.setAttribute("data-kept", kept.playState); takeScreenshot(); }, 300);
+			f.contentDocument.getElementById("t").style.animation = "none";
+			setTimeout(function () {
+				f.setAttribute("srcdoc", "<p>another");
+				f.getBoundingClientRect();
+				setTimeout(function () { document.body.setAttribute("data-kept", kept.playState); takeScreenshot(); }, 300);
+			}, 100);
 		}, 100);
 	`)
 	if err := engine.Execute(doc); err != nil {
@@ -168,11 +187,32 @@ func TestAnimationObjectsOfFrames(t *testing.T) {
 	if got := bodyAttr(t, doc, "data-kept"); got != "idle" {
 		t.Errorf("playState of an animation of the document that is gone = %q", got)
 	}
-	runtime.GC()
-	runtime.GC()
-	if len(frames) != 1 || frames[0].Value() != nil {
+	if len(frames) != 1 || !collectUntil(func() bool { return frames[0].Value() == nil }) {
 		t.Errorf("the engine of the document that is gone is kept (%d noted)", len(frames))
 	}
 	runtime.KeepAlive(engine)
 	runtime.KeepAlive(doc)
+}
+
+// The animation of an event is one object though its document ends between
+// two reads: a listener takes its own frame out of the page.
+func TestAnimationOfEventIsOneObject(t *testing.T) {
+	doc := parseHTML(t, `<html class="reftest-wait"><body><iframe id="f" srcdoc="<!DOCTYPE html>
+		<style>@keyframes k { to { opacity: 0 } } #t { animation: k 20ms }</style><div id='t'>x</div><script>
+		document.addEventListener('animationend', function (e) {
+			var page = parent.document, before = e.animation;
+			before.mark = 1;
+			page.getElementById('f').remove();
+			page.body.setAttribute('data-same', (e.animation === before) + ' ' + e.animation.mark);
+		});
+	</script>"></iframe></body></html>`)
+	engine := New()
+	setTestLayout(engine, doc)
+	doc.Scripts = append(doc.Scripts, `setTimeout(takeScreenshot, 500);`)
+	if err := engine.Execute(doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := bodyAttr(t, doc, "data-same"); got != "true 1" {
+		t.Errorf("after its document has ended: same object and mark = %q", got)
+	}
 }

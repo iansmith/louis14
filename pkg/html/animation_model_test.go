@@ -3,6 +3,7 @@ package html
 import (
 	"errors"
 	"math"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -386,34 +387,36 @@ func TestRemovedElementCancelsCSSAnimations(t *testing.T) {
 	}
 }
 
-// The timeline does not keep an animation nothing can reach: an idle
-// animation without an owning element (a CSS animation style cancelled) is
-// detached when animations are serviced, where in Blink it waits in the weak
-// AnimationTimeline::animations_ to be collected. Playing it again
-// attaches it again (Animation::SetOutdated →
-// AnimationTimeline::SetOutdatedAnimation, animation.cc:2467-2473,
-// animation_timeline.cc:183-190 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func TestServiceAnimationsDetachesUnreachableAnimations(t *testing.T) {
+// The timeline does not keep an animation, as Blink's weak
+// AnimationTimeline::animations_ does not: one that style cancelled goes when
+// nothing holds it. Playing one that is still held has it serviced again
+// (Animation::SetOutdated → AnimationTimeline::SetOutdatedAnimation,
+// animation.cc:2467-2473, animation_timeline.cc:183-190 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestTimelineDoesNotKeepAnimations(t *testing.T) {
 	d := newModelDocument()
 	kept := d.playing("kept", 0)
-	dropped := d.playing("dropped", 1)
+	d.playing("dropped", 1).ClearOwningElement()
 	d.frame(1)
-
-	dropped.ClearOwningElement()
-	dropped.Animation.Cancel()
+	for _, animation := range d.Timeline().GetAnimations() {
+		animation.Cancel()
+	}
 	d.frame(2)
-	attached := d.Timeline().GetAnimations()
-	if len(attached) != 1 || attached[0] != &kept.Animation {
-		t.Fatalf("timeline keeps %d animations after the frame, want only \"kept\"", len(attached))
+	collected := func() bool { return len(d.Timeline().GetAnimations()) == 1 }
+	for range 100 {
+		if runtime.GC(); collected() {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if attached := d.Timeline().GetAnimations(); len(attached) != 1 || attached[0] != &kept.Animation {
+		t.Fatalf("the timeline keeps %d animations, want only \"kept\"", len(attached))
 	}
 
-	dropped.Animation.Play()
-	if got := len(d.Timeline().GetAnimations()); got != 2 {
-		t.Fatalf("timeline has %d animations after play(), want 2", got)
-	}
+	kept.Animation.Play()
 	d.frame(3)
 	d.frame(5)
-	wantCurrentTime(t, &dropped.Animation, 2)
+	wantCurrentTime(t, &kept.Animation, 2)
 }
 
 // Servicing a timeline with no animations does nothing, and one with

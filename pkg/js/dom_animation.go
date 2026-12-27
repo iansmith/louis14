@@ -55,13 +55,13 @@ func (ctx *domContext) animationArray(animations []*html.Animation) goja.Value {
 
 // animationWrapper returns the JS wrapper of animation in ctx, the same object
 // each time. An animation of ctx's document keeps it (html.Animation.
-// ScriptObject). One of another document, which script reaches through a
+// ScriptObject), until the document ends. One of another document, which script reaches through a
 // frame, has the object of its own document's runtime there, so ctx keeps the
 // one of its own: for as long as ctx lives, as nothing says when the animation
 // goes. Blink's animation has one wrapper for all the windows that can reach
 // it, which share an isolate.
 func (ctx *domContext) animationWrapper(animation *html.Animation) goja.Value {
-	own := animation.GetDocument() == ctx.doc
+	own := animation.GetDocument() == ctx.doc && !animation.GetExecutionContext().IsContextDestroyed()
 	if own {
 		// A document can be run by another engine after this one's.
 		if w, ok := animation.ScriptObject.(*animationWrapper); ok && w.ctx == ctx {
