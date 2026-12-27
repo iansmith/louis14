@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<script>
+// A frame that navigates while the page loads: the page's load event waits for
+// the document it goes to.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+function title(doc) { return doc.querySelector("title") ? doc.querySelector("title").textContent : ""; }
+function ownerLoad(frame) { log("owner load '" + title(frame.contentDocument) + "'"); }
+document.addEventListener("DOMContentLoaded", () => log("page DOMContentLoaded"));
+onload = function () {
+  log("page load");
+  setTimeout(function () {
+    log("end");
+    document.documentElement.classList.remove("reftest-wait");
+  }, 100);
+};
+</script>
+<iframe onload="ownerLoad(this)" srcdoc='<title>srcdoc</title><script>
+function log(s) { top.document.getElementById("log").textContent += "child " + s + ";"; }
+addEventListener("load", () => log("NO load"));
+document.addEventListener("DOMContentLoaded", () => log("NO DOMContentLoaded"));
+log("script");
+location.href = "frame_navigates_while_loading/scripts.html?1";
+</script>'></iframe>

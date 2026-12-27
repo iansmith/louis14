@@ -1,6 +1,8 @@
 package js
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -91,22 +93,22 @@ func compareWithChrome159(t *testing.T, engine *Engine, doc *html.Document, name
 // runChrome159Page runs testdata/chrome159/<name>.html, a page whose scripts
 // and frames log into its #log, with layout, compares that log with Chrome
 // 159's (compareLogs) and returns Execute's error. The documents its frames
-// load by URL are the files of testdata/chrome159/<name>/. missing is
-// runChrome159Scenario's.
+// load by URL are the files under testdata/chrome159/<name>/, if there are any.
+// missing is runChrome159Scenario's.
 func runChrome159Page(t *testing.T, name string, missing ...string) error {
 	t.Helper()
 	doc := parseHTMLAt(t, scenarioDocumentURL, readChrome159File(t, name+".html"))
-	files, err := filepath.Glob(filepath.Join("testdata", "chrome159", name, "*"))
-	if err != nil {
+	frames := make(map[string]string)
+	files := os.DirFS(filepath.Join("testdata", "chrome159"))
+	if err := fs.WalkDir(files, name, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			frames[scenarioBaseURL+path] = readChrome159File(t, path)
+		}
+		return err
+	}); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
-	frames := make(map[string]string)
-	for _, file := range files {
-		path := name + "/" + filepath.Base(file)
-		frames[scenarioBaseURL+path] = readChrome159File(t, path)
-	}
-	first, newEngine := firstLayout(doc, frames)
-	_, err = New().ExecuteWithLayout(doc, first, newEngine)
+	err := executeWithFrames(New(), doc, frames)
 	compareLogs(t, getTextContent(doc.Root.ElementByID("log")), name, missing...)
 	return err
 }

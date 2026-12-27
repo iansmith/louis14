@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe id="frame" src="frame_location/plain.html"></iframe>
+<iframe id="sub" src="frame_location/sub/relative.html"></iframe>
+<script>
+// Where a URL set on the Location of a frame's window leads: it is completed
+// against the document of the script that sets it.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+function title(doc) { return doc.querySelector("title") ? doc.querySelector("title").textContent : ""; }
+var frame = document.getElementById("frame"), sub = document.getElementById("sub");
+var last = url => url.replace(/.*\//, "");
+function shown(frame) {
+  return "'" + title(frame.contentDocument) + "' at " + last(frame.contentWindow.location.href);
+}
+var urls = ["frame_location/plain.html#fragment", "frame_location/plain.html", "http://[", "javascript:void 0", "mailto:x@y",
+  "about:blank", "frame_location/plain.html?query", "frame_location/plain.html?query#fragment"];
+onload = function () {
+  log("sub " + shown(sub));
+  frame.onload = () => log("owner load " + shown(frame));
+  sub.onload = () => log("sub owner load " + shown(sub));
+  sub.contentWindow.location = "frame_location/plain.html?from-page";
+  setTimeout(function next() {
+    if (!urls.length) {
+      log("end");
+      document.documentElement.classList.remove("reftest-wait");
+      return;
+    }
+    var url = urls.shift();
+    try {
+      frame.contentWindow.location = url;
+      log("set " + last(url) + ", " + shown(frame));
+    } catch (e) {
+      log("set " + last(url) + ", " + e.name + ": " + e.message);
+    }
+    setTimeout(next, 100);
+  }, 100);
+};
+</script>

@@ -1,0 +1,165 @@
+package js
+
+import (
+	"strings"
+	"testing"
+
+	"louis14/pkg/html"
+)
+
+// The scripts of a document that comes into a frame after the page has loaded
+// run, and its load event is followed by the one of the frame's owner
+// (LocalDOMWindow::DispatchLoadEvent, core/frame/local_dom_window.cc:2308-2340
+// @ feb46ee808abee961e9321277b70b55697d3f8ad): in a frame whose srcdoc script
+// set, in one that script inserted, and in one inside another's new document.
+func TestFrameSrcdocSet(t *testing.T) {
+	if err := runChrome159Page(t, "frame_srcdoc_set"); err != nil {
+		t.Error(err)
+	}
+}
+
+// A URL set on the Location of a frame's window navigates the frame
+// (Location::SetLocation, core/frame/location.cc:274 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): the script that set it goes on
+// in the old document, whose load ends there, and the new one stays in the
+// frame whatever the attributes of the owner say, until one of them is set.
+func TestFrameNavigates(t *testing.T) {
+	if err := runChrome159Page(t, "frame_navigates"); err != nil {
+		t.Error(err)
+	}
+}
+
+// The page's load event waits for a frame that navigates while it loads.
+func TestFrameNavigatesWhileLoading(t *testing.T) {
+	if err := runChrome159Page(t, "frame_navigates_while_loading"); err != nil {
+		t.Error(err)
+	}
+}
+
+// The same for one that navigates in its own load event, whose owner has the
+// load event of each document at once.
+func TestFrameNavigatesInLoad(t *testing.T) {
+	if err := runChrome159Page(t, "frame_navigates_in_load"); err != nil {
+		t.Error(err)
+	}
+}
+
+// A navigation replaces the one the frame waits for, whether script set the
+// window's location or the owner's src, and ends with the frame.
+func TestFrameNavigationReplaced(t *testing.T) {
+	if err := runChrome159Page(t, "frame_navigation_replaced"); err != nil {
+		t.Error(err)
+	}
+}
+
+// What the URL set on a frame's Location is completed against, and which URLs
+// lead to another document.
+func TestFrameLocation(t *testing.T) {
+	if err := runChrome159Page(t, "frame_location"); err != nil {
+		t.Error(err)
+	}
+}
+
+// A frame that navigates in every document it gets neither hangs the page nor
+// holds its load event for ever.
+func TestFrameNavigation_EndlessFrameDoesNotHoldPage(t *testing.T) {
+	for name, child := range map[string]string{
+		"while parsing": `<script>location = "child.html?" + Math.random();</script>`,
+		"on load":       `<script>onload = () => { location = "child.html?" + Math.random(); };</script>`,
+		"in a timer":    `<script>setTimeout(() => { location = "child.html?" + Math.random(); }, 0);</script>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc, frame, err := executePageWithFrame(t, New(), waitingPage("100"), child)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expectBodyAttr(t, doc, "data-done", "100")
+			if frameDocument(t, doc, "frame") == frame {
+				t.Error("the frame did not navigate")
+			}
+		})
+	}
+}
+
+// A document that puts itself into a frame of its own, and so on for ever,
+// ends at the limit of frames of a page (Page::MaxNumberOfFrames,
+// core/page/page.cc:908 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestFrameNavigation_EndlessNestingEnds(t *testing.T) {
+	const nest = `<body><script>(function nest() {
+var frame = document.createElement("iframe");
+frame.srcdoc = "<body><script>(" + nest + ")()<\/script>";
+document.body.appendChild(frame);
+})()</script>`
+	doc, frame, err := executePageWithFrame(t, New(), waitingPage("100"), nest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectBodyAttr(t, doc, "data-done", "100")
+	depth := 0
+	for frame != nil {
+		depth++
+		var next *html.Document
+		frame.ForEachFrameOwner(func(owner *html.Node) { next = owner.NestedDocument })
+		frame = next
+	}
+	if depth < 3 {
+		t.Errorf("the page has %d frames in each other, want the scripts of each to have run", depth)
+	}
+}
+
+// The exception of a script in a frame that navigated is the frame's, by the
+// URL it went to.
+func TestFrameNavigation_ReportsException(t *testing.T) {
+	doc := parseHTML(t, waitingPage("100")+`<script>
+onload = () => { document.getElementById("frame").contentWindow.location = "thrower.html"; };</script>`)
+	err := executeWithFrames(New(), doc, map[string]string{
+		"child.html":   "<p>child",
+		"thrower.html": `<script>throw new Error("thrown");</script>`,
+	})
+	if err == nil {
+		t.Fatal("the script of the document the frame navigated to did not run")
+	}
+	const want = `frame "thrower.html": script 0: Error: thrown`
+	if got := err.Error(); !strings.HasPrefix(got, want) {
+		t.Errorf("Execute's error is %q, want %q", got, want)
+	}
+}
+
+// The page itself does not navigate: louis14 renders the one document.
+func TestTopLevelDocumentDoesNotNavigate(t *testing.T) {
+	doc := parseHTMLAt(t, testPageURL, `<!DOCTYPE html><body><script>
+location = "other.html";
+onload = () => { location.href = "other.html"; document.body.setAttribute("data-url", location.href); };
+</script>`)
+	if err := executeWithFrames(New(), doc, map[string]string{testOrigin + "/dir/other.html": "<p>other"}); err != nil {
+		t.Fatal(err)
+	}
+	expectBodyAttr(t, doc, "data-url", testPageURL)
+}
+
+// The page points its frame at a document of another origin: it has no access to
+// that one, but can point the frame elsewhere.
+func TestFrameNavigation_CrossOrigin(t *testing.T) {
+	const other = "http://other.test:8000/other.html"
+	doc := parseHTMLAt(t, testPageURL, `<!DOCTYPE html><html class="reftest-wait">`+logMarkup+`
+<iframe id="frame" src="child.html"></iframe><script>`+logFunction+`
+var frame = document.getElementById("frame"), w = frame.contentWindow, loads = 0;
+function href() { try { return w.location.href; } catch (e) { return e.name; } }
+frame.onload = () => {
+	log(href());
+	if (++loads === 1) w.location = "`+other+`";
+	if (loads === 2) w.location = "child.html?back";
+	if (loads === 3) document.documentElement.classList.remove("reftest-wait");
+};
+</script>`)
+	if err := executeWithFrames(New(), doc, map[string]string{testOrigin + "/dir/child.html": "<p>child", other: "<p>other"}); err != nil {
+		t.Fatal(err)
+	}
+	const want = testOrigin + "/dir/child.html;SecurityError;" + testOrigin + "/dir/child.html?back;"
+	if got := getTextContent(doc.Root.ElementByID("log")); got != want {
+		t.Errorf("log\n%q, want\n%q", got, want)
+	}
+	if got := frameDocument(t, doc, "frame").Source.URL; got != testOrigin+"/dir/child.html?back" {
+		t.Errorf("the frame shows %q", got)
+	}
+}

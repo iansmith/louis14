@@ -454,6 +454,9 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 	return doc
 }
 
+// NavigateFrame is a stub.
+func (le *LayoutEngine) NavigateFrame(owner *html.Node, url string) bool { return false }
+
 // loadImageDocument gives the image document doc of the response data from url
 // its elements and title. The image is decoded from that response into the
 // image caches, under the request the <img> makes for it, so a network, data:,

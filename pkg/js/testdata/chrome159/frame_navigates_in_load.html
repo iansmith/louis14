@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<script>
+// A frame that navigates in its load event: the owner has the load event of
+// both documents, and the page's comes after them.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+function title(doc) { return doc.querySelector("title") ? doc.querySelector("title").textContent : ""; }
+function ownerLoad(frame) { log("owner load '" + title(frame.contentDocument) + "'"); }
+onload = function () {
+  log("page load");
+  setTimeout(function () {
+    log("end");
+    document.documentElement.classList.remove("reftest-wait");
+  }, 100);
+};
+</script>
+<iframe onload="ownerLoad(this)" srcdoc='<title>srcdoc</title><script>
+function log(s) { top.document.getElementById("log").textContent += "child " + s + ";"; }
+addEventListener("load", () => { log("load"); location.href = "frame_navigates_in_load/scripts.html?1"; });
+log("script");
+</script>'></iframe>

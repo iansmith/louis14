@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe id="frame" src="frame_navigates/plain.html"></iframe>
+<script>
+// A frame's window is pointed at other documents, by its own script and by
+// the page's.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+function title(doc) { return doc.querySelector("title") ? doc.querySelector("title").textContent : ""; }
+var frame = document.getElementById("frame"), w;
+function state() {
+  return "'" + title(frame.contentDocument) + "' at " + w.location.href.replace(/.*\//, "") + ", src " + frame.getAttribute("src") +
+    ", same window " + (frame.contentWindow === w && w.document === frame.contentDocument);
+}
+var steps = [
+  () => {
+    // The script goes on, the document stays, and its load ends.
+    frame.srcdoc = '<title>srcdoc</title><script>' +
+      'function log(s) { top.document.getElementById("log").textContent += "child " + s + ";"; }' +
+      'addEventListener("load", () => log("NO load"));' +
+      'document.addEventListener("DOMContentLoaded", () => log("NO DOMContentLoaded"));' +
+      'setTimeout(() => log("NO later timeout"), 500);' +
+      'log("offsetWidth " + (document.documentElement.offsetWidth > 0));' +
+      'location = "frame_navigates/scripts.html?1";' +
+      'log("went on in " + document.querySelector("title").textContent);' +
+      'Promise.resolve().then(() => log("microtask"));' +
+      '<\/script><script>log("NO script 2");<\/script>';
+  },
+  () => {
+    w.location = "frame_navigates/scripts.html?2";
+    w.location = "frame_navigates/scripts.html?3";
+    log("set twice, still " + state());
+  },
+  () => {
+    // Layout passes leave the document in the frame.
+    frame.offsetWidth;
+    document.body.style.width = "300px";
+    frame.offsetWidth;
+    log("laid out " + state());
+    w.location.href = "frame_navigates/plain.html?4";
+  },
+  // The srcdoc the frame had, again, now without its script.
+  () => { frame.srcdoc = "<title>srcdoc again</title>"; },
+  () => { w.location = "frame_navigates/plain.html?5"; },
+  () => { frame.srcdoc = "<title>srcdoc again</title>"; },
+  () => { w.location = "frame_navigates/plain.html?6"; },
+  () => { frame.removeAttribute("srcdoc"); },
+  () => { w.location = "frame_navigates/scripts.html?7"; },
+  // The src the frame has.
+  () => { frame.src = frame.getAttribute("src"); },
+];
+onload = function () {
+  w = frame.contentWindow;
+  log("page load, " + state());
+  var i = 0;
+  function next() {
+    if (i === steps.length) {
+      log("end");
+      document.documentElement.classList.remove("reftest-wait");
+      return;
+    }
+    log("step " + i);
+    steps[i++]();
+    setTimeout(next, 100);
+  }
+  frame.onload = () => log("owner load " + state());
+  setTimeout(next, 0);
+};
+</script>

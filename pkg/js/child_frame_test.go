@@ -1,6 +1,7 @@
 package js
 
 import (
+	"strings"
 	"testing"
 
 	"louis14/pkg/html"
@@ -8,18 +9,29 @@ import (
 )
 
 // firstLayout runs doc's first layout pass as a render pipeline does before
-// it runs the scripts, loading the documents of its frames from frames by
-// URL. It returns the pass's engine and the function that makes the engine
-// of each later pass, the two ExecuteWithLayout takes.
+// it runs the scripts, loading the documents of its frames from frames, by
+// their URLs without the query. It returns the pass's engine and the function
+// that makes the engine of each later pass, the two ExecuteWithLayout takes.
 func firstLayout(doc *html.Document, frames map[string]string) (first *layout.LayoutEngine, newEngine func() *layout.LayoutEngine) {
 	newEngine = func() *layout.LayoutEngine {
 		le := layout.NewLayoutEngine(800, 600)
-		le.SetDocumentFetcher(func(uri string) (string, string, error) { return frames[uri], "", nil })
+		le.SetDocumentFetcher(func(uri string) (string, string, error) {
+			uri, _, _ = strings.Cut(uri, "?")
+			return frames[uri], "", nil
+		})
 		return le
 	}
 	first = newEngine()
 	first.Layout(doc)
 	return first, newEngine
+}
+
+// executeWithFrames runs doc in engine, whose frames embed the documents
+// frames has (firstLayout), and returns Execute's error.
+func executeWithFrames(engine *Engine, doc *html.Document, frames map[string]string) error {
+	first, newEngine := firstLayout(doc, frames)
+	_, err := engine.ExecuteWithLayout(doc, first, newEngine)
+	return err
 }
 
 // runPageWithFrames runs page, whose frames embed the documents frames has

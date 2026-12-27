@@ -17,7 +17,9 @@ directory under another host name.
 
 A `NAME.html` with a `NAME.txt` is a whole page, whose scripts and frames append
 to its `#log`; `runChrome159Page` runs it with layout and compares the log. The
-documents its frames load by URL are in the directory `NAME`. The `reftest-wait`
+documents its frames load by URL are in and under the directory `NAME`. A frame's
+timer of 0 ms and the commit of a navigation race in Chrome, so no page has both.
+The `reftest-wait`
 class keeps louis14's event loop running until the page is done and means
 nothing to Chrome. Chrome's `--dump-dom` runs no frame callback in a frame, so
 the logs of `frame_animation_order.html` and `frame_removed_in_listener.html`

@@ -88,6 +88,27 @@ func TestIframeReflectedAttributes(t *testing.T) {
 	`)
 }
 
+// srcdoc reflects its attribute (core/html/html_iframe_element.idl:28 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), on an iframe alone. Every
+// expected value was read from Chrome 159.
+func TestIframeSrcdoc(t *testing.T) {
+	runWithLayout(t, iframePage, iframeScript+`
+	var t = iframe("");
+	check("srcdoc" in t, true, "srcdoc in an iframe");
+	check(JSON.stringify(t.srcdoc) + t.getAttribute("srcdoc"), '""null', "unset");
+	t.srcdoc = "<p>a & b";
+	check(t.srcdoc + t.getAttribute("srcdoc"), "<p>a & b<p>a & b", "set");
+	t.setAttribute("srcdoc", "c");
+	check(t.srcdoc, "c", "attribute set");
+	t.srcdoc = null;
+	check(t.srcdoc + t.getAttribute("srcdoc"), "nullnull", "null");
+	var span = document.createElement("span");
+	check("srcdoc" in span, false, "srcdoc in a span");
+	span.srcdoc = 1;
+	check(span.srcdoc + " " + span.hasAttribute("srcdoc"), "1 false", "span.srcdoc");
+	`)
+}
+
 // A new width or height lays the frame's document out again
 // (css-sizing/dynamic-available-size-iframe). Every expected value was read
 // from Chrome 159.
