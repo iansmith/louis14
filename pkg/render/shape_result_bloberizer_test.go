@@ -400,12 +400,10 @@ func TestDrawTextSegment_PlainTextDrawsItsShapeResult(t *testing.T) {
 		maps.Copy(style, spacing)
 		r, rec, _ := recordingRenderer(t)
 		layer := shapedTextLayer(r, style, "a "+twoFonts)
+		layer.Box.Y += 0.5 // the baseline is off the whole pixels
 		r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
-		fontID := r.openFont(r.fontPathForLayer(layer), layer.FontSize)
-		baseline := layer.Box.Y + float64(r.dc.GetFontMetrics(fontID).Ascent)/64
-		if baseline == math.Round(baseline) {
-			t.Fatalf("the baseline %v is at a whole pixel, want one that rounding moves", baseline)
-		}
+		ascent, _ := r.fontAscentAndDescent(layer, layer.FontSize)
+		baseline := layer.Box.Y + ascent
 		want := wantGlyphRuns(r, layer, layer.Box.X, math.Round(baseline))
 		if !reflect.DeepEqual(rec.glyphRuns, want) {
 			t.Errorf("%v: DrawGlyphs calls = %+v, want %+v", spacing, rec.glyphRuns, want)

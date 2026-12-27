@@ -3155,15 +3155,6 @@ func createLineBoxEx(
 				continue
 			}
 
-			// CSS Fonts 4 §6.1-§6.3: ascent-override affects the strut (line-box
-			// height) but NOT the per-item placement within the line. The renderer
-			// draws the glyph at box.Y + nativeAscent; if we used the overridden
-			// ascent here, blockPos = maxAscent - overriddenAscent would shift the
-			// fragment up, making the glyph land at a different visual position
-			// than the reference. textFragmentMetrics passes a nil registry so
-			// the native font ascent is used for positioning, matching Blink's
-			// text_fragment_painter.cc paint path which reads metrics.Ascent from
-			// the underlying font data directly.
 			ascent, textHeight := scaledTextFragmentMetrics(rStyle, fonts, wdm, centralBaseline, boxTextFitScale(boxScales, i))
 
 			// The text fragment's baseline sits at the line's maxAscent
@@ -3749,11 +3740,12 @@ func annotationBlockStart(maxAscent, start, annotationHeight, lineHeight float64
 // 130-136 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; placed by
 // LogicalLineBuilder, logical_line_builder.cc:262-266 @ same SHA). This box
 // (ascent + descent around the baseline) is the "font box" that inline
-// background bands also use. The nil registry keeps CSS Fonts 4
-// ascent-override out of per-item placement: it sizes only the strut.
+// background bands also use, and it has the font face's ascent-override and
+// descent-override: paint puts the baseline at the same ascent
+// (Renderer.fontAscentAndDescent).
 func textFragmentMetrics(style *css.Style, fonts text.FontConfig, wdm WritingDirectionMode, centralBaseline bool) (ascent, height float64) {
 	fontSize, _, _, _, _ := fontPropsFromStyle(style)
-	ascent, descent := blockAscentDescent(fontSize, resolvePrimaryFontPath(style, fonts), nil, wdm, centralBaseline)
+	ascent, descent := blockAscentDescent(fontSize, resolvePrimaryFontPath(style, fonts), fonts.Registry, wdm, centralBaseline)
 	return ascent, ascent + descent
 }
 

@@ -97,6 +97,16 @@ func TestFrameCaret_Paint(t *testing.T) {
 			pixels: []px{{50, 50, lime}},
 		},
 		{
+			// LocalCaretRectForEmptyElement centres FontMetrics::Height(), 50px,
+			// in the line (core/layout/layout_box_model_object.cc:911-913 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			name: "the caret of an empty block has the overridden font height",
+			body: `<style>@font-face{font-family:Low;src:url(Ahem.ttf);ascent-override:40%;descent-override:10%}#t{font-family:Low}</style>
+				<div id=t contenteditable style="width:100px;caret-shape:block;caret-color:lime;caret-animation:manual"></div>`,
+			focus:  true,
+			pixels: []px{{50, 20, white}, {50, 30, lime}, {50, 70, lime}, {50, 80, white}},
+		},
+		{
 			name:  "caret at the end of text before an atomic inline is 1ch wide",
 			body:  `<div id=t contenteditable style="caret-shape:block;caret-color:lime;caret-animation:manual">p<span style="display:inline-block;width:100px;height:100px"></span></div>`,
 			focus: true,

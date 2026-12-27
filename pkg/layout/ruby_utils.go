@@ -84,14 +84,13 @@ func baseEmHeightFromSubLine(
 		}
 		style := r.EffectiveStyle()
 		fontSize, _, _, _, _ := fontPropsFromStyle(style)
-		// CSS Fonts 4 §6.1: base font ascent for annotation placement uses the
-		// native (non-overridden) ascent. The override grows the line box's
-		// strut on the line-over side, and annotationBlockStart places the
-		// annotation from that grown line. Using overridden baseFontAsc here would
-		// double-count the override delta and push the annotation into the base.
 		// Annotations sit on the base's em height on their side of it
 		// (text.EmHeightAscent over, EmHeightDescent under), in every
-		// writing mode.
+		// writing mode: the normalized typo ascent and descent, which
+		// ascent-override and descent-override leave alone, within the
+		// primary font's ascent and descent, which they set (ComputeEmHeight,
+		// core/layout/inline/ruby_utils.cc:82-107 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		fontPath := resolvePrimaryFontPath(style, fonts)
 		var usedFonts []string // not read on the central baseline
 		if !centralBaseline {
@@ -101,8 +100,8 @@ func baseEmHeightFromSubLine(
 		// descent, which are zero only at font-size 0.
 		emHeight.unite(rubyBaseEmHeight{
 			FontHeight: text.FontHeight{
-				Ascent:  text.EmHeightAscent(fontSize, fontPath, centralBaseline, usedFonts...),
-				Descent: EmHeightDescent(fontSize, fontPath, centralBaseline, usedFonts...),
+				Ascent:  text.EmHeightAscent(fontSize, fontPath, fonts.Registry, centralBaseline, usedFonts...),
+				Descent: EmHeightDescent(fontSize, fontPath, fonts.Registry, centralBaseline, usedFonts...),
 			},
 			hasHeight: fontSize > 0,
 		})
@@ -117,8 +116,8 @@ func baseEmHeightFromSubLine(
 // integer text top (core/layout/inline/ruby_utils.cc:90-107 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which moves it only on the
 // central baseline, where the ascent Height() / 2 can be a half pixel.
-func EmHeightDescent(fontSize float64, fontPath string, centralBaseline bool, usedFonts ...string) float64 {
-	descent, normDescent := emHeightDescents(fontSize, fontPath, centralBaseline, usedFonts)
+func EmHeightDescent(fontSize float64, fontPath string, reg *text.FontRegistry, centralBaseline bool, usedFonts ...string) float64 {
+	descent, normDescent := emHeightDescents(fontSize, fontPath, reg, centralBaseline, usedFonts)
 	return min(math.Ceil(normDescent), descent) + descent - math.Ceil(descent)
 }
 
@@ -126,8 +125,8 @@ func EmHeightDescent(fontSize float64, fontPath string, centralBaseline bool, us
 // typo descent of the fonts the text is set in, for the alphabetic or
 // central baseline: the line-under counterpart of text's emHeightAscents,
 // with the same Height() / 2 on the central baseline.
-func emHeightDescents(fontSize float64, fontPath string, centralBaseline bool, usedFonts []string) (descent, normDescent float64) {
-	_, descent = FixedAscentAndDescent(fontSize, fontPath, centralBaseline)
+func emHeightDescents(fontSize float64, fontPath string, reg *text.FontRegistry, centralBaseline bool, usedFonts []string) (descent, normDescent float64) {
+	_, descent = FixedAscentAndDescent(fontSize, fontPath, reg, centralBaseline)
 	if !centralBaseline {
 		return descent, text.NormalizedTypoHeight(fontSize, fontPath, usedFonts).Descent
 	}
@@ -142,9 +141,9 @@ func emHeightDescents(fontSize float64, fontPath string, centralBaseline bool, u
 // (FloatAscentInternal, font_metrics.cc:157-158 @ the same SHA), which is a
 // half pixel for an odd height. The line box splits an odd height in whole
 // pixels instead (lineRelativeAscentDescent).
-func FixedAscentAndDescent(fontSize float64, fontPath string, centralBaseline bool) (ascent, descent float64) {
-	ascent = text.FontAscentFromFont(fontSize, fontPath, nil)
-	descent = text.FontDescentFromFont(fontSize, fontPath, nil)
+func FixedAscentAndDescent(fontSize float64, fontPath string, reg *text.FontRegistry, centralBaseline bool) (ascent, descent float64) {
+	ascent = text.FontAscentFromFont(fontSize, fontPath, reg)
+	descent = text.FontDescentFromFont(fontSize, fontPath, reg)
 	if centralBaseline {
 		half := (ascent + descent) / 2
 		return half, half
@@ -468,7 +467,7 @@ func emphasisMarkOutsetsFromLine(
 			fontSize, _, _, _, _ := fontPropsFromStyle(style)
 			font := resolveFont(style, fonts)
 			fontPath := font.FontPathForCharacter(' ')
-			baseAsc, baseDesc := lineRelativeAscentDescent(fontSize, fontPath, nil, centralBaseline)
+			baseAsc, baseDesc := lineRelativeAscentDescent(fontSize, fontPath, fonts.Registry, centralBaseline)
 			markAsc, markDesc := EmphasisMarkAscentAndDescent(font, mark, fontSize)
 			markHeight := markAsc + markDesc
 			// ComputeAnnotationOverflow puts the mark past the item's edge
@@ -555,11 +554,11 @@ func textEmphasisAnnotationMetrics(r *InlineItemResult, wdm WritingDirectionMode
 	fontPath := resolvePrimaryFontPath(style, fonts)
 	usedFonts := r.usedFonts()
 	metrics := text.FontHeight{
-		Ascent:  -text.EmHeightOverAdjustment(fontSize, fontPath, centralBaseline, usedFonts...),
-		Descent: -EmHeightUnderAdjustment(fontSize, fontPath, centralBaseline, usedFonts...),
+		Ascent:  -text.EmHeightOverAdjustment(fontSize, fontPath, fonts.Registry, centralBaseline, usedFonts...),
+		Descent: -EmHeightUnderAdjustment(fontSize, fontPath, fonts.Registry, centralBaseline, usedFonts...),
 	}
 	if matchedColumn != nil {
-		ascent, descent := FixedAscentAndDescent(fontSize, fontPath, centralBaseline)
+		ascent, descent := FixedAscentAndDescent(fontSize, fontPath, fonts.Registry, centralBaseline)
 		if layout := matchedColumn.layoutAnnotationMetrics; layout.Ascent != 0 {
 			metrics.Ascent = layout.Ascent - ascent
 		}
@@ -582,8 +581,8 @@ func textEmphasisAnnotationMetrics(r *InlineItemResult, wdm WritingDirectionMode
 // (SetTextEmphasisAnnotationMetrics, :898-941), which
 // TextPainter::SetEmphasisMark (core/paint/text_painter.cc:531-532) and
 // ComputeAnnotationOverflow (ruby_utils.cc:779-780) both apply.
-func EmHeightUnderAdjustment(fontSize float64, fontPath string, centralBaseline bool, usedFonts ...string) float64 {
-	descent, normDescent := emHeightDescents(fontSize, fontPath, centralBaseline, usedFonts)
+func EmHeightUnderAdjustment(fontSize float64, fontPath string, reg *text.FontRegistry, centralBaseline bool, usedFonts ...string) float64 {
+	descent, normDescent := emHeightDescents(fontSize, fontPath, reg, centralBaseline, usedFonts)
 	return math.Floor(math.Max(0, descent-normDescent))
 }
 

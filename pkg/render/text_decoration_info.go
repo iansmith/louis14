@@ -54,6 +54,9 @@ type textDecorationInfo struct {
 	ascent   float64 // font ascent in pixels (from baseline)
 	descent  float64 // font descent in pixels (from baseline; non-negative)
 
+	// inkOver and inkUnder are the run's glyphInkOutsets, for skip-ink.
+	inkOver, inkUnder float64
+
 	// usedFontUnderlineThickness reads the underline thickness, in pixels,
 	// of a decoration's used font (Blink's UsedFont::UnderlineThickness,
 	// core/layout/inline/used_font.cc:34-42 @

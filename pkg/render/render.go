@@ -5597,6 +5597,43 @@ func (r *Renderer) fontPathForLayer(layer *PaintLayer) string {
 	return r.fontOfLayer(layer).FontPathForCharacter(' ')
 }
 
+// fontAscentAndDescent is the ascent and descent of the primary font of
+// layer's text at fontSize, the ones layout places the text's box by
+// (textFragmentMetrics): whole pixels, of the face's ascent-override and
+// descent-override if it has them. Blink rounds them once, for layout and
+// paint alike (FontMetrics::AscentDescentWithHacks, platform/fonts/
+// font_metrics.cc:63-66, :116-118, which SimpleFontData::PlatformInit keeps,
+// simple_font_data.cc:131-136), and paints text at the integer Ascent()
+// (TextFragmentPainter::Paint, core/paint/text_fragment_painter.cc:517-518),
+// all @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+func (r *Renderer) fontAscentAndDescent(layer *PaintLayer, fontSize float64) (ascent, descent float64) {
+	return layout.FixedAscentAndDescent(fontSize, r.fontPathForLayer(layer), r.fonts.Registry, false)
+}
+
+// glyphInkOutsets is how far the ink of layer's glyphs reaches past the
+// line-over and the line-under side of the text's box, negative where it ends
+// inside. Blink has the ink's bounds from the glyphs, off the baseline
+// (UsedFont::TextInkBounds in InkOverflow::ComputeTextInkOverflow,
+// core/layout/ink_overflow.cc:438-452 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 has none, and takes the
+// font's own ascent and descent for them, which differ from the box's by the
+// ascent-override and descent-override alone. Upright glyphs are centred on
+// the box, off its central baseline.
+func (r *Renderer) glyphInkOutsets(layer *PaintLayer) (over, under float64) {
+	fontSize, scale := layer.FontSize, 1.0
+	if fit := layer.Box.TextFitScale; fit != nil {
+		fontSize, scale = fontSize*fit.FontScale, fit.Scale
+	}
+	ascent, descent := r.fontAscentAndDescent(layer, fontSize)
+	ownAscent, ownDescent := layout.FixedAscentAndDescent(fontSize, r.fontPathForLayer(layer), nil, false)
+	over, under = (ownAscent-ascent)*scale, (ownDescent-descent)*scale
+	if layer.IsVerticalText && !layer.isSideways() {
+		over = (over + under) / 2
+		under = over
+	}
+	return over, under
+}
+
 // usedFontUnderlineThickness returns textDecorationInfo's reader of that
 // name for layer's text. The thickness is the primary font's post table
 // value at the font's size (SimpleFontData::PlatformInit,
@@ -5846,11 +5883,12 @@ func (r *Renderer) paintTextFragment(layer *PaintLayer, info textFragmentPaintIn
 	if fontID < 0 {
 		return
 	}
-	metrics := r.dc.GetFontMetrics(fontID)
-	ascent := float64(metrics.Ascent) / 64.0
+	ascent, _ := r.fontAscentAndDescent(layer, layer.FontSize)
 
 	sideways := layer.isSideways()
-	if sideways && (box.Width <= 0 || box.Height <= 0) {
+	// A text of no block size has glyphs all the same: ascent-override and
+	// descent-override can both be 0%.
+	if sideways && box.Height <= 0 {
 		return
 	}
 
@@ -5871,7 +5909,7 @@ func (r *Renderer) paintTextFragment(layer *PaintLayer, info textFragmentPaintIn
 		decorate = func(onlyLineThrough bool) {
 			r.dc.Push()
 			rotated := concatRelativeToPhysical(r.dc, box, layer.IsSidewaysLR)
-			r.drawTextDecoration(layer, str, rotated, fontID, ascent, skip, onlyLineThrough)
+			r.drawTextDecoration(layer, str, rotated, fontID, skip, onlyLineThrough)
 			r.dc.Pop()
 		}
 	case layer.IsVerticalText:
@@ -5885,11 +5923,11 @@ func (r *Renderer) paintTextFragment(layer *PaintLayer, info textFragmentPaintIn
 			glyphs = r.skipInkGlyphs(layer, str, fontID, box.Y)
 		}
 		decorate = func(onlyLineThrough bool) {
-			r.drawLineRelativeTextDecoration(layer, box, fontID, ascent, glyphs, skip, onlyLineThrough)
+			r.drawLineRelativeTextDecoration(layer, box, glyphs, skip, onlyLineThrough)
 		}
 	default:
 		decorate = func(onlyLineThrough bool) {
-			r.drawTextDecoration(layer, str, box, fontID, ascent, skip, onlyLineThrough)
+			r.drawTextDecoration(layer, str, box, fontID, skip, onlyLineThrough)
 		}
 	}
 
@@ -5988,7 +6026,7 @@ func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer,
 // core/paint/text_fragment_painter.cc:511-521 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *Renderer) textFitAscent(layer *PaintLayer, scale *layout.TextFitScale) float64 {
-	ascent, _ := layout.FixedAscentAndDescent(layer.FontSize*scale.FontScale, r.fontPathForLayer(layer), false)
+	ascent, _ := r.fontAscentAndDescent(layer, layer.FontSize*scale.FontScale)
 	return ascent * scale.Scale
 }
 
@@ -6037,7 +6075,7 @@ func (r *Renderer) drawUprightClusters(dc textshape.DrawContext, layer *PaintLay
 		// cluster of several advancing glyphs (two .notdef of one
 		// grapheme) is drawn as one row at the top of its cell, not
 		// stacked down it.
-		x := baselineX + r.uprightClusterX(c.text, c.fontPath, fontID, layer.FontSize, in)
+		x := baselineX + r.uprightClusterX(c.text, c.fontPath, r.fonts.Registry, fontID, layer.FontSize, in)
 		// The baseline is the glyph's own font's vertical origin below
 		// the top of the cell, not the primary font's ascent
 		// (OpenTypeVerticalData::GetVerticalTranslationsForGlyphs,
@@ -6050,9 +6088,10 @@ func (r *Renderer) drawUprightClusters(dc textshape.DrawContext, layer *PaintLay
 
 // uprightClusterX is the distance from the line's alphabetic baseline to the
 // left edge of an upright cluster drawn as the string str: its glyphs, of
-// fontPath at size, are centred on that font's central baseline.
-func (r *Renderer) uprightClusterX(str, fontPath string, fontID int32, size float64, in fontFeatureInputs) float64 {
-	return verticalBaselineXOffset(fontPath, size) - r.measureTextStr(str, fontID, in)/2
+// fontPath at size, are centred on that font's central baseline. reg is
+// verticalBaselineXOffset's.
+func (r *Renderer) uprightClusterX(str, fontPath string, reg *text.FontRegistry, fontID int32, size float64, in fontFeatureInputs) float64 {
+	return verticalBaselineXOffset(fontPath, size, reg) - r.measureTextStr(str, fontID, in)/2
 }
 
 // concatRelativeToPhysical turns dc from physical space to the line-relative
@@ -6087,13 +6126,13 @@ func concatRelativeToPhysical(dc textshape.DrawContext, box *layout.Box, sideway
 // (style->GetFontBaseline(), ruby_utils.cc:920-929 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *Renderer) emHeightOverAdjustment(size float64, fontPath string, centralBaseline bool) float64 {
-	return text.EmHeightOverAdjustment(size, fontPath, centralBaseline)
+	return text.EmHeightOverAdjustment(size, fontPath, r.fonts.Registry, centralBaseline)
 }
 
 // emHeightAscent is text.EmHeightAscent, named apart from the text
 // parameters of the emphasis painters.
 func (r *Renderer) emHeightAscent(size float64, fontPath string, centralBaseline bool) float64 {
-	return text.EmHeightAscent(size, fontPath, centralBaseline)
+	return text.EmHeightAscent(size, fontPath, r.fonts.Registry, centralBaseline)
 }
 
 // emphasizedCharacter is a character of a text with emphasis marks: a cluster of
@@ -6271,15 +6310,15 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []emp
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	switch {
 	case geometry.central && geometry.under:
-		geometry.emHeight = layout.EmHeightDescent(layer.FontSize, fontPath, true)
-		if annotation := box.AnnotationMetrics.Descent; annotation != -layout.EmHeightUnderAdjustment(layer.FontSize, fontPath, true) {
-			_, descent := layout.FixedAscentAndDescent(layer.FontSize, fontPath, true)
+		geometry.emHeight = layout.EmHeightDescent(layer.FontSize, fontPath, r.fonts.Registry, true)
+		if annotation := box.AnnotationMetrics.Descent; annotation != -layout.EmHeightUnderAdjustment(layer.FontSize, fontPath, r.fonts.Registry, true) {
+			_, descent := layout.FixedAscentAndDescent(layer.FontSize, fontPath, r.fonts.Registry, true)
 			geometry.emHeight = descent + annotation
 		}
 	case geometry.central:
 		geometry.emHeight = r.emHeightAscent(layer.FontSize, fontPath, true)
 		if annotation := box.AnnotationMetrics.Ascent; annotation != -r.emHeightOverAdjustment(layer.FontSize, fontPath, true) {
-			ascent, _ := layout.FixedAscentAndDescent(layer.FontSize, fontPath, true)
+			ascent, _ := layout.FixedAscentAndDescent(layer.FontSize, fontPath, r.fonts.Registry, true)
 			geometry.emHeight = ascent + annotation
 		}
 	case geometry.under:
@@ -6293,10 +6332,15 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []emp
 	// alphabetic baseline. On the central baseline that is where a ruby
 	// annotation set in the text's font has it: the annotation's central
 	// baseline is in the middle of its em height, and its alphabetic one
-	// as far below that as the primary font has it.
+	// as far below that as the primary font has it. The mark's font has no
+	// ascent-override or descent-override, hence the nil registry here and
+	// for the upright mark below: SimpleFontData::EmphasisMarkFontData is a
+	// font data made without them (CreateScaledFontData,
+	// platform/fonts/simple_font_data.cc:301-318 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	markBaseline := emphAscent
 	if geometry.central {
-		markBaseline = float64(annotH)/2 + verticalBaselineXOffset(fontPath, emphFontSize)
+		markBaseline = float64(annotH)/2 + verticalBaselineXOffset(fontPath, emphFontSize, nil)
 	}
 
 	// drawMark draws one mark, which is markAdvance long, from inline on.
@@ -6322,7 +6366,7 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []emp
 		}
 		markCenter = func(advance float64) float64 { return advance / 2 }
 		markX := screenX + float64(annotH) - markBaseline +
-			r.uprightClusterX(mark, markFontPath, emphFontID, emphFontSize, markInputs)
+			r.uprightClusterX(mark, markFontPath, nil, emphFontID, emphFontSize, markInputs)
 		drawMark = func(inline float64) {
 			r.drawTextStr(mark, emphFontID, markX, box.Y+inline+markOffsetY, markInputs)
 		}
@@ -6668,20 +6712,20 @@ func (r *Renderer) spaceWidthsAtEnds(layer *PaintLayer) (start, end float64) {
 // skip is what text-decoration-skip-spaces takes off the lines' ends
 // (computeSpaceSkipWidths). onlyLineThrough controls the paint phase (see
 // drawOneAppliedTextDecoration).
-func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layout.Box, fontID int32, ascent float64, skip spaceSkipWidths, onlyLineThrough bool) {
+func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layout.Box, fontID int32, skip spaceSkipWidths, onlyLineThrough bool) {
 	// Fast path when there are no accumulated decorations and no legacy entry.
 	if !layer.hasTextDecoration() {
 		return
 	}
 
-	metrics := r.dc.GetFontMetrics(fontID)
-	descent := float64(metrics.Descent) / 64.0
+	ascent, descent := r.fontAscentAndDescent(layer, layer.FontSize)
 	// The lines span the fragment's laid-out inline size
 	// (PaintLayer.decorationInlineSize).
 	inlineSize := layer.decorationInlineSize()
 
 	if len(layer.AppliedTextDecorations) > 0 {
 		info := newTextDecorationInfo(box, inlineSize, layer.FontSize, ascent, descent, r.usedFontUnderlineThickness(layer))
+		info.inkOver, info.inkUnder = r.glyphInkOutsets(layer)
 		// CSS Text Decor 4 §1.1.5 text-decoration-skip-ink: when `auto`
 		// (default), the under/overline is interrupted where it crosses a
 		// glyph's ink bounding box.
@@ -7008,8 +7052,8 @@ func (r *Renderer) drawOneAppliedTextDecoration(td css.AppliedTextDecoration, in
 	// well below the text (text-decoration-skip-ink-003 — `text-underline-
 	// offset: .5em` puts the line BELOW the em-square, and skip-ink must
 	// NOT trigger).
-	glyphYTop := box.Y
-	glyphYBottom := box.Y + info.ascent + info.descent
+	glyphYTop := box.Y - info.inkOver
+	glyphYBottom := box.Y + info.ascent + info.descent + info.inkUnder
 
 	// rectTop = the y-coordinate of the rect's TOP edge for the SOLID path.
 	// centerY = the y-coordinate of the stroke's CENTER for non-solid styles.
@@ -7098,12 +7142,11 @@ func (layer *PaintLayer) hasTextDecoration() bool {
 // onlyLineThrough picks the line-through, painted after the glyphs, over
 // the under- and overlines, painted before them, as drawTextDecoration's
 // does.
-func (r *Renderer) drawLineRelativeTextDecoration(layer *PaintLayer, box *layout.Box, fontID int32, ascent float64, glyphs []glyphExtent, skip spaceSkipWidths, onlyLineThrough bool) {
+func (r *Renderer) drawLineRelativeTextDecoration(layer *PaintLayer, box *layout.Box, glyphs []glyphExtent, skip spaceSkipWidths, onlyLineThrough bool) {
 	r.dc.Push() // the decorations' colours stay off the glyphs
 	defer r.dc.Pop()
 
-	metrics := r.dc.GetFontMetrics(fontID)
-	descent := float64(metrics.Descent) / 64.0
+	ascent, descent := r.fontAscentAndDescent(layer, layer.FontSize)
 
 	// Upright text's line-under side is physical left in vertical-rl and
 	// vertical-lr alike: Blink rotates both clockwise (TextFragmentPainter::
@@ -7115,6 +7158,7 @@ func (r *Renderer) drawLineRelativeTextDecoration(layer *PaintLayer, box *layout
 
 	info := newVerticalTextDecorationInfo(box, layer.decorationInlineSize(), layer.FontSize, ascent, descent, r.usedFontUnderlineThickness(layer), dir)
 	info.flipUnderlineAndOverline = shouldFlipUnderlineAndOverline(layer)
+	info.inkOver, info.inkUnder = r.glyphInkOutsets(layer)
 
 	if len(layer.AppliedTextDecorations) > 0 {
 		for i, td := range layer.AppliedTextDecorations {
@@ -7198,7 +7242,7 @@ func (r *Renderer) drawOneAppliedVerticalDecoration(td css.AppliedTextDecoration
 			lo, hi = rectLeft+thickness-(top+height), rectLeft+thickness-top
 		}
 		var keep []inkSegment
-		if skipInk && len(glyphs) > 0 && decorationBandCrossesGlyphs(lo, hi, info.box.X, info.box.X+info.box.Width) {
+		if skipInk && len(glyphs) > 0 && decorationBandCrossesGlyphs(lo, hi, info.box.X-info.inkUnder, info.box.X+info.box.Width+info.inkOver) {
 			keep = skipInkSegments(lineStart, lineEnd, thickness, glyphs)
 		}
 		r.dc.Push()

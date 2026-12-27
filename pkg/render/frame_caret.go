@@ -281,8 +281,8 @@ func (r *Renderer) caretInEmptyBlock(element *html.Node) *frameCaret {
 	if fontID < 0 {
 		return nil
 	}
-	metrics := r.dc.GetFontMetrics(fontID)
-	fontHeight := float64(metrics.Ascent+metrics.Descent) / 64.0
+	ascent, descent := r.fontAscentAndDescent(layer, layer.FontSize)
+	fontHeight := ascent + descent
 	shape := caretShapeFromStyle(eb.Style)
 	inlineSize := barCaretWidth
 	if shape == caretShapeBlock || shape == caretShapeUnderscore {
