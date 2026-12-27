@@ -14,8 +14,9 @@ import (
 )
 
 // The tests in this file are of HanKerning in the shaper (HarfBuzzShaper::
-// ShapeSegment, fonts/shaping/harfbuzz_shaper.cc:893-1086): what is halved is
-// what Chrome 159.0.8154.59 halves, measured with the same fonts.
+// ShapeSegment, fonts/shaping/harfbuzz_shaper.cc:893-1086 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): what is halved is what Chrome
+// 159.0.8154.59 halves, measured with the same fonts.
 
 // hanKernedShape is a text to shape, or the part between the two "|" of it.
 type hanKernedShape struct {
@@ -194,8 +195,9 @@ func TestHarfBuzzShaper_HanKerningOwnFeatures(t *testing.T) {
 
 // A font with the feature chws, or vchw in a vertical line, kerns the pairs
 // inside a run itself. It is on unless the value is space-all or the author sets
-// the widths (FontFeatures::Initialize, fonts/shaping/font_features.cc:
-// 197-228). The feature of these fonts halves every full-width punctuation mark.
+// the widths (FontFeatureRange::FromFontDescription, fonts/shaping/
+// font_features.cc:197-228 @ feb46ee808abee961e9321277b70b55697d3f8ad). The
+// feature of these fonts halves every full-width punctuation mark.
 func TestHarfBuzzShaper_ContextualSpacing(t *testing.T) {
 	horizontal, vertical := contextualSpacingData(t, "palt", "chws"), contextualSpacingData(t, "vpal", "vchw")
 	const text, byFont, plain = "国）（国（", "国）*（*国（*", "国）（国（"

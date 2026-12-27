@@ -381,13 +381,9 @@ func (data *InlineItemsData) additionalPaintTimeScale(line *LineInfo, scale, sta
 		if r.Item.fragmentItemType() != InlineItemText {
 			continue
 		}
-		_, size := r.textSpan()
-		isReshaped := r.isReshapedToMeasure()
-		if isReshaped || r.isStartOfParagraph {
-			size = data.shapeInStyle(r, r.EffectiveStyle(), false).size
-		}
+		size := data.shapeInStyle(r, r.EffectiveStyle(), false).size
 		flexible := size
-		if isReshaped {
+		if r.isReshapedToMeasure() {
 			flexible = data.sizeWithoutFixedSpacing(r, false)
 		}
 		flexibleTotalSize += max(flexible*scale+size-flexible, 0)
