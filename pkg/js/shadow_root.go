@@ -26,7 +26,7 @@ var documentFragmentMembers = []string{
 	"children", "firstElementChild", "lastElementChild", "childElementCount",
 	"append", "prepend", "replaceChildren",
 	"querySelector", "querySelectorAll",
-	"addEventListener", "removeEventListener",
+	"addEventListener", "removeEventListener", "dispatchEvent",
 }
 
 // shadowRootMembers are ShadowRoot's own members (dom/shadow_root.idl), and

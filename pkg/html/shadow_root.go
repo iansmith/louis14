@@ -188,7 +188,7 @@ func (n *Node) UserAgentShadowRoot() *ShadowRoot {
 // Node::ContainingShadowRoot (core/dom/node.cc:2130-2133 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (n *Node) ContainingShadowRoot() *ShadowRoot {
-	return n.treeRoot().AsShadowRoot()
+	return n.TreeRoot().AsShadowRoot()
 }
 
 // ParentElementShadowRoot mirrors Node::ParentElementShadowRoot

@@ -412,35 +412,44 @@ const (
 	popoverClosed = "closed"
 )
 
-// toggleEventSource returns the source an event at element shows: source, or
-// the host of the outermost shadow tree around it that element is not in too.
-// Mirrors ToggleEvent::source (core/events/toggle_event.cc:67-69) and
-// TreeScope::Retarget (core/dom/tree_scope.cc:663-702 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). An event of louis14 reaches no
-// listener in another tree than element's, so one answer is for all of them.
-func toggleEventSource(element, source *html.Node) *html.Node {
-	for scope := element.TreeScope(); ; {
-		host := source.OwnerShadowHost()
-		if host == nil || source.TreeScope().IsInclusiveAncestorTreeScopeOf(scope) {
-			return source
+// retarget returns node as a listener in the tree of scope may know of it:
+// node, or the host of the outermost shadow tree around it that scope is not
+// in too. Mirrors TreeScope::Retarget (core/dom/tree_scope.cc:663-702 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func retarget(scope *html.TreeScope, node *html.Node) *html.Node {
+	for {
+		host := node.OwnerShadowHost()
+		if host == nil || node.TreeScope().IsInclusiveAncestorTreeScopeOf(scope) {
+			return node
 		}
-		source = host
+		node = host
 	}
 }
 
 // dispatchToggleEvent fires a ToggleEvent (core/events/toggle_event.idl:7-12 @
 // feb46ee808abee961e9321277b70b55697d3f8ad) at element, and returns whether
-// it was canceled.
+// it was canceled. The source the event shows is for the listener that reads
+// it, and for the document's when there is none (ToggleEvent::source,
+// core/events/toggle_event.cc:67-69, and Event::Retarget,
+// core/dom/events/event.cc:296-307 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (ctx *domContext) dispatchToggleEvent(element *html.Node, typ string, cancelable bool, oldState, newState string, source *html.Node) (canceled bool) {
-	event := ctx.newDOMEvent(typ, false, cancelable, ctx.elementProxy(element))
-	sourceValue := goja.Null()
-	if source != nil {
-		event.composed = true
-		sourceValue = ctx.elementProxy(toggleEventSource(element, source))
+	event := ctx.newDOMEvent(typ, false, cancelable)
+	object := ctx.eventObject(event)
+	readOnlyAttribute(object, "oldState", ctx.vm.ToValue(oldState))
+	readOnlyAttribute(object, "newState", ctx.vm.ToValue(newState))
+	if source == nil {
+		readOnlyAttribute(object, "source", goja.Null())
+	} else {
+		event.composed, event.relatedTarget = true, source
+		defineReadOnlyAttribute(ctx.vm, object, goja.FLAG_FALSE, "source", func() goja.Value {
+			current := event.currentTarget
+			if current == nil || current == ctx.window {
+				current = ctx.documentOf(source).Root
+			}
+			return ctx.elementProxy(retarget(current.TreeScope(), source))
+		})
 	}
-	readOnlyAttribute(event.obj, "oldState", ctx.vm.ToValue(oldState))
-	readOnlyAttribute(event.obj, "newState", ctx.vm.ToValue(newState))
-	readOnlyAttribute(event.obj, "source", sourceValue)
 	ctx.dispatchDOMEvent(element, event)
 	return event.defaultPrevented
 }

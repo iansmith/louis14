@@ -186,7 +186,7 @@ func (n *Node) checkedInRestOfRadioGroup() iter.Seq[*Node] {
 			}
 			return true
 		}
-		walk(n.treeRoot())
+		walk(n.TreeRoot())
 	}
 }
 

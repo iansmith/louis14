@@ -1,0 +1,1 @@
+type 61 d800;CustomEvent dfff d800;MessageEvent d800,61 dc00,d801;initMessageEvent dc00,fffd,78 dfff;dispatch 64 d800;64 d800 hears 64 d800;dispatch 64 d801;64 d801 hears 64 d801;dispatch 64 fffd;64 fffd hears 64 fffd;dispatch 64 d83d de00;64 d83d de00 hears 64 d83d de00;dispatch 64 d802;a removed listener ran;contains true;

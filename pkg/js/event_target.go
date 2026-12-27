@@ -1,11 +1,15 @@
 package js
 
 import (
+	"slices"
+
 	"github.com/dop251/goja"
 	"github.com/dop251/goja/ast"
 	"github.com/dop251/goja/parser"
+	"github.com/iansmith/catherine/jsbinding"
 
 	"louis14/pkg/html"
+	"louis14/pkg/js/bindings"
 )
 
 // registeredEventListener is one addEventListener registration on a node:
@@ -30,14 +34,6 @@ type registeredEventListener struct {
 	body       string
 }
 
-// Event phases (Event.eventPhase), as in core/dom/events/event.h.
-const (
-	eventPhaseNone      = 0
-	eventPhaseCapturing = 1
-	eventPhaseAtTarget  = 2
-	eventPhaseBubbling  = 3
-)
-
 // eventListenerOption reads an option of addEventListener /
 // removeEventListener's third argument: an object is an options dictionary
 // (a Boolean wrapper object too, as WebIDL converts any object in the union
@@ -56,20 +52,30 @@ func eventListenerOption(options goja.Value, name string) bool {
 	return options != nil && options.ToBoolean()
 }
 
+// eventListenerArguments converts the first two arguments of a call of method,
+// addEventListener or removeEventListener: the event type, and the listener,
+// which is an object or null or undefined (core/dom/events/event_target.idl @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (ctx *domContext) eventListenerArguments(method string, call goja.FunctionCall) (typ string, listener goja.Value) {
+	context := failedToExecute(method, "EventTarget")
+	requireArgumentCount(ctx.vm, context, call.Arguments, 2)
+	typ = jsbinding.ToDOMString[string](ctx.bindings, toDOMString(ctx.vm, context, call.Arguments[0]))
+	listener = call.Arguments[1]
+	if _, isObject := listener.(*goja.Object); !isObject && !goja.IsNull(listener) && !goja.IsUndefined(listener) {
+		throwTypeError(ctx.vm, context+"parameter 2 is not of type 'Object'.")
+	}
+	return typ, listener
+}
+
 // addEventListener registers call's (type, callback, options) on target,
-// ignoring a registration with the same callback and capture flag. Mirrors
+// ignoring a registration with the same callback and capture flag. A callback
+// that is an object and no function, whose handleEvent Blink calls, is not
+// ported, and is ignored as null is. Mirrors
 // EventTarget::AddEventListenerInternal (event_target.cc:583-) over
 // EventListenerMap::Add.
-func (ctx *domContext) addEventListener(target *html.Node, call goja.FunctionCall) {
-	if len(call.Arguments) < 2 {
-		return
-	}
-	raw := call.Arguments[1]
-	fn, ok := goja.AssertFunction(raw)
-	if !ok {
-		return
-	}
-	typ := call.Arguments[0].String()
+func (ctx *domContext) addEventListener(target *html.Node, call goja.FunctionCall) goja.Value {
+	typ, raw := ctx.eventListenerArguments("addEventListener", call)
+	fn, callable := goja.AssertFunction(raw)
 	options := call.Argument(2)
 	listener := &registeredEventListener{
 		raw:     raw,
@@ -78,12 +84,16 @@ func (ctx *domContext) addEventListener(target *html.Node, call goja.FunctionCal
 		once:    eventListenerOption(options, "once"),
 		passive: eventListenerOption(options, "passive"),
 	}
+	if !callable {
+		return goja.Undefined()
+	}
 	for _, l := range ctx.eventListeners[target][typ] {
 		if !l.attribute && l.capture == listener.capture && l.raw.StrictEquals(raw) {
-			return
+			return goja.Undefined()
 		}
 	}
 	ctx.appendListener(target, typ, listener)
+	return goja.Undefined()
 }
 
 // appendListener adds l to target's typ listeners, recording target's
@@ -323,16 +333,13 @@ func (ctx *domContext) hasListenerType(typ string) bool {
 // removeEventListener removes the registration of call's (type, callback)
 // with the same capture flag. Mirrors EventTarget::removeEventListener
 // (event_target.cc:728-770).
-func (ctx *domContext) removeEventListener(target *html.Node, call goja.FunctionCall) {
-	if len(call.Arguments) < 2 {
-		return
-	}
-	typ := call.Arguments[0].String()
-	raw := call.Arguments[1]
+func (ctx *domContext) removeEventListener(target *html.Node, call goja.FunctionCall) goja.Value {
+	typ, raw := ctx.eventListenerArguments("removeEventListener", call)
 	capture := eventListenerOption(call.Argument(2), "capture")
 	ctx.removeRegisteredListener(target, typ, func(l *registeredEventListener) bool {
 		return !l.attribute && l.capture == capture && l.raw.StrictEquals(raw)
 	})
+	return goja.Undefined()
 }
 
 // removeRegisteredListener removes target's typ listeners that match,
@@ -353,106 +360,18 @@ func (ctx *domContext) removeRegisteredListener(target *html.Node, typ string, m
 }
 
 // eventTargetValue is the JS object for node: the global object for the
-// window, the document object for the Document node, else node's proxy.
+// window, a document's for its Document node, else node's proxy.
 func (ctx *domContext) eventTargetValue(node *html.Node) goja.Value {
-	switch node {
-	case ctx.window:
+	if node == ctx.window {
 		return ctx.vm.GlobalObject()
-	case ctx.doc.Root:
-		return ctx.vm.Get("document")
 	}
-	return ctx.elementProxy(node)
-}
-
-// domEvent is an event: its JS object, and the state Blink's Event has for it
-// (core/dom/events/event.h:374-401 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
-type domEvent struct {
-	obj                           *goja.Object
-	typ                           string
-	bubbles, cancelable, composed bool
-	target, currentTarget         goja.Value
-	eventPhase                    int
-	stopped, stoppedNow           bool
-	defaultPrevented              bool
-	// isTrusted is whether the engine dispatches the event, not script.
-	isTrusted bool
-	// handlingPassive is whether a passive listener is running.
-	handlingPassive bool
-	// At a node that is its target an event runs the listeners that capture,
-	// then the others. One of these is set for each of the two steps
-	// (event.h:180-199, :179-198 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	fireOnlyCaptureListenersAtTarget    bool
-	fireOnlyNonCaptureListenersAtTarget bool
-}
-
-// newEventTypeInfo makes the prototype of events, with the members of Event
-// the engine has (core/dom/events/event.idl:27-54 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). There is no Event interface
-// object: the events script can make are those of MessageEvent, whose
-// prototype inherits from this one.
-func newEventTypeInfo(vm *goja.Runtime) *wrapperTypeInfo[domEvent] {
-	const name = "Event"
-	info := &wrapperTypeInfo[domEvent]{vm: vm, name: name, slot: goja.NewSymbol(name), prototype: vm.NewObject()}
-	// isTrusted is [LegacyUnforgeable], an accessor of each event itself, for
-	// which all events have one getter (in Chrome those of one interface).
-	isTrusted := info.operation("get isTrusted", 0, func(ev *domEvent, _ goja.FunctionCall) goja.Value { return vm.ToValue(ev.isTrusted) })
-	info.wrapped = func(ev *domEvent, wrapper *goja.Object) {
-		ev.obj = wrapper
-		_ = wrapper.DefineAccessorProperty("isTrusted", isTrusted, nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
-	}
-	info.attribute("type", func(ev *domEvent) goja.Value { return vm.ToValue(ev.typ) }, nil)
-	info.attribute("target", func(ev *domEvent) goja.Value { return ev.target }, nil)
-	info.attribute("currentTarget", func(ev *domEvent) goja.Value { return ev.currentTarget }, nil)
-	info.attribute("eventPhase", func(ev *domEvent) goja.Value { return vm.ToValue(ev.eventPhase) }, nil)
-	info.attribute("bubbles", func(ev *domEvent) goja.Value { return vm.ToValue(ev.bubbles) }, nil)
-	info.attribute("cancelable", func(ev *domEvent) goja.Value { return vm.ToValue(ev.cancelable) }, nil)
-	info.attribute("defaultPrevented", func(ev *domEvent) goja.Value { return vm.ToValue(ev.defaultPrevented) }, nil)
-	info.attribute("composed", func(ev *domEvent) goja.Value { return vm.ToValue(ev.composed) }, nil)
-	info.attribute("srcElement", func(ev *domEvent) goja.Value { return ev.target }, nil)
-	for _, method := range []struct {
-		name string
-		run  func(ev *domEvent)
-	}{
-		{"stopPropagation", func(ev *domEvent) { ev.stopped = true }},
-		{"stopImmediatePropagation", func(ev *domEvent) { ev.stopped, ev.stoppedNow = true, true }},
-		{"preventDefault", (*domEvent).preventDefault},
-	} {
-		info.method(method.name, 0, func(ev *domEvent, _ goja.FunctionCall) goja.Value {
-			method.run(ev)
-			return goja.Undefined()
-		})
-	}
-	return info
-}
-
-// newUnwrappedEvent is the state of an event of type typ before its dispatch
-// at target; the interface of the event makes its JS object.
-func newUnwrappedEvent(typ string, bubbles, cancelable bool, target goja.Value) *domEvent {
-	return &domEvent{typ: typ, bubbles: bubbles, cancelable: cancelable, target: target, currentTarget: goja.Null()}
-}
-
-// newDOMEvent creates an event of type typ to dispatch at target.
-func (ctx *domContext) newDOMEvent(typ string, bubbles, cancelable bool, target goja.Value) *domEvent {
-	ev := newUnwrappedEvent(typ, bubbles, cancelable, target)
-	ctx.eventType.wrap(ev)
-	return ev
-}
-
-// preventDefault cancels the event if it can be canceled and no passive
-// listener is running. Mirrors Event::preventDefault
-// (core/dom/events/event.cc:243-260 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
-func (ev *domEvent) preventDefault() {
-	if ev.cancelable && !ev.handlingPassive {
-		ev.defaultPrevented = true
-	}
+	return ctx.nodeOrDocumentValue(node)
 }
 
 // dispatchEvent dispatches a typ event at target. No event louis14 dispatches
 // this way can be canceled in Blink.
 func (ctx *domContext) dispatchEvent(target *html.Node, typ string, bubbles bool) {
-	ctx.dispatchDOMEvent(target, ctx.newDOMEvent(typ, bubbles, false, ctx.eventTargetValue(target)))
+	ctx.dispatchDOMEvent(target, ctx.newDOMEvent(typ, bubbles, false))
 }
 
 // dispatchEventWithInit is dispatchEvent for an event of an interface with
@@ -460,95 +379,92 @@ func (ctx *domContext) dispatchEvent(target *html.Node, typ string, bubbles bool
 // dispatch. bubbles and cancelable are what the interface's constructor in
 // Blink gives its events.
 func (ctx *domContext) dispatchEventWithInit(target *html.Node, typ string, bubbles, cancelable bool, init func(event *goja.Object)) {
-	ev := ctx.newDOMEvent(typ, bubbles, cancelable, ctx.eventTargetValue(target))
-	init(ev.obj)
+	ev := ctx.newDOMEvent(typ, bubbles, cancelable)
+	init(ctx.eventObject(ev))
 	ctx.dispatchDOMEvent(target, ev)
 }
 
-// dispatchDOMEvent dispatches ev at target along its ancestor path to the
-// document and the window: capture listeners from the top down to the target,
-// the target's listeners, then, if the event bubbles, bubble listeners back
-// up; stopPropagation ends the dispatch after the current step. Mirrors
-// EventDispatcher::Dispatch / DispatchEventAtCapturing /
-// DispatchEventAtBubbling (core/dom/events/event_dispatcher.cc:181-370 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Event handler attributes run
-// as entries of their target's list.
-//
-// The window is the last step of the path of an event whose path reaches
-// the document, unless the event is a load event (WindowEventContext's
-// constructor, core/dom/events/window_event_context.cc:39-58 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): its capture listeners run
-// first and its other listeners last (WindowEventContext::
-// HandleLocalEvents, :60-73, called at event_dispatcher.cc:305-308 and
-// :371-374). A target that is no node has no path (dispatchEventInternal).
-func (ctx *domContext) dispatchDOMEvent(target *html.Node, ev *domEvent) {
-	ev.isTrusted = true
-	if target == ctx.window || isEventTargetStandIn(target) {
-		ctx.dispatchEventInternal(target, ev)
-		return
-	}
-	var path []*html.Node
-	for n := target; n != nil; n = n.Parent {
-		path = append(path, n)
-	}
-	throughWindow := ev.typ != eventTypeLoad && path[len(path)-1] == ctx.doc.Root
-	// After dispatch the event has no current target and phase NONE, and its
-	// target is the WindowEventContext's, which a load event has none of
-	// (EventDispatcher::DispatchEventPostProcess, event_dispatcher.cc:393-404,
-	// :582, WindowEventContext's constructor, window_event_context.cc:40-62 @
-	// feb46ee808abee961e9321277b70b55697d3f8ad); nor has one that ends at a
-	// shadow root, which keeps its target here.
-	defer func() {
-		ev.currentTarget, ev.eventPhase = goja.Null(), eventPhaseNone
-		if ev.typ == eventTypeLoad {
-			ev.target = goja.Null()
-		}
-	}()
-	if throughWindow {
-		ctx.fireEventListeners(ctx.window, ev, eventPhaseCapturing)
-		if ev.stopped {
-			return
-		}
-	}
-	for i := len(path) - 1; i >= 0; i-- {
-		phase := eventPhaseCapturing
-		if path[i] == target {
-			phase = eventPhaseAtTarget
-			ev.fireOnlyCaptureListenersAtTarget = true
-		}
-		ctx.fireEventListeners(path[i], ev, phase)
-		ev.fireOnlyCaptureListenersAtTarget = false
-		if ev.stopped {
-			return
-		}
-	}
-	for i, node := range path {
-		phase := eventPhaseBubbling
-		if i == 0 {
-			phase = eventPhaseAtTarget
-			ev.fireOnlyNonCaptureListenersAtTarget = true
-		} else if !ev.bubbles {
-			return
-		}
-		ctx.fireEventListeners(node, ev, phase)
-		ev.fireOnlyNonCaptureListenersAtTarget = false
-		if ev.stopped {
-			return
-		}
-	}
-	if ev.bubbles && throughWindow {
-		ctx.fireEventListeners(ctx.window, ev, eventPhaseBubbling)
-	}
+// dispatchDOMEvent dispatches ev, an event of the engine's own, at target
+// (EventTarget::DispatchEvent, core/dom/events/event_target.cc:883-888 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (ctx *domContext) dispatchDOMEvent(target *html.Node, ev event) {
+	ev.state().isTrusted = true
+	ctx.dispatchEventInternal(target, ev)
 }
 
-// dispatchEventInternal dispatches ev at target, an event target that is no
-// node: there is no path, and its listeners run in the order they were added,
-// whether they capture or not. Mirrors EventTarget::DispatchEventInternal
-// (event_target.cc:890-901 @ feb46ee808abee961e9321277b70b55697d3f8ad, :870-881 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (ctx *domContext) dispatchEventInternal(target *html.Node, ev *domEvent) {
-	ctx.fireEventListeners(target, ev, eventPhaseAtTarget)
-	ev.currentTarget, ev.eventPhase = goja.Null(), eventPhaseNone
+// dispatchEventInternal dispatches ev at target. A target that is no node has
+// no path, and its listeners run in the order they were added, whether they
+// capture or not. Mirrors EventTarget::DispatchEventInternal
+// (event_target.cc:890-901 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :870-881 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and Node's, which is
+// EventDispatcher::Dispatch (core/dom/events/event_dispatcher.cc:219-299 @
+// feb46ee8), with what DispatchEventPostProcess (:393-404, :582) leaves the
+// event with.
+func (ctx *domContext) dispatchEventInternal(target *html.Node, ev event) {
+	state := ev.state()
+	if target == ctx.window || isEventTargetStandIn(target) {
+		state.target, state.eventPhase = target, bindings.EventATTARGET
+		ctx.fireEventListeners(target, ev)
+	} else {
+		state.path = ctx.newEventPath(target, state.typ, state.composed, state.relatedTarget)
+		if !state.stopped {
+			ctx.dispatchAlongPath(state.path, ev)
+		}
+		state.stopped, state.stoppedNow = false, false
+		state.target = state.path.windowTarget
+	}
+	state.currentTarget, state.eventPhase = nil, bindings.EventNONE
+}
+
+// dispatchAlongPath runs the listeners of the targets of path: those that
+// capture from the window down to the event's target, then the others from the
+// target up, for an event that does not bubble only those of a node that is
+// its target, as the host of a shadow tree the event comes from is for its own
+// tree; stopPropagation ends the dispatch after the current step. Event
+// handler attributes run as entries of their target's list. Mirrors
+// EventDispatcher::DispatchEventAtCapturing and DispatchEventAtBubbling
+// (core/dom/events/event_dispatcher.cc:317-391 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (ctx *domContext) dispatchAlongPath(path *eventPath, ev event) {
+	state := ev.state()
+	fireAtWindow := func(phase uint16) {
+		if path.window != nil {
+			state.target, state.eventPhase = path.windowTarget, phase
+			ctx.fireEventListeners(path.window, ev)
+		}
+	}
+	fireAtWindow(bindings.EventCAPTURINGPHASE)
+	for _, context := range slices.Backward(path.nodes) {
+		if state.stopped {
+			return
+		}
+		state.target, state.eventPhase = context.tree.target, bindings.EventCAPTURINGPHASE
+		if context.node == state.target {
+			state.eventPhase = bindings.EventATTARGET
+			state.fireOnlyCaptureListenersAtTarget = true
+		}
+		ctx.fireEventListeners(context.node, ev)
+		state.fireOnlyCaptureListenersAtTarget = false
+	}
+	for _, context := range path.nodes {
+		if state.stopped {
+			return
+		}
+		atTarget := context.node == context.tree.target
+		if !atTarget && !state.bubbles {
+			continue
+		}
+		state.target, state.eventPhase = context.tree.target, bindings.EventBUBBLINGPHASE
+		if atTarget {
+			state.eventPhase = bindings.EventATTARGET
+			state.fireOnlyNonCaptureListenersAtTarget = true
+		}
+		ctx.fireEventListeners(context.node, ev)
+		state.fireOnlyNonCaptureListenersAtTarget = false
+	}
+	if state.bubbles && !state.stopped {
+		fireAtWindow(bindings.EventBUBBLINGPHASE)
+	}
 }
 
 // shouldFire reports whether the listener is one for ev's phase. Mirrors
@@ -557,20 +473,20 @@ func (ctx *domContext) dispatchEventInternal(target *html.Node, ev *domEvent) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (l *registeredEventListener) shouldFire(ev *domEvent) bool {
 	switch {
-	case ev.fireOnlyCaptureListenersAtTarget, ev.eventPhase == eventPhaseCapturing:
+	case ev.fireOnlyCaptureListenersAtTarget, ev.eventPhase == bindings.EventCAPTURINGPHASE:
 		return l.capture
-	case ev.fireOnlyNonCaptureListenersAtTarget, ev.eventPhase == eventPhaseBubbling:
+	case ev.fireOnlyNonCaptureListenersAtTarget, ev.eventPhase == bindings.EventBUBBLINGPHASE:
 		return !l.capture
 	}
 	return true
 }
 
-// fireEventListeners calls node's listeners for ev in phase (shouldFire), in
+// fireEventListeners calls node's listeners for ev in its phase (shouldFire), in
 // registration order, with node as `this` and currentTarget. A listener
 // removed while the event is dispatched does not run; a once listener is
-// removed before it runs; an exception in one listener is reported and does
-// not stop the others; none runs once one has removed the document's frame
-// (canEnterScript). Mirrors EventTarget::FireEventListeners
+// removed before it runs; an exception in one listener does not stop the
+// others, and is dropped, where Blink reports it; none runs once one has
+// removed the document's frame (canEnterScript). Mirrors EventTarget::FireEventListeners
 // (event_target.cc:977-1113 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 //
 // An event handler, unlike a listener, cancels the event by returning false
@@ -578,23 +494,24 @@ func (l *registeredEventListener) shouldFire(ev *domEvent) bool {
 // 54-209 @ feb46ee808abee961e9321277b70b55697d3f8ad). Its special cases are
 // for events louis14 does not dispatch: true cancels an ErrorEvent at the
 // window, and any string a beforeunload event.
-func (ctx *domContext) fireEventListeners(node *html.Node, ev *domEvent, phase int) {
-	listeners := ctx.eventListeners[node][ev.typ]
-	// eventTargetValue reads the global document, for which script can define a
-	// getter.
-	if len(listeners) == 0 || !ctx.canEnterScript() {
+func (ctx *domContext) fireEventListeners(node *html.Node, ev event) {
+	state := ev.state()
+	state.currentTarget = node
+	listeners := ctx.eventListeners[node][state.typ]
+	shouldFire := func(l *registeredEventListener) bool { return l.shouldFire(state) }
+	if !slices.ContainsFunc(listeners, shouldFire) || !ctx.canEnterScript() {
 		return
 	}
-	ev.currentTarget, ev.eventPhase = ctx.eventTargetValue(node), phase
-	for _, l := range append([]*registeredEventListener(nil), listeners...) {
-		if l.removed || !l.shouldFire(ev) {
+	currentTarget, object := ctx.eventTargetValue(node), ctx.eventObject(ev)
+	for _, l := range slices.Clone(listeners) {
+		if l.removed || !shouldFire(l) {
 			continue
 		}
-		if ev.stoppedNow || !ctx.canEnterScript() {
+		if state.stoppedNow || !ctx.canEnterScript() {
 			break
 		}
 		if l.once {
-			ctx.removeRegisteredListener(node, ev.typ, func(r *registeredEventListener) bool { return r == l })
+			ctx.removeRegisteredListener(node, state.typ, func(r *registeredEventListener) bool { return r == l })
 		}
 		if l.uncompiled {
 			ctx.compileContentAttributeHandler(node, l)
@@ -603,13 +520,13 @@ func (ctx *domContext) fireEventListeners(node *html.Node, ev *domEvent, phase i
 			// A content attribute whose body did not compile.
 			continue
 		}
-		ev.handlingPassive = l.passive
-		result, err := l.fn(ev.currentTarget, ev.obj)
+		state.handlingPassive = l.passive
+		result, err := l.fn(currentTarget, object)
 		// A native function, such as Reflect.get, can return no value.
 		if err == nil && l.attribute && result != nil && result.StrictEquals(ctx.vm.ToValue(false)) {
-			ev.preventDefault()
+			state.PreventDefault()
 		}
-		ev.handlingPassive = false
+		state.handlingPassive = false
 	}
 }
 
@@ -633,9 +550,9 @@ const (
 // DispatchEvent(load_event, document()) leaves the event's current target and
 // phase as they are.
 func (ctx *domContext) dispatchWindowLoadEvent() {
-	ev := ctx.newDOMEvent(eventTypeLoad, false, false, ctx.eventTargetValue(ctx.doc.Root))
-	ev.isTrusted = true
-	ctx.fireEventListeners(ctx.window, ev, eventPhaseAtTarget)
+	ev := ctx.newDOMEvent(eventTypeLoad, false, false)
+	ev.isTrusted, ev.target, ev.eventPhase = true, ctx.doc.Root, bindings.EventATTARGET
+	ctx.fireEventListeners(ctx.window, ev)
 }
 
 // The values of document.readyState (V8DocumentReadyState).
