@@ -52,11 +52,16 @@ func arabicFont(t *testing.T) *Font {
 // wptFont is the font of a file of the WPT fonts directory.
 func wptFont(t *testing.T, family, file string) *Font {
 	t.Helper()
-	fr := NewFontRegistry()
-	path := registerTestFace(t, fr, family, file, func(url string) ([]byte, error) {
+	return registeredFont(t, family, file, func(url string) ([]byte, error) {
 		return os.ReadFile("../visualtest/testdata/wpt-css3/fonts/" + url)
 	})
-	return configWithRegistry(fr).NewFontForPath(path)
+}
+
+// registeredFont is the font of an @font-face face of the file fetch reads.
+func registeredFont(t *testing.T, family, file string, fetch func(url string) ([]byte, error)) *Font {
+	t.Helper()
+	fr := NewFontRegistry()
+	return configWithRegistry(fr).NewFontForPath(registerTestFace(t, fr, family, file, fetch))
 }
 
 // shapeText shapes the characters start to end of text; all with end < 0.
@@ -841,5 +846,38 @@ func TestShapeResultCopyRangeMergesOneRun(t *testing.T) {
 		if got := len(target.Runs); got != tc.runs {
 			t.Errorf("direction %v: %d runs, want %d", tc.direction, got, tc.runs)
 		}
+	}
+}
+
+// The runs of a result keep their sizes where it is copied, and runs of two
+// sizes are not merged (ShapeResultRun::CanMerge compares font_data_,
+// shaping/shape_result_run.h:200 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestShapeResultRunSize(t *testing.T) {
+	font := latinFont()
+	const text = "AbA"
+	result := NewHarfBuzzShaper(text).Shape(font, FontDescription{Size: 20, VariantCaps: FontVariantCapsSmallCaps}, geometry.DirectionLTR, 0, len(text))
+	sizes := func(r *ShapeResult) (sizes []float64) {
+		for _, run := range r.Runs {
+			sizes = append(sizes, run.FontSize)
+		}
+		return sizes
+	}
+	want := []float64{20, 14, 20}
+	if got := sizes(result); !slices.Equal(got, want) {
+		t.Fatalf("sizes = %v, want %v", got, want)
+	}
+	copied := CreateEmptyShapeResult(result)
+	for i := range len(text) {
+		result.CopyRange(i, i+1, copied)
+	}
+	if got := sizes(copied); !slices.Equal(got, want) {
+		t.Errorf("sizes of the copy = %v, want %v", got, want)
+	}
+	if got := sizes(result.View().CreateShapeResult()); !slices.Equal(got, want) {
+		t.Errorf("sizes of the result of a view = %v, want %v", got, want)
+	}
+	tabs := CreateForTabulationCharacters(font.Shape(" ", nil, 20, nil), geometry.DirectionLTR, 10, 10, 0, 1)
+	if got := sizes(tabs); !slices.Equal(got, []float64{20}) {
+		t.Errorf("size of a tab = %v, want 20", got)
 	}
 }

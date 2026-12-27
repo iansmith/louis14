@@ -188,12 +188,19 @@ func metricsOverrideOf(face css.FontFaceRule) MetricsOverride {
 	return MetricsOverride{Ascent: face.AscentOverride, Descent: face.DescentOverride, LineGap: face.LineGapOverride}
 }
 
+// faceSizeAdjust is the size-adjust descriptor of a registered face.
+type faceSizeAdjust struct {
+	ratio float64
+	// unadjustedPath is the path of the face without the descriptor.
+	unadjustedPath string
+}
+
 // sizeAdjustByPath maps the synthetic path of a registered face to its
-// size-adjust descriptor, as a ratio. It is the process's and not a
-// registry's because the path alone names the font data with its descriptors
+// size-adjust descriptor and its path without it. It is the process's and not
+// a registry's because the path alone names the font data with its descriptors
 // applied (registeredFontFamily hashes size-adjust into it), and the fonts
 // opened by path (openFont, the renderer's openFont) are the process's too.
-var sizeAdjustByPath sync.Map // string → float64
+var sizeAdjustByPath sync.Map // string → faceSizeAdjust
 
 // EffectiveFontSize is the size the font at fontPath is instantiated at for
 // a style whose font size is fontSize: fontSize times the size-adjust
@@ -224,9 +231,20 @@ func EffectiveFontSize(fontPath string, fontSize float64) float64 {
 		fontSize = size * (math.Round(fontSize) / math.Round(adjustedSize))
 	}
 	if sizeAdjust, ok := sizeAdjustByPath.Load(baseFontPath(fontPath)); ok {
-		fontSize *= sizeAdjust.(float64)
+		fontSize *= sizeAdjust.(faceSizeAdjust).ratio
 	}
 	return fontSize
+}
+
+// withoutSizeAdjust returns the path of the font at fontPath, which has no
+// sizes (UnsizedFontPath), without the size-adjust descriptor of its face, and
+// at the same variation position.
+func withoutSizeAdjust(fontPath string) string {
+	base := baseFontPath(fontPath)
+	if sizeAdjust, ok := sizeAdjustByPath.Load(base); ok {
+		return sizeAdjust.(faceSizeAdjust).unadjustedPath + fontPath[len(base):]
+	}
+	return fontPath
 }
 
 // sizedPathSeparator precedes each of the two sizes of a sized path.
@@ -349,7 +367,7 @@ func (fr *FontRegistry) RegisterFontFace(face css.FontFaceRule, srcURL string, f
 	path := entry.path()
 	entry.axes = typefaceForPath(path).axes
 	if face.SizeAdjust != nil {
-		sizeAdjustByPath.Store(path, *face.SizeAdjust)
+		sizeAdjustByPath.Store(path, faceSizeAdjust{*face.SizeAdjust, entry.unadjustedPath()})
 	}
 	fr.mu.Lock()
 	fr.entries = append(fr.entries, entry)

@@ -225,7 +225,7 @@ func TestExtractShapeResultsClusterWithOneNotdefGlyphIsNotdef(t *testing.T) {
 	queued := false
 	result := &ShapeResult{}
 	stage := kIntermediate
-	NewHarfBuzzShaper(text).extractShapeResults(rc, &queued, len(text), FontDataForRangeSet{fontPath: "A1"}, glyphs, language.Latin, canvasRotationRegular, &stage, result)
+	NewHarfBuzzShaper(text).extractShapeResults(rc, &queued, len(text), fontPlatformData{fontPath: "A1"}, glyphs, language.Latin, canvasRotationRegular, &stage, result)
 	queue := rc.reshapeQueue
 
 	wantQueue := []reshapeQueueItem{{action: kReshapeQueueNextFont}, {kReshapeQueueRange, 1, 1}}
