@@ -131,6 +131,42 @@ func TestShape_WholePixelFallbackSpaces(t *testing.T) {
 	}
 }
 
+// Small capitals are whole pixels wide without subpixel positioning, those of a
+// font without them at the size they are drawn at. Each time the setting changes
+// they are shaped anew. The widths are Chrome 159's.
+func TestShape_WholePixelSmallCaps(t *testing.T) {
+	useOwnFontSlots(t)
+	const text = "AVATAR avatar To"
+	synthesized, own := latinFont(), libertineFont(t)
+	for _, tc := range []struct {
+		name string
+		font *Font
+		size float64
+		want []float64
+	}{
+		{"synthesized", synthesized, 16, []float64{10, 10, 10, 9, 12, 11, 4, 7, 7, 7, 6, 8, 7, 4, 10, 8}},
+		{"synthesized", synthesized, 17, []float64{10, 10, 10, 9, 12, 11, 4, 7, 7, 8, 6, 9, 8, 4, 10, 9}},
+		{"synthesized", synthesized, 20.4, []float64{11, 11, 12, 10, 14, 13, 5, 8, 8, 8, 8, 10, 9, 5, 12, 10}},
+		{"the font's", own, 16, []float64{9, 8, 10, 8, 11, 9, 4, 8, 8, 8, 7, 9, 8, 4, 8, 9}},
+		{"the font's", own, 17, []float64{10, 9, 11, 9, 12, 10, 4, 9, 8, 9, 7, 10, 9, 4, 9, 10}},
+		{"the font's", own, 20.4, []float64{12, 11, 13, 11, 14, 12, 5, 11, 10, 11, 9, 12, 10, 5, 11, 11}},
+	} {
+		description := FontDescription{Size: tc.size, VariantCaps: FontVariantCapsSmallCaps}
+		for range 2 {
+			_, off := inBothSettings(t, func() []testGlyph {
+				return visualGlyphs(NewHarfBuzzShaper(text).Shape(tc.font, description, geometry.DirectionLTR, 0, len(text)))
+			})
+			var got []float64
+			for _, g := range off {
+				got = append(got, g.advance)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("%s, %vpx: advances %v, want %v", tc.name, tc.size, got, tc.want)
+			}
+		}
+	}
+}
+
 // The widths of a text follow the setting each time it changes: what was
 // measured with the other value is not used.
 func TestSetSubpixelPositioning_BothWays(t *testing.T) {
