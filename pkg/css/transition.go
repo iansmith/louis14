@@ -49,8 +49,12 @@ import (
 //     compares typed values).
 //   - `transition: all` covers the longhands either style sets, not Blink's
 //     PropertiesForTransitionAll list, and no custom property.
-//   - transition-behavior is not ported: a pair that does not interpolate
-//     never transitions.
+//   - Of transition-behavior: allow-discrete, only a transition of a property
+//     that Blink does not interpolate (isInterpolable) and whose values are
+//     lengths, numbers or colors is ported. Any other pair that does not
+//     interpolate, as two keywords, never transitions. The value is read from
+//     the longhand only, not from the `transition` shorthand, and the longhand
+//     applies also when the shorthand comes after it.
 //   - There are no registered custom properties (@property), and a custom
 //     property transitions when its two values interpolate as a length, a
 //     number or a color, as if it were registered with that syntax. Blink
@@ -66,11 +70,13 @@ import (
 //     an effect stack.
 
 // resolvedTransition is one entry of a style's transition list: a property
-// name (a longhand, `all` or `none`) with its timing. Mirrors one index of
+// name (a longhand, `all` or `none`) with its timing and whether its
+// transition-behavior is allow-discrete. Mirrors one index of
 // Blink CSSTransitionData (core/animation/css/css_transition_data.h).
 type resolvedTransition struct {
-	property string
-	timing   Timing
+	property      string
+	timing        Timing
+	allowDiscrete bool
 }
 
 // resolveTransitions reads the transition-* longhands (falling back to the
@@ -91,6 +97,7 @@ func resolveTransitions(style *Style) []resolvedTransition {
 		}
 		return strings.TrimSpace(list[i%len(list)])
 	}
+	behaviors := SplitTopLevelCommas(getOr(style, "transition-behavior", "normal"))
 	var out []resolvedTransition
 	for i, p := range props {
 		// The value keeps an alias ident; the transition is its target's
@@ -108,6 +115,7 @@ func resolveTransitions(style *Style) []resolvedTransition {
 				Fill:              FillBackwards,
 				TimingFunction:    parseTimingFunction(repeated(timingFns, i, "ease")),
 			},
+			allowDiscrete: strings.EqualFold(repeated(behaviors, i, "normal"), "allow-discrete"),
 		})
 	}
 	return out
@@ -164,19 +172,13 @@ func transitionLonghands(style *Style) (props, durations, timingFns, delays []st
 	return props, durations, timingFns, delays
 }
 
-// transitionValuesInterpolable reports whether the from/to pair interpolates
-// for prop — the standard-behavior gate: a discrete pair does not start a
-// transition (Blink CanCalculateTransitionUpdateForProperty +
-// InterpolationTypesMap; css_animations.cc:2523 @ 906a32d8). The branches
-// mirror interpolateValue's non-discrete paths.
+// transitionValuesInterpolable reports whether from and to interpolate as values
+// of prop. The branches mirror interpolateValue's non-discrete paths. It does
+// not say whether Blink interpolates prop at all: isInterpolable does. Both
+// together are what InterpolationType::MaybeMergeSingles decides
+// (core/animation/css/css_animations.cc:2623-2645 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func transitionValuesInterpolable(prop, from, to string, base *Style) bool {
-	// These hold lengths, which would interpolate below, but Blink does not
-	// mark them, nor any other scroll-margin-* or scroll-padding-*,
-	// `interpolable` (core/css/css_properties.json5:5641, :5771, :7933 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if strings.HasPrefix(prop, "scroll-margin") || strings.HasPrefix(prop, "scroll-padding") || prop == "-webkit-text-stroke-width" {
-		return false
-	}
 	switch prop {
 	case "filter", "backdrop-filter":
 		_, ok := interpolateFilterValue(from, to, 0.5, base)
@@ -301,6 +303,10 @@ func (e *TransitionEffect) sample(base *Style) (string, bool) {
 	progress, ok := e.progress()
 	if !ok {
 		return "", false
+	}
+	if !isInterpolable(e.Property) {
+		// A discrete transition, of CSSDefaultInterpolationType.
+		return flipAtMidpoint(e.From, e.To, progress), true
 	}
 	return interpolateValue(e.Property, e.From, e.To, progress, base), true
 }
@@ -627,12 +633,19 @@ func calculateTransitionUpdateForProperty(state *transitionUpdateState, property
 
 // isAnimationAffectingProperty mirrors
 // CSSAnimations::IsAnimationAffectingProperty
-// (core/animation/css/css_animations.cc:3707-3709): the animation and
-// transition properties themselves never transition. Blink's generated
-// kAnimationAffectingProperties also holds direction, writing-mode and the
-// like, whose values do not interpolate here and so never transition either.
+// (core/animation/css/css_animations.cc:3707-3709): the animation, transition
+// and timeline properties themselves never transition. Every property with one
+// of these prefixes is marked `is_animation_affecting` in css_properties.json5
+// (@ feb46ee808abee961e9321277b70b55697d3f8ad). direction, writing-mode and the
+// like are too; their values do not interpolate here and so never transition
+// either.
 func isAnimationAffectingProperty(property string) bool {
-	return strings.HasPrefix(property, "animation") || strings.HasPrefix(property, "transition")
+	for _, prefix := range []string{"animation", "transition", "scroll-timeline", "timeline-", "view-timeline"} {
+		if strings.HasPrefix(property, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // canCalculateTransitionUpdateForProperty mirrors
@@ -692,16 +705,19 @@ func calculateTransitionUpdateForPropertyHandle(state *transitionUpdateState, pr
 		return
 	}
 
-	// If no smooth interpolation exists between the old and new values, then
-	// don't start a transition.
-	if !transitionValuesInterpolable(property, beforeChangeValue, afterChangeValue, afterChangeStyle) {
+	// If no smooth interpolation exists between the old and new values and
+	// transition-behavior didn't indicate that we should do a discrete
+	// transition, then don't start a transition.
+	transition := state.transitionData[transitionIndex]
+	if !isInterpolable(property) && !transition.allowDiscrete ||
+		!transitionValuesInterpolable(property, beforeChangeValue, afterChangeValue, afterChangeStyle) {
 		state.update.unstartTransition(property)
 		return
 	}
 
 	// If we have multiple transitions on the same property, we will use the
 	// last one since we iterate over them in order.
-	timing := state.transitionData[transitionIndex].timing
+	timing := transition.timing
 	if timing.StartDelay+timing.IterationDuration <= 0 {
 		// We may have started a transition in a prior CSSTransitionData
 		// update, this CSSTransitionData update needs to override them.
