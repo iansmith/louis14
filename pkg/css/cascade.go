@@ -598,6 +598,10 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 	case "legend":
 		style.Set("display", "block")
 		expandShorthand(style, "padding-inline", "2px")
+	case "iframe":
+		// Blink html.css:1764-1766 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b:
+		//   iframe { border: 2px inset }
+		expandShorthand(style, "border", "2px inset")
 	}
 
 	applyPopoverUserAgentStyles(node, style)
@@ -4580,6 +4584,35 @@ func addHTMLLengthToStyle(style *Style, property, value string) {
 	style.Set(property, strconv.FormatFloat(d.Value, 'g', -1, 64)+unit)
 }
 
+// applyAlignmentAttributeToStyle maps the align attribute of embedded content
+// to float and vertical-align, ASCII case-insensitively
+// (HTMLElement::ApplyAlignmentAttributeToStyle, core/html/html_element.cc:1136
+// @ feb46ee808abee961e9321277b70b55697d3f8ad). louis14 lays
+// -webkit-baseline-middle out as baseline.
+func applyAlignmentAttributeToStyle(style *Style, value string) {
+	verticalAlign := ""
+	switch v := asciiToLower(value); v {
+	case "left", "right":
+		style.Set("float", v)
+		verticalAlign = "top"
+	case "top":
+		verticalAlign = "top"
+	case "middle", "center":
+		verticalAlign = "-webkit-baseline-middle"
+	case "bottom":
+		verticalAlign = "baseline"
+	case "texttop":
+		verticalAlign = "text-top"
+	case "absmiddle", "abscenter":
+		verticalAlign = "middle"
+	case "absbottom":
+		verticalAlign = "bottom"
+	}
+	if verticalAlign != "" {
+		style.Set("vertical-align", verticalAlign)
+	}
+}
+
 // applyAspectRatioToStyle sets the presentational hint
 // `aspect-ratio: auto w / h` (HTMLElement::ApplyAspectRatioToStyle,
 // core/html/html_element.cc:1082-1098 @
@@ -4608,9 +4641,9 @@ func applyPresentationalAttributes(node *html.Node, style *Style) {
 	// through the aspect ratio correctly.
 	if val, ok := node.GetAttribute("width"); ok {
 		switch node.TagName {
-		case "img":
+		case "img", "iframe", "embed", "object":
 			addHTMLLengthToStyle(style, "width", val)
-		case "table", "td", "th", "col", "colgroup", "input", "object", "embed", "hr":
+		case "table", "td", "th", "col", "colgroup", "input", "hr":
 			if strings.HasSuffix(val, "%") {
 				style.Set("width", val)
 			} else {
@@ -4629,9 +4662,9 @@ func applyPresentationalAttributes(node *html.Node, style *Style) {
 	// to determine block-size from an author-set inline-size.
 	if val, ok := node.GetAttribute("height"); ok {
 		switch node.TagName {
-		case "img":
+		case "img", "iframe", "embed", "object":
 			addHTMLLengthToStyle(style, "height", val)
-		case "table", "td", "th", "tr", "input", "object", "embed":
+		case "table", "td", "th", "tr", "input":
 			if strings.HasSuffix(val, "%") {
 				style.Set("height", val)
 			} else {
@@ -4682,10 +4715,26 @@ func applyPresentationalAttributes(node *html.Node, style *Style) {
 				style.Set("text-align", val)
 			}
 		}
-		// table/img align="center" → auto margins
-		if val == "center" && (node.TagName == "table" || node.TagName == "img") {
+		// table align="center" → auto margins
+		if val == "center" && node.TagName == "table" {
 			style.Set("margin-left", "auto")
 			style.Set("margin-right", "auto")
+		}
+		// HTMLImageElement, HTMLIFrameElement and HTMLPlugInElement
+		// (<embed>, <object>)::CollectStyleForPresentationAttribute.
+		switch node.TagName {
+		case "img", "iframe", "embed", "object":
+			applyAlignmentAttributeToStyle(style, val)
+		}
+	}
+
+	// <iframe frameborder>: a value that is zero as a loose integer, or is
+	// no integer, takes the border away
+	// (HTMLIFrameElement::CollectStyleForPresentationAttribute, core/html/
+	// html_iframe_element.cc:182 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	if val, ok := node.GetAttribute("frameborder"); ok && node.TagName == "iframe" {
+		if n, ok := html.ParseHTMLInteger(val); !ok || n == 0 {
+			expandShorthand(style, "border-width", "0px")
 		}
 	}
 

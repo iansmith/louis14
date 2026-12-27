@@ -27,7 +27,9 @@ func TestIframePresentationAttributes(t *testing.T) {
 	runWithLayout(t, iframePage, iframeScript+`
 	function expect(attrs, want, sheet) {
 		var t = iframe(attrs, sheet), s = getComputedStyle(t);
-		check([t.offsetWidth, t.offsetHeight, s.float, s.verticalAlign,
+		// getComputedStyle gives "" for a float and a vertical-align nothing
+		// declares, where Chrome gives the initial values.
+		check([t.offsetWidth, t.offsetHeight, s.float || "none", s.verticalAlign || "baseline",
 			s.borderTopWidth, s.borderLeftWidth, s.borderTopStyle].join(" "),
 			want, "<iframe " + attrs + ">" + (sheet || ""));
 	}
