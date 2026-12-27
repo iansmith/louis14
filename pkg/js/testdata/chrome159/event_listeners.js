@@ -1,10 +1,9 @@
 // What cancels an event: preventDefault(), but not in a passive listener, and
 // the value an event handler returns, but not one of addEventListener().
-// louis14 has no dispatchEvent(): its test defines fire(), which returns
-// whether the event was canceled.
-window.fire = window.fire || function (target, type, cancelable) {
+// fire returns whether the event was canceled.
+function fire(target, type, cancelable) {
 	return !target.dispatchEvent(new Event(type, {bubbles: true, cancelable: cancelable}));
-};
+}
 var host = document.createElement("div"), outer, inner;
 document.body.appendChild(host);
 function prevent(event) { event.preventDefault(); }
