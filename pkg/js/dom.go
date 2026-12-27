@@ -1829,18 +1829,23 @@ func (e *elementAccessor) setAttributeValue(name, value string) {
 	}
 	_, had := e.node.Attributes[name]
 	e.node.Attributes[name] = value
-	if e.reactsToAttribute(name) {
-		e.attributeChanged(name, !had)
+	if as, ok := e.reactionName(name); ok {
+		e.attributeChanged(as, !had)
 	}
 }
 
-// reactsToAttribute reports whether a change of the element's attribute name
-// can concern attributeChanged, which knows attributes by name: one in no
-// namespace, or XLink's href.
-func (e *elementAccessor) reactsToAttribute(name string) bool {
-	namespace := e.node.AttributeNamespace(name)
-	return namespace == "" ||
-		namespace == html.XLinkNamespaceURI && (name == "href" || name == "xlink:href")
+// reactionName returns the name attributeChanged knows the element's attribute
+// name by: its own name in no namespace, href for XLink's href whatever its
+// prefix. It returns false for any other, whose changes do not concern it.
+func (e *elementAccessor) reactionName(name string) (string, bool) {
+	switch e.node.AttributeNamespace(name) {
+	case "":
+		return name, true
+	case html.XLinkNamespaceURI:
+		_, local := html.SplitQualifiedName(name)
+		return local, local == "href"
+	}
+	return "", false
 }
 
 // parseAttributeName returns the local name of qualifiedName, the name
@@ -1928,10 +1933,10 @@ func (e *elementAccessor) removeAttribute(name string) {
 	if _, has := e.node.Attributes[name]; !has {
 		return
 	}
-	reacts := e.reactsToAttribute(name)
+	as, reacts := e.reactionName(name)
 	e.node.RemoveAttribute(name)
 	if reacts {
-		e.attributeChanged(name, false)
+		e.attributeChanged(as, false)
 	}
 }
 
@@ -1997,7 +2002,7 @@ func (e *elementAccessor) attributeChanged(name string, added bool) {
 			return
 		}
 		switch name {
-		case "href", "xlink:href":
+		case "href":
 			e.ctx.engine.updateImageFromElement(e.ctx, e.node)
 		case "crossorigin":
 			e.ctx.engine.crossOriginAttributeChanged(e.ctx, e.node)

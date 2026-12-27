@@ -153,14 +153,13 @@ func isImageElement(node *html.Node) bool {
 
 // imageSourceURL is Element::ImageSourceURL of the image element node, and
 // whether it is the null string, that of an element without the attribute:
-// an <img>'s selected source, else its src; an SVG <image>'s href, else its
-// xlink:href (SVGImageElement::ImageSourceURL, core/svg/
+// an <img>'s selected source, else its src; an SVG <image>'s reference
+// (html.Node.Href; SVGImageElement::ImageSourceURL, core/svg/
 // svg_image_element.cc:172 @ feb46ee8 and @ a9f50e52).
 func imageSourceURL(ctx *domContext, node *html.Node) (url string, isNull bool) {
 	if node.IsSVGElement() {
-		_, hasHref := node.GetAttribute("href")
-		_, hasXLinkHref := node.GetAttribute("xlink:href")
-		return node.HrefString(), !hasHref && !hasXLinkHref
+		href, ok := node.Href()
+		return href, !ok
 	}
 	selectImageSource(ctx, node)
 	_, hasSrc := node.GetAttribute("src")

@@ -16,17 +16,23 @@ func (n *Node) IsSVGElement() bool {
 // IsSVGUseElement is Blink's IsA<SVGUseElement>(n).
 func (n *Node) IsSVGUseElement() bool { return n.IsSVGElement() && n.TagName == "use" }
 
-// HrefString returns the reference of an element with an SVGURIReference:
-// its href attribute in no namespace or, without one, its XLink href, whatever
-// prefix that has. Mirrors SVGURIReference::HrefString over
-// SVGAnimatedHref::CurrentValue (core/svg/svg_animated_href.cc:71-81 @
+// Href returns the reference of an element with an SVGURIReference, and
+// whether it has one: its href attribute in no namespace or, without one, its
+// XLink href, whatever prefix that has. Mirrors SVGURIReference::HrefString
+// over SVGAnimatedHref::CurrentValue (core/svg/svg_animated_href.cc:71-81 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (n *Node) HrefString() string {
+func (n *Node) Href() (string, bool) {
 	name, ok := n.AttributeNameNS("", "href")
 	if !ok {
-		name, _ = n.AttributeNameNS(XLinkNamespaceURI, "href")
+		name, ok = n.AttributeNameNS(XLinkNamespaceURI, "href")
 	}
-	return n.Attributes[name]
+	return n.Attributes[name], ok
+}
+
+// HrefString is Href, "" for an element without a reference.
+func (n *Node) HrefString() string {
+	href, _ := n.Href()
+	return href
 }
 
 // CorrespondingElement returns the element n, an instance in a <use>
@@ -217,7 +223,8 @@ func instanceRootAttributes(use, target *Node) map[string]string {
 // would make a tree equal to instance. An instance that is kept keeps its
 // animations and the style its transitions start from.
 func instanceTreeIsCurrent(target, instance *Node, attributes map[string]string) bool {
-	if instance.correspondingElement != target || !maps.Equal(instance.Attributes, attributes) {
+	if instance.correspondingElement != target || !maps.Equal(instance.Attributes, attributes) ||
+		!maps.Equal(instance.attributeNamespaces, target.attributeNamespaces) {
 		return false
 	}
 	copies := instance.Children
