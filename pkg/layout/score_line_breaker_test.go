@@ -329,6 +329,87 @@ func TestScoredLinesAfterFloatsOnlyHaveNoIndent(t *testing.T) {
 	})
 }
 
+// The lines of the layout that end like the greedy ones that were scored are
+// those lines in Blink, which are aligned in the width they were scored by and
+// end their text where it ended greedily, not at the candidate.
+func TestScoredLinesKeptFromGreedy(t *testing.T) {
+	checkBalancedLines(t, []linePositionCase{
+		// The line after the one of only the float is as wide as the block.
+		{"60px", "text-align:center", leftFloat(55, 10) + "dddd hhh", "60x20 |0:@65dddd |10:@15hhh"},
+		{"80px", "text-align:right", leftFloat(60, 10) + "aaaaaaa bbbb cc dddddd", "80x30 |0:@70aaaaaaa |10:@10bbbb@60cc |20:@20dddddd"},
+		{"100px", "text-align:right", leftFloat(90, 10) + "ccc bb gghh cc a dddd", "100x30 |0:@130ccc@170bb |10:@30gghh@80cc |20:@40a@60dddd"},
+		{"80px", "direction:rtl", rightFloat(60, 10) + "hhh dddd", "80x10 |0:@0hhh@40dddd"},
+		// The float is wider than the block: the line starts at the line-left edge.
+		{"80px", "direction:rtl", rightFloat(90, 10) + "dddd a", "80x10 |0:@10dddd@60a"},
+		{"80px", "direction:rtl;text-align:left", leftFloat(90, 10) + "dddd a", "80x10 |0:@80dddd@130a"},
+		// No line is beside the first float, which has no room below its top.
+		{"60px", "", rightFloat(70, 20) + leftFloat(70, 10) + "bb", "60x30 |20:@70bb"},
+		// A line broken again is aligned in the room beside the float.
+		{"100px", "text-align:right", leftFloat(90, 10) + "dddddd hhh gg cc", "100x20 |0:@90dddddd |10:@10hhh@50gg@80cc"},
+		// The place of the second line is before a space that collapses.
+		{"60px", "", `ccc<span style="white-space:pre"> </span> gg ffffff gg`, "60x40 |0:@0ccc |10:@0gg |20:@0ffffff |30:@0gg"},
+	})
+}
+
+// A line can end before a space that collapses in an element and after it: the
+// first place is a candidate of its own, without the penalty of the last word.
+func TestScoredLinesEndBeforeCollapsedSpaceInElement(t *testing.T) {
+	checkBalancedLines(t, []linePositionCase{
+		{"100px", "", leftFloat(20, 20) + "ccc bb <i> </i>dddd", "100x20 |0:@20ccc@60bb |10:@20dddd"},
+		{"100px", "", leftFloat(20, 20) + "ccc bb <i></i> dddd", "100x20 |0:@20ccc@60bb |10:@20dddd"},
+		{"100px", "text-indent:50px", leftFloat(10, 10) + "ccc <i> </i>bb", "100x10 |0:@60ccc@100bb"},
+		// Not where the space is before the element, or in it with the word.
+		{"100px", "", leftFloat(20, 20) + "ccc bb dddd", "100x20 |0:@20ccc |10:@20bb@50dddd"},
+		{"100px", "", leftFloat(20, 20) + "ccc bb<i> </i>dddd", "100x20 |0:@20ccc |10:@20bb@50dddd"},
+		{"100px", "", leftFloat(20, 20) + "ccc bb <i> dddd</i>", "100x20 |0:@20ccc |10:@20bb@50dddd"},
+	})
+}
+
+// All of the floats that start the paragraph are positioned before its lines are
+// scored, also where the text-indent alone does not fit beside the first.
+func TestScoredLinesBesideAllLeadingFloats(t *testing.T) {
+	inSpan := func(floats, text string) string { return leftFloat(55, 10) + "<span>" + floats + text + "</span>" }
+	checkBalancedLines(t, []linePositionCase{
+		{"60px", "text-indent:10px", inSpan(leftFloat(20, 10), "a cc bb"), "60x30 |10:@30a |20:@0cc@30bb"},
+		{"60px", "text-indent:10px", inSpan(leftFloat(20, 10)+leftFloat(10, 10), "a cc bb"), "60x30 |10:@40a |20:@0cc@30bb"},
+		{"60px", "text-indent:10px", inSpan(leftFloat(5, 10), "a cc bb"), "60x10 |0:@70a@90cc@120bb"},
+		// Floats wider than the block, of which one is not high.
+		{"60px", "text-align:center;text-indent:50px", leftFloat(70, 20) + leftFloat(55, 0) + rightFloat(5, 20) + "bb", "60x30 |20:@50bb"},
+		{"60px", "direction:rtl;text-indent:50px", leftFloat(70, 20) + leftFloat(90, 0) + rightFloat(20, 15) + "a", "60x30 |20:@-20a"},
+		{"80px", "text-indent:50px", leftFloat(90, 15) + rightFloat(55, 0) + "a aaaaaaa a aaaaaaa eeeee", "80x65 |15:@50a |25:@0aaaaaaa |35:@0a |45:@0aaaaaaa |55:@0eeeee"},
+		// The scored lines start with one of only the floats, beside the second.
+		{"80px", "", rightFloat(15, 5) + leftFloat(100, 5) + "dddd dddd a bb bb a a dddd bb ccc gg-hh eeeee eeeee", "80x90 |10:@0dddd |20:@0dddd@50a |30:@0bb@30bb@60a |40:@0a@20dddd |50:@0bb@30ccc |60:@0gg-hh |70:@0eeeee |80:@0eeeee"},
+		{"80px", "text-align:center;text-indent:10px", leftFloat(55, 5) + rightFloat(90, 5) + "a a dddd bb ccc ccc dddd gg-hh ffffff eeeee", "80x80 |10:@30a@50a |20:@5dddd@55bb |30:@5ccc@45ccc |40:@0dddd@50gg- |50:@30hh |60:@10ffffff |70:@15eeeee"},
+		// The edge of the opportunity is that of a float further down.
+		{"60px", "text-align:right", leftFloat(90, 10) + leftFloat(110, 0) + "dddd eeeee", "60x10 |0:@110dddd@160eeeee"},
+		{"100px", "text-indent:10px", leftFloat(10, 5) + `<div style="clear:left;float:right;width:70px;height:10px"></div>` + "bb a a a a a a a a a a a a", "100x45 |5:@10bb |15:@0a@20a@40a@60a@80a |25:@0a@20a@40a@60a@80a |35:@0a@20a"},
+	})
+}
+
+// A greedy line that is kept has all of the items that end it, also a <wbr> or
+// an element that no line that ends at a candidate has.
+func TestScoredLinesKeptWithTrailingItems(t *testing.T) {
+	checkBalancedLines(t, []linePositionCase{
+		{"100px", "", leftFloat(20, 10) + `ccc bb <b style="position:absolute"></b> <wbr>`, "100x10 |0:@20ccc@60bb"},
+		{"100px", "", leftFloat(20, 10) + `<span style="padding-right:6px"><wbr> ccc bb <b style="position:absolute"></b> <b></b></span>`, "100x10 |0:@20ccc@60bb"},
+		{"100px", "", leftFloat(20, 10) + `eeeee eee <span style="padding-right:6px">ccc bb <b style="position:absolute"></b> <b></b></span>`, "100x20 |0:@20eeeee |10:@0eee@40ccc@80bb"},
+		{"100px", "", `ccc bb <b style="position:absolute"></b> <wbr>`, "100x10 |0:@0ccc@40bb"},
+	})
+}
+
+// A line that overflows is the last greedy one that is kept, and is as greedy.
+func TestScoredLinesKeptUpToOverflow(t *testing.T) {
+	checkBalancedLines(t, []linePositionCase{
+		{"60px", "text-align:center", leftFloat(90, 5) + leftFloat(110, 5) + "eeeee<br>eeeee eeeee", "60x30 |0:@115eeeee |10:@5eeeee |20:@5eeeee"},
+		// Beside the floats it becomes a line of only them, and no other is kept.
+		{"60px", "text-align:right;text-indent:10px", leftFloat(110, 10) + rightFloat(70, 0) + "aaaaaaa", "60x20 |10:@0aaaaaaa"},
+		{"80px", "text-align:right;text-indent:10px", rightFloat(20, 5) + leftFloat(110, 0) + "dddd ffffff a dddd eeeee", "80x45 |5:@40dddd |15:@20ffffff |25:@20a@40dddd |35:@30eeeee"},
+		// The float has no height, so that no line is beside it.
+		{"100px", "text-align:right;text-indent:50px", leftFloat(90, 0) + "aaaaaaa<br>ccc<br>ccc eeeee bb dddd ", "100x40 |0:@30aaaaaaa |10:@70ccc |20:@10ccc@50eeeee |30:@30bb@60dddd"},
+		{"100px", "text-indent:50px", leftFloat(110, 0) + "<i> ffffff <span></span>bb", "100x10 |0:@0ffffff@70bb"},
+	})
+}
+
 // Lines whose widths beside the floats can not be told in advance are not
 // scored.
 func TestLinesNotScoredBesideFloats(t *testing.T) {
