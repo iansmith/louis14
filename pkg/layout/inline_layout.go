@@ -16,24 +16,6 @@ import (
 	"unicode/utf8"
 )
 
-// isAtomicBaselineDisplay returns true iff the display type participates in baseline
-// alignment as an atomic inline. These are the displays that export a baseline (either
-// from contents or synthesized from the margin box) to the parent line's baseline
-// calculation (atomicInlineBaseline, or a synthesized baseline).
-func isAtomicBaselineDisplay(d css.DisplayType) bool {
-	switch d {
-	case css.DisplayInlineBlock, css.DisplayInlineFlex, css.DisplayFlex,
-		css.DisplayTable, css.DisplayInlineTable, css.DisplayInlineGrid, css.DisplayGrid,
-		// `inline flow-root list-item` is an atomic inline block container
-		// and baseline-aligns like inline-block (CSS 2.1 §10.8.1, last
-		// line box). Pure `inline list-item` never reaches the atomic
-		// path — it is a true inline box (Blink LayoutInlineListItem).
-		css.DisplayInlineListItem:
-		return true
-	}
-	return false
-}
-
 // atomicInlineBaseline returns the baseline (distance from the border-box
 // block-start) a non-replaced atomic inline exports to its line box, and
 // whether it has one (if not, the caller synthesizes one). A baseline of 0
@@ -64,85 +46,68 @@ func atomicInlineBaseline(r *InlineItemResult, wdm WritingDirectionMode) (float6
 }
 
 // atomicInlineAscent returns the distance from an inline-level box's
-// border-box block-start to the line's baseline, and whether it is
-// baseline-aligned (its block margins then count toward the line's
-// extent). An atomic inline or replaced element sits on its own baseline
-// (replaced elements export none), else on one synthesized from the edge
-// its style names; with a central baseline one with no baseline is centred
-// on it instead (CSS Writing Modes 3 §4.3). Anything else sits on its
-// block-end edge. The line's metrics and the box's placement both read it,
-// so the two agree. Mirrors LogicalBoxFragment::BaselineMetrics
-// (logical_box_fragment.cc:14-83 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func atomicInlineAscent(r *InlineItemResult, blockSize float64, wdm WritingDirectionMode, central bool) (float64, bool) {
-	display := css.DisplayBlock
-	if r.Item.Style != nil {
-		display = r.Item.Style.GetDisplay()
-	}
-	isReplaced := r.Item.Node != nil && IsReplacedElement(r.Item.Node)
-	if isAtomicBaselineDisplay(display) || isReplaced {
-		if !isReplaced {
-			if b, ok := atomicInlineBaseline(r, wdm); ok {
-				return b, true
-			}
-		}
-		if !central {
-			return synthesizedInlineBaseline(r, blockSize, wdm, false), true
-		}
-	}
-	if central {
-		return synthesizedInlineBaseline(r, blockSize, wdm, true), false
-	}
-	return blockSize, false
+// border-box block-start to the line's baseline, where the box is placed
+// (blink::LogicalLineBuilder::PlaceLayoutResult's line_top), from its
+// atomicInlineBaselineMetrics.
+func atomicInlineAscent(r *InlineItemResult, blockSize float64, wdm WritingDirectionMode, central bool) float64 {
+	marginOver, _ := wdm.lineToBlock(r.Margins.BlockStart, r.Margins.BlockEnd)
+	over := atomicInlineBaselineMetrics(r, blockSize, wdm, central).Ascent - marginOver
+	ascent, _ := wdm.lineToBlock(over, blockSize-over)
+	return ascent
 }
 
-// synthesizedInlineBaseline is the baseline, measured from the border-box
-// block-start, that an atomic inline with no baseline of its own exports,
-// synthesized off the edge its style names (LogicalBoxFragment::
-// BaselineMetrics, layout/logical_box_fragment.cc:52-83 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the block-end margin edge by
-// default (CSS 2.1 §10.8.1), the content box for a <button>
-// (InlineBlockBaselineEdge, set by HTMLButtonElement::AdjustStyle). The
-// content box is the fragment's resolved border, scrollbar and padding in,
-// and empty at its line-over edge when they are larger than the box (a
-// block-axis scrollbar thicker than it): content_size is clamped at zero
-// (:74-76).
-// With a central baseline the box is centred instead; louis14 centres the
-// border box for the margin-box edge (Blink centres the margin box). An
-// alphabetic synthesized baseline puts the box on the line-over side
-// (SynthesizeMetrics' FontHeight(size, 0)), which in flipped lines is the
-// block-end, so the baseline is on the edge's block-start side there.
-func synthesizedInlineBaseline(r *InlineItemResult, blockSize float64, wdm WritingDirectionMode, central bool) float64 {
+// atomicInlineBaselineMetrics is the extent of an inline-level box's margin
+// box on the line-over and line-under sides of the line's baseline: around
+// the baseline the box exports (replaced elements export none), else around
+// one synthesized for it. The line's metrics and the box's placement both
+// read it, so the two agree. Mirrors LogicalBoxFragment::BaselineMetrics
+// (logical_box_fragment.cc:14-83 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which does not ask for the box's
+// display: a form control is an atomic inline with display:inline too.
+func atomicInlineBaselineMetrics(r *InlineItemResult, blockSize float64, wdm WritingDirectionMode, central bool) text.FontHeight {
+	if r.Item.Node == nil || !IsReplacedElement(r.Item.Node) {
+		if b, ok := atomicInlineBaseline(r, wdm); ok {
+			return lineRelativeFontHeight(wdm, r.Margins.BlockStart+b, blockSize-b+r.Margins.BlockEnd)
+		}
+	}
+	return synthesizedBaselineMetrics(r, blockSize, wdm, central)
+}
+
+// synthesizedBaselineMetrics is the extent of an inline-level box's margin box
+// around the baseline synthesized for it when it exports none, off the edge
+// its style names (LogicalBoxFragment::BaselineMetrics,
+// layout/logical_box_fragment.cc:45-83 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the margin box by default (CSS
+// 2.1 §10.8.1), the content box for a <button> (InlineBlockBaselineEdge, set
+// by HTMLButtonElement::AdjustStyle). An alphabetic baseline runs along that
+// box's line-under edge, a central one through its middle (CSS Writing Modes
+// 3 §4.3); the edges between it and the margin box are added on their own
+// line sides. The content box is the fragment's resolved border, scrollbar
+// and padding in, and empty when they are larger than the box (a block-axis
+// scrollbar thicker than it).
+func synthesizedBaselineMetrics(r *InlineItemResult, blockSize float64, wdm WritingDirectionMode, central bool) text.FontHeight {
+	size := blockSize
+	outer := lineRelativeFontHeight(wdm, r.Margins.BlockStart, r.Margins.BlockEnd)
 	edge := "margin-box"
 	if r.Item.Style != nil {
 		edge = r.Item.Style.InlineBlockBaselineEdge()
 	}
-	if !central && wdm.IsFlippedLines() {
-		switch edge {
-		case "content-box":
-			start, end := contentBoxBlockInsets(r, wdm)
-			return min(start, blockSize-end)
-		case "border-box":
-			return 0
-		}
-		return -r.Margins.BlockStart
-	}
 	switch edge {
+	case "margin-box":
+		size += outer.LineHeight()
+		outer = text.FontHeight{}
 	case "content-box":
 		start, end := contentBoxBlockInsets(r, wdm)
-		if central {
-			return start + max(0, blockSize-start-end)/2
-		}
-		return max(start, blockSize-end)
-	case "border-box":
-		if central {
-			return blockSize / 2
-		}
-		return blockSize
+		size = max(0, size-start-end)
+		outer.AddLeading(lineRelativeFontHeight(wdm, start, end))
 	}
+	under := 0.0
 	if central {
-		return blockSize / 2
+		// LayoutUnit's operator/ truncates toward zero.
+		under = layoutunit.FromFloat64Round(size).DivInt(2).Float64()
 	}
-	return blockSize + r.Margins.BlockEnd
+	outer.AddLeading(text.FontHeight{Ascent: size - under, Descent: under})
+	return outer
 }
 
 // contentBoxBlockInsets returns the atomic inline's border + scrollbar +
@@ -3344,7 +3309,7 @@ func createLineBoxEx(
 				// 506-528 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), moved by
 				// its own vertical-align and that of the inline boxes it is in
 				// (InlineLayoutStateStack::ApplyBaselineShift). CSS 2.1 §10.8.1.
-				ascent, _ := atomicInlineAscent(r, blockSize, wdm, centralBaseline)
+				ascent := atomicInlineAscent(r, blockSize, wdm, centralBaseline)
 				blockPos := maxAscent - ascent + baselineShifts.result(i)
 				// Atomic inlines composite inside the paint group of their
 				// nearest enclosing group inline, like text runs and floats.
@@ -3495,14 +3460,14 @@ func atomicInlineLineTop(r *InlineItemResult, blockSize, lineHeight, maxAscent f
 		return r.Margins.BlockStart
 	case atBlockEnd:
 		// The margin box's block-end edge on the line box's.
-		return max(lineHeight-blockSize-r.Margins.BlockEnd, 0)
+		return lineHeight - blockSize - r.Margins.BlockEnd
 	case va == css.VerticalAlignMiddle:
 		// The margin box centred in the line box.
 		marginBoxSize := blockSize + r.Margins.BlockStart + r.Margins.BlockEnd
 		return (lineHeight-marginBoxSize)/2 + r.Margins.BlockStart
 	default:
 		// The atomic inline's baseline sits at the line's maxAscent.
-		ascent, _ := atomicInlineAscent(r, blockSize, wdm, centralBaseline)
+		ascent := atomicInlineAscent(r, blockSize, wdm, centralBaseline)
 		return maxAscent - ascent
 	}
 }
@@ -3809,41 +3774,16 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 		resultItems[i] = -1
 	}
 
-	// lineRelative is a FontHeight from extents measured toward the line's
-	// block-start and block-end.
-	lineRelative := func(blockStart, blockEnd float64) text.FontHeight {
-		return lineRelativeFontHeight(wdm, blockStart, blockEnd)
-	}
-	// atomicInlineMetrics is an atomic inline's box around its baseline,
-	// with its block margins: blink::LogicalBoxFragment::BaselineMetrics, as
-	// LogicalLineBuilder::PlaceLayoutResult unites it into the atomic
-	// inline's box state (logical_line_builder.cc:506-528 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// atomicInlineMetrics is atomicInlineBaselineMetrics of a laid-out atomic
+	// inline, which blink::LogicalLineBuilder::PlaceLayoutResult unites into
+	// its box state (logical_line_builder.cc:506-528 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); not ok without a layout.
 	atomicInlineMetrics := func(r *InlineItemResult) (text.FontHeight, bool) {
 		if r.LayoutResult == nil {
 			return text.FontHeight{}, false
 		}
 		blockSize := NewLogicalFragment(wdm, r.LayoutResult.Fragment).BlockSize()
-		ascent, aligned := atomicInlineAscent(r, blockSize, wdm, centralBaseline)
-		switch {
-		case isTopOrBottomAligned(r.Item.Style):
-			// CSS 2.1 §10.8.1: a top/bottom-aligned box is aligned by its
-			// margin box.
-			return lineRelative(r.Margins.BlockStart+ascent, blockSize-ascent+r.Margins.BlockEnd), true
-		case aligned:
-			// CSS 2.1 §10.8.1: block-direction margins contribute to
-			// the line box height. margin-block-start adds to the ascent
-			// (above the baseline) and margin-block-end adds to the descent.
-			return lineRelative(r.Margins.BlockStart+ascent, math.Max(0, blockSize-ascent+r.Margins.BlockEnd)), true
-		case centralBaseline:
-			return lineRelative(ascent, blockSize-ascent), true
-		case atomicInlineVerticalAlign(r.Item) == css.VerticalAlignBaseline:
-			// A box that is not baseline-aligned sits on the baseline and
-			// adds nothing below it.
-			return lineRelative(ascent, math.Inf(-1)), true
-		default:
-			return lineRelative(ascent, 0), true
-		}
+		return atomicInlineBaselineMetrics(r, blockSize, wdm, centralBaseline), true
 	}
 
 	// handleRubyBase unites the item results of a ruby column's base line
@@ -3866,9 +3806,12 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	// baseline by the base's em height. So here a base inline box is not
 	// shifted, and a top/bottom-aligned inline box or text run of a base
 	// adds nothing to the line until the emitter aligns it (css-ruby
-	// decision log S25). An atomic inline with its own vertical-align: top
-	// / bottom is aligned by the emitter (rubyBaseAtomicInlineBlockOffset),
-	// to the line box, so it waits for the line box here.
+	// decision log S25). An atomic inline's own vertical-align: top / bottom
+	// or length is applied by the emitter (rubyBaseAtomicInlineBlockOffset):
+	// a top/bottom one is aligned to the line box, so it waits for the line
+	// box here, and a length moves the metrics as it moves the box
+	// (ApplyBaselineShift, inline_box_state.cc:1306-1314, :1349-1352 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	var handleRubyBase func(base []InlineItemResult)
 	handleRubyBase = func(base []InlineItemResult) {
 		var topBottomDepth int
@@ -3907,6 +3850,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 					states.stack[0].pendingDescendants = append(states.stack[0].pendingDescendants,
 						PendingPositions{n, n, metrics, r.Item.Style.GetVerticalAlign()})
 				default:
+					metrics.Move(verticalAlignLengthShift(r.Item.Style))
 					states.current().metrics.Unite(metrics)
 				}
 			case InlineItemOpenRubyColumn:
@@ -3994,17 +3938,11 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	root := states.stack[0].metrics
 	maxAscent, maxDescent = wdm.lineToBlock(finiteOrZero(root.Ascent), finiteOrZero(root.Descent))
 
-	// A shift is toward line-under, which is the block-start in flipped
-	// lines.
-	toBlockEnd := 1.0
-	if wdm.IsFlippedLines() {
-		toBlockEnd = -1
-	}
 	blockShift := func(item int) float64 {
 		if item < 0 {
 			return 0
 		}
-		return toBlockEnd * states.lineBox[item]
+		return lineShiftToBlock(wdm, states.lineBox[item])
 	}
 	shifts.results = make([]float64, len(resultItems))
 	for i, item := range resultItems {

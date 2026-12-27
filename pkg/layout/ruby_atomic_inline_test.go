@@ -259,9 +259,7 @@ func TestRubyLine_EmptyBaseUsesLineBoxMetrics(t *testing.T) {
 // overflow then moves the whole line box, so a box aligned to the line's top
 // stays under the annotation. Checked in Chrome 157.
 //
-// A vertical-align length is not tested here: the line's metrics do not yet
-// include an atomic inline's own baseline shift on any line (css-ruby
-// decision log S19), so the line is the wrong height before ruby is involved.
+// A vertical-align length is in TestAtomicInlineMarginsAroundBaseline.
 func TestRubyBaseLine_AtomicInlineVerticalAlign(t *testing.T) {
 	tall := rubyIB("", 10, 80, "")
 	anno := `<rt>` + rubyIB("t", 8, 8, "") + `</rt></ruby>`
