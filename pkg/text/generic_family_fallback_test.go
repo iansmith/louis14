@@ -1,8 +1,11 @@
 package text
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"louis14/pkg/css"
@@ -154,5 +157,56 @@ func TestSystemFallbackHasDejaVuSans(t *testing.T) {
 	r := newTestFont(DefaultFontConfig(), "serif").Shape(string(umbrellaWithRain), nil, 20, nil)
 	if got, want := runFonts(r), []string{bundled("NotoColorEmoji-Regular.ttf")}; !slices.Equal(got, want) {
 		t.Errorf("run fonts of %U = %v, want %v", umbrellaWithRain, got, want)
+	}
+}
+
+// The font of a row need not be in the checkout: fonts/ is not in the
+// repository. System fallback goes on to the next font that has the character,
+// as fontconfig's set has only the fonts that are installed. The fonts are
+// looked for beside the program (defaultFontsDir), so the test runs itself again
+// next to a directory without the files of DejaVu Sans.
+func TestSystemFallbackWithoutDejaVuSans(t *testing.T) {
+	const childEnv = "LOUIS14_WITHOUT_DEJAVU_SANS_CHILD"
+	if os.Getenv(childEnv) != "" {
+		kufi, kufiBold := bundled("NotoKufiArabic-Regular.ttf"), bundled("NotoKufiArabic-Bold.ttf")
+		for _, locale := range []string{"", "en", "ar", "ur"} {
+			checkFallbackFonts(t, locale, "\u0627\u06C3\u06D2", kufi, kufiBold)
+		}
+		emoji := bundled("NotoColorEmoji-Regular.ttf")
+		checkFallbackFonts(t, "", "\U0001F600", emoji, emoji)
+		checkFallbackFonts(t, "", "\u1681", "", "") // Ogham, which no other font has
+		return
+	}
+
+	root := t.TempDir()
+	program, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"bin", "fonts"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copied := filepath.Join(root, "bin", "text.test")
+	if err := os.WriteFile(copied, program, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(defaultFontsDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if strings.HasPrefix(file.Name(), "DejaVuSans") {
+			continue
+		}
+		if err := os.Symlink(bundled(file.Name()), filepath.Join(root, "fonts", file.Name())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	child := exec.Command(copied, "-test.run=^"+t.Name()+"$")
+	child.Env = append(os.Environ(), childEnv+"=1")
+	if out, err := child.CombinedOutput(); err != nil {
+		t.Errorf("without DejaVu Sans: %v\n%s", err, out)
 	}
 }

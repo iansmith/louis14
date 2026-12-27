@@ -1,6 +1,9 @@
 package layout
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // rubyAlignStart has the room of ruby-align at the end of a line, so that it
 // moves nothing in an LTR one. The wants of the lines with room before a glyph
@@ -76,4 +79,67 @@ func TestRubyColumnAfterLastAnnotation(t *testing.T) {
 		{"100px", rubyAlignStart, `<ruby>XX<rt>Y</rt> </ruby>XY`, "100x15 |0:@0Y |5:@0XX@30XY"},
 		{"100px", rubyAlignStart, `<ruby>XX<rt>Y</rt></ruby>XY`, "100x15 |0:@0Y |5:@0XXXY"},
 	}...))
+}
+
+// inlineBoxNotation is what the contents of TestRubyInlineBoxBidiSplit write
+// for boxes that linePositions reports.
+var inlineBoxNotation = strings.NewReplacer(
+	"<Q>", `<span class=q style="background:#9f9">`,
+	"<P>", `<span class=q style="background:#9f9;padding:0 2px 0 5px;margin:0 3px 0 4px">`,
+	"<CLONE>", `<span class=q style="background:#9f9;padding:0 2px 0 5px;box-decoration-break:clone">`,
+	"<REL>", `<span class=q style="background:#9f9;position:relative;left:7px;top:3px">`,
+	"<IB>", `<span class=q style="background:#9f9;display:inline-block;width:6px;height:5px"></span>`)
+
+// TestRubyInlineBoxBidiSplit checks the fragments of an inline box of a ruby
+// base or annotation whose edge is inside a run of the other direction. The
+// reordering takes its contents apart, and each part has a fragment of its own,
+// the first with the edge of the open tag and the last with that of the close
+// tag, box-decoration-break: clone or not (InlineLayoutStateStack::
+// UpdateBoxDataFragmentRange and BoxData::UpdateFragmentEdges, core/layout/
+// inline/inline_box_state.cc:736-792, :837-853 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The relative offset of the box
+// moves its own contents alone. The wants are Chrome 159's client rects,
+// which the layout has to 1/16 px before the rounding; a base with boxes that
+// have edges is without an annotation in rtl, where Chrome starts the
+// annotation at the edge.
+func TestRubyInlineBoxBidiSplit(t *testing.T) {
+	cases := []linePositionCase{
+		{"300px", rubyAlignStart, `<ruby><Q>Xאב</><Q>גדY</><rt>Y</rt></ruby>`, "300x15 |0:@0Y |5:@0XדגבאY [0,5,10,10] [10,5,8,10] [18,5,11,10] [29,5,10,10]"},
+		{"300px", rubyAlignStart, `<ruby>XXXXXXXXXXXX<rt><Q>Xאב</><Q>גדY</></rt></ruby>`, "300x15 |0:@0XדגבאY |5:@0XXXXXXXXXXXX [0,0,5,5] [14,0,106,5] [5,0,4,5] [9,0,5,5]"},
+		{"300px", rubyAlignStart, `<ruby><Q>אבX</><Q>Yגד</><rt>Y</rt></ruby>`, "300x15 |0:@0Y |5:@0באXYדג [0,5,21,10] [21,5,18,10]"},
+		{"300px", rubyAlignStart, `<ruby>XXXXXXXXXXXX<rt><Q>אבX</><Q>Yגד</></rt></ruby>`, "300x15 |0:@0באXYדג |5:@0XXXXXXXXXXXX [0,0,10,5] [10,0,110,5]"},
+		{"300px", rubyAlignStart, `<ruby><P>Xאב</><P>גדY</><rt>Y</rt></ruby>`, "300x15 |0:@0Y |5:@9X@28דגבא@52Y [23,5,13,10] [36,5,13,10] [4,5,15,10] [52,5,12,10]"},
+		{"300px", rubyAlignStart, `<ruby>XXXXXXXXXXXX<rt><P>Xאב</><P>גדY</></rt></ruby>`, "300x15 |0:@9X@23דגבא@37Y |5:@0XXXXXXXXXXXX [18,0,9,5] [27,0,7,5] [37,0,80,5] [4,0,10,5]"},
+		{"300px", "direction:rtl;" + rubyAlignStart, `<ruby><Q>Xאב</><Q>גדY</><rt>Y</rt></ruby>`, "300x15 |0:@295Y |5:@261YדגבאX [261,5,18,10] [279,5,21,10]"},
+		{"300px", "direction:rtl;" + rubyAlignStart, `<ruby>XXXXXXXXXXXX<rt><Q>Xאב</><Q>גדY</></rt></ruby>`, "300x15 |0:@281YדגבאX |5:@180XXXXXXXXXXXX [180,0,110,5] [290,0,10,5]"},
+		{"300px", "direction:rtl;" + rubyAlignStart, `<ruby><Q>אבX</><Q>Yגד</><rt>Y</rt></ruby>`, "300x15 |0:@295Y |5:@261דגXYבא [261,5,8,10] [269,5,10,10] [279,5,10,10] [289,5,11,10]"},
+		{"300px", "direction:rtl;" + rubyAlignStart, `<ruby>XXXXXXXXXXXX<rt><Q>אבX</><Q>Yגד</></rt></ruby>`, "300x15 |0:@281דגXYבא |5:@180XXXXXXXXXXXX [180,0,105,5] [285,0,5,5] [290,0,5,5] [295,0,5,5]"},
+		{"300px", "direction:rtl;" + rubyAlignStart, `<ruby>X<P>Yאב</><P>גדX</>Y<rt></rt></ruby>`, "300x10 |0:@222XYדג@264באXY [217,0,15,10] [242,0,10,10] [259,0,16,10] [285,0,12,10]"},
+		{"300px", "direction:rtl;" + rubyAlignStart, `<ruby>XXXXXXXXXXXX<rt><P>Xאב</><P>גדY</></rt></ruby>`, "300x15 |0:@262Yדג@285באX |5:@180XXXXXXXXXXXX [184,0,89,5] [280,0,17,5]"},
+		{"300px", rubyAlignStart, `<ruby><Q>X<P>Yאב</>ג</>דY<rt>Y</rt></ruby>`, "300x15 |0:@0Y |5:@0X@19Yדגבא@53Y [0,5,29,10] [14,5,15,10] [34,5,19,10] [37,5,13,10]"},
+		{"300px", rubyAlignStart, `<ruby>XXXXXXXXXXXX<rt><Q>X<P>Yאב</>ג</>דY</rt></ruby>`, "300x15 |0:@0X@14Yדגבא@33Y |5:@0XXXXXXXXXXXX [0,0,19,5] [21,0,12,5] [23,0,7,5] [9,0,10,5]"},
+		{"300px", rubyAlignStart, `<ruby>X<CLONE>Yאב</>גדX<rt>Y</rt></ruby>`, "300x15 |0:@0Y |5:@0X@15Yדגבא@46X [10,5,15,10] [33,5,13,10]"},
+		{"300px", rubyAlignStart, `<ruby>X<REL>Yאב</>גדX<rt>Y</rt></ruby>`, "300x15 |0:@0Y |5:@0X@20דג@39X |8:@17Y@35בא [17,8,10,10] [35,8,11,10]"},
+		{"300px", rubyAlignStart, `<ruby>XXXXXXXXXXXX<rt>X<REL>Yאב</>גדX</rt></ruby>`, "300x15 |0:@0X@10דג@19X |3:@12Y@21בא |5:@0XXXXXXXXXXXX [12,3,5,5] [21,3,5,5]"},
+		{"300px", rubyAlignStart, `<ruby>X<Q>Yא<IB>ב</>גדX<rt>Y</rt></ruby>`, "300x15 |0:@0Y |5:@0XYדגב@39אX [10,5,10,10] [28,5,17,10] [33,8,6,5]"},
+		{"300px", rubyAlignStart, `<Q>X<ruby>Yאב<rt>Y</rt></ruby></>גדX`, "300x15 |0:@10Y |5:@0XYבאדגX [0,5,31,10]"},
+		// A box in one piece, in rtl: an empty one with its padding, and that
+		// of the ruby text, whose padding at the top and bottom is the line's.
+		{"300px", "direction:rtl;" + rubyAlignStart, `<ruby>XXXXXXXX<rt>אב<CLONE></>גד</rt></ruby>`, "300x15 |0:@284דג@295בא |5:@220XXXXXXXX [288,0,7,5]"},
+		{"300px", "direction:rtl;" + rubyAlignStart, `<ruby>XXXX<rt style="padding:7px 1px 2px 4px">אב</rt></ruby>`, "300x24 |7:@294בא |14:@260XXXX"},
+	}
+	for i := range cases {
+		cases[i].content = inlineBoxNotation.Replace(cases[i].content)
+	}
+	checkLinePositions(t, cases)
+
+	for _, tc := range []struct{ writingMode, content, want string }{
+		{"vertical-rl", `<ruby><Q>Xאב</><Q>גדY</><rt><Q>Xאב</>גדY</rt></ruby>`, " [0,0,10,10] [0,10,10,8] [0,18,10,11] [0,29,10,10] [10,0,5,5] [10,9,5,5]"},
+		{"sideways-lr", `<ruby><Q>Xאב</><Q>גדY</><rt><Q>Xאב</>גדY</rt></ruby>`, " [0,286,5,5] [0,295,5,5] [5,261,10,10] [5,271,10,11] [5,282,10,8] [5,290,10,10]"},
+	} {
+		page := ahemBlockPage("height:300px;writing-mode:"+tc.writingMode+";"+rubyAlignStart, linePositionNotation.Replace(inlineBoxNotation.Replace(tc.content)))
+		if got := describeLayout(t, page, func(m *Box) string { return strings.Join(markedBoxes(m), "") }); got != tc.want {
+			t.Errorf("%q, %s:\n got %s\nwant %s", tc.content, tc.writingMode, got, tc.want)
+		}
+	}
 }
