@@ -2,6 +2,7 @@ package layout
 
 import (
 	"math"
+	"slices"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -130,6 +131,7 @@ func (line *LineInfo) alignRubyColumnsIn(results []InlineItemResult, textContent
 		for _, annotation := range column.AnnotationLines {
 			left, right := ApplyRubyAlign(annotationAvailable, false, false, annotation, textContent)
 			annotation.Width += annotation.alignRubyColumnsIn(annotation.Results, textContent, false, 0)
+			annotation.reorderRubyLine()
 			expandRubyBases(annotation.Results)
 			applyLeftAndRightExpansion(left, right, annotation)
 		}
@@ -292,10 +294,10 @@ func (c rubyColumnEmitter) emitRubyColumnFragments(
 		// The ruby line's metrics toward the block-start, which is
 		// line-under in flipped lines.
 		annotationAscent, _ := c.wdm.lineToBlock(rubyLine.metrics.Ascent, rubyLine.metrics.Descent)
-		// The line's first item is the ruby-text box's open tag.
+		// The line's first item in its text is the ruby-text box's open tag.
 		var outerGroup *InlineItem
-		if len(anno.Results) > 0 {
-			outerGroup = anno.Results[0].Item.EnclosingPaintGroup
+		if i := slices.IndexFunc(anno.Results, func(r InlineItemResult) bool { return r.logicalIndex == 0 }); i >= 0 {
+			outerGroup = anno.Results[i].Item.EnclosingPaintGroup
 		}
 		// The ruby line's baseline is annotationAscent below its block top
 		// (the ruby line's metrics, RubyLine::UpdateMetrics,
@@ -508,12 +510,11 @@ func (e subLineEmitter) emitSubLineTextFragments(subLine *LineInfo, inlineOrigin
 // offsets.
 //
 // Not carried here, as for the text of these lines: the vertical-align
-// length of enclosing inline boxes, the ::first-line paint group, and bidi
-// reordering.
+// length of enclosing inline boxes, and the ::first-line paint group. In an
+// RTL line the inline-start margin is on the box's left, not on its right.
 func (e subLineEmitter) placeAtomicInline(r *InlineItemResult, inlinePos float64) float64 {
-	// Ruby lines are placed in logical order (they are not bidi-reordered),
-	// so the inline-start margin always leads. Justification's space comes
-	// after it (LogicalLineBuilder::PlaceAtomicInline, inline/
+	// Justification's space comes after the margin
+	// (LogicalLineBuilder::PlaceAtomicInline, inline/
 	// logical_line_builder.cc:487-489 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 	inlinePos += r.Margins.InlineStart
 	if r.LayoutResult != nil {

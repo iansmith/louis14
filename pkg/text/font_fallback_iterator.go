@@ -331,27 +331,14 @@ var fallbackFonts = []scriptFontFamilies{
 		languages: []string{"ja", "ko", "zh", "cmn", "hak", "lzh", "nan", "yue"},
 		standard:  "Noto Sans CJK SC",
 	},
-	// A script each, with the font of fonts-noto that fontconfig sorts
-	// first of those with its letters, on the wpt.fyi runners. The languages
-	// are those the font is sorted before all others for, of the languages
-	// fontconfig has an orthography for (fc-lang/*.orth); Tai Nüa (tdd) has
-	// none. The runners' image is Ubuntu 22.04, whose fonts-noto is 20201225
-	// (wpt tools/docker/Dockerfile). The order was worked out with fontconfig
-	// 2.15 over those fonts, not with the revision Chromium bundles, d62c2ab2.
-	//
-	// Three scripts have a bundled font and no row yet. WPT tests pass today
-	// only because their text is blank; with the glyphs drawn they would show
-	// general defects of layout and paint, and fail. The rows, and what each
-	// waits for:
-	//   - Arabic, "Noto Kufi Arabic", for ar, fa, ug, ur, ota, sd, lah and ckb
-	//     (Pashto, Azerbaijani, Kurdish and Punjabi, which may be written in
-	//     Arabic letters, have other fonts first): glyphs painted as they were
-	//     shaped, across inline boxes too (LOU-1292), highlights in visual
-	//     order (LOU-853), and the bidi order of digits in a ruby base.
-	//   - Tibetan, "Noto Serif Tibetan", for bo and dz: letter-spacing per
-	//     cluster was the reason (LOU-1293), and is there now; the row was not
-	//     tried since.
-	//   - Khmer, "Noto Sans Khmer", for km: text-justify (LOU-1291).
+	// A script each, with the font fontconfig sorts first of those with its
+	// letters, on the wpt.fyi runners. The languages are those the font is
+	// sorted before all others for, of the languages fontconfig has an
+	// orthography for (fc-lang/*.orth); Tai Nüa (tdd) has none. The runners'
+	// image is Ubuntu 22.04, whose fonts-noto is 20201225 (wpt
+	// tools/docker/Dockerfile). The order was worked out with fontconfig
+	// 2.15 over those fonts alone, not with the revision Chromium bundles,
+	// d62c2ab2. DejaVu Sans, which the runners have too, has its row below.
 	{
 		scripts:   []string{"Devanagari"},
 		languages: []string{"bh", "bho", "hi", "kok", "mr", "ne", "sa", "hne", "mai", "brx", "sat", "doi", "anp", "bhb", "hif", "mag", "raj", "the"},
@@ -360,14 +347,39 @@ var fallbackFonts = []scriptFontFamilies{
 	{scripts: []string{"Thai"}, languages: []string{"th"}, standard: "Noto Sans Thai"},
 	{scripts: []string{"Lao"}, languages: []string{"lo"}, standard: "Noto Sans Lao"},
 	{scripts: []string{"Myanmar"}, languages: []string{"my", "mnw", "shn"}, standard: "Noto Sans Myanmar"},
+	{scripts: []string{"Khmer"}, languages: []string{"km"}, standard: "Noto Sans Khmer"},
 	{scripts: []string{"Tai_Le"}, standard: "Noto Sans Tai Le"},
 	{scripts: []string{"Bengali"}, languages: []string{"bn", "as", "mni"}, standard: "Noto Sans Bengali"},
+	{scripts: []string{"Tibetan"}, languages: []string{"bo", "dz"}, standard: "Noto Serif Tibetan"},
 	// Liberation Sans is installed on the wpt.fyi runners (fonts-liberation)
 	// and so is in fontconfig's set as every installed font is. It has a
-	// few characters no other bundled font has (U+263F MERCURY). Its place
-	// in the sorted set was not worked out: it is last, the row of no script
-	// and no language.
+	// few characters no font before it has (U+263F MERCURY). Its place in the
+	// sorted set was not worked out: it is after the rows above, the row of no
+	// script and no language.
 	{standard: "sans-serif"},
+	// DejaVu Sans is the font of Arabic on the wpt.fyi runners, and of the
+	// other characters no font above has, Ogham and Canadian Aboriginal
+	// syllables among them. That is what Chrome's screenshots on wpt.fyi show:
+	// drawn with it, the Arabic of css-text/boundary-shaping/
+	// boundary-shaping-009, the syllables of css-text/hyphens/i18n/
+	// hyphens-i18n-auto-006 and the Ogham of css-text/white-space/
+	// trailing-ogham-001 are theirs pixel by pixel. It is after every other
+	// row, so that it takes no character from a font that was there before it.
+	//
+	// The languages are those whose orthography in fc-lang it has every
+	// character of and that no font above is sorted before it for. Kurdish and
+	// Azerbaijani are left out, as they are written in Latin letters too, and
+	// Kashmiri, which has letters neither this font nor the next has.
+	{
+		scripts:   []string{"Arabic"},
+		languages: []string{"ar", "fa", "pes", "prs", "ug", "ota", "sd", "ckb"},
+		standard:  "DejaVu Sans",
+	},
+	// Urdu and Lahnda have two letters DejaVu Sans lacks, U+06C3 and U+06D2, so
+	// their font is Noto Kufi Arabic, from fonts-noto. It is that of Pashto in
+	// Afghanistan (ps-AF) and Punjabi in Pakistan (pa-PK) as well, but not of
+	// ps and pa, which a row cannot tell from them (fallbackFontsForLocale).
+	{languages: []string{"ur", "lah"}, standard: "Noto Kufi Arabic"},
 }
 
 // fallbackFontsForLocale returns the row of fallbackFonts whose font is a

@@ -1294,23 +1294,30 @@ func (r *InlineItemResult) isEmptyText() bool {
 // order. Blink reorders their items with the line's, which they are items of
 // (LogicalLineBuilder::PlaceRubyColumn, core/layout/inline/
 // logical_line_builder.cc:550-635 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
-// :555-640 @ feb46ee808abee961e9321277b70b55697d3f8ad). A base line with an
-// inline box keeps its order: subLineEmitter reads a box as what is between its
-// tags.
+// :555-640 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (line *LineInfo) reorderRubyBases() {
 	for i := range line.Results {
-		column := line.Results[i].RubyColumn
-		if column == nil {
-			continue
+		if column := line.Results[i].RubyColumn; column != nil {
+			column.BaseLine.reorderRubyLine()
 		}
-		base := column.BaseLine
-		if slices.ContainsFunc(base.Results, func(r InlineItemResult) bool { return r.isInlineBoxTag() }) {
-			exchangeRTLBoxEdges(base.Results)
-		} else {
-			ReorderLineVisual(base.Results, base.BaseDirection.level())
-		}
-		base.reorderRubyBases()
 	}
+}
+
+// reorderRubyLine reorders a ruby base or annotation line, and the bases of the
+// ruby columns in it, to visual order. Blink reorders an annotation as a line of
+// its own (LogicalLineBuilder::PlaceRubyAnnotation calling CreateLine, core/
+// layout/inline/logical_line_builder.cc:665-666, whose BidiReorder is :183-186 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :670-671 and :187-192 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+//
+// subLineEmitter reads an inline box as what is between its tags, the open tag
+// first. So each box has its open tag at its line-left end and its close tag at
+// its line-right one, whatever its direction.
+func (line *LineInfo) reorderRubyLine() {
+	exchangeRTLBoxEdges(line.Results)
+	ReorderLineVisual(line.Results, line.BaseDirection.level())
+	placeInlineBoxTags(line.Results, 0, true)
+	line.reorderRubyBases()
 }
 
 // exchangeRTLBoxEdges gives the open tag of each inline box whose own direction

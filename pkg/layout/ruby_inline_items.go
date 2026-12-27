@@ -25,9 +25,8 @@ type rubyCollectState struct {
 	// rubyNode is the DOM node of the enclosing `<ruby>` element.
 	rubyNode *html.Node
 	// currentColumnCheckpoint is the rollback point for the column
-	// currently being collected — used to strip almost-empty trailing
-	// columns at `</ruby>` (mirrors
-	// `inline_items_builder.cc:1617-1628`).
+	// currently being collected, to which closeOrStripRubyColumn strips an
+	// almost-empty trailing column at `</ruby>`.
 	currentColumnCheckpoint rubyColumnCheckpoint
 	// hasColumn is true once this state has opened a real ruby column
 	// (the IsInlineRuby case calls openRubyColumn). It is false for the
@@ -53,14 +52,10 @@ type rubyCollectState struct {
 // rubyColumnCheckpoint records the snapshot of (data.Items length,
 // text buffer length) at the moment a column is opened. Used to
 // rollback the column if it turns out to be almost-empty at `</ruby>`
-// time.
+// time (closeOrStripRubyColumn).
 //
-// isPrimaryBase distinguishes the primary base column (opened at `<ruby>`,
-// closed at `</ruby>`) from reopened trailing columns (opened after each
-// `</rt>` when more content follows). Only reopened trailing columns should
-// be stripped when almost-empty; the primary base column is preserved to
-// maintain inline-size for empty rubies (CSS Inline 3 invisible line boxes).
-// Mirrors Blink's distinction at `inline_items_builder.cc:1617-1628`.
+// isPrimaryBase distinguishes the column opened at `<ruby>` from those reopened
+// after each `</rt>`.
 type rubyColumnCheckpoint struct {
 	itemsLen      int
 	textLen       int
@@ -113,27 +108,31 @@ func openRubyColumn(
 	return cp
 }
 
-// closeOrStripRubyColumn closes the currently-open ruby column, OR
-// strips it entirely if it contains no real base/annotation content
-// (the "almost-empty trailing column" case at `</ruby>` after a
-// fresh-column reopen following the final `</rt>`, mirrors
-// `inline_items_builder.cc:1617-1628`).
+// closeOrStripRubyColumn closes the currently-open ruby column, or strips it
+// entirely if it is the one the last `</rt>` reopened and nothing follows its
+// opening. It returns true if the column was stripped (no Close item emitted).
 //
-// Only reopened trailing columns (isPrimaryBase=false) are subject to
-// stripping; the primary base column is preserved to maintain inline-size
-// for empty rubies (CSS Inline 3 invisible line boxes). Mirrors Blink's
-// distinction at `inline_items_builder.cc:1617-1628`.
+// Blink strips the column if the last items are kCloseRubyColumn,
+// kOpenRubyColumn and kRubyLinePlaceholder
+// (InlineItemsBuilder::ExitInline, core/layout/inline/
+// inline_items_builder.cc:1653-1671 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
+// any item after them keeps it, that of an empty inline box too. The column of
+// `<ruby>` itself follows no kCloseRubyColumn and is always closed, which gives
+// an empty ruby its size.
 //
-// Returns true if the column was stripped (no Close item emitted).
+// The control character that ends the bidi context of the `<rt>` keeps the
+// column as well: Blink appends it as a kBidiControl item, after the `</rt>`
+// has reopened the column (Exit, called last by ExitInline, :1740-1749 @ the
+// same SHA). louis14 has the character in the text alone, so the text is as
+// long as where the column opened only if there is none. Stripped with the
+// column, it would leave what follows the ruby in the context of the `<rt>`.
 //
 // Note: strip rolls back the text buffer by allocating a copy of the
 // full buffer-so-far. strings.Builder has no Truncate; an alloc-free
 // truncate would require switching collectInlinesRecursive to
-// bytes.Buffer or a raw []byte slice. The strip path only fires on
-// the trailing reopened column after a final `</rt>`, which is rare
-// in practice (most ruby trees end with the last `</rt>` outside a
-// fresh-column reopen). Revisit if profiling on ruby-heavy pages
-// surfaces it as hot.
+// bytes.Buffer or a raw []byte slice. A ruby that ends in `</rt></ruby>`
+// takes this path. Revisit if profiling on ruby-heavy pages surfaces it
+// as hot.
 func closeOrStripRubyColumn(
 	data *InlineItemsData,
 	text *strings.Builder,
@@ -141,10 +140,8 @@ func closeOrStripRubyColumn(
 	rubyStyle *css.Style,
 	rubyNode *html.Node,
 ) bool {
-	// Primary base columns (opened at `<ruby>`) are never stripped; only
-	// reopened trailing columns (opened after `</rt>`) are subject to the
-	// almost-empty check. See doc comment above.
-	if !cp.isPrimaryBase && isAlmostEmptyRubyColumn(data, cp.itemsLen) {
+	// The opening is an InlineItemOpenRubyColumn and its placeholder.
+	if !cp.isPrimaryBase && len(data.Items) == cp.itemsLen+2 && text.Len() == data.Items[cp.itemsLen].StartOffset {
 		data.Items = data.Items[:cp.itemsLen]
 		buf := text.String()
 		text.Reset()
@@ -162,31 +159,11 @@ func closeOrStripRubyColumn(
 		Node:        rubyNode,
 		Style:       rubyStyle,
 	})
-	// PDI to pop the column's isolate (mirrors the matching pop at
-	// `inline_items_builder.cc:1628,1682-1690`).
+	// PDI to pop the column's isolate, the character of Blink's
+	// kCloseRubyColumn (inline_items_builder.cc:1669-1670, :1723 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	data.appendOpaque(text, '⁩') // PDI
 	return false
-}
-
-// isAlmostEmptyRubyColumn reports whether the items appended since
-// the column opened consist only of placeholders / open/close tags
-// (no real text or atomic content) — i.e. the column would contribute
-// nothing to layout and is the "trailing reopened column" that Blink
-// strips at `</ruby>`. The items in [openItemsLen, len(data.Items))
-// were appended after the OpenRubyColumn (which lives at
-// data.Items[openItemsLen]).
-func isAlmostEmptyRubyColumn(data *InlineItemsData, openItemsLen int) bool {
-	for i := openItemsLen + 1; i < len(data.Items); i++ {
-		switch data.Items[i].Type {
-		case InlineItemRubyLinePlaceholder,
-			InlineItemOpenTag,
-			InlineItemCloseTag:
-			// transparent for the "almost-empty" check
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // emitRubyAnnotationPlaceholder appends an InlineItemRubyLinePlaceholder
