@@ -266,7 +266,9 @@ type TableTypesColspanCell struct {
 	Span                 int
 }
 
-// layoutUnitFromFloat is Blink's LayoutUnit(float): the 32-bit result of a
+// layoutUnitFromFloat is Blink's LayoutUnit(float)
+// (platform/geometry/layout_unit.h:127 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): the 32-bit result of a
 // percentage or a scale, cut to a LayoutUnit (truncateLength). The parameter
 // keeps the caller's arithmetic 32-bit.
 func layoutUnitFromFloat(v float32) float64 {

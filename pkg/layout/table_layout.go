@@ -1762,14 +1762,17 @@ func relativeCellOffset(cell tableCell, rowStyle *css.Style, wdm WritingDirectio
 // as auto. The length is a LayoutUnit (LayoutUnit(length.Pixels()),
 // table/table_layout_algorithm_types.cc:39-53 and
 // table/table_layout_utils.cc:275 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and one below 0, which only a
+// calculation gives, is 0 (CSSMathFunctionValue::ComputeLengthPx,
+// core/css/css_math_function_value.cc:80-87 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func cellFixedLength(style *css.Style, prop string) (float64, bool) {
 	v, ok := style.Get(prop)
 	if !ok || css.IsMathFunctionWithPercent(v) {
 		return 0, false
 	}
 	length, ok := style.GetLengthForVal(v)
-	return truncateLength(length), ok
+	return max(0, truncateLength(length)), ok
 }
 
 // cellBorderBoxLength is cellFixedLength as a border-box size: borderPadding,

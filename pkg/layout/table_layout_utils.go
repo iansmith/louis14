@@ -92,7 +92,8 @@ func AllowColumnPercentages(table *LayoutInputNode, isLayoutPass bool) bool {
 }
 
 // hasMaxContentInlineSize reports whether a table's inline size is
-// max-content (Length::HasMaxContent).
+// max-content (Length::HasMaxContent, platform/geometry/length.h:304 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func hasMaxContentInlineSize(style *css.Style) bool {
 	v, _ := style.Get(logicalInlineSizeProperty(NewWritingDirectionMode(style)))
 	return strings.EqualFold(strings.TrimSpace(v), "max-content")
@@ -102,27 +103,46 @@ func hasMaxContentInlineSize(style *css.Style) bool {
 // inline-size in the table's writing mode, capped by a percentage
 // max-inline-size: the percentage part of Blink's InlineSizesFromStyle
 // (table/table_layout_algorithm_types.cc:62-74 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A calc() whose pixel part is
-// 0 is its percentage, as Blink reads GetPixelsAndPercent for a calc() that
-// is not an expression (min()/max()/clamp() are not read).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func cellPercentageInlineSize(style *css.Style, tableWD WritingDirectionMode) (float64, bool) {
 	prop := logicalInlineSizeProperty(tableWD)
-	percent, ok := style.GetPercentage(prop)
+	percent, ok := cellPercentage(style, prop)
 	if !ok {
 		percent, ok = calcPercentWithZeroPixels(style, prop)
 	}
 	if !ok {
 		return 0, false
 	}
-	if maxPercent, ok := style.GetPercentage("max-" + prop); ok {
+	if maxPercent, ok := cellPercentage(style, "max-"+prop); ok {
 		percent = min(percent, maxPercent)
 	}
 	return percent, true
 }
 
+// cellPercentage returns the value of prop when it is a percentage
+// (Length::IsPercent): a literal, or a math function of percentages alone,
+// which is 0 when it is below 0 (CSSMathFunctionValue::ComputePercentage,
+// core/css/css_math_function_value.cc:116-124 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func cellPercentage(style *css.Style, prop string) (float64, bool) {
+	v, _ := style.Get(prop)
+	if !strings.Contains(v, "%") {
+		return 0, false
+	}
+	stream := css.NewCSSParserTokenStream(v)
+	stream.ConsumeWhitespace()
+	percent := css.ConsumePercent(stream, css.ValueRangeNonNegative)
+	if percent == nil || !stream.AtEnd() {
+		return 0, false
+	}
+	return percent.GetValueIfKnown()
+}
+
 // calcPercentWithZeroPixels returns the percentage of prop's calc(), when
-// it is a linear calc() whose pixel part is 0: resolved against a 0 base it
-// is its pixels, against a 100 base its pixels plus its percent.
+// it is a linear calc() whose pixel part is 0, as Blink reads
+// GetPixelsAndPercent for a calc() that is not an expression: resolved
+// against a 0 base it is its pixels, against a 100 base its pixels plus its
+// percent. Blink reads the percent as written, also when it is below 0.
 func calcPercentWithZeroPixels(style *css.Style, prop string) (float64, bool) {
 	v, _ := style.Get(prop)
 	if !strings.HasPrefix(strings.TrimSpace(v), "calc(") || !css.IsMathFunctionWithPercent(v) {
