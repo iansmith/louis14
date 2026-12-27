@@ -738,6 +738,23 @@ type glyphShaper struct {
 	// notdefOffset is the offset of a .notdef glyph louis14 makes itself,
 	// for a character the font is not shaped for; nil when it has none.
 	notdefOffset func(fontPath string) (x, y float64)
+	// round makes whole pixels of the advances and offsets shapeItem gave the
+	// glyphs of a run of text, the params' whole one, for text without subpixel
+	// positioning; nil leaves them.
+	round func(fontPath, text string, glyphs []ShapeResultGlyph)
+}
+
+// shapeRounded is shapeItem as a shape result has its glyphs: without subpixel
+// positioning at whole pixels. ShapeRange rounds what HarfBuzz gave it
+// (platform/fonts/shaping/harfbuzz_shaper.cc:357-359 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and what reads HarfBuzz's glyphs
+// apart from a shape result, as HanKerning does, has them as they are.
+func (s glyphShaper) shapeRounded(fontPath string, params textshape.ShapingParams) ([]ShapeResultGlyph, bool) {
+	glyphs, ok := s.shapeItem(fontPath, params)
+	if ok && s.round != nil && !SubpixelPositioning() {
+		s.round(fontPath, params.Text, glyphs)
+	}
+	return glyphs, ok
 }
 
 // shape shapes text, all of one direction, without context: HarfBuzz guesses
@@ -747,7 +764,7 @@ func (s glyphShaper) shape(fontPath, text string, rtl bool) ([]ShapeResultGlyph,
 	if rtl {
 		params.Direction = textshape.RTL
 	}
-	return s.shapeItem(fontPath, params)
+	return s.shapeRounded(fontPath, params)
 }
 
 // notdefAdvance is the advance of fontPath's .notdef glyph, for c.
@@ -828,7 +845,8 @@ func withContext(text string, start, end int) (params textshape.ShapingParams, t
 // A font that cannot be opened has no glyphs: every character is .notdef,
 // advancing by the shaper's estimate when it is the last font's: the
 // unopenedAdvanceRatio estimate, which measureWidth rounds over the whole
-// text and this leaves unrounded per character.
+// text and this leaves unrounded per character. Without subpixel positioning
+// both round it per character.
 func shapeRangeWith(text, lang string, registry *FontRegistry, horizontal, upright glyphShaper, ranges []FontFeatureRange) shapeRangeFunc {
 	return func(font FontDataForRangeSet, start, end int, direction textshape.Direction, script language.Script, mode variationSelectorMode, hanKerning []FontFeatureRange) []ShapeResultGlyph {
 		shaper := horizontal
@@ -847,7 +865,7 @@ func shapeRangeWith(text, lang string, registry *FontRegistry, horizontal, uprig
 				params.Script, params.Language = textshape.Script(script), lang
 				params.Features = append(itemFeatures(hanKerning, text, spanStart, spanEnd, params.ItemOffset),
 					itemFeatures(ranges, text, spanStart, spanEnd, params.ItemOffset)...)
-				if glyphs, shaped = shaper.shapeItem(font.fontPath, params); shaped {
+				if glyphs, shaped = shaper.shapeRounded(font.fontPath, params); shaped {
 					glyphs = glyphsAtByteOffsets(glyphs, params.Text, textStart)
 					setUnmatchedGlyphs(glyphs, unmatchedCharacters(registry, font.fontPath, text[spanStart:spanEnd], mode), spanStart, isBackward(direction))
 				}
@@ -999,6 +1017,7 @@ func (s glyphShaper) notdefGlyphs(fontPath, sub string, start int, opens bool) [
 		}
 		glyphs = append(glyphs, notdef)
 	}
+	roundHarfBuzzBufferPositions(glyphs)
 	return glyphs
 }
 
@@ -1042,6 +1061,8 @@ func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) g
 		return fontSize * unopenedAdvanceRatio * float64(utf8.RuneLen(c))
 	}, shapeItem: func(fontPath string, params textshape.ShapingParams) ([]ShapeResultGlyph, bool) {
 		return shapeItem(fontPath, fontSize, features, params)
+	}, round: func(fontPath, text string, glyphs []ShapeResultGlyph) {
+		simpleFontData{platformData: fontPlatformData{fontPath: fontPath, size: fontSize}}.roundHorizontalPositions(text, glyphs)
 	}}
 }
 
@@ -1086,6 +1107,8 @@ func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeatu
 	}, notdefOffset: func(fontPath string) (x, y float64) {
 		f := face(fontPath)
 		return glyphOffset(f, f.VerticalData())(0)
+	}, round: func(_, _ string, glyphs []ShapeResultGlyph) {
+		roundHarfBuzzBufferPositions(glyphs)
 	}, shapeItem: func(fontPath string, params textshape.ShapingParams) ([]ShapeResultGlyph, bool) {
 		if params.Direction != textshape.BTT {
 			params.Direction = textshape.TTB
@@ -1146,8 +1169,10 @@ func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeatu
 // after shaping, where what the font added has to be kept and a placed mark has
 // to follow its base.
 type verticalPositioning struct {
-	face  *font.Face // the one HarfBuzz shapes with
-	scale float64    // pixels in a font unit
+	// face is the one of the font HarfBuzz shapes with, nil when
+	// faceInCurrentProvider has none: the positioning adds nothing then.
+	face  *font.Face
+	scale float64 // pixels in a font unit
 	// openedScale is simpleFontData.openedScale.
 	openedScale float64
 	// advance is that of each glyph, in pixels, if the font has no vertical
@@ -1158,11 +1183,13 @@ type verticalPositioning struct {
 }
 
 func newVerticalPositioning(fontPath string, fontSize float64) verticalPositioning {
-	size := EffectiveFontSize(fontPath, fontSize)
-	face := CurrentProvider().Face(openFontAtSize(fontPath, size).FontID)
+	face := faceInCurrentProvider(fontPath, fontSize)
+	if face == nil {
+		return verticalPositioning{}
+	}
 	// The font is opened at the size to the pixel.
 	p := verticalPositioning{
-		face: face, scale: math.Round(size) / float64(face.Upem()),
+		face: face, scale: math.Round(EffectiveFontSize(fontPath, fontSize)) / float64(face.Upem()),
 		openedScale: simpleFontData{platformData: fontPlatformData{fontPath: fontPath, size: fontSize}}.openedScale(),
 	}
 	if !face.HasVerticalMetrics() {
@@ -1177,6 +1204,9 @@ func newVerticalPositioning(fontPath string, fontSize float64) verticalPositioni
 
 // addedAdvance is what the font adds to the glyph's advance.
 func (p verticalPositioning) addedAdvance(shaped ShapeResultGlyph) float64 {
+	if p.face == nil {
+		return 0
+	}
 	advance := p.advance
 	if p.face.HasVerticalMetrics() {
 		advance = -float64(p.face.VerticalAdvance(font.GID(shaped.Glyph))) * p.scale
@@ -1190,6 +1220,9 @@ func (p verticalPositioning) addedAdvance(shaped ShapeResultGlyph) float64 {
 // propagateAttachmentOffsets, go-text/typesetting v0.3.4 harfbuzz/
 // ot_shape.go:650-672, ot_layout_gpos.go).
 func (p verticalPositioning) addedOffset(shaped ShapeResultGlyph) (x, y float64) {
+	if p.face == nil {
+		return 0, 0
+	}
 	originX, originY := p.face.GlyphVOrigin(font.GID(shaped.Glyph))
 	return p.added(shaped.OffsetX + float64(originX)*p.scale), p.added(shaped.OffsetY - float64(originY)*p.scale)
 }
@@ -1208,8 +1241,8 @@ func (p verticalPositioning) added(length float64) float64 {
 // the base of a mark: by the font's glyph classes, or, in a font that has
 // none, by the advance HarfBuzz set to zero.
 func (p verticalPositioning) isMark(shaped ShapeResultGlyph) bool {
-	if gdef := &p.face.GDEF; gdef.GlyphClassDef != nil {
-		return gdef.GlyphProps(tables.GlyphID(shaped.Glyph))&tables.GPMark != 0
+	if p.face == nil || p.face.GDEF.GlyphClassDef == nil {
+		return shaped.Advance == 0
 	}
-	return shaped.Advance == 0
+	return p.face.GDEF.GlyphProps(tables.GlyphID(shaped.Glyph))&tables.GPMark != 0
 }

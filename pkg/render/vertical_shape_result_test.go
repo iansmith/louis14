@@ -252,7 +252,7 @@ func blueUnderline(style *css.Style, alpha float64) css.AppliedTextDecoration {
 // the line does not move its lines across it: Blink rounds the box's physical
 // top (ComputePhysicalBoxGeometry, core/paint/text_fragment_painter.cc:92-99 @
 // feb46ee808abee961e9321277b70b55697d3f8ad) and its advances are whole, which
-// louis14's are not (LOU-662).
+// louis14's are only without subpixel positioning (text.SetSubpixelPositioning).
 func TestDrawTextSegment_SidewaysUnderlinesOfTouchingFragments(t *testing.T) {
 	const top, joint, bottom = 8, 30.5, 68
 	for _, style := range []map[string]string{

@@ -47,6 +47,9 @@ type typeface struct {
 	// 5992657f556bcd9d207a4aca187488462f027cab). When false the tables
 	// above are unusable and VerticalData falls back to FontMetrics.
 	loaded bool
+	// integerPPEM is whether FreeType sets the font at a whole number of
+	// pixels to the em (hasIntegerPPEM).
+	integerPPEM bool
 	// italic: see isItalicFace.
 	italic bool
 	// axes are the font's variation axes, nil when it has none, and variable
@@ -149,6 +152,7 @@ func (t *typeface) parse(data []byte) {
 	}
 	t.upem = unitsPerEmFromHead(head)
 	t.loaded = isValidUnitsPerEm(rawUnitsPerEm(head))
+	t.integerPPEM = hasIntegerPPEM(ld, head)
 	os2 := get(tagOS2)
 	t.ascender, t.descender = sfntFaceAscenderDescender(get(tagHhea), os2)
 	t.typoAscender, t.typoDescender = typoAscenderAndDescender(os2)
@@ -202,7 +206,7 @@ func (t *typeface) makeClone(position []textshape.FontVariation) (clone *typefac
 	clone = &typeface{
 		vertical: t.vertical, upem: t.upem, ascender: t.ascender, descender: t.descender,
 		typoAscender: t.typoAscender, typoDescender: t.typoDescender,
-		glyphYMax: t.glyphYMax, loaded: t.loaded, italic: t.italic,
+		glyphYMax: t.glyphYMax, loaded: t.loaded, integerPPEM: t.integerPPEM, italic: t.italic,
 		xHeight: t.xHeight, capHeight: t.capHeight,
 		avgCharWidth: t.avgCharWidth, xMin: t.xMin, xMax: t.xMax,
 		aatFeatures: t.aatFeatures,
@@ -392,6 +396,23 @@ func isItalicFace(head, os2 []byte) bool {
 		return binary.BigEndian.Uint16(head[headMacStyleOffset:])&macStyleItalic != 0
 	}
 	return false
+}
+
+// The offset of the head table's flags, and the one that asks for a whole number
+// of pixels to the em.
+const (
+	headFlagsOffset      = 16
+	headFlagsIntegerPPEM = 1 << 3
+)
+
+// hasIntegerPPEM reports whether FreeType scales the glyphs of ld, whose head
+// table is head, from the size rounded to whole pixels: it does those of a font
+// with TrueType outlines that asks for it (tt_size_reset, src/truetype/
+// ttobjs.c:1319-1326 @ a5877f48fff8dd6cf8d53c505ce055499376aee2).
+func hasIntegerPPEM(ld *opentype.Loader, head []byte) bool {
+	return len(head) >= headFlagsOffset+2 &&
+		binary.BigEndian.Uint16(head[headFlagsOffset:])&headFlagsIntegerPPEM != 0 &&
+		ld.HasTable(tagGlyf)
 }
 
 // The unitsPerEm range both FreeType (sfnt_load_face, which refuses a face

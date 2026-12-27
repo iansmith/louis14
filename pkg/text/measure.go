@@ -17,6 +17,7 @@ import (
 	"louis14/pkg/text/csstest"
 	"louis14/pkg/text/fontselection"
 
+	"github.com/go-text/typesetting/font"
 	"mazarin/textshape"
 )
 
@@ -253,6 +254,56 @@ func openFontAtSize(fontPath string, fontSize float64) textshape.FontMetrics {
 	}
 	fontIDCache[key] = metrics
 	return metrics
+}
+
+// currentProviderFaces are the faces faceInCurrentProvider has opened in
+// provider, by baseFontPath. The slots of OpenFont stay open, so a face does.
+// Held under openFontInstancesMu, as are the instances of variable fonts.
+var currentProviderFaces struct {
+	provider textshape.GlyphProvider
+	byPath   map[string]*font.Face
+}
+
+// faceInCurrentProvider returns the face, which is the same at every size, of the
+// font openFont opens for fontPath at fontSize; nil when CurrentProvider does not
+// open it. The ID that openFont returns is not one to ask CurrentProvider for: the
+// layout may be a host's, on a provider of its own (SetTextLayout), and a layout
+// does not give its provider. Where the two share one, the font is open there
+// already and takes no other slot.
+func faceInCurrentProvider(fontPath string, fontSize float64) *font.Face {
+	provider := CurrentProvider()
+	size := int32(math.Round(EffectiveFontSize(fontPath, fontSize)))
+	basePath := baseFontPath(fontPath)
+	openFontInstancesMu.Lock()
+	defer openFontInstancesMu.Unlock()
+	if isVariedFontPath(fontPath) {
+		key := fontIDKey{path: UnsizedFontPath(fontPath), size: size}
+		instance, isOpen := openFontInstances.Get(key)
+		if !isOpen {
+			family, variant := FontPathToFamilyVariant(key.path)
+			instance = openInCurrentProvider(key, textshape.OpenFontRequest{
+				Family: family, Variant: variant, Size: size, Variations: fontVariationsOfPath(key.path),
+			})
+		}
+		if instance != nil {
+			return provider.Face(instance.metrics.FontID)
+		}
+	}
+	faces := &currentProviderFaces
+	if faces.provider != provider {
+		faces.provider, faces.byPath = provider, make(map[string]*font.Face)
+	}
+	if face, ok := faces.byPath[basePath]; ok {
+		return face
+	}
+	family, variant := FontPathToFamilyVariant(basePath)
+	metrics, err := openInFreeSlot(provider.OpenFont, textshape.OpenFontRequest{Family: family, Variant: variant, Size: size})
+	if err != nil {
+		return nil
+	}
+	face := provider.Face(metrics.FontID)
+	faces.byPath[basePath] = face
+	return face
 }
 
 // FontConfig holds paths to font files used for text measurement and rendering.
@@ -681,18 +732,21 @@ func measureWidth(text string, fontSize float64, fontPath string, features []tex
 		return v.(float64)
 	}
 	m := openFont(fontPath, fontSize)
-	if m.FontID < 0 {
-		w := math.Round(float64(len(text)) * fontSize * unopenedAdvanceRatio)
-		measureCache.Store(key, w)
-		return w
-	}
-	adv, err := getLayout().MeasureText(textshape.ShapingParams{
+	var w float64
+	if !SubpixelPositioning() {
+		shaper := horizontalGlyphShaper(fontSize, features)
+		glyphs, ok := shaper.shape(fontPath, text, false)
+		if !ok {
+			glyphs = shaper.notdefGlyphs(fontPath, text, 0, false)
+		}
+		w = sumAdvances(glyphs)
+	} else if m.FontID < 0 {
+		w = math.Round(float64(len(text)) * fontSize * unopenedAdvanceRatio)
+	} else if adv, err := getLayout().MeasureText(textshape.ShapingParams{
 		Text:     SeparatorsAsSpaces(text),
 		FontID:   m.FontID,
 		Features: features,
-	})
-	var w float64
-	if err != nil {
+	}); err != nil {
 		w = math.Floor(float64(len(text)) * fontSize * unopenedAdvanceRatio)
 	} else {
 		// Return the exact sub-pixel advance (no rounding, no minimum).
@@ -1089,7 +1143,7 @@ func UprightVerticalAdvances(text string, fontSize float64, fontPath string, fea
 		// The font cannot shape: every character is the .notdef glyph.
 		i := 0
 		for _, c := range text {
-			advances[i] = shaper.unopenedAdvance(fontPath, c)
+			advances[i] = roundHarfBuzzPosition(shaper.unopenedAdvance(fontPath, c))
 			i++
 		}
 		return advances
@@ -1102,10 +1156,27 @@ func UprightVerticalAdvances(text string, fontSize float64, fontPath string, fea
 	return advances
 }
 
+// UprightVerticalOffsetX returns how far right of its font's central baseline str
+// is to start as a string (ShapeWholePixels), for its first glyph to be where an
+// upright shape result with the font at fontPath has it (ShapeResultGlyph.OffsetX);
+// false when the font cannot shape str, or when the two do not start with the same
+// glyph: the string's script is Latin (ShapeWholePixels), and only in its own does
+// a vowel sign, say, go before its consonant.
+func UprightVerticalOffsetX(str, fontPath string, fontSize float64, features []textshape.FontFeature) (float64, bool) {
+	glyphs, ok := uprightVerticalGlyphShaper(fontSize, features).shape(fontPath, str, false)
+	drawn, origins, _, drawnOK := ShapeWholePixels(str, fontPath, fontSize, features)
+	if !ok || !drawnOK || len(glyphs) == 0 || len(drawn) == 0 || uint32(glyphs[0].Glyph) != drawn[0] {
+		return 0, false
+	}
+	return glyphs[0].OffsetX - origins[0].X, true
+}
+
 // MeasureTextVerticalFromFont returns the inline advance of upright text in a
 // vertical writing mode using the given font path: the sum of its
 // UprightVerticalAdvances with no features, so N ch (ZeroInlineSize) and N
-// upright "0"s agree where the "0" shapes to its nominal glyph. Returns
+// upright "0"s agree where the "0" shapes to its nominal glyph. Without subpixel
+// positioning they agree only if its vertical advance is a whole number of pixels,
+// which the "0" of the text is rounded to and ZeroInlineSize is not. Returns
 // LayoutUnit values snapped via CEIL at this boundary — same Blink-parity
 // ShapeResult::SnappedWidth discipline as MeasureText.
 func MeasureTextVerticalFromFont(text string, fontSize float64, fontPath string) (inlineAdvance, blockAdvance layoutunit.LayoutUnit) {

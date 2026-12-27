@@ -132,7 +132,10 @@ func TestFontRuns_RightToLeft(t *testing.T) {
 	// Each in the other's font, which shaping the string again would not do.
 	runs[0].FontPath, runs[1].FontPath = runs[1].FontPath, runs[0].FontPath
 	ofHan, ofHebrew := r.openFont(runs[0].FontPath, layer.FontSize), r.openFont(runs[1].FontPath, layer.FontSize)
-	want := []fontRun{{start: 0, end: 4, fontID: ofHebrew}, {start: 4, end: 7, fontID: ofHan}}
+	want := []fontRun{
+		{start: 0, end: 4, fontID: ofHebrew, fontPath: runs[1].FontPath},
+		{start: 4, end: 7, fontID: ofHan, fontPath: runs[0].FontPath},
+	}
 	if got := r.fontRuns("בא人", r.fontIDForLayer(layer), layer.featureInputs()); !slices.Equal(got, want) {
 		t.Errorf("font runs = %+v, want %+v", got, want)
 	}

@@ -222,9 +222,13 @@ func (d simpleFontData) ZeroInlineSize() float64 {
 //
 // Chrome's boxes are those of the hinted glyphs, and these are not: the tops and
 // bottoms differ, and with them HanKerning's types in vertical text at some
-// sizes up to 11px (TestHanKerningFontData_Sizes).
+// sizes up to 11px (TestHanKerningFontData_Sizes). They are of the size the
+// advances have (hasWholePPEM).
 func (d simpleFontData) BoundsForGlyph(g Glyph) textshape.RectF {
 	scale := d.openedScale()
+	if scale != 0 && d.hasWholePPEM() {
+		scale = 1
+	}
 	bounds := getLayout().GlyphBounds(openFont(d.platformData.fontPath, d.platformData.size).FontID, uint32(g))
 	roundOut := func(start, length float64) (float64, float64) {
 		end := math.Ceil(math.Round((start+length)*scale*64) / 64)
@@ -248,6 +252,14 @@ func (d simpleFontData) openedScale() float64 {
 	return effectiveSize / openedSize
 }
 
+// hasWholePPEM reports whether the font's glyphs are those of its size rounded to
+// whole pixels: Skia has a glyph's advance and its box from the one FreeType size,
+// hinted without subpixel positioning, which a font can ask to be whole
+// (hasIntegerPPEM).
+func (d simpleFontData) hasWholePPEM() bool {
+	return !SubpixelPositioning() && typefaceForPath(d.platformData.fontPath).integerPPEM
+}
+
 // widthForUnits returns a horizontal advance of units, of the font's upem to the
 // em, in pixels: SkFont's width of the glyph. Skia cuts the size to 1/64 of a
 // pixel (SkScalerContext_FreeType, src/ports/SkFontHost_FreeType.cpp:1038) and
@@ -258,34 +270,98 @@ func (d simpleFontData) openedScale() float64 {
 // a5877f48fff8dd6cf8d53c505ce055499376aee2). The roundings matter where the
 // width is half a pixel: an em of 1000 units at 4.5px is just under 4.5 pixels
 // wide, so that Chrome rounds it to 4 pixels, not to 5.
+//
+// Without subpixel positioning it is the width of the hinted glyph instead
+// (:1386-1387), which a font with an integer ppem has at the size rounded to
+// whole pixels (hasWholePPEM). What the font's instructions do to the width is
+// not modeled.
 func (d simpleFontData) widthForUnits(units, upem float64) float64 {
 	size := math.Trunc(EffectiveFontSize(d.platformData.fontPath, d.platformData.size) * 64)
+	if d.hasWholePPEM() {
+		size = math.Floor(size/64+0.5) * 64
+	}
 	unitScale := math.Round(size * (1 << 16) / upem)
 	return math.Round(units*unitScale/64) / (1 << 16)
 }
 
-// horizontalAdvance returns the advance of g, which horizontalGlyphShaper gave,
-// as HarfBuzz has it in Blink. The glyph's own advance is rounded to whole pixels
-// in a font without subpixel positioning, as BoundsForGlyph's box is
-// (SkFontGetGlyphWidthForHarfBuzz, platform/fonts/skia/skia_text_metrics.cc:32 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The kerning, which HarfBuzz adds to
-// it, is not. The shaper rounds neither and gives the sum, in which the glyph's
-// own advance is the one at the opened size, to 1/64 of a pixel: what is left
-// without it is the kerning. Once the shaper rounds the glyph's own advance
-// itself, this is not needed. FreeType, not the shaper, also rounds the advance
-// of a variation position to font units (tt_hvadvance_adjust,
-// src/truetype/ttgxvar.c:1451-1467 @ a5877f48fff8dd6cf8d53c505ce055499376aee2).
+// horizontalAdvance returns the advance of g, which horizontalGlyphShaper's
+// shapeItem gave, as HarfBuzz has it in Blink. The glyph's own advance is rounded
+// to whole pixels in a font without subpixel positioning, as BoundsForGlyph's box
+// is (SkFontGetGlyphWidthForHarfBuzz, platform/fonts/skia/skia_text_metrics.cc:32
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The kerning, which HarfBuzz adds to
+// it, is not. shapeItem rounds neither and gives the sum: what is left without
+// the glyph's own advance is the kerning.
 func (d simpleFontData) horizontalAdvance(g ShapeResultGlyph) float64 {
-	face := d.platformData.GetHarfBuzzFace()
-	vertical := face.VerticalData()
-	if !vertical.IsOpenType() {
+	if !d.platformData.GetHarfBuzzFace().VerticalData().IsOpenType() {
 		// No hmtx was read, so the glyph's own advance is not known.
 		return math.Round(g.Advance * d.openedScale())
 	}
-	units, upem := typefaceForPath(d.platformData.fontPath).advanceWidthUnits(Glyph(g.Glyph)), float64(face.UnitsPerEmFromHeadTable())
+	own, shaped := d.ownAdvance(Glyph(g.Glyph))
+	return own + (g.Advance-shaped)*d.openedScale()
+}
+
+// ownAdvance returns the advance g has without kerning: own as Blink gives it to
+// HarfBuzz, in whole pixels, and shaped as shapeItem has it, at the opened size
+// to 1/64 of a pixel. FreeType, not the shaper, also rounds the advance of a
+// variation position to font units (tt_hvadvance_adjust,
+// src/truetype/ttgxvar.c:1451-1467 @ a5877f48fff8dd6cf8d53c505ce055499376aee2).
+// The font has to be OpenType.
+func (d simpleFontData) ownAdvance(g Glyph) (own, shaped float64) {
+	units := typefaceForPath(d.platformData.fontPath).advanceWidthUnits(g)
+	upem := float64(d.platformData.GetHarfBuzzFace().UnitsPerEmFromHeadTable())
 	openedSize := math.Round(EffectiveFontSize(d.platformData.fontPath, d.platformData.size))
-	kerning := g.Advance - math.Round(units*openedSize*64/upem)/64
-	return math.Round(d.widthForUnits(math.Floor(units+0.5), upem)) + kerning*d.openedScale()
+	return math.Round(d.widthForUnits(math.Floor(units+0.5), upem)), math.Round(units*openedSize*64/upem) / 64
+}
+
+// roundHorizontalPositions gives glyphs, a run horizontalGlyphShaper's shapeItem
+// made of text, the advances and offsets they have without subpixel positioning.
+//
+// HarfBuzz subtracts from the offset of a mark placed on its base the advances
+// from the base up to it, which are not the ones it has in Blink. What they
+// differ by is made up for. In a right-to-left run a mark comes before its base
+// and has nothing subtracted. This has no Blink analog: Blink gives HarfBuzz the
+// rounded advances, and then rounds every offset and advance without a notion of a
+// placed mark (RoundHarfBuzzBufferPositions, platform/fonts/shaping/
+// harfbuzz_shaper.cc:299-310 @ feb46ee808abee961e9321277b70b55697d3f8ad). Any glyph
+// with an offset counts as placed here, so one that the font moves without
+// attaching it to another may be a pixel off.
+func (d simpleFontData) roundHorizontalPositions(text string, glyphs []ShapeResultGlyph) {
+	scale := d.openedScale()
+	fallbackSpace := d.fallbackSpaces(text)
+	// drift is how much more HarfBuzz subtracted since the base.
+	drift, cluster := 0.0, -1
+	for i := range glyphs {
+		g := &glyphs[i]
+		placed := g.OffsetX != 0 || g.OffsetY != 0
+		if g.CharacterIndex != cluster || g.Advance != 0 && !placed {
+			drift, cluster = 0, g.CharacterIndex
+		}
+		if placed {
+			g.OffsetX, g.OffsetY = g.OffsetX*scale+drift, g.OffsetY*scale
+		}
+		// HarfBuzz sets the advance of most marks and of a default-ignorable
+		// character to zero after it has asked the font for it.
+		if g.Advance != 0 {
+			var advance float64
+			if own, shaped, ok := fallbackSpace(*g); ok {
+				advance = own + (g.Advance-shaped)*scale
+			} else {
+				advance = d.horizontalAdvance(*g)
+			}
+			drift += g.Advance*scale - advance
+			g.Advance = advance
+		}
+	}
+	roundHarfBuzzBufferPositions(glyphs)
+}
+
+// shapedScale is the scale from a length of a shaped glyph to pixels. With
+// subpixel positioning a shape result has the lengths of the opened font.
+func (d simpleFontData) shapedScale() float64 {
+	if SubpixelPositioning() {
+		return d.openedScale()
+	}
+	return 1
 }
 
 // markContextuallySpaced marks the glyphs that the font's chws, or vchw in
@@ -299,14 +375,14 @@ func (d simpleFontData) markContextuallySpaced(glyphs []ShapeResultGlyph, isHori
 	if !vertical.IsOpenType() {
 		return
 	}
-	scale, typeface := d.openedScale(), typefaceForPath(d.platformData.fontPath)
+	scale, typeface := d.shapedScale(), typefaceForPath(d.platformData.fontPath)
 	for i := range glyphs {
 		g := &glyphs[i]
 		advance, own := g.Advance, vertical.AdvanceHeight(Glyph(g.Glyph))
 		if isHorizontal {
 			advance, own = advance*scale, typeface.advanceWidthUnits(Glyph(g.Glyph))*vertical.sizePerUnit
 		}
-		if advance > 0 && advance < own*3/4 {
+		if advance > 0 && advance < roundHarfBuzzPosition(own)*3/4 {
 			g.isHanKerned = true
 		}
 	}
@@ -324,8 +400,9 @@ type hanKerningDataKey struct {
 }
 
 // hanKerningDataByFont holds HanKerningData's answers, *hanKerningFontData by
-// hanKerningDataKey, until SetTextLayout. A font's path stands for its bytes,
-// those of an @font-face font included (harfBuzzFontDataByPath).
+// hanKerningDataKey, until SetTextLayout or SetSubpixelPositioning. A font's path
+// stands for its bytes, those of an @font-face font included
+// (harfBuzzFontDataByPath).
 // Blink keeps the last two entries in each SimpleFontData, which here is a
 // value with nothing of its own to keep them in.
 var hanKerningDataByFont sync.Map
