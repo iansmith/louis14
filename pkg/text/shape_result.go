@@ -292,33 +292,68 @@ type ShapeResultCluster struct {
 func (r *ShapeResult) Clusters() []ShapeResultCluster {
 	var clusters []ShapeResultCluster
 	for i := range r.Runs {
-		run := &r.Runs[i]
-		first := len(clusters)
-		for j := range run.Glyphs {
-			// A right-to-left run's glyphs are in descending cluster order.
-			g := run.Glyphs[j]
-			if run.RTL {
-				g = run.Glyphs[len(run.Glyphs)-1-j]
-			}
-			if n := len(clusters); n > first {
-				if clusters[n-1].Start == g.CharacterIndex {
-					clusters[n-1].Advance += g.Advance
-					continue
-				}
-				clusters[n-1].End = g.CharacterIndex
-			}
-			clusters = append(clusters, ShapeResultCluster{Start: g.CharacterIndex, End: run.EndIndex(), Advance: g.Advance, OffsetY: g.OffsetY, FontPath: run.FontPath})
+		clusters = r.Runs[i].appendClusters(clusters)
+	}
+	return clusters
+}
+
+// appendClusters appends the run's clusters, in the text's order.
+func (r *ShapeResultRun) appendClusters(clusters []ShapeResultCluster) []ShapeResultCluster {
+	first := len(clusters)
+	for j := range r.Glyphs {
+		// A right-to-left run's glyphs are in descending cluster order.
+		g := r.Glyphs[j]
+		if r.RTL {
+			g = r.Glyphs[len(r.Glyphs)-1-j]
 		}
+		if n := len(clusters); n > first {
+			if clusters[n-1].Start == g.CharacterIndex {
+				clusters[n-1].Advance += g.Advance
+				continue
+			}
+			clusters[n-1].End = g.CharacterIndex
+		}
+		clusters = append(clusters, ShapeResultCluster{Start: g.CharacterIndex, End: r.EndIndex(), Advance: g.Advance, OffsetY: g.OffsetY, FontPath: r.FontPath})
 	}
 	return clusters
 }
 
 // CaretPositionForOffset returns where a caret before the character at offset
-// stands, a distance from the left of the result
-// (ShapeResult::CaretPositionForOffset, shaping/shape_result.cc:855-861 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
+// stands, a distance from the left of the result: at the edge of a glyph
+// sequence, or inside one that several graphemes share, as a ligature, at an
+// even share of its advance for each of them before offset. The caret of an
+// offset inside a grapheme is at the grapheme's start. graphemeEnds are the
+// ends of the graphemes of the result's text, ascending (GraphemeClusterEnds).
+//
+// It is ShapeResult::CaretPositionForOffset, which calls PositionForOffset and
+// ShapeResultRun::XPositionForOffset (shaping/shape_result.cc:855-861,
+// :816-853, :262-413 @ feb46ee808abee961e9321277b70b55697d3f8ad), with
+// AdjustMidCluster::kToStart.
 func (r *ShapeResult) CaretPositionForOffset(offset int, graphemeEnds []int) float64 {
-	return -1
+	// The advance of the characters before offset.
+	x := 0.0
+	for _, c := range r.Clusters() {
+		if c.End > offset {
+			if c.Start < offset {
+				graphemes, before := 1, 0
+				for _, end := range graphemeEnds {
+					if end > c.Start && end < c.End {
+						graphemes++
+						if end <= offset {
+							before++
+						}
+					}
+				}
+				x += c.Advance * float64(before) / float64(graphemes)
+			}
+			break
+		}
+		x += c.Advance
+	}
+	if r.isRTL() {
+		return r.Width - x
+	}
+	return x
 }
 
 // positionsForOffsets returns, for each byte offset of a text of textLen
@@ -370,7 +405,7 @@ func (r *ShapeResult) positionsForOffsets(textLen int) []float64 {
 
 // Not ported, because louis14 has no use for them yet: the compact forms of
 // glyphs and positions, the functions that compute a position without the
-// position data, and ink bounds.
+// position data but for CaretPositionForOffset, and ink bounds.
 
 // shapeResultCharacterData is what is known of a character at a visual
 // offset: ShapeResultCharacterData (shaping/shape_result.h:62-86 @

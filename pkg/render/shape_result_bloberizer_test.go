@@ -165,7 +165,7 @@ func wantGlyphRuns(r *Renderer, layer *PaintLayer, x, y float64) []recordedGlyph
 // drawWholeResult draws all of layer's shape result at (x, y).
 func drawWholeResult(r *Renderer, layer *PaintLayer, x, y float64) {
 	view := layer.Box.TextShapeResult.View()
-	r.drawShapeResult(r.dc, view, view.StartIndex(), view.EndIndex(), x, y, layer)
+	r.drawShapeResult(r.dc, view, view.StartIndex(), view.EndIndex(), x, y, textshape.Point{}, layer)
 }
 
 // The bloberizer makes a run of each font's glyphs, the second starting
@@ -288,14 +288,14 @@ func TestDrawShapeResult_SlicesDrawAsTheWhole(t *testing.T) {
 	r, rec, _ := recordingRenderer(t)
 	layer := shapedTextLayer(r, serif20, "abcd")
 	view := layer.Box.TextShapeResult.View()
-	r.drawShapeResult(r.dc, view, 0, 4, 10.5, 30, layer)
+	r.drawShapeResult(r.dc, view, 0, 4, 10.5, 30, textshape.Point{}, layer)
 	if len(rec.glyphRuns) != 1 || len(rec.glyphRuns[0].glyphs) != 4 {
 		t.Fatalf("the whole word: DrawGlyphs calls = %+v, want one call of four glyphs", rec.glyphRuns)
 	}
 	whole := rec.glyphRuns[0]
 	rec.glyphRuns = nil
-	r.drawShapeResult(r.dc, view, 0, 2, 10.5, 30, layer)
-	r.drawShapeResult(r.dc, view, 2, 4, 10.5, 30, layer)
+	r.drawShapeResult(r.dc, view, 0, 2, 10.5, 30, textshape.Point{}, layer)
+	r.drawShapeResult(r.dc, view, 2, 4, 10.5, 30, textshape.Point{}, layer)
 	want := []recordedGlyphs{
 		{whole.fontID, whole.glyphs[:2], whole.positions[:2]},
 		{whole.fontID, whole.glyphs[2:], whole.positions[2:]},
@@ -383,7 +383,7 @@ func TestDrawShapeResult_PaintsThePixelsOfTheString(t *testing.T) {
 
 // A plain fragment is painted from the shape result layout made, at its
 // baseline rounded to a whole pixel as the string's is
-// (drawTextStrWithSpacing), and its string is not shaped again.
+// (drawTextRunsWithSpacing), and its string is not shaped again.
 func TestDrawTextSegment_PlainTextDrawsItsShapeResult(t *testing.T) {
 	r, rec, _ := recordingRenderer(t)
 	layer := shapedTextLayer(r, serif20, twoFonts)

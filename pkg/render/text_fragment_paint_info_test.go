@@ -189,9 +189,19 @@ func (c *fragmentCase) unhighlighted(t *testing.T) []placedGlyph {
 }
 
 // reached is how many glyphs the characters the highlight reaches into have.
-func (c *fragmentCase) reached(result *text.ShapeResult) (n int) {
+func (c *fragmentCase) reached(result *text.ShapeResult) int {
+	return glyphsOfClusters(result, func(cluster text.ShapeResultCluster) bool { return cluster.Start < c.end && cluster.End > c.start })
+}
+
+// startedIn is how many glyphs the characters have that start in the highlight.
+func (c *fragmentCase) startedIn(result *text.ShapeResult) int {
+	return glyphsOfClusters(result, func(cluster text.ShapeResultCluster) bool { return cluster.Start >= c.start && cluster.Start < c.end })
+}
+
+// glyphsOfClusters is how many glyphs the clusters have that are in.
+func glyphsOfClusters(result *text.ShapeResult, in func(text.ShapeResultCluster) bool) (n int) {
 	for _, cluster := range result.Clusters() {
-		if cluster.Start < c.end && cluster.End > c.start {
+		if in(cluster) {
 			n += result.SubRange(cluster.Start, cluster.End).NumGlyphs()
 		}
 	}
@@ -236,21 +246,39 @@ func TestDrawText_PartsAreSlicesOfTheShapeResult(t *testing.T) {
 	})
 }
 
-// The color changes at the highlight's edges: the text is there, and
-// everywhere else, as it is without the highlight, but for its color.
+// The color changes at the highlight's edges. Outside a selection the text is as
+// it is without one. A highlight cuts the text into parts, and within the edges
+// of each are the glyphs of its own characters alone: the foot of a kerned A
+// that reaches under the V of the next part does not show there. So Chrome 159
+// paints AVAVA with a ::highlight() over VA, horizontal and sideways
+// (HighlightPainter::PaintHighlightOverlays, core/paint/highlight_painter.cc:
+// 960-1012 @ feb46ee808abee961e9321277b70b55697d3f8ad: each part is clipped to
+// its rect, but for the ends of the fragment, and painted from its slice).
 func TestDrawText_PartsMeetAtTheEdgesOfTheHighlight(t *testing.T) {
 	forEachFragmentCase(t, withMixed, func(t *testing.T, c *fragmentCase) {
+		// within is the glyphs of the characters from start to end, alone.
+		within := func(start, end int, color string) *image.RGBA {
+			r, _, target, layer := c.render(t, map[string]string{"color": color})
+			info := r.textFragmentPaintInfo(layer).sliceWithPartialGlyphs(start, end)
+			r.paintTextFragment(layer, info, bothShadowsAndTextProper, spaceSkipWidths{})
+			return target
+		}
+		before, over, after := within(0, c.start, "black"), within(c.start, c.end, "red"), within(c.end, len(c.text), "black")
 		whole := func(color string) *image.RGBA {
 			r, _, target, layer := c.render(t, map[string]string{"color": color})
 			r.drawText(layer)
 			return target
 		}
-		inBlack, inRed := whole("black"), whole("red")
+		inBlack := whole("black")
 		for _, kind := range paintedHighlights {
 			r, _, target, layer := c.render(t, nil)
 			c.highlight(t, r, layer, kind, "color: red")
 			r.drawText(layer)
 			left, right := c.edges(layer.Box.TextShapeResult)
+			onLeft, onRight := before, after
+			if layer.isRightToLeft() {
+				onLeft, onRight = after, before
+			}
 			wrong := 0
 			for y := range target.Rect.Dy() {
 				for x := range target.Rect.Dx() {
@@ -258,14 +286,20 @@ func TestDrawText_PartsMeetAtTheEdgesOfTheHighlight(t *testing.T) {
 					if math.Abs(at-left) <= 1 || math.Abs(at-right) <= 1 {
 						continue // The edge is moved to one of the pixel's.
 					}
-					want := inBlack
-					if at > left && at < right {
-						if kind == "selection" {
-							// The unselected text reaches in under the
-							// selected (drawFastSelection).
-							continue
-						}
-						want = inRed
+					var want *image.RGBA
+					switch inside := at > left && at < right; {
+					case kind == "selection" && inside:
+						// The unselected text reaches in under the
+						// selected (drawFastSelection).
+						continue
+					case kind == "selection":
+						want = inBlack
+					case inside:
+						want = over
+					case at < left:
+						want = onLeft
+					default:
+						want = onRight
 					}
 					if target.RGBAAt(x, y) != want.RGBAAt(x, y) {
 						wrong++
@@ -273,7 +307,7 @@ func TestDrawText_PartsMeetAtTheEdgesOfTheHighlight(t *testing.T) {
 				}
 			}
 			if wrong != 0 {
-				t.Errorf("%s: %d pixels are not as in the whole text in the color of their part", kind, wrong)
+				t.Errorf("%s: %d pixels are not those of their part", kind, wrong)
 			}
 		}
 	})
@@ -307,10 +341,12 @@ func TestDrawText_ShadowIsTheGlyphsOfTheText(t *testing.T) {
 			c.highlight(t, r, layer, kind, "color: red; text-shadow: 3px 2px lime")
 			r.drawText(layer)
 			check(kind, rec)
-			// The highlight's own shadow is under the glyphs of its part.
+			// The highlight's own shadow is under the glyphs whose first
+			// character it is over: its slice is not made to take in the
+			// glyphs it cuts (highlight_painter.cc:921-960 @ feb46ee8).
 			own := glyphsOf(rec.placed, c.shadowOffset, lime)
-			if len(own) == 0 || len(own) == len(want) {
-				t.Errorf("%s: its shadow is %d glyphs of %d, want a part of them", kind, len(own), len(want))
+			if n := c.startedIn(layer.Box.TextShapeResult); n == 0 || len(own) != n {
+				t.Errorf("%s: its shadow is %d glyphs of %d, want %d", kind, len(own), len(want), n)
 			}
 			for _, g := range own {
 				if !slices.ContainsFunc(want, func(w placedGlyph) bool { return sameGlyph(g, w) }) {
@@ -370,7 +406,8 @@ func TestDrawText_BlurredShadowIsAroundTheUnblurred(t *testing.T) {
 			}
 			at, ink := paint("3px 2px blue")
 			got, blurredInk := paint("3px 2px 4px blue")
-			// The blur loses some: boxBlur rounds down six times a pixel.
+			// The blur loses a little to rounding, and more where the glyphs'
+			// shadows are put over one another.
 			if ink == 0 || math.Abs(blurredInk/ink-1) > 0.1 {
 				t.Errorf("letter-spacing %s: the blurred shadow has %v of ink, the unblurred one %v", spacing, blurredInk, ink)
 			}
@@ -382,7 +419,9 @@ func TestDrawText_BlurredShadowIsAroundTheUnblurred(t *testing.T) {
 }
 
 // A fragment that has to be painted as strings is so in all its parts, and
-// its shadows too: glyphs of the two kinds need not be at the same places.
+// its shadows too: glyphs of the two kinds need not be at the same places. (A
+// small-caps fragment is only where its small capitals are synthesized. The
+// rest are painted as glyphs, all their parts and shadows.)
 func TestDrawText_StringPathPartsAndShadows(t *testing.T) {
 	for _, props := range []map[string]string{
 		{"letter-spacing": "2px"},
@@ -405,6 +444,17 @@ func TestDrawText_StringPathPartsAndShadows(t *testing.T) {
 					c.highlight(t, r, layer, kind, "color: red; text-shadow: 3px 2px lime")
 				}
 				r.drawText(layer)
+				if props["font-variant-caps"] != "" && !r.synthesizesSmallCaps(layer) {
+					if len(rec.strings) != 0 {
+						t.Errorf("%v, highlight %q: strings drawn: %q, want glyphs alone", props, kind, rec.strings)
+					}
+					for _, color := range want {
+						if !slices.ContainsFunc(rec.placed, func(g placedGlyph) bool { return g.color == color }) {
+							t.Errorf("%v, highlight %q: no glyph is drawn in %v", props, kind, color)
+						}
+					}
+					continue
+				}
 				if len(rec.placed) != 0 {
 					t.Errorf("%v, highlight %q: %d glyphs are drawn, want strings alone", props, kind, len(rec.placed))
 				}
