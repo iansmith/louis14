@@ -165,6 +165,8 @@ type hitTester struct {
 	clips map[*ClipPaintPropertyNode]bool
 	// floats has the hit of each float tested so far, nil for none.
 	floats map[*PaintLayer]*html.Node
+	// clippers has the <clipPath>s being tested.
+	clippers map[*svg.SVGResourceClipper]bool
 }
 
 // HitTest returns the element the page shows at the point (x, y) of its
@@ -178,12 +180,12 @@ func HitTest(root *layout.Box, x, y float64) *html.Node {
 	if root == nil {
 		return nil
 	}
-	// The set-up of Renderer.paintBoxes.
+	// The set-up of Renderer.paintBoxes that the paint tree, its clips and its
+	// transforms need.
 	boxes := []*layout.Box{root}
 	r := &Renderer{}
 	r.buildNodeBoxIndex(boxes)
 	r.transformTree = newTransformTreeBuilder(r.parentPerspective, r.layoutParentBox)
-	solveSVGResourceCycles(boxes)
 	layer := BuildPaintTree(root)
 	r.paintingLayer = layer
 	r.clipTree = newClipTreeBuilder(layer)
@@ -194,11 +196,12 @@ func HitTest(root *layout.Box, x, y float64) *html.Node {
 		Size:   geometry.PhysicalSize{Width: layoutunit.New(1), Height: layoutunit.New(1)},
 	}
 	h := &hitTester{
-		r:      r,
-		root:   newHitTestingTransformState(geometry.PointF{X: x, Y: y}, geometry.QuadFFromRect(pixel.ToRectF()), geometry.Transform{}),
-		state:  make(map[*TransformPaintPropertyNode]*hitTestingTransformState),
-		clips:  make(map[*ClipPaintPropertyNode]bool),
-		floats: make(map[*PaintLayer]*html.Node),
+		r:        r,
+		root:     newHitTestingTransformState(geometry.PointF{X: x, Y: y}, geometry.QuadFFromRect(pixel.ToRectF()), geometry.Transform{}),
+		state:    make(map[*TransformPaintPropertyNode]*hitTestingTransformState),
+		clips:    make(map[*ClipPaintPropertyNode]bool),
+		floats:   make(map[*PaintLayer]*html.Node),
+		clippers: make(map[*svg.SVGResourceClipper]bool),
 	}
 	if hit := h.hitTestLayer(layer, nil); hit != nil {
 		return hit
@@ -307,32 +310,38 @@ func (h *hitTester) insideClipPath(layer *PaintLayer) bool {
 func (h *hitTester) clipPathContains(clipPath *css.ClipPath, ref geometry.RectF, p geometry.PointF) bool {
 	if clipPath.Type == css.ClipPathReference {
 		clipper, _ := h.r.lookupSVGResources().LookupClipper(clipPath.ReferenceID)
-		if clipper == nil || clipper.CycleState() == svg.SVGCycleHasCycle {
+		// A reference that closes a cycle clips nothing, the others in it do: what
+		// LayoutSVGResourceContainer::FindCycle results in (core/layout/svg/
+		// layout_svg_resource_container.cc:211-307 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if clipper == nil || h.clippers[clipper] {
 			return true
 		}
+		h.clippers[clipper] = true
+		defer delete(h.clippers, clipper)
 		return h.clipContentContains(clipper, ref, p)
 	}
 
-	x, y := p.X-ref.X(), p.Y-ref.Y()
+	p = geometry.PointF{X: p.X - ref.X(), Y: p.Y - ref.Y()}
 	cp := clipPath.ResolveClipPath(ref.Width(), ref.Height())
 	switch cp.Type {
-	case css.ClipPathCircle:
-		return math.Hypot(x-cp.Cx, y-cp.Cy) <= cp.Radius
-	case css.ClipPathEllipse:
-		return cp.Rx > 0 && cp.Ry > 0 && math.Hypot((x-cp.Cx)/cp.Rx, (y-cp.Cy)/cp.Ry) <= 1
+	case css.ClipPathCircle, css.ClipPathEllipse:
+		rx, ry := cp.Rx, cp.Ry
+		if cp.Type == css.ClipPathCircle {
+			rx, ry = cp.Radius, cp.Radius
+		}
+		return rectContains(geometry.NewRectF(cp.Cx-rx, cp.Cy-ry, 2*rx, 2*ry), p) &&
+			math.Hypot((p.X-cp.Cx)/rx, (p.Y-cp.Cy)/ry) <= 1
 	case css.ClipPathPolygon:
 		if len(cp.Points) < 4 {
 			return true
 		}
 		var polygon svg.Path
-		for i := 0; i+1 < len(cp.Points); i += 2 {
-			kind := svg.SegLine
-			if i == 0 {
-				kind = svg.SegMove
-			}
-			polygon.Segments = append(polygon.Segments, svg.PathSegment{Kind: kind, End: geometry.PointF{X: cp.Points[i], Y: cp.Points[i+1]}})
+		polygon.MoveTo(cp.Points[0], cp.Points[1])
+		for i := 2; i+1 < len(cp.Points); i += 2 {
+			polygon.LineTo(cp.Points[i], cp.Points[i+1])
 		}
-		return svgPathWinding(&polygon, geometry.PointF{X: x, Y: y}) != 0
+		return rectContains(polygon.BoundingBox(), p) && svgPathContains(&polygon, p, false)
 	case css.ClipPathInset:
 		top, right, bottom, left := cp.Insets[0], cp.Insets[1], cp.Insets[2], cp.Insets[3]
 		inset := FloatRoundedRect{
@@ -340,7 +349,7 @@ func (h *hitTester) clipPathContains(clipPath *css.ClipPath, ref geometry.RectF,
 			Radii: cp.InsetRadii,
 		}
 		inset.ConstrainRadii()
-		return !inset.IsEmpty() && inset.intersectsRect(geometry.NewRectF(x, y, 0, 0))
+		return rectContains(inset.Rect, p) && inset.intersectsRect(geometry.NewRectF(p.X, p.Y, 0, 0))
 	}
 	return true
 }
@@ -386,16 +395,8 @@ func (h *hitTester) clipChildContains(node svg.SVGNode, p geometry.PointF) bool 
 			return false
 		}
 		p, inside := local(n.Style, n.Viewport)
-		if !inside {
-			return false
-		}
-		winding := svgPathWinding(&n.Path, p)
-		if n.Style != nil {
-			if rule, _ := n.Style.Get("clip-rule"); strings.EqualFold(rule, "evenodd") {
-				return winding%2 != 0
-			}
-		}
-		return winding != 0
+		return inside && rectContains(n.FillBoundingBox, p) &&
+			svgPathContains(&n.Path, p, h.inheritedValue(layout.SVGElementDOMNode(n.Element), "clip-rule") == "evenodd")
 	case *svg.SVGContainer:
 		if n.TagName != "use" {
 			return false
@@ -427,19 +428,47 @@ func (h *hitTester) insideStyleClipPath(style *css.Style, fillBox, strokeBox geo
 	return h.clipPathContains(clipPath, ref, p)
 }
 
-// svgPathWinding returns how many times path winds around p (Path::Contains).
-func svgPathWinding(path *svg.Path, p geometry.PointF) int {
-	winding := 0
+// rectContains reports whether p is in r, whose right and bottom edges are
+// outside (gfx::RectF::Contains).
+func rectContains(r geometry.RectF, p geometry.PointF) bool {
+	return p.X >= r.X() && p.X < r.Right() && p.Y >= r.Y() && p.Y < r.Bottom()
+}
+
+// svgPathContains reports whether p, a point in the bounds of path, is inside
+// path filled with the rule evenodd or nonzero (Path::Contains,
+// platform/geometry/path.cc:97-110 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// which is SkPath::contains). A point on an edge is inside, unless it is on an
+// even number of them that cancel out: all do for evenodd, those of opposite
+// directions for nonzero.
+func svgPathContains(path *svg.Path, p geometry.PointF, evenodd bool) bool {
+	winding, edges := 0, 0
+	var tangents []geometry.PointF // of the edges p is on, but for opposite pairs
 	var start, current geometry.PointF
 	lineTo := func(to geometry.PointF) {
 		a, b := current, to
 		current = to
-		if (a.Y <= p.Y) == (b.Y <= p.Y) {
+		if a == b || p.Y < min(a.Y, b.Y) || p.Y > max(a.Y, b.Y) {
 			return
 		}
-		if side := (b.X-a.X)*(p.Y-a.Y) - (p.X-a.X)*(b.Y-a.Y); b.Y > a.Y && side < 0 {
+		tangent := geometry.PointF{X: b.X - a.X, Y: b.Y - a.Y}
+		side := tangent.X*(p.Y-a.Y) - (p.X-a.X)*tangent.Y
+		switch {
+		case side == 0 && min(a.X, b.X) <= p.X && p.X <= max(a.X, b.X):
+			if p != b { // the end is the start of the next edge
+				edges++
+			}
+			opposite := slices.IndexFunc(tangents, func(t geometry.PointF) bool {
+				return t.X*tangent.Y == t.Y*tangent.X && t.X*tangent.X <= 0 && t.Y*tangent.Y <= 0
+			})
+			if opposite >= 0 {
+				tangents = slices.Delete(tangents, opposite, opposite+1)
+			} else {
+				tangents = append(tangents, tangent)
+			}
+		case p.Y == max(a.Y, b.Y):
+		case b.Y > a.Y && side < 0:
 			winding++
-		} else if b.Y < a.Y && side > 0 {
+		case b.Y < a.Y && side > 0:
 			winding--
 		}
 	}
@@ -477,7 +506,10 @@ func svgPathWinding(path *svg.Path, p geometry.PointF) int {
 		}
 	}
 	lineTo(start)
-	return winding
+	if evenodd {
+		return winding%2 != 0 || edges%2 != 0
+	}
+	return winding != 0 || edges%2 != 0 || len(tangents) > 0
 }
 
 // hitTestLayer hit tests layer and everything it paints, front to back
@@ -833,30 +865,24 @@ func (h *hitTester) isVisibleToHitTest(layer *PaintLayer) bool {
 
 // takesPointerEvents reports whether the used pointer-events of node is not
 // none (ComputedStyle::UsedPointerEvents): an inert element has none.
-// pointer-events inherits, which css.Style does not do for it, so the nearest
-// declared value is looked up here.
 func (h *hitTester) takesPointerEvents(node *html.Node) bool {
-	if node == nil {
-		return true
-	}
-	if html.IsInert(node) {
-		return false
-	}
+	return !html.IsInert(node) && h.inheritedValue(node, "pointer-events") != "none"
+}
+
+// inheritedValue returns, in lower case, the value node has of an inherited
+// property that css.Style does not inherit: the nearest declared one, or "".
+func (h *hitTester) inheritedValue(node *html.Node, property string) string {
 	for ; node != nil; node = html.LayoutTreeBuilderTraversalParent(node) {
 		style := h.styleOf(node)
 		if style == nil {
 			continue
 		}
-		value, _ := style.Get("pointer-events")
-		switch strings.ToLower(value) {
-		case "", "inherit", "unset":
-		case "none":
-			return false
-		default:
-			return true
+		value, _ := style.Get(property)
+		if value = strings.ToLower(value); value != "" && value != "inherit" && value != "unset" {
+			return value
 		}
 	}
-	return true
+	return ""
 }
 
 // styleOf returns the computed style of node: that of its box, or, for an
