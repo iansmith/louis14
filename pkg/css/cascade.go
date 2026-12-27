@@ -421,15 +421,16 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		style.Set("display", "none")
 	}
 
-	// Form controls take no style or weight from their parent: html.css gives
-	// them `font: -webkit-small-control` (:424-437 @
+	// Form controls take no style, weight or size from their parent: html.css
+	// gives them `font: -webkit-small-control` (:424-437 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad, :427-440 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The size is set per control
-	// below, and the family stays the inherited one.
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The family stays the
+	// inherited one, but for textarea's monospace below.
 	switch node.TagName {
 	case "input", "textarea", "select", "button":
 		style.Set("font-style", "normal")
 		style.Set("font-weight", "normal")
+		style.Set("font-size", "13.3333px")
 	}
 
 	// Default styles for form elements — rendered as simple boxes.
@@ -475,9 +476,6 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 			if _, ok := style.Get("background-color"); !ok {
 				style.Set("background-color", "white")
 			}
-			if _, ok := style.Get("font-size"); !ok {
-				style.Set("font-size", "13.3333px")
-			}
 			style.Set("overflow", "hidden")
 		}
 	case "textarea":
@@ -492,9 +490,6 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		setFormBorder(style, "1px", "solid", "#767676")
 		if _, ok := style.Get("background-color"); !ok {
 			style.Set("background-color", "white")
-		}
-		if _, ok := style.Get("font-size"); !ok {
-			style.Set("font-size", "13.3333px")
 		}
 		style.Set("font-family", "monospace")
 		style.Set("overflow", "hidden")
@@ -514,9 +509,6 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		setFormBorder(style, "1px", "solid", "#767676")
 		if _, ok := style.Get("background-color"); !ok {
 			style.Set("background-color", "white")
-		}
-		if _, ok := style.Get("font-size"); !ok {
-			style.Set("font-size", "13.3333px")
 		}
 		style.Set("overflow", "hidden")
 	case "button":
@@ -545,9 +537,6 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		setFormBorder(style, "2px", "solid", "#767676")
 		if _, ok := style.Get("background-color"); !ok {
 			style.Set("background-color", "#efefef")
-		}
-		if _, ok := style.Get("font-size"); !ok {
-			style.Set("font-size", "13.3333px")
 		}
 		if _, ok := style.Get("text-align"); !ok {
 			style.Set("text-align", "center")

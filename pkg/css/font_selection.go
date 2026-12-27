@@ -142,9 +142,10 @@ func consumeFontWeight(stream *CSSParserTokenStream) string {
 // consumeFontStyle is ConsumeFontStyle for the property
 // (css_parsing_utils.cc:6427-6484 @ feb46ee808abee961e9321277b70b55697d3f8ad,
 // :6473-6530 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), at an `italic` or
-// `oblique` identifier: it returns the value as the longhand holds it, or ""
-// for `oblique` with an angle beyond its limits, which makes the declaration
-// invalid. An angle in a math function is not ported, as in convertFontStyle.
+// `oblique` identifier: it returns the value as the longhand holds it,
+// `normal` for a zero angle, or "" for `oblique` with an angle beyond its
+// limits, which makes the declaration invalid. An angle in a math function is
+// not ported, as in convertFontStyle.
 func consumeFontStyle(stream *CSSParserTokenStream) string {
 	style, _ := ConsumeIdent(stream)
 	if token := stream.Peek(); style == "oblique" && token.GetType() == DimensionToken {
@@ -154,6 +155,9 @@ func consumeFontStyle(stream *CSSParserTokenStream) string {
 				return ""
 			}
 			stream.ConsumeIncludingWhitespace()
+			if degrees == 0 {
+				return "normal"
+			}
 			return style + " " + angle
 		}
 	}
