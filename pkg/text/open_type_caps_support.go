@@ -1,11 +1,12 @@
 package text
 
 import (
-	"math"
 	"slices"
 
 	"github.com/go-text/typesetting/font/opentype/tables"
 	"github.com/go-text/typesetting/language"
+
+	"louis14/pkg/css"
 
 	"mazarin/textshape"
 )
@@ -24,6 +25,25 @@ const (
 	FontVariantCapsUnicase
 	FontVariantCapsTitlingCaps
 )
+
+// fontVariantCapsOf returns the font-variant-caps value of style s.
+func fontVariantCapsOf(s *css.Style) FontVariantCaps {
+	switch s.GetFontVariantCaps() {
+	case "small-caps":
+		return FontVariantCapsSmallCaps
+	case "all-small-caps":
+		return FontVariantCapsAllSmallCaps
+	case "petite-caps":
+		return FontVariantCapsPetiteCaps
+	case "all-petite-caps":
+		return FontVariantCapsAllPetiteCaps
+	case "unicase":
+		return FontVariantCapsUnicase
+	case "titling-caps":
+		return FontVariantCapsTitlingCaps
+	}
+	return FontVariantCapsNormal
+}
 
 var (
 	smcpTag = [4]byte{'s', 'm', 'c', 'p'}
@@ -267,27 +287,4 @@ func (c openTypeCapsSupport) needsCaseChange(runCase SmallCapsBehavior) caseMapI
 		return caseMapUpperCase
 	}
 	return caseMapKeepSameCase
-}
-
-// kSmallCapsFontSizeMultiplier is Blink's (platform/fonts/
-// simple_font_data.cc:67 @ feb46ee808abee961e9321277b70b55697d3f8ad).
-const kSmallCapsFontSizeMultiplier = 0.7
-
-// smallCapsFontData returns the font for the synthesized small capitals of a
-// text whose font at fontPath is one of f's: the same font at 0.7 of the
-// computed size, in whole pixels (SimpleFontData::SmallCapsFontData and
-// CreateScaledFontData, platform/fonts/simple_font_data.cc:293-300 and :311-319
-// @ feb46ee808abee961e9321277b70b55697d3f8ad). The size is the computed one, so
-// neither font-size-adjust nor the size-adjust descriptor of @font-face changes
-// it: the path returned is of the font without them.
-func (f *Font) smallCapsFontData(fontPath string, description FontDescription) simpleFontData {
-	fc := &f.fontFallbackList.fc
-	computedSize := description.Size
-	if fc.hasSizeAdjust() {
-		computedSize = fc.sizeAdjust.computedSize
-	}
-	return simpleFontData{platformData: fontPlatformData{
-		fontPath: withoutSizeAdjust(UnsizedFontPath(fontPath)),
-		size:     math.Round(float64(float32(computedSize) * kSmallCapsFontSizeMultiplier)),
-	}}
 }

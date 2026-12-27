@@ -557,7 +557,8 @@ func equalFont(a, b *css.Style) bool {
 		a.GetFontVariantAlternates() == b.GetFontVariantAlternates() &&
 		a.GetFontVariantEmoji() == b.GetFontVariantEmoji() &&
 		slices.Equal(a.GetFontVariationSettings(), b.GetFontVariationSettings()) &&
-		// font-kerning, font-variant-* and font-feature-settings.
+		a.GetFontVariantCaps() == b.GetFontVariantCaps() &&
+		// font-kerning, the other font-variant-* and font-feature-settings.
 		slices.Equal(text.GetFontFeatures(a), text.GetFontFeatures(b))
 }
 

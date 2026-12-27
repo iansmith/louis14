@@ -204,8 +204,8 @@ func TestTextDecorationSkipSpaces_Horizontal(t *testing.T) {
 	}
 }
 
-// The trim is measured with the text's tab stops, so the small-caps painter
-// has to advance a tab to them.
+// The trim is measured with the text's tab stops, so painting small caps has to
+// advance a tab to them.
 func TestTextDecorationSkipSpaces_SmallCapsTab(t *testing.T) {
 	img := render.RenderPage(t, `<!DOCTYPE html><style>`+skipSpacesRules+`
 div { white-space: pre; font-variant: small-caps }</style><div>&#9;XXX</div>`, 400, 40)

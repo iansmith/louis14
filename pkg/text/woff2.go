@@ -77,28 +77,6 @@ func isWOFF2(data []byte) bool {
 	return len(data) >= 4 && binary.BigEndian.Uint32(data) == woff2Signature
 }
 
-// decodeWebFont turns fetched @font-face data into SFNT bytes, choosing the
-// decoder by the data's signature rather than the declared format(), as
-// Blink's DecodeFontWithIft does (platform/fonts/web_font_decoder.cc:189 @
-// 5992657f556bcd9d207a4aca187488462f027cab). Raw SFNT data passes through.
-func decodeWebFont(data []byte) ([]byte, error) {
-	switch {
-	case isWOFF2(data):
-		sfnt, err := convertWOFF2ToTTF(data)
-		if err != nil {
-			return nil, fmt.Errorf("converting WOFF2: %w", err)
-		}
-		return sfnt, nil
-	case isWOFF1(data):
-		sfnt, err := decompressWOFF1(data)
-		if err != nil {
-			return nil, fmt.Errorf("decompressing WOFF1: %w", err)
-		}
-		return sfnt, nil
-	}
-	return data, nil
-}
-
 // woff2Buffer is woff2's Buffer: a bounds-checked big-endian reader.
 type woff2Buffer struct {
 	data []byte
@@ -872,13 +850,8 @@ func storeSFNT(flavor uint32, tables map[uint32][]byte) ([]byte, error) {
 	sort.Slice(tags, func(i, j int) bool { return tags[i] < tags[j] })
 
 	numTables := len(tags)
-	searchRange, entrySelector, rangeShift := sfntSearchParams(numTables)
-
-	sfnt := binary.BigEndian.AppendUint32(nil, flavor)
-	sfnt = appendU16(sfnt, numTables)
-	sfnt = appendU16(sfnt, searchRange)
-	sfnt = appendU16(sfnt, entrySelector)
-	sfnt = appendU16(sfnt, rangeShift)
+	sfnt := make([]byte, sfntHeaderSize)
+	putOffsetTable(sfnt, flavor, numTables)
 
 	offset := sfntHeaderSize + sfntEntrySize*numTables
 	headOffset := -1

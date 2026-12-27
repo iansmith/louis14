@@ -3752,8 +3752,8 @@ func resolvePrimaryFontPath(style *css.Style, fonts text.FontConfig) string {
 }
 
 // tabStops are the stops that the tabs of a text go to: interval apart from the
-// edge of the block, 0 for tabs of no width. space is the shape result of a
-// space of the block's font, and spaceWidth its width.
+// edge of the block, 0 for tabs of no width. space is the space of the block's
+// font (text.Font.ShapeSpace), and spaceWidth its width.
 type tabStops struct {
 	interval, spaceWidth float64
 	space                *text.ShapeResult
@@ -3778,7 +3778,7 @@ func tabStopsOf(style, blockStyle *css.Style, font styleFont) tabStops {
 	if blockStyle != nil {
 		letterSpacing, wordSpacing = blockStyle.GetLetterSpacing(), blockStyle.GetWordSpacing()
 	}
-	space := font.shape(" ", 0)
+	space := font.font.ShapeSpace(font.description)
 	spaceWidth := space.SnappedWidth().Float64()
 	if spaceWidth <= 0 {
 		spaceWidth = font.description.Size

@@ -428,24 +428,23 @@ func (s *InlineLayoutStateStack) scaledTextMetricsOf(style, font *css.Style, sca
 }
 
 // AccumulateUsedFonts unites into the innermost open box the height of each
-// font a text of style is set in, at the text-fit scale of the text: for a text
-// under line-height: normal. Mirrors InlineBoxState::AccumulateUsedFonts
+// font a text is set in (InlineItemResult.scaledUsedFonts), at the text-fit scale
+// of the text: for a text under line-height: normal. Mirrors InlineBoxState::AccumulateUsedFonts
 // (inline_box_state.cc:245-262 @ feb46ee808abee961e9321277b70b55697d3f8ad,
 // :248-264 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), where the scale is of
 // the font with its leading: that can differ from ComputeTextMetrics's by the
 // rounding, also for the primary font.
-func (s *InlineLayoutStateStack) AccumulateUsedFonts(style *css.Style, usedFonts []string, scale *TextFitScale) {
-	fontSize, _, _, _, _ := fontPropsFromStyle(scale.scaledFontStyle(style))
+func (s *InlineLayoutStateStack) AccumulateUsedFonts(usedFonts []text.UsedFont, scale *TextFitScale) {
 	for _, font := range usedFonts {
-		s.current().metrics.Unite(scale.applyToFont(s.usedFontMetrics(fontSize, font), false))
+		s.current().metrics.Unite(scale.applyToFont(s.usedFontMetrics(font), false))
 	}
 }
 
 // usedFontMetrics is the height of a font text is drawn in, with the leading of
 // its own line spacing.
-func (s *InlineLayoutStateStack) usedFontMetrics(fontSize float64, font string) text.FontHeight {
-	ascent, descent := lineRelativeAscentDescent(fontSize, font, s.fonts.Registry, s.centralBaseline)
-	over, under := calculateLeadingSpace(text.FontHeightFromFont(fontSize, font, s.fonts.Registry), ascent+descent)
+func (s *InlineLayoutStateStack) usedFontMetrics(font text.UsedFont) text.FontHeight {
+	ascent, descent := lineRelativeAscentDescent(font.FontSize, font.FontPath, s.fonts.Registry, s.centralBaseline)
+	over, under := calculateLeadingSpace(text.FontHeightFromFont(font.FontSize, font.FontPath, s.fonts.Registry), ascent+descent)
 	return text.FontHeight{Ascent: ascent + over, Descent: descent + under}
 }
 

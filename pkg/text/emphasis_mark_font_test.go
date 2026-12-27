@@ -24,3 +24,20 @@ func TestEmphasisMarkFontPath(t *testing.T) {
 		}
 	}
 }
+
+// A mark of small-caps text is drawn without the size-adjust of its face, as
+// Blink draws every mark (SimpleFontData::CreateScaledFontData,
+// platform/fonts/simple_font_data.cc:311-319 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and a mark of other text still with
+// it: each is measured with the font that it is drawn in.
+func TestEmphasisMarkFontPath_SizeAdjust(t *testing.T) {
+	fr := NewFontRegistry()
+	path := sizeAdjustFace(t, fr, "size-adjust: 50%;")
+	font := DefaultFontConfig().NewFontForPath(path)
+	for caps, want := range map[FontVariantCaps]float64{FontVariantCapsNormal: 20, FontVariantCapsSmallCaps: 40} {
+		markPath := font.withVariantCaps(caps, false).EmphasisMarkFontPath("1", 80)
+		if got := EffectiveFontSize(markPath, 40); got != want {
+			t.Errorf("caps %v: the font of a mark at 40px is %vpx large, want %v", caps, got, want)
+		}
+	}
+}

@@ -209,13 +209,14 @@ type FontDescription struct {
 	// name other characters.
 	Features    []textshape.FontFeature
 	Orientation css.FontOrientation
-	// VariantCaps is font-variant-caps, which the shaper applies font by font:
-	// with the font's features, or with capitals of a smaller size where it has
-	// none. Features must not include the property's own.
-	VariantCaps FontVariantCaps
-	// NoSynthesisSmallCaps is font-synthesis-small-caps: none
-	// (kNoneFontSynthesisSmallCaps).
-	NoSynthesisSmallCaps bool
+	// EmphasisMark is set for an emphasis mark, whose Size is the mark's: each run
+	// has that size, a synthesized small capital too, and no size-adjust of its
+	// face (scaledFontData). Blink shapes the mark at the size of its text and then
+	// gives the glyph the EmphasisMarkFontData of its run's font (ShapeResult::
+	// EmphasisMarkGlyphData, shaping/shape_result.cc:1081-1093, and
+	// simple_font_data.cc:302-319 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	// Here the glyphs of a result have the advances they are drawn with.
+	EmphasisMark bool
 }
 
 // getLanguageFromFontDescription is the language text is shaped in with f:
@@ -364,7 +365,7 @@ func (s *HarfBuzzShaper) newRangeContext(font *Font, description FontDescription
 	features, ranges := splitFeatureRanges(description.Features, s.text)
 	rc := &rangeContext{font: font, description: description}
 	rc.shapeRange = rc.shapeRangeOf(s.text, description.Size, features, ranges)
-	if description.VariantCaps != FontVariantCapsNormal {
+	if font.variantCaps != FontVariantCapsNormal {
 		rc.caps = &capsContext{caseMapping: s.caseMappingFor(font.locale()), features: features, featureRanges: ranges}
 	}
 	return rc
@@ -397,9 +398,15 @@ func (rc *rangeContext) shapeRangeOf(text string, size float64, features []texts
 // (HarfBuzzShaper::ShapeSegment, platform/fonts/shaping/
 // harfbuzz_shaper.cc:1035-1064 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
+//
+// Before all of them go those of the font's font-feature-settings descriptor,
+// where ShapeRange puts the ResolvedFeatures (:328-339 @ the same commit).
+// Text in font-variant-caps: normal is still shaped without them, and paint adds
+// them (LOU-1292).
 func (rc *rangeContext) shapeRangeWithCaps(support openTypeCapsSupport, behavior SmallCapsBehavior, font FontDataForRangeSet, adjustedFont fontPlatformData, start, end int, direction textshape.Direction, script language.Script, mode variationSelectorMode, hanKerning []FontFeatureRange) []ShapeResultGlyph {
 	mapped := rc.caps.caseMapping.fill(support.needsCaseChange(behavior), start, end)
-	features := append(support.fontFeatureToUse(behavior).features(), rc.caps.features...)
+	features := slices.Concat(rc.font.fontFallbackList.fc.Registry.FontFeatureSettingsForPath(font.fontPath),
+		support.fontFeatureToUse(behavior).features(), rc.caps.features)
 	shapeRange := rc.shapeRangeOf(mapped.text, adjustedFont.size, features, mapped.mappedFeatures(rc.caps.featureRanges))
 	font.fontPath = adjustedFont.fontPath
 	glyphs := shapeRange(font, mapped.mappedOffset(start), mapped.mappedOffset(end), direction, script, mode, mapped.mappedFeatures(hanKerning))
@@ -469,7 +476,7 @@ func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRang
 			}
 			if needsCapsHandling {
 				capsSupport = newOpenTypeCapsSupport(currentFontDataForRangeSet.fontPath, rc.description.Size,
-					rc.description.VariantCaps, !rc.description.NoSynthesisSmallCaps, segment.Script)
+					rc.font.variantCaps, !rc.font.noSynthesisSmallCaps, segment.Script)
 				smallCapsFont = rc.font.smallCapsFontData(currentFontDataForRangeSet.fontPath, rc.description)
 			}
 			fontCycleQueued = false
@@ -496,7 +503,9 @@ func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRang
 		var hanKerningFeatures []FontFeatureRange
 		isHanKerned := false
 		font := simpleFontData{platformData: fontPlatformData{fontPath: currentFontDataForRangeSet.fontPath, size: rc.description.Size}}
-		if capsSupport.needsSyntheticFont(smallCapsBehavior) {
+		if rc.description.EmphasisMark {
+			font = scaledFontData(font.platformData.fontPath, font.platformData.size)
+		} else if capsSupport.needsSyntheticFont(smallCapsBehavior) {
 			font = smallCapsFont
 		}
 		if hanKerning.MayApply() {
@@ -765,6 +774,16 @@ func (s glyphShaper) shape(fontPath, text string, rtl bool) ([]ShapeResultGlyph,
 		params.Direction = textshape.RTL
 	}
 	return s.shapeRounded(fontPath, params)
+}
+
+// shapeOrNotdef is shape without rtl, with a .notdef glyph for each
+// character where the font cannot be opened or shaped with.
+func (s glyphShaper) shapeOrNotdef(fontPath, text string) []ShapeResultGlyph {
+	glyphs, ok := s.shape(fontPath, text, false)
+	if !ok {
+		glyphs = s.notdefGlyphs(fontPath, text, 0, false)
+	}
+	return glyphs
 }
 
 // notdefAdvance is the advance of fontPath's .notdef glyph, for c.

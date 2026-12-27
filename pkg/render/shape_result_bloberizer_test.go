@@ -166,7 +166,7 @@ const twoFonts = "ab人人"
 
 // wantGlyphRuns is what drawing all of a horizontal result at (x, y) gives
 // DrawGlyphs: a call for each run from left to right, in the run's font at
-// layer's size, each glyph at the sum of the advances before it plus its
+// its size, each glyph at the sum of the advances before it plus its
 // own offset.
 func wantGlyphRuns(r *Renderer, layer *PaintLayer, x, y float64) []recordedGlyphs {
 	var want []recordedGlyphs
@@ -175,7 +175,7 @@ func wantGlyphRuns(r *Renderer, layer *PaintLayer, x, y float64) []recordedGlyph
 		slices.Reverse(runs)
 	}
 	for _, run := range runs {
-		call := recordedGlyphs{fontID: r.openFont(run.FontPath, layer.FontSize)}
+		call := recordedGlyphs{fontID: r.openFont(run.FontPath, run.FontSize)}
 		for _, g := range run.Glyphs {
 			call.glyphs = append(call.glyphs, g.Glyph)
 			call.positions = append(call.positions, textshape.Point{X: x + g.OffsetX, Y: y + g.OffsetY})
@@ -204,9 +204,9 @@ func TestFillGlyphs_OneRunPerFont(t *testing.T) {
 	}
 	first, second := result.Runs[0], result.Runs[1]
 	want := []blobRun{
-		{fontPath: first.FontPath, glyphs: []uint32{first.Glyphs[0].Glyph, first.Glyphs[1].Glyph},
+		{font: text.UsedFont{FontPath: first.FontPath, FontSize: 20}, glyphs: []uint32{first.Glyphs[0].Glyph, first.Glyphs[1].Glyph},
 			positions: []textshape.Point{{X: 0}, {X: first.Glyphs[0].Advance}}, isHorizontal: true},
-		{fontPath: second.FontPath, glyphs: []uint32{second.Glyphs[0].Glyph, second.Glyphs[1].Glyph},
+		{font: text.UsedFont{FontPath: second.FontPath, FontSize: 20}, glyphs: []uint32{second.Glyphs[0].Glyph, second.Glyphs[1].Glyph},
 			positions: []textshape.Point{{X: first.Width}, {X: first.Width + second.Glyphs[0].Advance}}, isHorizontal: true},
 	}
 	b := fillGlyphs(result.View(), 0, len(twoFonts))
@@ -408,9 +408,9 @@ func TestDrawShapeResult_PaintsThePixelsOfTheString(t *testing.T) {
 // A plain fragment is painted from the shape result layout made, at its
 // baseline rounded to a whole pixel as the string's is
 // (drawTextRunsWithSpacing), and its string is not shaped again. The result has
-// the spacing.
+// the spacing, and the synthesized small capitals.
 func TestDrawTextSegment_PlainTextDrawsItsShapeResult(t *testing.T) {
-	for _, spacing := range []map[string]string{nil, {"letter-spacing": "2px"}, {"word-spacing": "3px"}} {
+	for _, spacing := range []map[string]string{nil, {"letter-spacing": "2px"}, {"word-spacing": "3px"}, {"font-variant-caps": "small-caps"}} {
 		style := maps.Clone(serif20)
 		maps.Copy(style, spacing)
 		r, rec, _ := recordingRenderer(t)
@@ -454,7 +454,6 @@ func TestDrawTextSegment_StringPath(t *testing.T) {
 		{"no shape result", nil, "abcd", func(_ *Renderer, layer *PaintLayer) { layer.Box.TextShapeResult = nil }},
 		{"the result of another text", nil, "abcd", func(_ *Renderer, layer *PaintLayer) { layer.Box.Text = "abc" }},
 		{"a tab", map[string]string{"white-space": "pre"}, "ab\tcd", nil},
-		{"synthesized small caps", map[string]string{"font-variant-caps": "small-caps"}, "abcd", nil},
 		{"a first-line text-transform", nil, "abcd", func(_ *Renderer, layer *PaintLayer) { layer.HasFirstLineTextTransform = true }},
 		{"font-variant-alternates", nil, "abcd", func(_ *Renderer, layer *PaintLayer) {
 			layer.FontVariantAlternates = []textshape.FontFeature{feature("salt", 1)}
@@ -573,5 +572,31 @@ func TestFontRuns_FontVariantEmoji(t *testing.T) {
 		if inAnotherFont := len(runs) == 1 && runs[0].fontID != fontID; inAnotherFont != emoji {
 			t.Errorf("%v: runs of \"1\" = %+v with first font %d, want another font: %t", style, runs, fontID, emoji)
 		}
+	}
+}
+
+// The tab of a text drawn as a string goes to the stop it goes to without small
+// caps: the X is as far from the start of the line as Chrome 159 has the one of
+// TestSmallCaps_TabStops, in a fragment 8px from the left.
+func TestDrawTextSegment_SmallCapsTab(t *testing.T) {
+	for _, caps := range []string{"normal", "small-caps", "all-small-caps", "all-petite-caps", "unicase"} {
+		t.Run(caps, func(t *testing.T) {
+			inBothSettings(t, func(t *testing.T, on bool) {
+				want := 8 + 34.0
+				if !on {
+					want = 8 + 32
+				}
+				r, rec, _ := recordingRenderer(t)
+				style := map[string]string{"font-family": "Liberation Serif", "font-size": "17px", "white-space": "pre", "font-variant-caps": caps}
+				r.drawTextSegment(shapedTextLayer(r, style, "\tX"), bothShadowsAndTextProper, spaceSkipWidths{})
+				origins := rec.origins
+				for _, glyph := range rec.placed {
+					origins = append(origins, glyph.at)
+				}
+				if len(origins) != 1 || origins[0].X != want {
+					t.Errorf("the X is drawn at %v, want x %v", origins, want)
+				}
+			})
+		})
 	}
 }

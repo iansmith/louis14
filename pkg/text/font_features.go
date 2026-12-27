@@ -30,16 +30,12 @@ func FeatureSettings(s *css.Style) []textshape.FontFeature {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
 // FontFeatureRange::FromFontDescription builds from the FontDescription
 // (platform/fonts/shaping/font_features.cc:33-237 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), preceded by the
-// font-variant-caps features HarfBuzzShaper's
-// CapsFeatureSettingsScopedOverlay prepends at shaping time
-// (platform/fonts/shaping/harfbuzz_shaper.cc:823-857 @
-// 5992657f556bcd9d207a4aca187488462f027cab). Layout (the line breaker's
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Layout (the line breaker's
 // measurement and its shaping-merge predicate) and paint both shape with
 // this one list, so a run is measured with the features it is drawn with.
 //
-// Order: font-variant-caps, font-kerning, font-variant-ligatures,
-// -east-asian, -numeric, font-feature-settings, then font-variant-position.
+// Order: font-kerning, font-variant-ligatures, -east-asian, -numeric,
+// font-feature-settings, then font-variant-position.
 // HarfBuzz lets a later setting of a tag win, so the low-level property
 // overrides the font-variant-* longhands before it (CSS Fonts 4 §7.2) and
 // font-variant-position overrides it. Each longhand's features come in
@@ -51,6 +47,8 @@ func FeatureSettings(s *css.Style) []textshape.FontFeature {
 //
 // The shaper adds chws/vchw for text-spacing-trim (:198-226,
 // appendContextualSpacingFeature): here they would give every style a feature.
+// It puts the features of font-variant-caps in front of the list, font by font
+// (shapeRangeWithCaps).
 //
 // Not ported: the ligature features FromFontDescription turns off under
 // text-rendering: optimizeSpeed (:53-87) and the font-width-variant features
@@ -63,44 +61,6 @@ func GetFontFeatures(s *css.Style) []textshape.FontFeature {
 		return nil
 	}
 	var features []textshape.FontFeature
-
-	// CSS Fonts 4 §6.7 font-variant-caps: emit the corresponding OpenType
-	// feature tags so a font carrying native small-caps / petite-caps /
-	// unicase / titling-caps glyphs activates them. Emission is unconditional
-	// on font-synthesis-small-caps — §6.6 makes font-synthesis-small-caps
-	// gate only the *synthesized* fallback (paint's drawTextSmallCaps), not
-	// the font's native feature. Blink's CapsFeatureSettingsScopedOverlay is
-	// constructed from FontDescription::VariantCaps() alone; synthesis is
-	// consulted only at the synth-font selection site (OpenTypeCapsSupport::
-	// SyntheticSmallCapsAllowed), never at feature emission.
-	switch s.GetFontVariantCaps() {
-	case "small-caps":
-		features = append(features,
-			textshape.FontFeature{Tag: [4]byte{'s', 'm', 'c', 'p'}, Value: 1},
-		)
-	case "all-small-caps":
-		features = append(features,
-			textshape.FontFeature{Tag: [4]byte{'s', 'm', 'c', 'p'}, Value: 1},
-			textshape.FontFeature{Tag: [4]byte{'c', '2', 's', 'c'}, Value: 1},
-		)
-	case "petite-caps":
-		features = append(features,
-			textshape.FontFeature{Tag: [4]byte{'p', 'c', 'a', 'p'}, Value: 1},
-		)
-	case "all-petite-caps":
-		features = append(features,
-			textshape.FontFeature{Tag: [4]byte{'p', 'c', 'a', 'p'}, Value: 1},
-			textshape.FontFeature{Tag: [4]byte{'c', '2', 'p', 'c'}, Value: 1},
-		)
-	case "unicase":
-		features = append(features,
-			textshape.FontFeature{Tag: [4]byte{'u', 'n', 'i', 'c'}, Value: 1},
-		)
-	case "titling-caps":
-		features = append(features,
-			textshape.FontFeature{Tag: [4]byte{'t', 'i', 't', 'l'}, Value: 1},
-		)
-	}
 
 	// CSS Fonts 4 §6.2 font-kerning: only `none` is observable on top of
 	// HarfBuzz defaults — `auto` and `normal` both leave the kern feature on.

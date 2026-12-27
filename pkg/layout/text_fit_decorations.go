@@ -144,7 +144,7 @@ func (line *LineInfo) decoratingBoxScale(d *onLineDecorator) float64 {
 // painted at (AdjustTextOverUnderOffsetsForEmHeight,
 // core/layout/inline/ruby_utils.cc:36-81 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (s *TextFitScale) emHeightAdjustments(fontSize float64, fontPath string, reg *text.FontRegistry, centralBaseline bool, usedFonts []string) text.FontHeight {
+func (s *TextFitScale) emHeightAdjustments(fontSize float64, fontPath string, reg *text.FontRegistry, centralBaseline bool, usedFonts []text.UsedFont) text.FontHeight {
 	normalized := text.NormalizedTypoHeight(fontSize, fontPath, usedFonts)
 	if centralBaseline {
 		normalized.Ascent, normalized.Descent = text.CentralNormalizedTypoAscentAndDescent(fontSize)

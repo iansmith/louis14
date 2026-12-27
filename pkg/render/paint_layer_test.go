@@ -1,6 +1,7 @@
 package render
 
 import (
+	"slices"
 	"testing"
 
 	"louis14/pkg/css"
@@ -209,34 +210,35 @@ func TestBuildPaintTree_ClipRect(t *testing.T) {
 	}
 }
 
-// hasFeature reports whether feats contains the given OpenType feature tag
-// with the given value. Used by the font-variant-caps emission tests below.
-func hasFeature(feats []textshape.FontFeature, tag string, value uint32) bool {
-	if len(tag) != 4 {
-		return false
-	}
-	var key [4]byte
-	copy(key[:], tag)
-	for _, f := range feats {
-		if f.Tag == key && f.Value == value {
-			return true
-		}
-	}
-	return false
-}
-
 // TestFontVariantCaps_EmitsNativeFeatures_RegardlessOfSynthesisGate verifies
-// the CSS Fonts 4 §6.6 separation: the OpenType caps feature tags (smcp,
-// c2sc, pcap, c2pc, unic, titl) are emitted purely from font-variant-caps,
-// independent of font-synthesis-small-caps. Mirrors Blink's
-// CapsFeatureSettingsScopedOverlay in
-// third_party/blink/renderer/platform/fonts/shaping/harfbuzz_shaper.cc at
-// SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f, where feature emission is
-// driven by FontDescription::VariantCaps() only; synthesis is consulted
-// at the synth-font selection site (OpenTypeCapsSupport::SyntheticSmallCapsAllowed),
-// not at feature emission.
+// the CSS Fonts 4 §6.6 separation: a font's own small capitals (smcp, c2sc,
+// pcap, c2pc, unic, titl) come purely from font-variant-caps, independent of
+// font-synthesis-small-caps. Mirrors Blink's CapsFeatureSettingsScopedOverlay
+// (platform/fonts/shaping/harfbuzz_shaper.cc:823-857 @
+// 5992657f556bcd9d207a4aca187488462f027cab), where the features are those of
+// FontDescription::VariantCaps(); synthesis is consulted where the small font
+// is selected (OpenTypeCapsSupport::SyntheticSmallCapsAllowed). The font has a
+// letter for each of the features, which it alone changes.
 func TestFontVariantCaps_EmitsNativeFeatures_RegardlessOfSynthesisGate(t *testing.T) {
-	cases := []struct {
+	const family, letters = "LOU1313-Fancy", "JKLMNO"
+	r, _, _ := recordingRenderer(t)
+	useFace(r, css.FontFaceRule{Family: family}, "../pkg/visualtest/testdata/wpt-css3/css-fonts/support/fonts/FontWithFancyFeatures.otf")
+	glyphs := func(props map[string]string, features ...textshape.FontFeature) []uint32 {
+		props["font-family"] = family
+		layer := layerWithStyle(props)
+		if len(layer.FontFeatures) != 0 {
+			t.Errorf("%v: the features of the font description are %v, want none", props, layer.FontFeatures)
+		}
+		var ids []uint32
+		for _, run := range r.fontOfLayer(layer).Shape(letters, nil, layer.FontSize, features).Runs {
+			for _, g := range run.Glyphs {
+				ids = append(ids, g.Glyph)
+			}
+		}
+		return ids
+	}
+	plain := glyphs(map[string]string{})
+	for _, tc := range []struct {
 		caps         string
 		synthAllowed bool
 		wantTags     []string
@@ -250,23 +252,21 @@ func TestFontVariantCaps_EmitsNativeFeatures_RegardlessOfSynthesisGate(t *testin
 		{"unicase", true, []string{"unic"}},
 		{"titling-caps", true, []string{"titl"}},
 		{"normal", true, nil},
-	}
-	for _, tc := range cases {
-		s := css.NewStyle()
-		s.Properties["font-variant-caps"] = tc.caps
+	} {
+		props := map[string]string{"font-variant-caps": tc.caps}
 		if !tc.synthAllowed {
-			s.Properties["font-synthesis-small-caps"] = "none"
+			props["font-synthesis-small-caps"] = "none"
 		}
-		root := &layout.Box{Style: s}
-		layer := BuildPaintTree(root)
+		var features []textshape.FontFeature
 		for _, tag := range tc.wantTags {
-			if !hasFeature(layer.FontFeatures, tag, 1) {
-				t.Errorf("caps=%q synthAllowed=%v: want %s=1 in FontFeatures, got %+v",
-					tc.caps, tc.synthAllowed, tag, layer.FontFeatures)
-			}
+			features = append(features, feature(tag, 1))
 		}
-		if tc.caps == "normal" && len(layer.FontFeatures) != 0 {
-			t.Errorf("caps=normal: want no caps features emitted, got %+v", layer.FontFeatures)
+		got, want := glyphs(props), glyphs(map[string]string{}, features...)
+		if !slices.Equal(got, want) {
+			t.Errorf("caps=%q synthAllowed=%v: glyphs %v, want those of %v: %v", tc.caps, tc.synthAllowed, got, tc.wantTags, want)
+		}
+		if changed := !slices.Equal(got, plain); changed != (tc.wantTags != nil) {
+			t.Errorf("caps=%q synthAllowed=%v: small capitals: %v, want %v", tc.caps, tc.synthAllowed, changed, tc.wantTags != nil)
 		}
 	}
 }

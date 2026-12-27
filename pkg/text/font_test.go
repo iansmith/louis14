@@ -24,8 +24,12 @@ func wantShapedFonts(t *testing.T, f *Font, family string, c rune, want ...strin
 	if got := runFonts(r); !slices.Equal(got, want) {
 		t.Errorf("font-family: %s, %U: run fonts = %v, want %v", family, c, got, want)
 	}
-	if got := r.UsedFonts(); !slices.Equal(got, want) {
-		t.Errorf("font-family: %s, %U: UsedFonts = %v, want %v", family, c, got, want)
+	var used []UsedFont
+	for _, path := range want {
+		used = append(used, UsedFont{FontPath: path, FontSize: 20})
+	}
+	if got := r.UsedFonts(); !slices.Equal(got, used) {
+		t.Errorf("font-family: %s, %U: UsedFonts = %v, want %v", family, c, got, used)
 	}
 }
 
@@ -244,6 +248,32 @@ func TestFontCacheKeyIDByLocale(t *testing.T) {
 	}
 	if font("").cacheKeyID() != font("en").cacheKeyID() {
 		t.Error("the fonts of text without a language and of en text, which fall back alike, have two cache keys")
+	}
+}
+
+// Two fonts that differ in font-variant-caps, or in whether small capitals may
+// be synthesized, shape differently, so they do not share cached shaping results.
+func TestFontCacheKeyIDByVariantCaps(t *testing.T) {
+	font := func() *Font { return DefaultFontConfig().NewFontForPath(bundled("LiberationSans-Regular.ttf")) }
+	styled := func(caps, synthesis string) uint32 {
+		return font().WithStyle(styleWith("font-variant-caps", caps, "font-synthesis-small-caps", synthesis)).cacheKeyID()
+	}
+	ids := map[uint32]string{}
+	for _, caps := range []string{"small-caps", "all-small-caps", "petite-caps", "all-petite-caps", "unicase", "titling-caps"} {
+		for _, synthesis := range []string{"auto", "none"} {
+			id := styled(caps, synthesis)
+			if other, ok := ids[id]; ok {
+				t.Errorf("the fonts of %s, synthesis %s, and of %s have one cache key", caps, synthesis, other)
+			}
+			ids[id] = caps + ", synthesis " + synthesis
+		}
+	}
+	normal := font().cacheKeyID()
+	if other, ok := ids[normal]; ok {
+		t.Errorf("the fonts of no property and of %s have one cache key", other)
+	}
+	if styled("normal", "auto") != normal || styled("normal", "none") != normal {
+		t.Error("a font without the property and one with normal have two cache keys")
 	}
 }
 

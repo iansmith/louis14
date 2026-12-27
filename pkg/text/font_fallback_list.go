@@ -306,23 +306,23 @@ func (l *FontFallbackList) lastFontFace() (bold, italic bool) {
 // list that can serve lookupCharacter
 // (FontFallbackList::DeterminePrimarySimpleFontDataCore,
 // font_fallback_list.cc:88-147): a segmented font none of whose faces
-// contains the character is skipped (:109-112).
+// contains the character is skipped (:109-112). With shouldContainGlyph a font
+// without the character's glyph is skipped too (:117-120 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), otherwise it is selected and handled
+// downstream (simpleFontData.ZeroInlineSize, IdeographicAdvanceWidth). If every
+// font is skipped, the first is used (:95-99 @ the same SHA).
 //
-// Not ported: should_contain_glyph (:118-122), set only by
-// PrimarySimpleFontDataForTabSize, so a font lacking the probe glyph is
-// selected, as in Blink, and handled downstream
-// (simpleFontData.ZeroInlineSize, IdeographicAdvanceWidth); IsLoadingFallback
-// (:127; louis14 loads @font-face synchronously).
+// Not ported: IsLoadingFallback (:127; louis14 loads @font-face
+// synchronously).
 //
 // lookupCharacter 0 is a louis14-only lookup without a character, used by
 // FontPathForFamilyWithSynthesis: the first font of the list,
 // for a segmented one the face Blink finds for a space.
-func (l *FontFallbackList) determinePrimarySimpleFontData(lookupCharacter rune) string {
+func (l *FontFallbackList) determinePrimarySimpleFontData(lookupCharacter rune, shouldContainGlyph bool) string {
 	for fontIndex := 0; ; fontIndex++ {
 		data := l.FontDataAt(fontIndex)
 		if data == nil {
-			// Unreachable: getFontData ends the list with a font.
-			return ""
+			return l.FontDataAt(0).FontDataForCharacter(lookupCharacter)
 		}
 		if lookupCharacter == 0 {
 			return data.FontDataForCharacter(kSpace)
@@ -330,6 +330,10 @@ func (l *FontFallbackList) determinePrimarySimpleFontData(lookupCharacter rune) 
 		if data.segmented && !data.ContainsCharacter(lookupCharacter) {
 			continue
 		}
-		return data.FontDataForCharacter(lookupCharacter)
+		path := data.FontDataForCharacter(lookupCharacter)
+		if shouldContainGlyph && !fontContainsCharacter(path, lookupCharacter) {
+			continue
+		}
+		return path
 	}
 }

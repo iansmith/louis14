@@ -15,7 +15,9 @@ func TestTextFitPaintsAsFontOfScaledSize(t *testing.T) {
 	for _, c := range []struct{ name, style, size, scaled, unscaled string }{
 		// size is the width that the longer line has at the double size.
 		{"horizontal", "", "80px", "", ""},
-		{"small caps", "font-variant:small-caps", "80px", "", ""},
+		{"small caps", "font-variant:small-caps", "68px", "", ""},
+		{"strings", "font-variant-alternates:historical-forms", "80px", "", ""},
+		{"small caps, strings", "font-variant-caps:small-caps;font-variant-alternates:historical-forms", "68px", "", ""},
 		// Chrome scales the canvas a shadow is drawn on with the text.
 		{"shadow", "", "80px", "text-shadow:2px 1px red", "text-shadow:4px 2px red"},
 		// A length does not scale with the text, and a percentage does.
@@ -28,7 +30,7 @@ func TestTextFitPaintsAsFontOfScaledSize(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			page := func(style string) string {
 				return `<body style="margin:0"><div style="position:absolute;left:20px;top:20px;white-space:pre;` +
-					c.style + ";" + style + `">` + text + `</div></body>`
+					style + ";" + c.style + `">` + text + `</div></body>`
 			}
 			got := render.RenderPage(t, page("font:10px/1 Ahem;text-fit:grow consistent;inline-size:"+c.size+";"+c.scaled), 200, 200)
 			want := render.RenderPage(t, page("font:20px/1 Ahem;inline-size:"+c.size+";"+c.unscaled), 200, 200)

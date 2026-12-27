@@ -117,10 +117,8 @@ func TestJustification_TextFitTabs(t *testing.T) {
 }
 
 // TestJustification_Characters checks where the characters of a justified text
-// are painted, those too that are not painted from their shape result yet but
-// as strings: the text of a first line in another case, and small capitals. The
-// small capitals are of capital letters, as layout does not know yet that those
-// of lowercase letters are smaller.
+// are painted, small capitals and those too that are not painted from their
+// shape result yet but as strings, the text of a first line in another case.
 func TestJustification_Characters(t *testing.T) {
 	const (
 		interCharacter = ";text-justify:inter-character"

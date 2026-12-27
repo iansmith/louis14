@@ -164,9 +164,6 @@ func harfBuzzFontDataForPath(registry *FontRegistry, fontPath string) *harfBuzzF
 	}
 	var file opentype.Resource
 	if data := registeredFontBytes(registry, fontPath); data != nil {
-		if sfnt, err := decodeWebFont(data); err == nil {
-			data = sfnt
-		}
 		file = bytes.NewReader(data)
 	} else {
 		f, err := os.Open(fontPath)

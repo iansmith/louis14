@@ -3592,7 +3592,7 @@ func CentralBaselineUnderSide(height float64) float64 {
 // logical_line_builder.cc:239-240 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // CSS Pseudo 4 §3.2.1: font-size and line-height are first-line allowed, so
 // style is the effective one of the text on its line.
-func (s *InlineLayoutStateStack) textMetricsWithUsedFonts(style *css.Style, usedFonts []string) text.FontHeight {
+func (s *InlineLayoutStateStack) textMetricsWithUsedFonts(style *css.Style, usedFonts []text.UsedFont) text.FontHeight {
 	if style == nil {
 		return s.fontHeight(style)
 	}
@@ -3600,13 +3600,12 @@ func (s *InlineLayoutStateStack) textMetricsWithUsedFonts(style *css.Style, used
 	if !style.IsLineHeightNormal() {
 		return metrics
 	}
-	fontSize, _, _, _, _ := fontPropsFromStyle(style)
-	primaryPath := resolvePrimaryFontPath(style, s.fonts)
+	primaryFont := primaryUsedFont(style, s.fonts)
 	for _, font := range usedFonts {
-		if font == primaryPath {
+		if font == primaryFont {
 			continue
 		}
-		metrics.Unite(s.usedFontMetrics(fontSize, font))
+		metrics.Unite(s.usedFontMetrics(font))
 	}
 	return metrics
 }
@@ -3945,7 +3944,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			unite(box.metrics)
 		}
 		var topBottomDepth int
-		uniteText := func(style *css.Style, usedFonts []string) {
+		uniteText := func(style *css.Style, usedFonts []text.UsedFont) {
 			if topBottomDepth == 0 && !isTopOrBottomAligned(style) {
 				unite(states.textMetricsWithUsedFonts(style, usedFonts))
 			}
@@ -4122,14 +4121,14 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 				box := states.current()
 				states.EnsureTextMetrics(box, rStyle, box.style, r.textFitScale)
 				if box.includeUsedFonts {
-					states.AccumulateUsedFonts(rStyle, r.usedFonts(), r.textFitScale)
+					states.AccumulateUsedFonts(r.scaledUsedFonts(), r.textFitScale)
 				}
 			case line.textFitScale == nil:
 				states.current().metrics.Unite(states.textMetricsWithUsedFonts(rStyle, r.usedFonts()))
 			case !r.Item.isTab() && rStyle.IsLineHeightNormal():
 				// Tabs are controls, which add no metrics of their own: here
 				// theirs, not scaled, are not those of the box.
-				states.AccumulateUsedFonts(rStyle, r.usedFonts(), r.textFitScale)
+				states.AccumulateUsedFonts(r.scaledUsedFonts(), r.textFitScale)
 			}
 			addText(i)
 

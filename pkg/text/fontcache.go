@@ -287,7 +287,7 @@ func UnsizedFontPath(fontPath string) string {
 	return path
 }
 
-// RegisterFontFace fetches face's font from srcURL, decodes WOFF if needed,
+// RegisterFontFace fetches face's font from srcURL, decodes it (decodeWebFont),
 // and adds it to face's family with face's descriptors: its
 // FontSelectionCapabilities, unicode-range, metric overrides and
 // font-feature-settings (Blink's FontFace::Create from a StyleRuleFontFace,

@@ -6,6 +6,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
+	"louis14/pkg/text"
 )
 
 // lineWidths are the inline sizes there are for the lines of a paragraph, as
@@ -73,7 +74,7 @@ func uniformLineHeight(lb *LineBreaker) (lineHeight float64, ok bool) {
 	blockStyle := data.ContainerStyle
 	states := InlineLayoutStateStack{fonts: lb.fonts, centralBaseline: lb.space.WritingDirection.UsesCentralBaselineWithStyle(blockStyle)}
 	lineBox, _ := states.textMetricsOf(blockStyle)
-	primaryFont := resolvePrimaryFontPath(blockStyle, lb.fonts)
+	primaryFont := primaryUsedFont(blockStyle, lb.fonts)
 
 	isEmptySoFar := true
 	for _, item := range data.Items {
@@ -84,7 +85,7 @@ func uniformLineHeight(lb *LineBreaker) (lineHeight float64, ok bool) {
 			}
 			usedFonts := item.TextShapeResult.UsedFonts()
 			if item.Style.GetUsedFontSize() == blockStyle.GetUsedFontSize() &&
-				!slices.ContainsFunc(usedFonts, func(font string) bool { return font != primaryFont }) {
+				!slices.ContainsFunc(usedFonts, func(font text.UsedFont) bool { return font != primaryFont }) {
 				break // HasFallbackFonts, :62-67
 			}
 			if metrics := states.textMetricsWithUsedFonts(item.Style, usedFonts); metrics.Ascent > lineBox.Ascent || metrics.Descent > lineBox.Descent {

@@ -146,6 +146,14 @@ func TestLinesNotBalancedByBisection(t *testing.T) {
 		{"80px", clampBox + "7", longText, "80x20 |0:@0aaaa@50bb |10:@0cc"},
 		{"80px", clampBox + "6", longText, "80x20 |0:@0aaaa |10:@0bb@30cc"},
 	})
+	// The space of the estimate is the font's, not the small capital that the
+	// spaces of these are: 85 characters are more than 12 lines of 6.
+	capsText := "AAAA BB CC" + strings.Repeat(rightToLeftMark, 75)
+	checkBisectedLines(t, []linePositionCase{
+		{"60px", "font-variant-caps:all-small-caps", capsText, "60x20 |0:@0AAAA@35BB |10:@0CC"},
+		{"60px", "font-variant-caps:all-petite-caps", capsText, "60x20 |0:@0AAAA@35BB |10:@0CC"},
+		{"60px", "font-variant-caps:unicase", capsText, "60x20 |0:@0AAAA@35BB |10:@0CC"},
+	})
 	// More than one layout opportunity (inline_layout_algorithm.cc:175), and one
 	// only, below a float of another block.
 	checkLinePositions(t, []linePositionCase{
@@ -153,6 +161,26 @@ func TestLinesNotBalancedByBisection(t *testing.T) {
 		{"80px", "text-wrap:balance", `<div style="float:left;width:10px;height:15px"></div>` + inOwnBlock, "80x20 |0:@10aaaa@60bb |10:@10cc"},
 		{"80px", "text-wrap:balance", `<L1><div style="padding-top:10px">` + paragraph + `</div>`, "80x30 |10:@0aaaa |20:@0bb@30cc"},
 	})
+}
+
+// TestBalanceEstimateOfFontWithoutSpace checks that the lines are estimated with
+// the first font of the list although it has no space, by its .notdef, where the
+// stops of tabs are another font's (ParagraphLineBreaker::
+// AttemptParagraphBalancing, core/layout/inline/paragraph_line_breaker.cc:193-194
+// @ feb46ee808abee961e9321277b70b55697d3f8ad). In Chrome 159 the longest text that
+// is balanced has 72 characters, 12 lines of 6 .notdef glyphs in 60px.
+func TestBalanceEstimateOfFontWithoutSpace(t *testing.T) {
+	const content = "AAA BB CC"
+	for length, want := range map[int]string{
+		72: "60x20 |0:@0AAA |10:@0BB@23CC",
+		73: "60x20 |0:@0AAA@33BB |10:@0CC",
+	} {
+		page := ahemBlockPage("width:60px;font:10px/1 LOU1313F,'Liberation Serif';text-wrap:balance",
+			linePositionNotation.Replace(scoreLineBreakOff+content+strings.Repeat(rightToLeftMark, length-len(content))+"</span>"))
+		if got := linePositions(findBoxByID(layoutWithFontFaces(t, fontWithoutSpace, page), "m")); got != want {
+			t.Errorf("%d characters:\n got %s\nwant %s", length, got, want)
+		}
+	}
 }
 
 // TestNestedBalancedAtomicInlinesLaidOutOnce checks that balancing a paragraph

@@ -7,6 +7,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
+	"louis14/pkg/text"
 )
 
 // controlText writes the text of a control item: ~ for U+200B, and a line feed
@@ -242,6 +243,69 @@ func TestTabItemPositions(t *testing.T) {
 		{"min-content", "text-indent:15px", `X XXX X`, "30x30 |0:@15X |10:@0XXX |20:@0X"},
 		{"max-content", "text-indent:15px", `X<br>XXX`, "30x20 |0:@15X |10:@0XXX"},
 	})
+}
+
+// checkTabLengths checks how long content, which has tabs, is along the line in
+// horizontal, sideways and upright vertical text, with fractional letter widths
+// and with whole-pixel ones.
+func checkTabLengths(t *testing.T, faceCSS, style, content string, fractional, whole float64) {
+	t.Helper()
+	for _, mode := range []string{"", "writing-mode:vertical-rl", "writing-mode:vertical-rl;text-orientation:upright"} {
+		page := ahemBlockPage(style+";white-space:pre;inline-size:max-content;"+mode, content)
+		for subpixel, want := range map[bool]float64{true: fractional, false: whole} {
+			restore := text.SetSubpixelPositioning(subpixel)
+			m := findBoxByID(layoutWithFontFaces(t, faceCSS, page), "m")
+			restore()
+			got := m.Width
+			if mode != "" {
+				got = m.Height
+			}
+			if got != want {
+				t.Errorf("%s, %q, subpixel positioning %v: %q is %v long, want %v", style, mode, subpixel, content, got, want)
+			}
+		}
+	}
+}
+
+// TestTabStopsOfPrimaryFontSpace checks that the stops of tabs are apart by the
+// width of the space glyph of the block's font (SimpleFontData::SpaceWidth, read
+// by Font::TabWidthInternal, platform/fonts/font.cc:365-379 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), whatever a space of the text is:
+// not a small capital, and not as high as the line in upright vertical text. The
+// wants are the lengths of two tabs along the line in Chrome 159, with
+// fractional letter widths and with whole-pixel ones.
+func TestTabStopsOfPrimaryFontSpace(t *testing.T) {
+	for _, tt := range []struct {
+		style             string
+		fractional, whole float64
+	}{
+		{"font-size:24px", 96, 96},
+		{"font-size:17px", 68, 64},
+		{"font-size:24px;tab-size:3;letter-spacing:2px", 48, 48},
+		{"font-size:24px;tab-size:3;word-spacing:5px", 66, 66},
+	} {
+		for _, caps := range []string{"normal", "small-caps", "all-small-caps", "petite-caps", "all-petite-caps", "unicase", "titling-caps"} {
+			checkTabLengths(t, "", "font-family:'Liberation Serif';font-variant-caps:"+caps+";"+tt.style, "&#9;&#9;", tt.fractional, tt.whole)
+		}
+	}
+}
+
+// fontWithoutSpace declares the family LOU1313F: every letter is an em wide,
+// there is no space, and .notdef is an em wide too.
+const fontWithoutSpace = "@font-face{font-family:LOU1313F;src:url(../pkg/visualtest/testdata/wpt-css3/css-fonts/support/fonts/FontWithFancyFeatures.otf)}"
+
+// TestTabStopsOfFontWithSpace checks that the space the stops are measured with
+// is that of the first font of the list that has one, where the first has none
+// (ShapeResult::CreateForTabulationCharacters, platform/fonts/shaping/
+// shape_result.cc:2101 @ feb46ee808abee961e9321277b70b55697d3f8ad). The wants are
+// Chrome 159's.
+func TestTabStopsOfFontWithSpace(t *testing.T) {
+	for _, caps := range []string{"normal", "all-small-caps"} {
+		style := "font:16px LOU1313F,'Liberation Serif';font-variant-caps:" + caps
+		checkTabLengths(t, fontWithoutSpace, style, "&#9;", 32, 32)
+		checkTabLengths(t, fontWithoutSpace, style, "AB&#9;", 64, 64)
+		checkTabLengths(t, fontWithoutSpace, style, "AB&#9;AB", 96, 96)
+	}
 }
 
 // TestTabAndRubyOverhang checks that an annotation does not overhang a tab

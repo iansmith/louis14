@@ -423,9 +423,8 @@ func TestDrawText_BlurredShadowIsAroundTheUnblurred(t *testing.T) {
 }
 
 // A fragment that has to be painted as strings is so in all its parts, and
-// its shadows too: glyphs of the two kinds need not be at the same places. (A
-// small-caps fragment is only where its small capitals are synthesized. The
-// rest are painted as glyphs, all their parts and shadows.)
+// its shadows too: glyphs of the two kinds need not be at the same places. A
+// small-caps fragment never is: all its parts and shadows are glyphs.
 func TestDrawText_StringPathPartsAndShadows(t *testing.T) {
 	for _, props := range []map[string]string{
 		{"font-variant-caps": "small-caps"},
@@ -448,7 +447,7 @@ func TestDrawText_StringPathPartsAndShadows(t *testing.T) {
 					c.highlight(t, r, layer, kind, "color: red; text-shadow: 3px 2px lime")
 				}
 				r.drawText(layer)
-				if props["font-variant-caps"] != "" && !r.synthesizesSmallCaps(layer) {
+				if props["font-variant-caps"] != "" {
 					if len(rec.strings) != 0 {
 						t.Errorf("%v, highlight %q: strings drawn: %q, want glyphs alone", props, kind, rec.strings)
 					}

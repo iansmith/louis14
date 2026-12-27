@@ -1,11 +1,10 @@
 package text
 
 import (
+	"fmt"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -81,7 +80,7 @@ func checkCapsRuns(t *testing.T, font *Font, description FontDescription, text s
 		if got := runClusters(text, run); !slices.Equal(got, clusters) {
 			t.Errorf("run %d has glyphs for the characters %v, want %v", i, got, clusters)
 		}
-		alone := NewHarfBuzzShaper(w.shaped).Shape(font, FontDescription{Size: w.size, Features: tags(w.features), Orientation: description.Orientation}, geometry.DirectionLTR, 0, len(w.shaped))
+		alone := NewHarfBuzzShaper(w.shaped).Shape(font.withVariantCaps(FontVariantCapsNormal, false), FontDescription{Size: w.size, Features: tags(w.features), Orientation: description.Orientation}, geometry.DirectionLTR, 0, len(w.shaped))
 		var got []testGlyph
 		for _, g := range run.Glyphs {
 			got = append(got, testGlyphOf(g))
@@ -119,50 +118,33 @@ func fetchCSSFontsFont(url string) ([]byte, error) {
 	return os.ReadFile("../visualtest/testdata/wpt-css3/css-fonts/support/fonts/" + url)
 }
 
-// exoWithout is the file of Exo without the tables of tags. Exo has c2sc and
-// smcp in GSUB for Latin and not for Greek, and in morx and feat small capitals
-// for the small letters only.
-func exoWithout(t *testing.T, tags ...string) []byte {
+// exoWebFont is Exo, which has c2sc and smcp in GSUB for Latin and not for
+// Greek, and in morx and feat small capitals for the small letters only.
+func exoWebFont(t *testing.T) *Font {
+	t.Helper()
+	return registeredFont(t, "LOU1313-Exo", "Exo-DemiBold.otf", fetchCSSFontsFont)
+}
+
+// exoWithoutGSUB is the file of Exo with Apple's tables alone.
+func exoWithoutGSUB(t *testing.T) []byte {
 	t.Helper()
 	data, err := fetchCSSFontsFont("Exo-DemiBold.otf")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tag := range tags {
-		fontFrom(t, data, []byte(tag))[0] = 'X' // no reader knows the table by that name
-	}
+	fontFrom(t, data, []byte("GSUB"))[0] = 'X' // no reader knows the table by that name
 	return data
 }
 
-// exoWebFont is exoWithout as a font of @font-face.
-func exoWebFont(t *testing.T, tags ...string) *Font {
-	t.Helper()
-	data := exoWithout(t, tags...)
-	return registeredFont(t, "LOU1313-Exo-without-"+strings.Join(tags, "-"), "Exo-DemiBold.otf", func(string) ([]byte, error) { return data, nil })
-}
-
-// exoOpenTypeFont is Exo as a web font of Chrome's, which leaves out Apple's
-// tables: with them the letters are shaped by morx.
-func exoOpenTypeFont(t *testing.T) *Font {
-	t.Helper()
-	return exoWebFont(t, "morx", "feat")
-}
-
-// exoAATFont is Exo with Apple's tables alone, as a font of the system:
-// typefaceForPath reads the file, and the provider shapes with the buffer of its
-// family. registerFontBuffer would make a web font of it.
+// exoAATFont is exoWithoutGSUB as a font of the system, which is not decoded as
+// a web font is (decodeWebFont).
 func exoAATFont(t *testing.T) *Font {
 	t.Helper()
 	const family = "LOU1313ExoAAT"
-	data := exoWithout(t, "GSUB")
-	path := filepath.Join(t.TempDir(), family+"-Regular.otf")
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := registerFontBuffer(getLayout(), family, textshape.VariantRegular, exoWithoutGSUB(t)); err != nil {
 		t.Fatal(err)
 	}
-	if err := getLayout().RegisterBuffer(family, textshape.VariantRegular, data); err != nil {
-		t.Fatal(err)
-	}
-	return DefaultFontConfig().NewFontForPath(path)
+	return DefaultFontConfig().NewFontForPath(family + "-Regular.otf")
 }
 
 // A font without the feature of the property: the letters are split by their
@@ -219,7 +201,7 @@ func TestSmallCapsSynthesized(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			font := DefaultFontConfig().WithLocale(tc.locale).NewFontForPath(latinFont().PrimaryFontPath())
-			checkCaps(t, font, FontDescription{Size: tc.size, VariantCaps: tc.caps}, tc.text, tc.want)
+			checkCaps(t, font.withVariantCaps(tc.caps, false), FontDescription{Size: tc.size}, tc.text, tc.want)
 		})
 	}
 }
@@ -254,7 +236,7 @@ func TestSmallCapsFeatures(t *testing.T) {
 		{"titling-caps", fancyText, fancy, FontVariantCapsTitlingCaps, []capsRun{{6, 16, fancyText, "titl", nil}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checkCaps(t, tc.font, FontDescription{Size: 16, VariantCaps: tc.caps}, tc.text, tc.want)
+			checkCaps(t, tc.font.withVariantCaps(tc.caps, false), FontDescription{Size: 16}, tc.text, tc.want)
 		})
 	}
 }
@@ -268,8 +250,8 @@ func TestSmallCapsFeatureFontsHaveTheFeatures(t *testing.T) {
 	}{
 		{libertineFont(t), "Hb", []string{"smcp", "c2scsmcp"}},
 		{fancyFont(t), fancyText, []string{"pcap", "c2pcpcap", "unic", "titl"}},
-		{exoOpenTypeFont(t), "A", []string{"c2scsmcp"}},
-		{exoOpenTypeFont(t), "b", []string{"c2scsmcp"}},
+		{exoWebFont(t), "A", []string{"c2scsmcp"}},
+		{exoWebFont(t), "b", []string{"c2scsmcp"}},
 		{exoAATFont(t), "b", []string{"smcp"}},
 	} {
 		glyphs := func(features string) []testGlyph {
@@ -286,7 +268,7 @@ func TestSmallCapsFeatureFontsHaveTheFeatures(t *testing.T) {
 // Each script has its own features: Exo has c2sc for Latin and not for Greek,
 // whose all-small-caps are synthesized.
 func TestSmallCapsPerScript(t *testing.T) {
-	checkCaps(t, exoOpenTypeFont(t), FontDescription{Size: 16, VariantCaps: FontVariantCapsAllSmallCaps}, "AbΩ",
+	checkCaps(t, exoWebFont(t).withVariantCaps(FontVariantCapsAllSmallCaps, false), FontDescription{Size: 16}, "AbΩ",
 		[]capsRun{{2, 16, "Ab", "c2scsmcp", nil}, {3, 11, "Ω", "", nil}})
 }
 
@@ -308,7 +290,7 @@ func TestSmallCapsOfAATFont(t *testing.T) {
 		{"titling-caps", FontVariantCapsTitlingCaps, []capsRun{{2, 16, "Ab", "", nil}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checkCaps(t, font, FontDescription{Size: 16, VariantCaps: tc.caps}, "Ab", tc.want)
+			checkCaps(t, font.withVariantCaps(tc.caps, false), FontDescription{Size: 16}, "Ab", tc.want)
 		})
 	}
 }
@@ -318,7 +300,8 @@ func TestSmallCapsOfAATFont(t *testing.T) {
 // @ feb46ee808abee961e9321277b70b55697d3f8ad, and GetTableAction,
 // src/ots.cc:553-571, OTS @ 46bea9879127d0ff1c6601b078e2ce98e83fcd33).
 func TestSmallCapsOfWebFontWithMorx(t *testing.T) {
-	checkCaps(t, exoWebFont(t, "GSUB"), FontDescription{Size: 16, VariantCaps: FontVariantCapsSmallCaps}, "Ab",
+	font := registeredFont(t, "LOU1313-Exo-without-GSUB", "", func(string) ([]byte, error) { return exoWithoutGSUB(t), nil })
+	checkCaps(t, font.withVariantCaps(FontVariantCapsSmallCaps, false), FontDescription{Size: 16}, "Ab",
 		[]capsRun{{1, 16, "A", "", nil}, {2, 11, "B", "", nil}})
 }
 
@@ -327,14 +310,44 @@ func TestSmallCapsOfWebFontWithMorx(t *testing.T) {
 // feb46ee808abee961e9321277b70b55697d3f8ad), so font-feature-settings
 // switches them off.
 func TestSmallCapsFeatureBeforeOthers(t *testing.T) {
-	checkCaps(t, libertineFont(t), FontDescription{Size: 16, Features: []textshape.FontFeature{ff("smcp", 0)}, VariantCaps: FontVariantCapsSmallCaps},
+	checkCaps(t, libertineFont(t).withVariantCaps(FontVariantCapsSmallCaps, false), FontDescription{Size: 16, Features: []textshape.FontFeature{ff("smcp", 0)}},
 		"Hello", []capsRun{{5, 16, "Hello", "", nil}})
+}
+
+// The features of the property go after those of the font-feature-settings
+// descriptor of the font (ResolvedFeatures in ShapeRange, harfbuzz_shaper.cc:
+// 328-339 @ feb46ee808abee961e9321277b70b55697d3f8ad), which so do not switch them
+// off, and the style's after both.
+func TestSmallCapsFeatureAfterDescriptor(t *testing.T) {
+	face := func(family, file, descriptor string, fetch FontFetcher) *Font {
+		fr := NewFontRegistry()
+		mustRegister(t, fr, css.FontFaceRule{Family: family, FeatureSettings: descriptor}, file, fetch)
+		return fontOfFamily(configWithRegistry(fr), family, fontselection.NormalRequest).withVariantCaps(FontVariantCapsSmallCaps, false)
+	}
+	libertine := face("LOU1313-smcp-0", "LinLibertine_Re-4.7.5.woff", `"smcp" 0`, fetchCSSFontsFont)
+	checkCaps(t, libertine, FontDescription{Size: 16}, "Hello", []capsRun{{5, 16, "Hello", "smcp", nil}})
+	checkCaps(t, libertine, FontDescription{Size: 16, Features: []textshape.FontFeature{ff("smcp", 0)}}, "Hello", []capsRun{{5, 16, "Hello", "", nil}})
+
+	// Synthesized small capitals have the descriptor's features too.
+	serif := face("LOU1313-kern-0", "LiberationSerif-Regular.ttf", `"kern" 0`, fetchTestFont)
+	width := func(features ...textshape.FontFeature) float64 {
+		return NewHarfBuzzShaper("av").Shape(serif, FontDescription{Size: 100, Features: features}, geometry.DirectionLTR, 0, len("av")).Width
+	}
+	plain := latinFont()
+	kerned := plain.Shape("AV", nil, 70, nil).Width
+	apart := plain.Shape("A", nil, 70, nil).Width + plain.Shape("V", nil, 70, nil).Width
+	if got := width(); got != apart {
+		t.Errorf("width of av = %v, want %v, without kerning", got, apart)
+	}
+	if got := width(ff("kern", 1)); got != kerned {
+		t.Errorf("width of av with kern 1 = %v, want %v, with kerning", got, kerned)
+	}
 }
 
 // Synthesized small capitals are shaped with the style's features.
 func TestSmallCapsSynthesizedWithFeatures(t *testing.T) {
 	font, noKerning := latinFont(), []textshape.FontFeature{ff("kern", 0)}
-	got := NewHarfBuzzShaper("av").Shape(font, FontDescription{Size: 100, Features: noKerning, VariantCaps: FontVariantCapsSmallCaps}, geometry.DirectionLTR, 0, len("av"))
+	got := NewHarfBuzzShaper("av").Shape(font.withVariantCaps(FontVariantCapsSmallCaps, false), FontDescription{Size: 100, Features: noKerning}, geometry.DirectionLTR, 0, len("av"))
 	want, kerned := font.Shape("AV", nil, 70, noKerning).Width, font.Shape("AV", nil, 70, nil).Width
 	if want == kerned {
 		t.Fatalf("AV is not kerned: %v wide", want)
@@ -364,7 +377,7 @@ func TestSmallCapsNoSynthesis(t *testing.T) {
 		{"unicase with smcp", "aB1", libertine, FontVariantCapsUnicase, []capsRun{{3, 16, "aB1", "smcp", nil}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checkCaps(t, tc.font, FontDescription{Size: 16, VariantCaps: tc.caps, NoSynthesisSmallCaps: true}, tc.text, tc.want)
+			checkCaps(t, tc.font.withVariantCaps(tc.caps, true), FontDescription{Size: 16}, tc.text, tc.want)
 		})
 	}
 }
@@ -374,7 +387,7 @@ func TestSmallCapsNoSynthesis(t *testing.T) {
 func TestSmallCapsKerning(t *testing.T) {
 	font := latinFont()
 	caps := func(text string) float64 {
-		return NewHarfBuzzShaper(text).Shape(font, FontDescription{Size: 100, VariantCaps: FontVariantCapsSmallCaps}, geometry.DirectionLTR, 0, len(text)).Width
+		return NewHarfBuzzShaper(text).Shape(font.withVariantCaps(FontVariantCapsSmallCaps, false), FontDescription{Size: 100}, geometry.DirectionLTR, 0, len(text)).Width
 	}
 	if got, want := caps("Av"), font.Shape("A", nil, 100, nil).Width+font.Shape("V", nil, 70, nil).Width; got != want {
 		t.Errorf("width of Av = %v, want %v, A and a small V without kerning", got, want)
@@ -404,7 +417,7 @@ func TestSmallCapsOfRange(t *testing.T) {
 		{4, 8, []capsRun{{7, 11, "SSFG", "", []int{4, 4, 5, 6}}, {8, 16, "H", "", nil}}},
 		{8, 9, []capsRun{{9, 11, "I", "", nil}}},
 	} {
-		checkCapsRuns(t, font, FontDescription{Size: 16, VariantCaps: FontVariantCapsSmallCaps}, text, tc.start, tc.end, tc.want)
+		checkCapsRuns(t, font.withVariantCaps(FontVariantCapsSmallCaps, false), FontDescription{Size: 16}, text, tc.start, tc.end, tc.want)
 	}
 }
 
@@ -417,7 +430,7 @@ func TestSmallCapsPerFont(t *testing.T) {
 	rest := registerTestFace(t, fr, "LOU1313-rest", "LiberationSans-Regular.ttf", fetchTestFont)
 	font := fontOfFamily(configWithRegistry(fr), "LOU1313-smcp, LOU1313-capitals, LOU1313-rest", fontselection.NormalRequest)
 	const text = "anBo1"
-	result := NewHarfBuzzShaper(text).Shape(font, FontDescription{Size: 16, VariantCaps: FontVariantCapsSmallCaps}, geometry.DirectionLTR, 0, len(text))
+	result := NewHarfBuzzShaper(text).Shape(font.withVariantCaps(FontVariantCapsSmallCaps, false), FontDescription{Size: 16}, geometry.DirectionLTR, 0, len(text))
 	type fontRun struct {
 		text, path string
 		size       float64
@@ -435,15 +448,15 @@ func TestSmallCapsPerFont(t *testing.T) {
 // Upright vertical text has small capitals of the smaller font's vertical
 // advance.
 func TestSmallCapsUprightVertical(t *testing.T) {
-	description := FontDescription{Size: 20, VariantCaps: FontVariantCapsSmallCaps, Orientation: css.FontOrientationVerticalUpright}
-	checkCaps(t, latinFont(), description, "Hßo", []capsRun{{1, 20, "H", "", nil}, {3, 14, "SSO", "", []int{1, 1, 2}}})
+	description := FontDescription{Size: 20, Orientation: css.FontOrientationVerticalUpright}
+	checkCaps(t, latinFont().withVariantCaps(FontVariantCapsSmallCaps, false), description, "Hßo", []capsRun{{1, 20, "H", "", nil}, {3, 14, "SSO", "", []int{1, 1, 2}}})
 }
 
 // Right-to-left text has its glyphs in visual order, last character first.
 func TestSmallCapsRightToLeft(t *testing.T) {
 	font := latinFont()
 	const text = "Aßb"
-	result := NewHarfBuzzShaper(text).Shape(font, FontDescription{Size: 20, VariantCaps: FontVariantCapsSmallCaps}, geometry.DirectionRTL, 0, len(text))
+	result := NewHarfBuzzShaper(text).Shape(font.withVariantCaps(FontVariantCapsSmallCaps, false), FontDescription{Size: 20}, geometry.DirectionRTL, 0, len(text))
 	checkConsistency(t, result)
 	if len(result.Runs) != 2 {
 		t.Fatalf("runs = %v, want A and the small capitals", shapedRuns(text, result))
@@ -461,7 +474,7 @@ func TestSmallCapsRightToLeft(t *testing.T) {
 func TestSmallCapsSizeOfAdjustedFont(t *testing.T) {
 	small := func(font *Font, size float64) (advance, opened float64) {
 		t.Helper()
-		result := NewHarfBuzzShaper("Xx").Shape(font, FontDescription{Size: size, VariantCaps: FontVariantCapsSmallCaps}, geometry.DirectionLTR, 0, 2)
+		result := NewHarfBuzzShaper("Xx").Shape(font.withVariantCaps(FontVariantCapsSmallCaps, false), FontDescription{Size: size}, geometry.DirectionLTR, 0, 2)
 		if len(result.Runs) != 2 {
 			t.Fatalf("runs = %v, want X and the small capital", shapedRuns("Xx", result))
 		}
@@ -503,5 +516,34 @@ func TestWithoutSizeAdjust(t *testing.T) {
 	latin := latinFont().PrimaryFontPath()
 	if got := withoutSizeAdjust(latin + position); got != latin+position {
 		t.Errorf("path = %q, want %q", got, latin+position)
+	}
+}
+
+// A synthesized small capital of an emphasis mark is as large as the mark
+// (ShapeResult::EmphasisMarkGlyphData, shape_result.cc:1081-1093 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and neither result is taken for the
+// other's: nothing that one Font shapes at one size as text and as a mark is
+// shared, whichever comes first.
+func TestSmallCapsOfEmphasisMark(t *testing.T) {
+	for _, subpixel := range []bool{true, false} {
+		for _, markFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("subpixel positioning %v, mark first %v", subpixel, markFirst), func(t *testing.T) {
+				t.Cleanup(SetSubpixelPositioning(subpixel))
+				font := DefaultFontConfig().NewFontForPath(bundled("LiberationSerif-Regular.ttf")).withVariantCaps(FontVariantCapsSmallCaps, false)
+				for _, mark := range []bool{markFirst, !markFirst, markFirst} {
+					for _, orientation := range []css.FontOrientation{css.FontOrientationHorizontal, css.FontOrientationVerticalUpright} {
+						size := 13.0 // lroundf(19 * 0.7)
+						if mark {
+							size = 19
+						}
+						checkCaps(t, font, FontDescription{Size: 19, Orientation: orientation, EmphasisMark: mark}, "Ab", []capsRun{{1, 19, "A", "", nil}, {2, size, "B", "", nil}})
+					}
+					// The cached width is that of text.
+					if got, want := font.MeasureText("b", 19, nil), font.withVariantCaps(FontVariantCapsNormal, false).MeasureText("B", 13, nil); got != want {
+						t.Errorf("b is %v wide as text, want %v", got, want)
+					}
+				}
+			})
+		}
 	}
 }

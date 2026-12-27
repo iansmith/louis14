@@ -145,10 +145,10 @@ func TestShape_WholePixelSmallCaps(t *testing.T) {
 		{"the font's", own, 17, []float64{10, 9, 11, 9, 12, 10, 4, 9, 8, 9, 7, 10, 9, 4, 9, 10}},
 		{"the font's", own, 20.4, []float64{12, 11, 13, 11, 14, 12, 5, 11, 10, 11, 9, 12, 10, 5, 11, 11}},
 	} {
-		description := FontDescription{Size: tc.size, VariantCaps: FontVariantCapsSmallCaps}
+		font := tc.font.withVariantCaps(FontVariantCapsSmallCaps, false)
 		for range 2 {
 			_, off := inBothSettings(t, func() []testGlyph {
-				return visualGlyphs(NewHarfBuzzShaper(text).Shape(tc.font, description, geometry.DirectionLTR, 0, len(text)))
+				return visualGlyphs(NewHarfBuzzShaper(text).Shape(font, FontDescription{Size: tc.size}, geometry.DirectionLTR, 0, len(text)))
 			})
 			var got []float64
 			for _, g := range off {
