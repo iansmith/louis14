@@ -1,6 +1,7 @@
 package render
 
 import (
+	"louis14/pkg/css"
 	"louis14/pkg/layout"
 )
 
@@ -165,6 +166,8 @@ func (r *Renderer) paintGapDecorationsForDirection(layer *PaintLayer, direction 
 	if layer.ColumnRuleStyle == "none" || layer.ColumnRuleStyle == "hidden" || ruleThickness <= 0 {
 		return
 	}
+	// Rules take the collapsing model's styles (gap_decorations_painter.cc:314).
+	ruleStyle := string(css.CollapsedBorderStyle(css.BorderStyle(layer.ColumnRuleStyle)))
 	isMain := gg.IsMainDirection(direction)
 	gapCount := len(gg.CrossGaps)
 	if isMain {
@@ -229,7 +232,7 @@ func (r *Renderer) paintGapDecorationsForDirection(layer *PaintLayer, direction 
 			x, y, w, h := pixelSnap(originX+physOff.X, originY+physOff.Y, physSize.Width, physSize.Height)
 			// BoxSideFromDirection: a column rule is drawn as the logical
 			// inline-start side, physically horizontal in vertical modes.
-			r.drawColumnRuleRect(layer.ColumnRuleStyle, layer.ColumnRuleColor, x, y, w, h, isColumnGap != wdm.IsHorizontal())
+			r.drawColumnRuleRect(ruleStyle, layer.ColumnRuleColor, x, y, w, h, isColumnGap != wdm.IsHorizontal())
 
 			start = end
 		}
