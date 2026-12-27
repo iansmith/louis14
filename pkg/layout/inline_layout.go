@@ -1381,7 +1381,6 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 				floatsAfterLine = append(floatsAfterLine, pf)
 			}
 		}
-		placeInlineBoxEdges(line.Results, len(openInlineStack))
 		hasInflowOnLine := false
 		for i := range line.Results {
 			r := line.Results[i]
