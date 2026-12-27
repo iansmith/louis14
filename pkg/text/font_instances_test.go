@@ -1,6 +1,7 @@
 package text
 
 import (
+	"errors"
 	"testing"
 
 	"louis14/pkg/css"
@@ -69,5 +70,41 @@ func TestFontInstancesOpen(t *testing.T) {
 	tl = textshape.NewTextLayoutWithProvider(CurrentProvider())
 	if got := advance(open(100)); got != light {
 		t.Errorf("wght 100 in another layout: advance %d, want %d", got, light)
+	}
+}
+
+// fullLayout is a text layout whose provider has no free font slot until a
+// font is closed.
+type fullLayout struct {
+	textshape.TextLayout
+	closed bool
+}
+
+func (l *fullLayout) OpenFont(request textshape.OpenFontRequest) (textshape.FontMetrics, error) {
+	if !l.closed {
+		return textshape.FontMetrics{}, errors.New(fontSlotsExhaustedMessage)
+	}
+	return l.TextLayout.OpenFont(request)
+}
+
+func (l *fullLayout) CloseTemporaryFont(fontID int32) error {
+	l.closed = true
+	return l.TextLayout.CloseTemporaryFont(fontID)
+}
+
+// A font that is no instance of a variable font takes the slot of the oldest
+// instance when the provider has no free one.
+func TestOpenFontTakesSlotOfInstance(t *testing.T) {
+	fr := NewFontRegistry()
+	path := registerTestFace(t, fr, "LOU1024-FullProvider", "NotoSerif-VariableFont_wdth,wght.ttf", fetchTestFont)
+	varied := variedFontPath(path, typefaceForPath(path).axes, []css.FontVariationAxis{{Tag: "wght", Value: 321}})
+	if openFont(varied, 20).FontID < 0 {
+		t.Fatal("test premise: the instance does not open")
+	}
+	defer SetTextLayout(getLayout())
+	layout := &fullLayout{TextLayout: getLayout()}
+	SetTextLayout(layout)
+	if id := openFont(path, 321).FontID; id < 0 {
+		t.Errorf("the font has ID %d while an instance holds a slot", id)
 	}
 }
