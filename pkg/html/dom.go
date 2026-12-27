@@ -832,12 +832,12 @@ type Range struct {
 	Static interface{ IsValid() bool }
 
 	// TextControl is the text control whose inner editor holds the range,
-	// or nil for a range in the document's tree. louis14 has no inner
-	// editor element: a range select() makes covers the control's own
-	// children instead, and this field records that it stands for a
-	// position in the control's UA shadow tree, which the Selection API
-	// reports at the host (DomSelection::ShadowAdjustedNode,
-	// core/editing/dom_selection.cc:906-934 @
+	// or nil for a range in the document's tree. The range of an <input> is
+	// in its inner editor (InnerEditor). A <textarea> has none in louis14:
+	// a range select() makes covers its own children instead, and this field
+	// records that it stands for a position in the control's UA shadow tree.
+	// The Selection API reports both at the host (DomSelection::
+	// ShadowAdjustedNode, core/editing/dom_selection.cc:906-934 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	TextControl *Node
 }

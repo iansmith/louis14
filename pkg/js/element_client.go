@@ -129,7 +129,7 @@ func physicalClientRect(box *layout.Box) (left, top, width, height float64) {
 	}
 	left, top = border.Left+bar.Left, border.Top+bar.Top
 	right, bottom := border.Right+bar.Right, border.Bottom+bar.Bottom
-	if node := box.Node; node.TagName == "input" && html.IsTextControl(node) {
+	if html.IsTextField(box.Node) {
 		if layout.NewWritingDirectionMode(box.Style).IsHorizontal() {
 			left, right = left+box.Padding.Left, right+box.Padding.Right
 		} else {

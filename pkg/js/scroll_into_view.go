@@ -830,7 +830,7 @@ func firstMatch(root *html.Node, matches func(*html.Node) bool) (match *html.Nod
 // scrolled into view, then the caret in a text field, and nothing for an
 // element whose content is a frame.
 func (ctx *domContext) scrollFocusedElementIntoView(boxes map[*html.Node]*layout.Box, element *html.Node, target scrollTarget) {
-	isTextField := element.TagName == "input" && html.IsTextControl(element)
+	isTextField := html.IsTextField(element)
 	if !isTextField && (html.IsTextControl(element) || html.IsRootEditableElement(element)) {
 		// In a <textarea> and in editable content Blink reveals the caret or
 		// the selection, not the element. LOU-1352 is to do that; until then
