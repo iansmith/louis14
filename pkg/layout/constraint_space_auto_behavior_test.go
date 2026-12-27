@@ -159,22 +159,27 @@ func TestCalculateInitialFragmentGeometry_AutoInlineSizeFollowsSpace_LOU504(t *t
 // size from the aspect-ratio and a definite block-size only when that
 // block-size is not auto, or the space stretches the auto block-size
 // explicitly. A block-size the parent merely fixes leaves a stretching
-// auto inline-size stretched.
+// auto inline-size stretched. The ratio's size is not below the box's 80px
+// content unless its min inline-size is 0 (apply_automatic_min_size,
+// length_utils.cc:572-590 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// Chrome 159: 80 and 50 for each.
 func TestCalculateInitialFragmentGeometry_MayApplyAspectRatio_LOU504(t *testing.T) {
 	wdm := WritingDirectionMode{WritingModeHorizontalTB, DirectionLTR}
 	for _, tc := range []struct {
 		name          string
-		height        []string
+		props         []string
 		blockBehavior AutoSizeBehavior
 		want          float64
 	}{
 		{name: "fixed auto block-size", blockBehavior: AutoSizeBehaviorFitContent, want: 200},
-		{name: "explicitly stretched block-size", blockBehavior: AutoSizeBehaviorStretchExplicit, want: 50},
-		{name: "definite height", height: []string{"height", "50px"}, blockBehavior: AutoSizeBehaviorFitContent, want: 50},
+		{name: "explicitly stretched block-size", blockBehavior: AutoSizeBehaviorStretchExplicit, want: 80},
+		{name: "explicitly stretched block-size, min-width 0", props: []string{"min-width", "0"}, blockBehavior: AutoSizeBehaviorStretchExplicit, want: 50},
+		{name: "definite height", props: []string{"height", "50px"}, blockBehavior: AutoSizeBehaviorFitContent, want: 80},
+		{name: "definite height, min-width 0", props: []string{"height", "50px", "min-width", "0"}, blockBehavior: AutoSizeBehaviorFitContent, want: 50},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, node := fixedWidthChild(map[*html.Node]*css.Style{},
-				append([]string{"display", "block", "aspect-ratio", "1/1"}, tc.height...)...)
+				append([]string{"display", "block", "aspect-ratio", "1/1"}, tc.props...)...)
 			space := NewConstraintSpaceBuilder(wdm, wdm, true).
 				SetAvailableSize(LogicalSize{InlineSize: 200, BlockSize: 50}).
 				SetPercentageResolutionSize(LogicalSize{InlineSize: 200, BlockSize: 50}).

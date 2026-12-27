@@ -1,0 +1,143 @@
+package layout
+
+import (
+	"strings"
+	"testing"
+)
+
+// ratioMinSizePage is a page with body, its text 10px square letters and an
+// <i> a block 20px wide and 30px high.
+func ratioMinSizePage(body string) string {
+	return `<!DOCTYPE html><style>body{margin:0;font:10px/10px Ahem}i{display:block;width:20px;height:30px}</style>` + body
+}
+
+// The automatic minimum size of a box with an aspect-ratio: the size its
+// ratio gives it grows to hold its content, in either axis, unless the box
+// scrolls along that axis or has a minimum of its own (css-sizing-4
+// #aspect-ratio-minimum; ComputeInlineSizeForFragmentInternal,
+// length_utils.cc:572-590, and ComputeBlockSizeForFragmentInternal, :867-895
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Each case lays out a box of
+// ratio 1 and compares it with Chrome 159's getBoundingClientRect.
+func TestAspectRatioAutomaticMinSize(t *testing.T) {
+	const flexRow = `display:flex`
+	const flexColumn = `display:flex;flex-direction:column;align-items:flex-start`
+	const grid = `display:grid;justify-items:start;align-items:start`
+	for _, tc := range []struct {
+		name, container, style, content string
+		w, h                            float64
+	}{
+		// The block axis: the width is set, the height comes from the ratio.
+		{"text", "", "width:5px;font-size:20px;line-height:20px", "X", 5, 20},
+		{"block content", "", "width:5px", "<i></i>", 5, 30},
+		{"content smaller than the ratio's size", "", "width:50px", "<i></i>", 50, 50},
+		{"content-box padding", "", "width:5px;padding:2px 3px", "<i></i>", 11, 34},
+		{"border-box padding", "", "width:5px;padding:2px 3px;box-sizing:border-box", "<i></i>", 6, 34},
+		{"overflow hidden", "", "width:5px;overflow:hidden", "<i></i>", 5, 5},
+		{"overflow clip", "", "width:5px;overflow:clip", "<i></i>", 5, 30},
+		{"min-height 0", "", "width:5px;min-height:0", "<i></i>", 5, 5},
+		{"min-height length", "", "width:5px;min-height:8px", "<i></i>", 5, 8},
+		{"min-height min-content is the ratio's", "", "width:5px;min-height:min-content", "<i></i>", 5, 5},
+		{"max-height length", "", "width:5px;max-height:10px", "<i></i>", 5, 10},
+		{"max-height min-content is the ratio's", "", "width:5px;max-height:min-content", "<i></i>", 5, 5},
+		{"min-width 0", "", "width:5px;min-width:0", "<i></i>", 5, 30},
+		{"height set too", "", "width:5px;height:5px", "<i></i>", 5, 5},
+		{"size containment", "", "width:5px;contain:size", "<i></i>", 5, 5},
+		{"contain-intrinsic-height", "", "width:5px;contain:size;contain-intrinsic-height:12px", "<i></i>", 5, 12},
+		{"percentage child resolves against the ratio's size", "", "width:5px", `<div style="height:200%"></div>`, 5, 10},
+
+		// The inline axis: the height is set, the width comes from the ratio.
+		{"inline", "", "height:5px", "<i></i>", 20, 5},
+		{"inline, overflow hidden", "", "height:5px;overflow:hidden", "<i></i>", 5, 5},
+		{"inline, overflow clip", "", "height:5px;overflow:clip", "<i></i>", 20, 5},
+		{"inline, min-width 0", "", "height:5px;min-width:0", "<i></i>", 5, 5},
+		{"inline, max-width", "", "height:5px;max-width:10px", "<i></i>", 10, 5},
+		{"inline, fit-content", "", "height:5px;width:fit-content", "<i></i>", 20, 5},
+
+		// Vertical writing modes swap the axes.
+		{"vertical-rl block axis", "", "writing-mode:vertical-rl;height:5px", "<i></i>", 20, 5},
+		{"vertical-rl inline axis", "", "writing-mode:vertical-rl;width:5px", "<i></i>", 5, 30},
+		{"vertical-lr min-width 0", "", "writing-mode:vertical-lr;height:5px;min-width:0", "<i></i>", 5, 5},
+
+		// Boxes laid out by their containers.
+		{"flex row item", flexRow, "width:5px;align-self:flex-start;flex:none", "<i></i>", 5, 30},
+		{"flex row item, min-height 0", flexRow, "width:5px;align-self:flex-start;flex:none;min-height:0", "<i></i>", 5, 5},
+		{"flex column item", flexColumn, "width:5px", "<i></i>", 5, 30},
+		{"flex column item, height set", flexColumn, "height:5px;flex:none", "<i></i>", 20, 5},
+		{"grid item", grid, "width:5px", "<i></i>", 5, 30},
+		{"grid item, height set", grid, "height:5px", "<i></i>", 20, 5},
+		{"grid item, overflow hidden", grid, "width:5px;overflow:hidden", "<i></i>", 5, 5},
+		{"float", "", "float:left;width:5px", "<i></i>", 5, 30},
+		{"inline-block, height set", "", "display:inline-block;height:5px", "<i></i>", 20, 5},
+		{"abspos", "position:relative", "position:absolute;width:5px", "<i></i>", 5, 30},
+		{"abspos, height set", "position:relative", "position:absolute;height:5px", "<i></i>", 20, 5},
+		{"abspos, height set, overflow clip", "position:relative", "position:absolute;height:5px;overflow:clip", "<i></i>", 5, 5},
+
+		// Boxes that are containers of another kind.
+		{"flex container", "", "width:5px;display:flex", `<i style="flex:none"></i>`, 5, 30},
+		{"flex container, stretched text", "", "width:5px;display:flex", "<div>XXX XX</div>", 5, 5},
+		{"flex container, text at the start", "", "width:5px;display:flex;align-items:start", "<div>XXX XX</div>", 5, 20},
+		{"flex container, wrapping", "", "width:5px;display:flex;flex-wrap:wrap", "<div>XXX XX</div>", 5, 20},
+		{"column flex container", "", "width:5px;display:flex;flex-direction:column", `<i style="flex:none"></i>`, 5, 30},
+		{"grid container", "", "width:5px;display:grid", "<i></i>", 5, 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := layoutRootTestHTML(t, ratioMinSizePage(`<div style="width:200px;`+tc.container+`"><div id="t" style="aspect-ratio:1;`+tc.style+`">`+tc.content+`</div></div>`))
+			b := findBoxByID(r, "t")
+			if b == nil {
+				t.Fatal("no #t box")
+			}
+			if b.Width != tc.w || b.Height != tc.h {
+				t.Errorf("size = %gx%g, want %gx%g (Chrome 159)", b.Width, b.Height, tc.w, tc.h)
+			}
+		})
+	}
+}
+
+// A ratio box in a fragmentation context takes the automatic minimum of its
+// content over all its fragments (FragmentsTotalBlockSize is
+// ComputeBlockSizeForFragment of the consumed and the intrinsic block-size,
+// block_layout_algorithm.cc:1401-1407), and is not known to fit in a
+// fragmentainer its ratio's size fits in (SetupFragmentBuilderForFragmentation,
+// fragmentation_utils.cc:466-486 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Each case is a ratio-1 box
+// 5px wide and a box #a after it in columns 100px wide and 20px high; want
+// are Chrome 159's getClientRects, relative to the multicol.
+func TestAspectRatioAutomaticMinSizeFragmented(t *testing.T) {
+	const c50 = `<div style="width:4px;height:50px"></div>`
+	const c10 = `<div style="width:4px;height:10px;break-inside:avoid"></div>`
+	for _, tc := range []struct {
+		name, style, content string
+		box, after           string
+	}{
+		{"content fits in the first column", "", `<div style="height:15px"></div>`, "0,0 5x15", "0,15 100x3"},
+		{"broken over three columns", "", c50, "0,0 5x20 | 100,0 5x20 | 200,0 5x10", "200,10 100x3"},
+		{"broken between children", "", strings.Repeat(c10, 5), "0,0 5x20 | 100,0 5x20 | 200,0 5x10", "200,10 100x3"},
+		{"padding", "padding:2px 3px", c50, "0,0 11x20 | 100,0 11x20 | 200,0 11x14", "200,14 100x3"},
+		{"cloned padding", "padding:2px 3px;box-decoration-break:clone", c50, "0,0 11x20 | 100,0 11x20 | 200,0 11x20 | 300,0 11x6", "300,6 100x3"},
+		{"ratio's size breaks too", "width:30px", c50, "0,0 30x20 | 100,0 30x20 | 200,0 30x10", "200,10 100x3"},
+		{"overflow clip", "overflow:clip", c50, "0,0 5x20 | 100,0 5x20 | 200,0 5x10", "200,10 100x3"},
+		{"max-height", "max-height:30px", c50, "0,0 5x20 | 100,0 5x10 | 200,0 5x0", "100,10 100x3"},
+		// No automatic minimum.
+		{"height set", "height:5px", c50, "0,0 5x5 | 100,0 5x0 | 200,0 5x0", "0,5 100x3"},
+		{"min-height 0", "min-height:0", c50, "0,0 5x5 | 100,0 5x0 | 200,0 5x0", "0,5 100x3"},
+		{"overflow hidden", "overflow:hidden", c50, "0,0 5x5", "0,5 100x3"},
+		{"max-height min-content is the ratio's", "max-height:min-content", c50, "0,0 5x5 | 100,0 5x0 | 200,0 5x0", "0,5 100x3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			boxes := oofPageBoxes(t, ratioMinSizePage(`<div style="columns:3;column-gap:0;column-fill:auto;width:300px;height:20px"><div id="t" style="aspect-ratio:1;width:5px;`+tc.style+`">`+tc.content+`</div><div id="a" style="height:3px"></div></div>`))
+			rects := func(id string) string {
+				var out []string
+				for _, b := range boxes[id] {
+					out = append(out, boxRect(b))
+				}
+				return strings.Join(out, " | ")
+			}
+			if got := rects("t"); got != tc.box {
+				t.Errorf("box = %s, want %s (Chrome 159)", got, tc.box)
+			}
+			if got := rects("a"); got != tc.after {
+				t.Errorf("next box = %s, want %s (Chrome 159)", got, tc.after)
+			}
+		})
+	}
+}
