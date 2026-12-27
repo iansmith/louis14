@@ -88,7 +88,7 @@ func (p paragraphLineBreaker) isLongerThan(maxLines int, availableWidth layoutun
 }
 
 // lineBreakStatus is how the lines of a paragraph were broken
-// (LineBreakResults::Status, :33-39).
+// (LineBreakResults::Status, :46-50).
 type lineBreakStatus int
 
 const (
@@ -99,7 +99,7 @@ const (
 )
 
 // lineBreakResults is the lines of a paragraph: how many there are, the sum of
-// their widths and where the last ends (LineBreakResults, :22-124).
+// their widths and where the last ends (LineBreakResults, :25-122).
 type lineBreakResults struct {
 	status   lineBreakStatus
 	numLines int
