@@ -11,6 +11,7 @@ import (
 	"louis14/pkg/network/mime"
 	"louis14/pkg/resource"
 	"louis14/pkg/text"
+	"mazarin/textshape"
 )
 
 func main() {
@@ -18,7 +19,7 @@ func main() {
 	height := flag.Int("h", 980, "viewport height in CSS px")
 	output := flag.String("o", "out.png", "output PNG file")
 	base := flag.String("base", "https://x.com/", "base URL for resolving relative asset references")
-	wholePixels := flag.Bool("whole-pixel-text", false, "advance glyphs by whole pixels (no subpixel positioning)")
+	webTestText := flag.Bool("web-test-text", false, "draw text as the reftest runner does: glyphs at whole pixels, without anti-aliasing")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: l14render-file [flags] <input.html>\n\nReads HTML from a file; fetches CSS/images/fonts over HTTP\nrelative to -base. Outputs a PNG at the given viewport.\n\nFlags:\n")
 		flag.PrintDefaults()
@@ -29,7 +30,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	text.SetSubpixelPositioning(!*wholePixels)
+	text.SetSubpixelPositioning(!*webTestText)
+	textshape.SetFontAntiAlias(!*webTestText)
 
 	htmlBytes, err := os.ReadFile(flag.Arg(0))
 	if err != nil {
