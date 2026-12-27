@@ -199,6 +199,7 @@ func (r *Louis14Renderer) executeScripts(doc *html.Document, first *layout.Layou
 	r.jsEngine.SetImageFetcher(*imageFetcher)
 	*imageFetcher = r.jsEngine.ImageFetcher()
 	r.jsEngine.SetSVGImageForCanvas(render.SVGImageForCanvas(r.fonts))
+	r.jsEngine.SetHitTest(render.HitTest)
 	boxes, err := r.jsEngine.ExecuteWithLayout(doc, first, newEngine)
 	if err != nil {
 		log.Printf("js: %v", err)
