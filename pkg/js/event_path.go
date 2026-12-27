@@ -81,12 +81,16 @@ func (ctx *domContext) newEventPath(target *html.Node, typ string, composed bool
 // shrinkForRelatedTarget ends the path of an event dispatched at target before
 // the first node whose listeners would see the event's target and its
 // relatedTarget as one node, except where both are in the tree they are in.
-// Mirrors EventPath::AdjustForRelatedTarget, ShouldStopEventPath and
-// ShrinkForRelatedTarget (event_path.cc:267-340 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// A relatedTarget in a shadow tree of target counts as target, or no node
+// would be left; so the path always keeps target. Mirrors
+// EventPath::AdjustForReferenceTarget, AdjustForRelatedTarget,
+// ShouldStopEventPath and ShrinkForRelatedTarget (event_path.cc:270-360).
 func (path *eventPath) shrinkForRelatedTarget(target, relatedTarget *html.Node) {
 	if relatedTarget == nil || target.GetDocument() != relatedTarget.GetDocument() {
 		return
+	}
+	if retarget(target.TreeScope(), relatedTarget) == target {
+		relatedTarget = target
 	}
 	for i, context := range path.nodes {
 		adjusted := context.tree.target
