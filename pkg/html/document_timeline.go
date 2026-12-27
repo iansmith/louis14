@@ -24,6 +24,9 @@ type DocumentTimeline struct {
 	// element, script or animationsNeedingUpdate holds it.
 	animations []weak.Pointer[Animation]
 
+	// hasHadAnimations is whether an animation was ever attached.
+	hasHadAnimations bool
+
 	// animationsNeedingUpdate is the animations ServiceAnimations updates.
 	// Mirrors AnimationTimeline::animations_needing_update_.
 	animationsNeedingUpdate map[*Animation]struct{}
@@ -55,6 +58,7 @@ func (t *DocumentTimeline) CurrentTime() AnimationTimeDelta {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (t *DocumentTimeline) AnimationAttached(animation *Animation) {
 	t.animations = append(t.animations, weak.Make(animation))
+	t.hasHadAnimations = true
 	animation.attached = true
 }
 
@@ -83,6 +87,11 @@ func (t *DocumentTimeline) SetOutdatedAnimation(animation *Animation) {
 	}
 	t.animationsNeedingUpdate[animation] = struct{}{}
 }
+
+// HasHadAnimations reports whether the document has or had an animation. It
+// does not depend on when garbage is collected, as the number of
+// GetAnimations does.
+func (t *DocumentTimeline) HasHadAnimations() bool { return t.hasHadAnimations }
 
 // GetAnimations mirrors AnimationTimeline::GetAnimations()
 // (core/animation/animation_timeline.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -144,10 +153,9 @@ func (t *DocumentTimeline) AnimationsNeedingUpdateCount() int {
 
 // detachUnreachableAnimations detaches the idle animations with no owning
 // element: CSS animations style cancelled, which neither style nor
-// getAnimations() can reach again. No Blink analog: they would go once script
-// holds none, but this way it does not depend on when garbage is collected
-// whether DocumentMayAnimate counts them. A script that does hold one and
-// plays it attaches it again (SetOutdatedAnimation).
+// getAnimations() can reach again. No Blink analog: there they go once script
+// holds none. A script that does hold one and plays it attaches it again
+// (SetOutdatedAnimation).
 func (t *DocumentTimeline) detachUnreachableAnimations() {
 	var unreachable []*Animation
 	for _, animation := range t.GetAnimations() {

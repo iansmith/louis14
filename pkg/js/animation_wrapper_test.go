@@ -2,6 +2,7 @@ package js
 
 import (
 	"runtime"
+	"strings"
 	"testing"
 	"weak"
 
@@ -64,6 +65,113 @@ func TestAnimationObjectIsLetGo(t *testing.T) {
 	// Script has the first, and the element may still have the last.
 	if len(animations) != transitions || alive > 2 {
 		t.Errorf("%d of %d animations are alive, want at most 2", alive, len(animations))
+	}
+	runtime.KeepAlive(engine)
+	runtime.KeepAlive(doc)
+}
+
+// Whether garbage was collected does not show: a transition that is gone still
+// makes the frames after it update style, as it does while it is there.
+func TestCollectedAnimationIsNotObservable(t *testing.T) {
+	run := func(collect bool) string {
+		doc := parseHTML(t, `<html class="reftest-wait"><style id="s">#t { transition: width 20ms linear }</style>
+			<style>#t { width: 100px; height: 1px }</style><body><div id="t"></div></body></html>`)
+		engine := New()
+		setTestLayout(engine, doc)
+		_ = engine.vm.Set("collect", func(goja.FunctionCall) goja.Value {
+			if collect {
+				runtime.GC()
+				runtime.GC()
+			}
+			return goja.Undefined()
+		})
+		doc.Scripts = append(doc.Scripts, `
+			var t = document.getElementById("t"), runs = 0;
+			document.addEventListener("transitionrun", function () { runs++; });
+			var steps = [
+				function () { getComputedStyle(t).width; t.style.width = "200px"; },
+				function () { t.style.height = "2px"; getComputedStyle(t).width; document.getElementById("s").remove(); },
+				function () { collect(); t.style.width = "300px"; },
+				function () { collect(); t.style.width = "350px"; },
+				function () {
+					var s = document.createElement("style");
+					s.textContent = "#t { transition: width 20ms linear }";
+					document.head.appendChild(s);
+					t.style.width = "400px";
+				},
+				function () { document.body.setAttribute("data-runs", runs); takeScreenshot(); },
+			];
+			(function next() { steps.shift()(); if (steps.length) setTimeout(next, 200); })();
+		`)
+		if err := engine.Execute(doc); err != nil {
+			t.Fatal(err)
+		}
+		return bodyAttr(t, doc, "data-runs")
+	}
+	if without, with := run(false), run(true); without != "2" || with != "2" {
+		t.Errorf("transitions run: %s, and %s when garbage is collected; want 2", without, with)
+	}
+}
+
+// Script of the page and of a frame each have an object of their own runtime
+// for an animation of either document, the same one each time. Once the frame
+// has another document its engine goes, though its script read an animation of
+// the page's that still runs, and the page's script one of its.
+func TestAnimationObjectsOfFrames(t *testing.T) {
+	const animated = `<style>@keyframes k { to { opacity: 0 } } #t { animation: k 1s infinite }</style><div id='t'>x</div>`
+	doc := parseHTML(t, `<html class="reftest-wait"><body>`+animated+`<iframe id="f" srcdoc="<!DOCTYPE html>`+animated+`<script>
+		function read(d, mark) {
+			var a = d.getElementById('t').getAnimations()[0];
+			var seen = a.mark; a.mark = mark;
+			return (a instanceof Object) + ' ' + seen + ' ' + (a === d.getElementById('t').getAnimations()[0]);
+		}
+		var lines = [read(parent.document, 'frame 1'), read(document, 'frame 2'), read(parent.document, ''), read(document, '')];
+		parent.document.body.setAttribute('data-frame', lines.join());
+	</script>"></iframe></body></html>`)
+	engine := New()
+	setTestLayout(engine, doc)
+	var frames []weak.Pointer[Engine]
+	_ = engine.vm.Set("note", func(goja.FunctionCall) goja.Value {
+		for _, e := range engine.engines {
+			if e != engine {
+				frames = append(frames, weak.Make(e))
+			}
+		}
+		return goja.Undefined()
+	})
+	doc.Scripts = append(doc.Scripts, `
+		var f = document.getElementById("f"), kept;
+		function read(d, mark) {
+			var a = d.getElementById("t").getAnimations()[0];
+			var seen = a.mark; a.mark = mark;
+			return (a instanceof Object) + " " + seen + " " + (a === d.getElementById("t").getAnimations()[0]);
+		}
+		setTimeout(function () {
+			var lines = [read(document, "page 1"), read(f.contentDocument, "page 2"), read(document, ""), read(f.contentDocument, "")];
+			document.body.setAttribute("data-page", lines.join());
+			kept = f.contentDocument.getElementById("t").getAnimations()[0];
+			note();
+			f.setAttribute("srcdoc", "<p>another");
+			f.getBoundingClientRect();
+			setTimeout(function () { document.body.setAttribute("data-kept", kept.playState); takeScreenshot(); }, 300);
+		}, 100);
+	`)
+	if err := engine.Execute(doc); err != nil {
+		t.Fatal(err)
+	}
+	const of = "true undefined true,true undefined true,true %s 1 true,true %s 2 true"
+	for who, attribute := range map[string]string{"frame": "data-frame", "page": "data-page"} {
+		if got, want := bodyAttr(t, doc, attribute), strings.ReplaceAll(of, "%s", who); got != want {
+			t.Errorf("the %s's script reads %q, want %q", who, got, want)
+		}
+	}
+	if got := bodyAttr(t, doc, "data-kept"); got != "idle" {
+		t.Errorf("playState of an animation of the document that is gone = %q", got)
+	}
+	runtime.GC()
+	runtime.GC()
+	if len(frames) != 1 || frames[0].Value() != nil {
+		t.Errorf("the engine of the document that is gone is kept (%d noted)", len(frames))
 	}
 	runtime.KeepAlive(engine)
 	runtime.KeepAlive(doc)

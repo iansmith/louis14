@@ -526,27 +526,24 @@ type Animation struct {
 	// for any other kind (Blink DynamicTo<CSSTransition>).
 	cssTransition *CSSTransition
 
-	// scriptObjects is ScriptObject's: nil until script reads the animation.
-	scriptObjects map[any]any
+	// ScriptObject is the object the scripts of the animation's document have
+	// for it, nil until they read it and after the document has ended
+	// (Document.Shutdown). The animation keeps it, and it the animation, so
+	// the two live as long as one of them is held, as an Animation and its
+	// wrapper do in Blink (ScriptWrappable,
+	// platform/bindings/script_wrappable.h:53 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is pkg/js's, which this
+	// package cannot import.
+	ScriptObject any
 }
 
-// ScriptObject returns the object the scripts of context have for the
-// animation, which newObject makes the first time. The animation keeps it, and
-// so the two live as long as one of them is held, as an Animation and its
-// wrapper do in Blink (ScriptWrappable,
-// platform/bindings/script_wrappable.h @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); pkg/html cannot import the script
-// engine.
-func (a *Animation) ScriptObject(context any, newObject func() any) any {
-	object, ok := a.scriptObjects[context]
-	if !ok {
-		object = newObject()
-		if a.scriptObjects == nil {
-			a.scriptObjects = make(map[any]any)
-		}
-		a.scriptObjects[context] = object
+// GetDocument returns the document of the animation's timeline, nil for an
+// animation with none.
+func (a *Animation) GetDocument() *Document {
+	if a.timeline == nil {
+		return nil
 	}
-	return object
+	return a.timeline.document
 }
 
 // nextSequenceNumber mirrors Blink NextSequenceNumber (animation.cc:148).

@@ -58,6 +58,10 @@ type domContext struct {
 	// fonts is document.fonts (font_face_set.go).
 	fonts *fontFaceSet
 
+	// animationWrappers keeps the JS wrapper of each Animation of another
+	// document that script read (animationWrapper).
+	animationWrappers map[*html.Animation]goja.Value
+
 	// eventListeners holds each node's addEventListener registrations by
 	// event type (Blink's EventTargetData listener map); the document's
 	// are keyed by the Document node and the window's by window. Only the

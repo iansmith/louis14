@@ -2564,8 +2564,8 @@ func parentHasDisplayedStyle(node *html.Node) bool {
 }
 
 // DocumentMayAnimate reports whether a style recalc of doc can start, update
-// or end an animation or a transition: the document timeline has an
-// animation, or an author stylesheet or a style attribute declares an
+// or end an animation or a transition: the document timeline has
+// or had an animation, or an author stylesheet or a style attribute declares an
 // animation or transition property or holds @keyframes.
 //
 // No Blink analog: Blink recalculates the style its dirty bits mark at every
@@ -2581,7 +2581,7 @@ func parentHasDisplayedStyle(node *html.Node) bool {
 // a sheet or rule that does not apply costs a style update that starts
 // nothing; it never skips one that is needed.
 func DocumentMayAnimate(doc *html.Document) bool {
-	if len(doc.Timeline().GetAnimations()) > 0 {
+	if doc.Timeline().HasHadAnimations() {
 		return true
 	}
 	for _, sheet := range slices.Concat(ParseDocumentStylesheets(doc), ShadowTreeStylesheets(doc)) {
