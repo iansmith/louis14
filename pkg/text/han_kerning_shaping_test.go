@@ -47,21 +47,26 @@ func (s hanKernedShape) shape() (*ShapeResult, string) {
 	return shaper.ShapeSegments(&Font{fontFallbackList: listOf(fonts...), textSpacingTrim: s.trim}, description, s.direction, start, end, segments, s.options), text
 }
 
-// halved returns the shaped characters, each with a "*" after it if it is half
-// an em long, and with its length if that is neither half an em nor one: but not
-// that of an ASCII character, which is what its font has.
 func (s hanKernedShape) halved(t *testing.T) string {
 	t.Helper()
 	result, text := s.shape()
 	checkConsistency(t, result)
+	return halvedCharacters(result, text, testFontSize)
+}
+
+// halvedCharacters returns the characters of result, which is of text in a font
+// of size, each with a "*" after it if it is half an em long, and with its length
+// if that is neither half an em nor one: but not that of an ASCII character,
+// which is what its font has.
+func halvedCharacters(result *ShapeResult, text string, size float64) string {
 	var b strings.Builder
 	for _, cluster := range result.Clusters() {
 		b.WriteString(text[cluster.Start:cluster.End])
 		switch {
 		case text[cluster.Start] <= unicode.MaxASCII:
-		case nearlyEqual(cluster.Advance, testFontSize/2):
+		case nearlyEqual(cluster.Advance, size/2):
 			b.WriteByte('*')
-		case !nearlyEqual(cluster.Advance, testFontSize):
+		case !nearlyEqual(cluster.Advance, size):
 			fmt.Fprintf(&b, "<%.4g>", cluster.Advance)
 		}
 	}

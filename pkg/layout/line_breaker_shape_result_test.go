@@ -68,17 +68,34 @@ func layoutTextBoxes(t testing.TB, fonts text.FontConfig, style, content string)
 	return block, texts
 }
 
-// textLines returns the widths of texts, grouped by line. A box that is not
-// below the one before is on its line.
+// groupLines returns texts by line: a box that is not below the one before, or
+// left of it in vertical-rl text, is on its line.
+func groupLines(texts []*Box, vertical bool) [][]*Box {
+	var lines [][]*Box
+	end := math.Inf(-1)
+	for _, box := range texts {
+		start, size := box.Y, box.Height
+		if vertical {
+			start, size = -box.X-box.Width, box.Width
+		}
+		if start+size/2 > end {
+			lines = append(lines, nil)
+			end = start + size
+		}
+		lines[len(lines)-1] = append(lines[len(lines)-1], box)
+	}
+	return lines
+}
+
+// textLines returns the widths of texts, grouped by line.
 func textLines(texts []*Box) [][]float64 {
 	var lines [][]float64
-	bottom := math.Inf(-1)
-	for _, box := range texts {
-		if box.Y+box.Height/2 > bottom {
-			lines = append(lines, nil)
-			bottom = box.Y + box.Height
+	for _, line := range groupLines(texts, false) {
+		var widths []float64
+		for _, box := range line {
+			widths = append(widths, box.Width)
 		}
-		lines[len(lines)-1] = append(lines[len(lines)-1], box.Width)
+		lines = append(lines, widths)
 	}
 	return lines
 }
