@@ -1600,7 +1600,7 @@ func TestNestedAtomicInlinesLaidOutOnce(t *testing.T) {
 }
 
 // TestLineBreakingWorkGrowsLinearly breaks a line of n items and one of 2n:
-// each item, or each layout opportunity, may be looked at a few times, not once
+// each item, layout opportunity or character may be looked at a few times, not once
 // for every other one. A line that overflows keeps its items on it, so each
 // new one used to start a search through all of them.
 func TestLineBreakingWorkGrowsLinearly(t *testing.T) {
@@ -1641,6 +1641,7 @@ func TestLineBreakingWorkGrowsLinearly(t *testing.T) {
 		{"spaces of a justified line", "width:9000px;text-align-last:justify", repeat("", "X ", "")},
 		{"marks each on a line of its own", "width:5px;line-break:anywhere", repeat("", "<span>\u1038</span>", "")},
 		{"empty spans and atomic inlines after a text-indent that does not fit", "width:100px;text-indent:200px;white-space:nowrap", repeat("", "<b></b>", `<span style="display:inline-block"></span>`)},
+		{"spaces that hang at the end of each line", "width:20px;white-space:pre-wrap", repeat("", "XX ", "")},
 		{"floats after a word that overflows", "width:40px", repeat("XXXXXXXX", `<span style="float:left;width:3px;height:3px"></span>`, "")},
 	} {
 		work := func(n int) (steps int) {

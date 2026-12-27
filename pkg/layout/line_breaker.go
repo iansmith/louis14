@@ -3331,8 +3331,9 @@ func (r *InlineItemResult) setText(text shapedText) {
 	r.shapeResult, r.InlineSize = text.result, max(text.size, 0)
 }
 
-// subView is the part of source from offset start to end.
+// subView is the part of source from offset start to end, whose glyphs it sums.
 func subView(source text.ShapeResultSource, start, end int) *text.ShapeResultView {
+	countLineWork(end - start)
 	return text.NewShapeResultView(text.ShapeResultViewSegment{Result: source, StartIndex: start, EndIndex: end})
 }
 
