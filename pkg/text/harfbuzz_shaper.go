@@ -241,6 +241,9 @@ func languageOfOpenTypeTag(tag string) string {
 // selects more than the tag's own language system, or others before it, to
 // that language: a font is looked through for each system in turn (HarfBuzz's
 // src/hb-ot-tag-table.hh @ 316e8022228475d7cf35c2b08f6acd5ebf93da57).
+//
+// MOL is not HarfBuzz's ro-MD, which go-text takes for MOL alone: go-text's mo
+// names MOL and then ROM, as ro-MD does in HarfBuzz.
 var languagesOfMoreSystems = map[string]string{
 	"ACR ": "acr", "ACY ": "acy", "AKB ": "akb", "AZB ": "azb", "BAL ": "krc",
 	"BBC ": "bbc", "BGQ ": "bgq", "BIS ": "bi", "BLK ": "blk", "BTD ": "btd",
@@ -257,7 +260,7 @@ var languagesOfMoreSystems = map[string]string{
 	"KOZ ": "kpv", "KRI ": "kri", "KSW ": "ksw", "KVQ ": "kvq", "KYU ": "kyu",
 	"LCR ": "crm", "MAL ": "ml", "MAM ": "mam", "MCR ": "crm", "MFA ": "mfa",
 	"MFE ": "mfe", "MIN ": "min", "MIZ ": "lus", "MLN ": "mlq", "MLR ": "ml",
-	"MND ": "mnk", "MOL ": "ro-MD", "MON ": "mnw", "MOR ": "ary",
+	"MND ": "mnk", "MOL ": "mo", "MON ": "mnw", "MOR ": "ary",
 	"MWW ": "mww", "NAG ": "nag", "NAV ": "nv", "NCR ": "csw", "NHC ": "csw",
 	"OCR ": "ojs", "PAP0": "pap", "PIH ": "pih", "POH ": "poh", "PWO ": "pwo",
 	"QUC ": "quc", "QUH ": "quh", "QVI ": "qvi", "QWH ": "qwh", "RIF ": "rif",

@@ -2609,16 +2609,6 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	if isHighlight {
 		highlightAuthorProps = make(map[string]bool)
 	}
-	// A ::first-letter or ::first-line rule cannot set
-	// font-language-override, nor reset it with the font shorthand
-	// (markerAllowedProperty is ::marker's side of this). It has no
-	// valid_for_* flag (core/css/css_properties.json5:1806-1816), and those
-	// rules' declarations pass only the properties that have the
-	// pseudo-element's flag (DetermineValidPropertyFilter,
-	// core/css/rule_set.cc:88-118, and AddValidPropertiesFilter,
-	// core/css/resolver/cascade_expansion.cc:17-37 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	isFirstLetterOrLine := pseudoElement == "first-letter" || pseudoElement == "first-line"
 	// pseudoAllowed filters a declaration to the pseudo-element's applicable
 	// properties; recordPseudoAuthor records an applied one as author-set.
 	// `all` resets every property, the highlight color pair included, so it
@@ -2626,8 +2616,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// applySelectionCascade/applyHighlightPairedColorCascade sees neither
 	// side as author-set and reapplies the UA pair default over it.
 	pseudoAllowed := func(property string) bool {
-		return !(isFirstLetterOrLine && property == "font-language-override") &&
-			!(isMarker && !markerAllowedProperty(property)) &&
+		return !(isMarker && !markerAllowedProperty(property)) &&
 			!(isSelection && !selectionAllowedProperty(property)) &&
 			!(isTargetText && !targetTextAllowedProperty(property)) &&
 			!(isCustomHighlight && !highlightAllowedProperty(property))
@@ -2811,6 +2800,22 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 			// against the same inheritance parent as above.
 			resolvePseudoInheritKeyword(finalStyle, inheritParents)
 		}
+		// A ::first-letter, ::first-line or ::marker has the
+		// font-language-override it inherits, whatever its own rules do to the
+		// property: declare it, reset it with the font or all shorthand, or
+		// animate it. It has no valid_for_* flag
+		// (core/css/css_properties.json5:1806-1816), and those rules'
+		// declarations pass only the properties that have the pseudo-element's
+		// flag (DetermineValidPropertyFilter, core/css/rule_set.cc:88-118, and
+		// AddValidPropertiesFilter,
+		// core/css/resolver/cascade_expansion.cc:17-37 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if isMarker || pseudoElement == "first-letter" || pseudoElement == "first-line" {
+			delete(finalStyle.Properties, "font-language-override")
+			if pendingParent != nil {
+				inheritProperty(finalStyle, pendingParent, "font-language-override")
+			}
+		}
 		// Logical longhands onto their physical sides, as for an element, once
 		// the animations have applied theirs.
 		if resolveDirectionAwareProperties(finalStyle) {
@@ -2944,9 +2949,8 @@ func seedHighlightInheritance(finalStyle, highlightParent *Style, parentStyles [
 // line-height, text-shadow, text-transform, and the animation-*/transition-*
 // properties. Custom properties (--*) and the internal viewport tracking
 // keys are always allowed (custom props inherit; var() must resolve).
-// font-language-override, though a font-* longhand, has no valid_for_marker
-// (core/css/css_properties.json5:1806-1816 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// font-language-override, though a font-* longhand, is not allowed (see
+// computePseudoElementStyle).
 func markerAllowedProperty(name string) bool {
 	if isCustomProperty(name) {
 		return true
