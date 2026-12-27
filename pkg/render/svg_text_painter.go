@@ -45,13 +45,18 @@ type svgTextPainter struct {
 }
 
 // svgTextFont is what drawing text in a style needs: the style's paint
-// layer, and its primary font with its ascent and descent. fontID is
-// negative when the font does not open; its text then has no size and is
-// not drawn.
+// layer, and the ascent and descent of its primary font. opens is false when
+// that font does not open; its text then has no size and is not drawn.
 type svgTextFont struct {
 	layer           *PaintLayer
-	fontID          int32
+	opens           bool
 	ascent, descent float64
+}
+
+// fontID is the font ID of f's primary font, asked for at each use
+// (Renderer.openFont).
+func (f *svgTextFont) fontID(r *Renderer) int32 {
+	return r.fontIDForLayer(f.layer)
 }
 
 // svgTextMeasurer is the svg.SVGTextMeasurer of a paint: it measures text as
@@ -70,9 +75,9 @@ func (m *svgTextMeasurer) fontOf(style *css.Style) *svgTextFont {
 		return font
 	}
 	font := &svgTextFont{layer: paintLayerForSVGText(style)}
-	font.fontID = m.r.fontIDForLayer(font.layer)
-	if font.fontID >= 0 {
-		metrics := m.r.dc.GetFontMetrics(font.fontID)
+	if fontID := font.fontID(m.r); fontID >= 0 {
+		font.opens = true
+		metrics := m.r.dc.GetFontMetrics(fontID)
 		font.ascent = float64(metrics.Ascent) / 64.0
 		font.descent = float64(metrics.Descent) / 64.0
 	}
@@ -83,10 +88,10 @@ func (m *svgTextMeasurer) fontOf(style *css.Style) *svgTextFont {
 // Advance implements svg.SVGTextMeasurer.
 func (m *svgTextMeasurer) Advance(text string, style *css.Style) float64 {
 	font := m.fontOf(style)
-	if font.fontID < 0 {
+	if !font.opens {
 		return 0
 	}
-	return m.r.measureSegmentAdvance(text, font.fontID, font.layer)
+	return m.r.measureSegmentAdvance(text, font.fontID(m.r), font.layer)
 }
 
 // FontHeight implements svg.SVGTextMeasurer.
@@ -148,7 +153,7 @@ func (tp *svgTextPainter) paintFragments(measurer *svgTextMeasurer) {
 		tp.ctx.Resources, tp.text.ObjectBoundingBox(), svg.NewSVGLengthContext(tp.ctx.viewport.Size))
 	for i := range tp.text.Fragments {
 		fragment := &tp.text.Fragments[i]
-		if font := measurer.fontOf(fragment.Style); font.fontID >= 0 && styleIsVisible(fragment.Style) {
+		if font := measurer.fontOf(fragment.Style); font.opens && styleIsVisible(fragment.Style) {
 			tp.paintFragment(fragment, font)
 		}
 	}
@@ -173,7 +178,7 @@ func (tp *svgTextPainter) visualRect(measurer *svgTextMeasurer) geometry.RectF {
 	for i := range tp.text.Fragments {
 		fragment := &tp.text.Fragments[i]
 		font := measurer.fontOf(fragment.Style)
-		if font.fontID < 0 {
+		if !font.opens {
 			continue
 		}
 		lengthAdjust := svgLengthAdjustTransform(fragment)
@@ -233,7 +238,7 @@ func (tp *svgTextPainter) paintFragment(fragment *svg.SVGTextFragment, font *svg
 	for _, seg := range segs {
 		segText := fragment.Text[seg.start:seg.end]
 		fillPaint, strokePaint, strokeWidth, shadows := resolveSVGTextSegmentPaint(tp.ctx.SelectionRenderer, originating, fragment.Style, seg.selected)
-		width := r.measureSegmentAdvance(segText, font.fontID, font.layer)
+		width := r.measureSegmentAdvance(segText, font.fontID(r), font.layer)
 		resolved = append(resolved, resolvedSVGTextSegment{
 			text:        segText,
 			x:           x,
@@ -257,7 +262,7 @@ func (tp *svgTextPainter) paintFragment(fragment *svg.SVGTextFragment, font *svg
 		shadowLayer := *font.layer
 		shadowLayer.TextShadows = rs.shadows
 		r.drawTextShadows(&shadowLayer, func(dc textshape.DrawContext, offset textshape.Point) {
-			r.drawTextRunsWithSpacing(dc, rs.text, font.fontID, rs.x+offset.X, math.Round(fragment.Y)+offset.Y, font.layer)
+			r.drawTextRunsWithSpacing(dc, rs.text, font.fontID(r), rs.x+offset.X, math.Round(fragment.Y)+offset.Y, font.layer)
 		})
 	}
 
@@ -287,7 +292,7 @@ func (tp *svgTextPainter) paintSegmentGlyphs(font *svgTextFont, seg resolvedSVGT
 	r := tp.ctx.Renderer
 	baselineY := fragment.Y
 	drawGlyphs := func(dc textshape.DrawContext) {
-		r.drawTextRunsWithSpacing(dc, seg.text, font.fontID, seg.x, math.Round(baselineY), font.layer)
+		r.drawTextRunsWithSpacing(dc, seg.text, font.fontID(r), seg.x, math.Round(baselineY), font.layer)
 	}
 	if tp.ctx.clipPathContent {
 		// <clipPath> content is filled in opaque black, whatever its fill,
@@ -361,7 +366,7 @@ func (tp *svgTextPainter) paintSegmentGlyphs(font *svgTextFont, seg resolvedSVGT
 			for i := 0; i < len(piece.text); {
 				ch, size := utf8.DecodeRuneInString(piece.text[i:])
 				i += size
-				end := r.measureTextStr(piece.text[:i], font.fontID, font.layer.featureInputs())
+				end := r.measureTextStr(piece.text[:i], font.fontID(r), font.layer.featureInputs())
 				adv, glyphX := end-prevEnd, pieceX+prevEnd
 				// A space has an advance but no glyph contour to stroke — Ahem's
 				// "space" glyph (confirmed via font dump) is a zero-contour
