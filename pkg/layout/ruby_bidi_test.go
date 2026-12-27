@@ -92,6 +92,7 @@ var inlineBoxNotation = strings.NewReplacer(
 	"<P>", `<span class=q style="background:#9f9;padding:0 2px 0 5px;margin:0 3px 0 4px">`,
 	"<CLONE>", `<span class=q style="background:#9f9;padding:0 2px 0 5px;box-decoration-break:clone">`,
 	"<REL>", `<span class=q style="background:#9f9;position:relative;left:7px;top:3px">`,
+	"<ruby q>", `<ruby class=q style="background:#9f9">`,
 	"<IB>", `<span class=q style="background:#9f9;display:inline-block;width:6px;height:5px"></span>`)
 
 // checkInlineBoxPositions is checkLinePositions for contents in
