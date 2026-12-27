@@ -1807,9 +1807,10 @@ func (e *elementAccessor) setAttribute(name, value string) {
 // setAttributeNS sets the attribute of that namespace and qualified name, ""
 // for no namespace (Element::setAttributeNS, core/dom/element.cc:8461 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). An attribute the element has
-// keeps its prefix (Element::SetAttributeInternal, :14138). A new one takes
-// the place of an attribute of the same qualified name in another namespace,
-// where Blink has both.
+// keeps its prefix (Element::SetAttributeInternal, core/dom/element.cc:14138 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A new one takes the place of an
+// attribute of the same qualified name in another namespace, where Blink has
+// both.
 func (e *elementAccessor) setAttributeNS(namespace, qualifiedName, value string) {
 	localName := e.ctx.parseAttributeName(namespace, qualifiedName)
 	name, has := e.node.AttributeNameNS(namespace, localName)
