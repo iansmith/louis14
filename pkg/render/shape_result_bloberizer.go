@@ -1,8 +1,6 @@
 package render
 
 import (
-	"unicode/utf8"
-
 	"mazarin/textshape"
 
 	"louis14/pkg/layout"
@@ -91,116 +89,48 @@ func (b *shapeResultBloberizer) blobs() []blobRun { return b.runs }
 // layer's text. offset, a shadow's, moves each glyph in the space it is drawn
 // in (drawFragmentText). It is Font::DrawText (font.cc:98-118): fill a
 // bloberizer, then draw its blobs (DrawTextBlobs,
-// shaping/shape_result_bloberizer.cc:641-695).
+// shaping/shape_result_bloberizer.cc:641-695), one DrawGlyphs call for each.
 //
 // Each run's font is opened at layer's font size: a run of pkg/text has a
 // font path and no size, and openFont gives the size the string path draws
-// at. S9 moves the size to the run.
-func (r *Renderer) drawShapeResult(dc textshape.DrawContext, view *text.ShapeResultView, from, to int, x, y float64, offset textshape.Point, layer *PaintLayer) {
-	for _, run := range fillGlyphs(view, from, to).blobs() {
-		r.drawBlobRun(dc, run, layer.FontSize, x, y, offset, layer)
-	}
-}
-
-// drawBlobRun draws run at fontSize, with the origin of its text at (x, y), in
-// one DrawGlyphs call; the rest is as drawShapeResult has it. It moves the
-// positions of run.
-//
-// A font drawn slanted (text.SyntheticItalic) is drawn under the skew
-// drawTextRuns draws it under; in Blink the skew is the SkFont's.
+// at. S9 moves the size to the run. A font drawn slanted
+// (text.SyntheticItalic) is drawn under the skew drawTextRuns draws it under;
+// in Blink the skew is the SkFont's.
 //
 // On the turned canvas of sideways text (concatRelativeToPhysical) a run of
 // upright glyphs, as the text-overflow string of a sideways fragment may
 // have, is drawn turned back a quarter about (x, y), as DrawTextBlobs draws a
 // kRotateCanvasUpright blob (:655-671).
-func (r *Renderer) drawBlobRun(dc textshape.DrawContext, run blobRun, fontSize, x, y float64, offset textshape.Point, layer *PaintLayer) {
-	fontID := r.openFont(run.fontPath, fontSize)
-	if fontID < 0 {
-		// shapeResultToDraw gives no view with such a run.
-		return
-	}
-	dx, dy := x+offset.X, y+offset.Y
-	if !run.isHorizontal {
-		dx += verticalBaselineXOffset(run.fontPath, fontSize)
-	}
-	// The canvas is slanted about the baseline dy, so a glyph off that
-	// baseline is moved back by what the slant moves its origin.
-	skewX := syntheticItalicSkewXOfFace(run.fontPath, layer)
-	for i := range run.positions {
-		p := &run.positions[i]
-		p.X += dx - skewX*p.Y
-		p.Y += dy
-	}
-	dc.Push()
-	defer dc.Pop()
-	if !run.isHorizontal && layer.isSideways() {
-		// A quarter turn counterclockwise about (x, y).
-		dc.MultiplyMatrix(0, -1, 1, 0, x-y, x+y)
-	}
-	if skewX != 0 {
-		slantAboutBaseline(dc, skewX, dy)
-	}
-	dc.DrawGlyphs(fontID, run.glyphs, run.positions)
-}
-
-// emphasisMarkMiddles returns where the emphasis marks of the characters of
-// str, view's text, in [from, to) have their middles: distances along the line
-// from the origin of the text. is8Bit is that of ForEachGraphemeClusters.
-//
-// The advance of a cluster is shared evenly by its graphemes, and each has a
-// mark in the middle of its share if the cluster's character takes marks
-// (ShapeResultBloberizer::AddEmphasisMarkToBloberizer,
-// shaping/shape_result_bloberizer.cc:391-425).
-func emphasisMarkMiddles(view *text.ShapeResultView, str string, is8Bit bool, from, to int) (middles []float64) {
-	view.ForEachGraphemeClusters(str, is8Bit, 0, from, to, func(characterIndex int, advanceSoFar float64, graphemes int, advance float64) {
-		if ch, _ := utf8.DecodeRuneInString(str[characterIndex:]); !canReceiveTextEmphasis(ch) {
-			return
+func (r *Renderer) drawShapeResult(dc textshape.DrawContext, view *text.ShapeResultView, from, to int, x, y float64, offset textshape.Point, layer *PaintLayer) {
+	for _, run := range fillGlyphs(view, from, to).blobs() {
+		fontID := r.openFont(run.fontPath, layer.FontSize)
+		if fontID < 0 {
+			// shapeResultToDraw gives no view with such a run.
+			continue
 		}
-		share := advance / float64(graphemes)
-		for i := range graphemes {
-			middles = append(middles, advanceSoFar+(float64(i)+0.5)*share)
+		dx, dy := x+offset.X, y+offset.Y
+		if !run.isHorizontal {
+			dx += verticalBaselineXOffset(run.fontPath, layer.FontSize)
 		}
-	})
-	return middles
-}
-
-// drawEmphasisMarks draws the text-emphasis mark of layer's text at each of
-// middles, distances along the line from (x, y), a point on the marks'
-// baseline: Font::DrawEmphasisMarks (font.cc:112-129 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The middle of the mark's box goes
-// there, in both directions for an upright glyph of a vertical line
-// (glyph_center in ShapeResultBloberizer's constructor and AddEmphasisMark,
-// shaping/shape_result_bloberizer.cc:601-602 and :274-296). The mark is of the
-// layer's Font (Font::GetEmphasisMarkGlyphData, font.cc:251-257 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (r *Renderer) drawEmphasisMarks(layer *PaintLayer, upright bool, middles []float64, x, y float64) {
-	fontSize := layout.EmphasisMarkFontSize(layer.FontSize)
-	var shape *text.ShapeResult
-	if font := r.fontOfLayer(layer); upright {
-		shape = font.ShapeUprightVertical(layer.TextEmphasisMark, fontSize, layer.FontFeatures)
-	} else {
-		shape = font.Shape(layer.TextEmphasisMark, nil, fontSize, layer.FontFeatures)
-	}
-	mark := shape.EmphasisMarkGlyphData()
-	if mark.FontPath == "" {
-		return
-	}
-	center := mark.Center(fontSize)
-	// The box of a slanted glyph is slanted with it. Blink's is the box of the
-	// slanted outline, which textshape does not give. The two have the same
-	// middle for a mark that is as wide above its middle as below it (dot,
-	// circle), and a mark "^" of 27px is 2px left of where Chrome 159 has it.
-	center.X += syntheticItalicSkewXOfFace(mark.FontPath, layer) * center.Y
-	run := blobRun{fontPath: mark.FontPath, isHorizontal: !upright}
-	for _, middle := range middles {
-		position := textshape.Point{X: middle - center.X}
-		if upright {
-			position = textshape.Point{X: -center.X, Y: middle - center.Y}
+		// The canvas is slanted about the baseline dy, so a glyph off that
+		// baseline is moved back by what the slant moves its origin.
+		skewX := syntheticItalicSkewXOfFace(run.fontPath, layer)
+		for i := range run.positions {
+			p := &run.positions[i]
+			p.X += dx - skewX*p.Y
+			p.Y += dy
 		}
-		run.glyphs = append(run.glyphs, mark.Glyph)
-		run.positions = append(run.positions, position)
+		dc.Push()
+		if !run.isHorizontal && layer.isSideways() {
+			// A quarter turn counterclockwise about (x, y).
+			dc.MultiplyMatrix(0, -1, 1, 0, x-y, x+y)
+		}
+		if skewX != 0 {
+			slantAboutBaseline(dc, skewX, dy)
+		}
+		dc.DrawGlyphs(fontID, run.glyphs, run.positions)
+		dc.Pop()
 	}
-	r.drawBlobRun(r.dc, run, fontSize, x, y, textshape.Point{}, layer)
 }
 
 // verticalBaselineXOffset is how far right of the alphabetic baseline of the

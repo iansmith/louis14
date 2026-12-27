@@ -5,8 +5,6 @@ import (
 	"sort"
 	"sync"
 
-	"mazarin/textshape"
-
 	"louis14/pkg/geometry"
 	"louis14/pkg/geometry/layoutunit"
 
@@ -223,40 +221,20 @@ func appendUnique(paths []string, path string) []string {
 	return append(paths, path)
 }
 
-// GlyphData is a glyph and the path of its font, "" for no glyph (GlyphData,
-// platform/fonts/simple_font_data.h:61 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, without the canvas rotation).
-type GlyphData struct {
-	Glyph    uint32
-	FontPath string
-}
-
-// Center returns the middle of the box of the glyph at fontSize, from its
-// origin and downwards (BoundsForGlyph).
-func (d GlyphData) Center(fontSize float64) textshape.Point {
-	font := simpleFontData{platformData: fontPlatformData{fontPath: d.FontPath, size: fontSize}}
-	bounds := font.BoundsForGlyph(Glyph(d.Glyph))
-	return textshape.Point{X: bounds.X + bounds.Width/2, Y: bounds.Y + bounds.Height/2}
-}
-
-// EmphasisMarkGlyphData returns the glyph a text-emphasis mark with this shape
-// result is drawn as, whatever else the mark's string has: the first glyph of
-// the first run that has one, and no glyph data without one
-// (ShapeResult::EmphasisMarkGlyphData, shaping/shape_result.cc:957-969 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (r *ShapeResult) EmphasisMarkGlyphData() GlyphData {
+// EmphasisMarkFontPath returns the path of the font a text-emphasis mark
+// with this shape result is drawn in: that of the first run that has a
+// glyph, "" without one (ShapeResult::EmphasisMarkGlyphData,
+// shaping/shape_result.cc:957-969 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, whose GlyphData then has no
+// font data).
+func (r *ShapeResult) EmphasisMarkFontPath() string {
 	for i := range r.Runs {
-		if run := &r.Runs[i]; len(run.Glyphs) > 0 {
-			return GlyphData{Glyph: run.Glyphs[0].Glyph, FontPath: run.FontPath}
+		if len(r.Runs[i].Glyphs) > 0 {
+			return r.Runs[i].FontPath
 		}
 	}
-	return GlyphData{}
+	return ""
 }
-
-// EmphasisMarkFontPath returns the path of the font a text-emphasis mark
-// with this shape result is drawn in (EmphasisMarkGlyphData), "" without a
-// glyph.
-func (r *ShapeResult) EmphasisMarkFontPath() string { return r.EmphasisMarkGlyphData().FontPath }
 
 // EmphasisMarkFontPath returns the path of the font f draws the
 // text-emphasis mark of text of fontSize in: mark is shaped with f, left to

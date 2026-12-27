@@ -4806,6 +4806,11 @@ func (r *Renderer) shapeResultToDraw(layer *PaintLayer) *text.ShapeResultView {
 		// The text drawn is transformed at paint, so it is not the text
 		// of the result. LOU-1403 transforms it in layout.
 		return nil
+	case layer.TextEmphasisMark != "" && layer.isRightToLeft():
+		// drawTextEmphasis puts a mark over each character as the string
+		// path draws it, a letter of a joined script in its form alone.
+		// Goes away when the marks are put over the glyphs of the result.
+		return nil
 	case layer.LetterSpacing != 0 || layer.WordSpacing != 0:
 		// The result's advances have no spacing: paint adds it, a
 		// character at a time. S4 puts it into the result.
@@ -5272,10 +5277,9 @@ func (layer *PaintLayer) lineRelativeOutsetsToPhysical(over, right, under, left 
 // to where the range starts: down the page in vertical-rl, vertical-lr and
 // sideways-rl and up it in sideways-lr, whose line-left is the bottom
 // (FragmentItem::LocalRect's kSidewaysLr case, below). It is where the
-// range's decorations are, and its text and emphasis marks when the text is
-// painted as a string. The glyphs of a shape result and their marks are placed
-// from the whole fragment's box (textFragmentPaintInfo), as all of them are in
-// Blink.
+// range's decorations and emphasis marks are, and its text when that is
+// painted as a string. The glyphs of a shape result are placed from the whole
+// fragment's box (textFragmentPaintInfo), as all of them are in Blink.
 func (p *highlightPainter) rangeBox(lineLeft, lineRight highlightEdgeInfo) *layout.Box {
 	// The part's box keeps the whole fragment's TextShapeResult: fontRuns
 	// reads it only for the fragment's whole text (shapeResultCovers).
@@ -5315,13 +5319,9 @@ func (p *highlightPainter) part(from, to int) (PaintLayer, textFragmentPaintInfo
 // no text paints nothing: a part that lies inside one cluster, which the part
 // holding the cluster's start paints.
 func (p *highlightPainter) drawRange(rangeLayer PaintLayer, info textFragmentPaintInfo, mode textShadowMode, skip spaceSkipWidths) {
-	if rangeLayer.Box.Text == "" {
-		return
+	if rangeLayer.Box.Text != "" {
+		p.r.paintTextFragment(&rangeLayer, info, mode, skip)
 	}
-	if info.shapeResult == nil {
-		info.box = rangeLayer.Box
-	}
-	p.r.paintTextFragment(&rangeLayer, info, mode, skip)
 }
 
 // backgroundRect is the rect of a highlight's background over the
@@ -6042,11 +6042,21 @@ func (r *Renderer) paintTextFragment(layer *PaintLayer, info textFragmentPaintIn
 	if layer.TextEmphasisMark == "" {
 		return
 	}
-	middles := r.emphasisMarkMiddles(layer, info, str, fontID)
-	if layer.IsVerticalText {
-		r.drawVerticalEmphasisMarks(layer, info.box, middles)
-	} else {
-		r.drawTextEmphasis(layer, info.box, middles)
+	switch {
+	case sideways:
+		var characters []uprightCluster
+		for _, ch := range str {
+			// The text is drawn without letter- or word-spacing, so the
+			// marks are placed without it, or they would drift off the
+			// glyphs.
+			s := string(ch)
+			characters = append(characters, uprightCluster{text: s, advance: r.measureTextStr(s, fontID, layer.featureInputs())})
+		}
+		r.drawVerticalEmphasisMarks(layer, characters, box)
+	case layer.IsVerticalText:
+		r.drawVerticalEmphasisMarks(layer, uprightVerticalClusters(layer, str, r.fontOfLayer(layer)), box)
+	default:
+		r.drawTextEmphasis(layer, str, box, fontID, ascent)
 	}
 }
 
@@ -6068,7 +6078,10 @@ func (layer *PaintLayer) isSideways() bool { return layer.IsSidewaysRL || layer.
 // core/paint/text_painter.cc:83-106 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer, info textFragmentPaintInfo, str string, fontID int32, ascent float64, offset textshape.Point) {
-	box := info.box
+	box := layer.Box
+	if info.shapeResult != nil {
+		box = info.box
+	}
 	x, y := box.X, math.Round(box.Y+ascent)
 	switch {
 	case layer.isSideways():
@@ -6162,21 +6175,51 @@ func concatRelativeToPhysical(dc textshape.DrawContext, box *layout.Box, sideway
 	return &rotated
 }
 
-// drawTextEmphasis draws the text-emphasis marks (e.g., dots, circles, sesame)
-// of a text run in a horizontal writing mode, above or below it. The mark is
-// drawn at ~50% of the text font size, the middle of its ink at each of
-// middles, distances from the left of box (emphasisMarkMiddles).
-func (r *Renderer) drawTextEmphasis(layer *PaintLayer, box *layout.Box, middles []float64) {
+// emHeightOverAdjustment is text.EmHeightOverAdjustment for an emphasized
+// item on its dominant baseline, which Blink reads from the item's style
+// (style->GetFontBaseline(), ruby_utils.cc:920-929 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *Renderer) emHeightOverAdjustment(size float64, fontPath string, centralBaseline bool) float64 {
+	return text.EmHeightOverAdjustment(size, fontPath, centralBaseline)
+}
+
+// emHeightAscent is text.EmHeightAscent, named apart from the text
+// parameters of the emphasis painters.
+func (r *Renderer) emHeightAscent(size float64, fontPath string, centralBaseline bool) float64 {
+	return text.EmHeightAscent(size, fontPath, centralBaseline)
+}
+
+// drawTextEmphasis renders text emphasis marks (e.g., dots, circles, sesame)
+// above or below each character. The mark is drawn at ~50% of the text font
+// size, centered horizontally over each glyph.
+func (r *Renderer) drawTextEmphasis(layer *PaintLayer, text string, box *layout.Box, fontID int32, ascent float64) {
+	mark := layer.TextEmphasisMark
+	emphFontSize := layout.EmphasisMarkFontSize(layer.FontSize)
+
+	// Open a font for the emphasis mark at half size.
+	fontPath := r.fontPathForLayer(layer)
+	emphFontID := r.openFont(fontPath, emphFontSize)
+	if emphFontID < 0 {
+		return
+	}
+
 	// The mark's ascent and descent are those of the font that has its
 	// glyph, the ones layout sizes the mark with
 	// (emphasisMarkOutsetsFromLine). A mark without a font has neither
 	// and is not painted, as in drawVerticalEmphasisMarks.
-	emphAscent, emphDescent := layout.EmphasisMarkAscentAndDescent(r.fontOfLayer(layer), layer.TextEmphasisMark, layer.FontSize)
+	emphAscent, emphDescent := layout.EmphasisMarkAscentAndDescent(r.fontOfLayer(layer), mark, layer.FontSize)
 	if emphAscent+emphDescent <= 0 {
 		return
 	}
 
 	r.setColor(layer.TextEmphasisColor)
+
+	// The mark is set in the layer's Font too, so it is drawn in that
+	// font (Font::GetEmphasisMarkGlyphData shapes the mark,
+	// platform/fonts/font.cc:251-257 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	markInputs := fontFeatureInputs{layer: layer}
+	markW := r.measureTextStr(mark, emphFontID, markInputs)
 
 	// Compute vertical position of the emphasis mark.
 	// TextPainter::SetEmphasisMark (core/paint/text_painter.cc:510-550 @
@@ -6195,30 +6238,61 @@ func (r *Renderer) drawTextEmphasis(layer *PaintLayer, box *layout.Box, middles 
 	// box.Y + floor(-annotation ascent - emphDescent). box.Y + box.Height
 	// is the baseline plus the integer base descent, so the under mark
 	// baseline is box.Y + box.Height + ceil(annotation descent +
-	// emphAscent).
-	baseline := box.Y + math.Floor(-box.AnnotationMetrics.Ascent-emphDescent)
+	// emphAscent). DrawText draws with the baseline at the y argument, so
+	// emphY is the mark baseline less emphAscent.
+	emphY := box.Y + math.Floor(-box.AnnotationMetrics.Ascent-emphDescent) - emphAscent
 	if !layer.TextEmphasisOver {
-		baseline = box.Y + box.Height + math.Ceil(box.AnnotationMetrics.Descent+emphAscent)
+		emphY = box.Y + box.Height + math.Ceil(box.AnnotationMetrics.Descent+emphAscent) - emphAscent
 	}
-	r.drawEmphasisMarks(layer, false, middles, box.X, baseline)
+
+	// Iterate over each character and draw the mark centered above/below it.
+	x := box.X
+	for _, ch := range text {
+		charStr := string(ch)
+		charW := r.measureTextStr(charStr, fontID, layer.featureInputs())
+
+		// Skip characters that cannot receive emphasis marks.
+		if canReceiveTextEmphasis(ch) {
+			markX := x + (charW-markW)/2
+			r.drawTextRuns(r.dc, mark, emphFontID, markX, emphY+emphAscent, markInputs)
+		}
+
+		x += charW
+		if layer.LetterSpacing != 0 {
+			x += layer.LetterSpacing
+		}
+		if ch == ' ' && layer.WordSpacing != 0 {
+			x += layer.WordSpacing
+		}
+	}
 
 	// Restore original text color.
 	r.setColor(layer.TextColor)
 }
 
 // drawVerticalEmphasisMarks renders the text-emphasis marks of a text run in
-// a vertical writing mode, the middle of each mark's ink at one of middles,
-// distances from the line-left edge of box (emphasisMarkMiddles). On the
-// central baseline a mark that is an upright character
+// a vertical writing mode, whose characters have the advances of
+// characters. On the central baseline a mark that is an upright character
 // (text.IsUprightInMixedVertical), or any mark under text-orientation:
 // upright, is drawn upright, as a ruby annotation would be; other marks are
 // rotated with the line, on a turned canvas like the text of a ruby
 // annotation, so the marks land where the WPT references' ruby annotations
 // do.
-func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, box *layout.Box, middles []float64) {
+func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []uprightCluster, box *layout.Box) {
+	mark := layer.TextEmphasisMark
+	emphFontSize := layout.EmphasisMarkFontSize(layer.FontSize)
 	fontPath := r.fontPathForLayer(layer)
+	emphFontID := r.openFont(fontPath, emphFontSize)
+	if emphFontID < 0 {
+		return
+	}
 	// Those of the font that has the mark's glyph, as in drawTextEmphasis.
-	emphAscent, emphDescent := layout.EmphasisMarkAscentAndDescent(r.fontOfLayer(layer), layer.TextEmphasisMark, layer.FontSize)
+	emphAscent, emphDescent := layout.EmphasisMarkAscentAndDescent(r.fontOfLayer(layer), mark, layer.FontSize)
+	// The mark is set in the layer's Font too, so it is drawn in that
+	// font (Font::GetEmphasisMarkGlyphData shapes the mark,
+	// platform/fonts/font.cc:251-257 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	markInputs := fontFeatureInputs{layer: layer}
 
 	// The marks are as high as a ruby annotation of their size: its line
 	// height is the annotation's ascent and descent, rounded up.
@@ -6253,8 +6327,8 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, box *layout.Box,
 			geometry.emHeight = descent + annotation
 		}
 	case geometry.central:
-		geometry.emHeight = text.EmHeightAscent(layer.FontSize, fontPath, true)
-		if annotation := box.AnnotationMetrics.Ascent; annotation != -text.EmHeightOverAdjustment(layer.FontSize, fontPath, true) {
+		geometry.emHeight = r.emHeightAscent(layer.FontSize, fontPath, true)
+		if annotation := box.AnnotationMetrics.Ascent; annotation != -r.emHeightOverAdjustment(layer.FontSize, fontPath, true) {
 			ascent, _ := layout.FixedAscentAndDescent(layer.FontSize, fontPath, true)
 			geometry.emHeight = ascent + annotation
 		}
@@ -6272,20 +6346,52 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, box *layout.Box,
 	// as far below that as the primary font has it.
 	markBaseline := emphAscent
 	if geometry.central {
-		markBaseline = float64(annotH)/2 + verticalBaselineXOffset(fontPath, layout.EmphasisMarkFontSize(layer.FontSize))
+		markBaseline = float64(annotH)/2 + verticalBaselineXOffset(fontPath, emphFontSize)
 	}
 
+	// drawMark draws one mark, which is markAdvance long, from inline on.
 	r.dc.Push()
 	defer r.dc.Pop()
 	r.setColor(layer.TextEmphasisColor)
-	upright := geometry.central && (!layer.isSideways() || strings.ContainsFunc(layer.TextEmphasisMark, text.IsUprightInMixedVertical))
-	x, y := screenX+float64(annotH)-markBaseline, box.Y
-	if layer.isSideways() {
-		// The canvas is turned as the text's is.
+	var markAdvance float64
+	var drawMark func(inline float64)
+	if geometry.central && ((layer.IsVerticalText && !layer.isSideways()) || strings.ContainsFunc(mark, text.IsUprightInMixedVertical)) {
+		// The mark is an upright glyph: its baseline is its own font's
+		// vertical origin below the top of its cell, as in
+		// drawUprightClusters. A mark of several clusters is drawn as one
+		// row, on its first cluster's; a mark that shapes to none, on the
+		// emphasis font's ascent.
+		markOffsetY := float64(r.dc.GetFontMetrics(emphFontID).Ascent) / 64
+		markFontPath := fontPath
+		for i, c := range r.fontOfLayer(layer).ShapeUprightVertical(mark, emphFontSize, layer.FontFeatures).Clusters() {
+			markAdvance += c.Advance
+			if i == 0 {
+				markOffsetY, markFontPath = c.OffsetY, c.FontPath
+			}
+		}
+		markX := screenX + float64(annotH) - markBaseline +
+			r.uprightClusterX(mark, markFontPath, emphFontID, emphFontSize, markInputs)
+		drawMark = func(inline float64) {
+			r.drawTextStr(mark, emphFontID, markX, box.Y+inline+markOffsetY, markInputs)
+		}
+	} else {
+		// The mark is horizontal text on a canvas turned as the text's is.
+		markAdvance = r.measureTextStr(mark, emphFontID, markInputs)
 		line := concatRelativeToPhysical(r.dc, &layout.Box{X: screenX, Y: box.Y, Width: float64(annotH), Height: box.Height}, layer.IsSidewaysLR)
-		x, y = line.X, line.Y+markBaseline
+		drawMark = func(inline float64) {
+			r.drawTextRuns(r.dc, mark, emphFontID, line.X+inline, line.Y+markBaseline, markInputs)
+		}
 	}
-	r.drawEmphasisMarks(layer, upright, middles, x, y)
+
+	// A mark is centered over each character that takes one, as a ruby
+	// annotation is over its base.
+	inline := 0.0
+	for _, c := range characters {
+		if ch, _ := utf8.DecodeRuneInString(c.text); canReceiveTextEmphasis(ch) {
+			drawMark(inline + (c.advance-markAdvance)/2)
+		}
+		inline += c.advance
+	}
 }
 
 // smallCapsScale is the ratio of the small-caps glyph size to the normal size.

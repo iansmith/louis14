@@ -313,10 +313,10 @@ func TestDrawTextSegment_SidewaysEmphasisMarkBaseline(t *testing.T) {
 			t.Fatalf("the mark's ascent is %v, want a fraction", ascent)
 		}
 		r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
-		if len(rec.placed) != 2 || len(rec.matrices) != 2 {
-			t.Fatalf("%s: %d glyphs under %d matrices, want the text's and one mark on its own canvas", tt.mode, len(rec.placed), len(rec.matrices))
+		if len(rec.strings) != 1 || len(rec.matrices) != 2 {
+			t.Fatalf("%s: strings %q under %d matrices, want one mark on its own canvas", tt.mode, rec.strings, len(rec.matrices))
 		}
-		if x := rec.placed[1].at.X; math.Abs(x-math.Round(x)) > 1e-9 {
+		if x := mapped(rec.matrices[1:], rec.origins[0]).X; math.Abs(x-math.Round(x)) > 1e-9 {
 			t.Errorf("%s, over %v: the mark's baseline is at x = %v, want a whole pixel", tt.mode, tt.over, x)
 		}
 	}
@@ -329,8 +329,7 @@ func TestDrawTextSegment_SidewaysEmphasisMarkWithoutAdvance(t *testing.T) {
 	layer := verticalTextLayer(r, map[string]string{"writing-mode": "vertical-rl"}, true, "ab")
 	layer.TextEmphasisMark, layer.TextEmphasisOver = "\u0301", true
 	r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
-	mark := emphasisMarkGlyph(r, layer, layer.TextEmphasisMark)
-	if want := []uint32{mark, mark}; mark == 0 || len(rec.glyphRuns) != 2 || !slices.Equal(rec.glyphRuns[1].glyphs, want) {
-		t.Errorf("DrawGlyphs calls = %+v, want the text's and one of %v", rec.glyphRuns, want)
+	if want := []string{"\u0301", "\u0301"}; !slices.Equal(rec.strings, want) {
+		t.Errorf("strings drawn: %q, want %q", rec.strings, want)
 	}
 }

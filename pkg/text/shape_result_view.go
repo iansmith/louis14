@@ -3,7 +3,6 @@ package text
 import (
 	"math"
 	"slices"
-	"unicode/utf8"
 
 	"louis14/pkg/geometry"
 	"louis14/pkg/geometry/layoutunit"
@@ -334,89 +333,6 @@ func (v *ShapeResultView) ForEachGlyphInRange(initialAdvance float64, from, to i
 		}
 	}
 	return totalAdvance
-}
-
-// GraphemeClusterCallback is called by ForEachGraphemeClusters for a cluster:
-// the offset of its character in the view's text, the sum of the advances
-// before it, how many graphemes it holds and its own advance
-// (GraphemeClusterCallback, shape_result.h:127-132 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, without the canvas
-// rotation, which the one caller does not read).
-type GraphemeClusterCallback func(characterIndex int, advanceSoFar float64, graphemesInCluster int, clusterAdvance float64)
-
-// ForEachGraphemeClusters calls callback for the clusters of the view whose
-// character is in [from, to), offsets of text, the view's text, from left to
-// right: the glyphs of one character index, which may stand for several
-// graphemes. It returns initialAdvance plus the advances of the glyphs
-// (ShapeResultView::ForEachGraphemeClusters, shape_result_view.cc:541-633).
-//
-// is8Bit says that Blink has the text in 8 bits a character. It then calls
-// back for every glyph, as one grapheme (:601). A Go string has one form, so
-// the caller has to know.
-//
-// Each glyph out of the range moves the start of the next cluster by one
-// character (:590), whatever the glyph stands for. So the first cluster after a
-// ligature that is out of the range has graphemes of the ligature too. Blink
-// moves by a UTF-16 unit, and this by a code point, which is as much but for
-// characters outside the BMP.
-func (v *ShapeResultView) ForEachGraphemeClusters(text string, is8Bit bool, initialAdvance float64, from, to int, callback GraphemeClusterCallback) float64 {
-	advanceSoFar := initialAdvance
-	rtl := v.isRTL()
-	for i := range v.parts {
-		p := &v.parts[i]
-		if len(p.glyphs) == 0 {
-			continue
-		}
-		characterIndexOffset := v.characterIndexOffset(p)
-		partEnd := p.startIndex + v.charIndexOffset + p.numCharacters
-		clusterStart := partEnd
-		if !rtl {
-			clusterStart = p.glyphs[0].CharacterIndex + characterIndexOffset
-		}
-		clusterAdvance := 0.0
-		for j := range p.glyphs {
-			g := &p.glyphs[j]
-			characterIndex := g.CharacterIndex + characterIndexOffset
-			if characterIndex < from || characterIndex >= to {
-				advanceSoFar += g.Advance
-				if rtl {
-					_, size := utf8.DecodeLastRuneInString(text[:clusterStart])
-					clusterStart -= size
-				} else {
-					_, size := utf8.DecodeRuneInString(text[clusterStart:])
-					clusterStart += size
-				}
-				continue
-			}
-			if is8Bit {
-				callback(characterIndex, advanceSoFar, 1, g.Advance)
-				advanceSoFar += g.Advance
-				continue
-			}
-
-			clusterAdvance += g.Advance
-			nextIndex := partEnd
-			if j+1 < len(p.glyphs) {
-				nextIndex = p.glyphs[j+1].CharacterIndex + characterIndexOffset
-				if nextIndex == characterIndex {
-					continue
-				}
-			}
-			clusterEnd := nextIndex
-			if rtl {
-				clusterEnd = characterIndex
-			}
-			graphemes := len(GraphemeClusterEnds(text[min(clusterStart, clusterEnd):max(clusterStart, clusterEnd)]))
-			if graphemes == 0 || clusterAdvance == 0 {
-				continue
-			}
-			callback(characterIndex, advanceSoFar, graphemes, clusterAdvance)
-			advanceSoFar += clusterAdvance
-			clusterStart = clusterEnd
-			clusterAdvance = 0
-		}
-	}
-	return advanceSoFar
 }
 
 // ExpandRangeToIncludePartialGlyphs returns the characters from to to,
