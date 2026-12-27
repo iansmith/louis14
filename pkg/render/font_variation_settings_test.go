@@ -68,6 +68,40 @@ func TestFontVariationSettingsPaint(t *testing.T) {
 	}
 }
 
+// font-style positions the slnt axis, whose direction is the opposite one,
+// within the range of the font-style descriptor, or the whole axis when it is
+// absent (FontCustomPlatformData::GetFontPlatformData, platform/fonts/
+// font_custom_platform_data.cc:194-218 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Inter's goes from -10 to 0. The
+// stems are Chrome 159's.
+func TestFontStyleSlantsVariableFontPaint(t *testing.T) {
+	for _, tc := range []struct {
+		descriptor, style string
+		// The first dark column of the stem of an "l" near its top and near
+		// its bottom.
+		top, bottom int
+	}{
+		{"", "normal", 15, 15},
+		{"", "italic", 28, 8},
+		{"", "oblique", 28, 8},
+		{"", "oblique 5deg", 22, 12},
+		{"", "oblique -5deg", 15, 15},
+		{"font-style: italic", "normal", 28, 8},
+	} {
+		img := render.RenderPage(t, fmt.Sprintf(`<!DOCTYPE html><style>
+			@font-face { font-family: I; src: url("%s"); %s }
+			body { margin: 0 }
+			div { font: 200px/240px I; font-style: %s }
+		</style><div>l</div>`, interVF, tc.descriptor, tc.style), 200, 240)
+		top, _ := darkColumnSpan(img, 60)
+		bottom, _ := darkColumnSpan(img, 180)
+		if abs(top-tc.top) > 1 || abs(bottom-tc.bottom) > 1 {
+			t.Errorf("font-style: %s in a face with %q: the stem is at %d and %d, want %d and %d",
+				tc.style, tc.descriptor, top, bottom, tc.top, tc.bottom)
+		}
+	}
+}
+
 // text-decoration-thickness: from-font is the underline thickness of the
 // instance, which MVAR's unds varies. Chrome 159 paints 1, 4 and 9 rows.
 func TestFontVariationSettingsUnderlineThickness(t *testing.T) {
