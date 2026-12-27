@@ -60,15 +60,15 @@ func roundHarfBuzzBufferPositions(glyphs []ShapeResultGlyph) {
 // ShapeWholePixels shapes a string that is painted in the one font at fontPath
 // as the rasterizer shapes one, and places its glyphs as shape results have them
 // without subpixel positioning. It returns the glyphs, their origins from the
-// string's, and the string's advance. No Blink analog: Blink paints shape
-// results alone.
-func ShapeWholePixels(str, fontPath string, fontSize float64, features []textshape.FontFeature) (glyphs []uint32, origins []textshape.Point, advance float64) {
-	shaped, _ := horizontalGlyphShaper(fontSize, features).shapeRounded(fontPath, textshape.ShapingParams{Text: str, Script: textshape.ScriptLatin})
+// string's, and the string's advance; ok is false when the font cannot shape str.
+// No Blink analog: Blink paints shape results alone.
+func ShapeWholePixels(str, fontPath string, fontSize float64, features []textshape.FontFeature) (glyphs []uint32, origins []textshape.Point, advance float64, ok bool) {
+	shaped, ok := horizontalGlyphShaper(fontSize, features).shapeRounded(fontPath, textshape.ShapingParams{Text: str, Script: textshape.ScriptLatin})
 	glyphs, origins = make([]uint32, len(shaped)), make([]textshape.Point, len(shaped))
 	for i := range shaped {
 		g := &shaped[i]
 		glyphs[i], origins[i] = uint32(g.Glyph), textshape.Point{X: advance + g.OffsetX, Y: g.OffsetY}
 		advance += g.Advance
 	}
-	return glyphs, origins, advance
+	return glyphs, origins, advance, ok
 }

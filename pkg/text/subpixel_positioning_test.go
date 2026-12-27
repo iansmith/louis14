@@ -349,7 +349,7 @@ func TestBoundsForGlyph_SizeOfTheAdvance(t *testing.T) {
 	}{
 		{"LiberationSerif-Regular.ttf", 200.4, 200},
 		{"LiberationSerif-Regular.ttf", 199.6, 200},
-		{"AtkinsonHyperlegible-Regular.ttf", 200.4, 200.4},
+		{"NotoSerif-Regular.ttf", 200.4, 200.4},
 	} {
 		box := func(on bool, size float64) textshape.RectF {
 			setSubpixelPositioning(t, on)

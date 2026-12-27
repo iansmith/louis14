@@ -681,25 +681,22 @@ func measureWidth(text string, fontSize float64, fontPath string, features []tex
 		return v.(float64)
 	}
 	m := openFont(fontPath, fontSize)
-	if m.FontID < 0 {
-		w := math.Round(float64(len(text)) * fontSize * unopenedAdvanceRatio)
-		measureCache.Store(key, w)
-		return w
-	}
-	estimate := math.Floor(float64(len(text)) * fontSize * unopenedAdvanceRatio)
 	var w float64
 	if !SubpixelPositioning() {
-		if glyphs, ok := horizontalGlyphShaper(fontSize, features).shape(fontPath, text, false); ok {
-			w = sumAdvances(glyphs)
-		} else {
-			w = estimate
+		shaper := horizontalGlyphShaper(fontSize, features)
+		glyphs, ok := shaper.shape(fontPath, text, false)
+		if !ok {
+			glyphs = shaper.notdefGlyphs(fontPath, text, 0, false)
 		}
+		w = sumAdvances(glyphs)
+	} else if m.FontID < 0 {
+		w = math.Round(float64(len(text)) * fontSize * unopenedAdvanceRatio)
 	} else if adv, err := getLayout().MeasureText(textshape.ShapingParams{
 		Text:     SeparatorsAsSpaces(text),
 		FontID:   m.FontID,
 		Features: features,
 	}); err != nil {
-		w = estimate
+		w = math.Floor(float64(len(text)) * fontSize * unopenedAdvanceRatio)
 	} else {
 		// Return the exact sub-pixel advance (no rounding, no minimum).
 		// Layout accumulates these as float64, so adjacent text boxes are
@@ -1108,15 +1105,17 @@ func UprightVerticalAdvances(text string, fontSize float64, fontPath string, fea
 	return advances
 }
 
-// UprightVerticalOffsetX returns how far right of its font's central baseline the
-// first glyph of str starts in an upright shape result with the font at fontPath
-// (ShapeResultGlyph.OffsetX); false when the font cannot shape str.
+// UprightVerticalOffsetX returns how far right of its font's central baseline str
+// is to start as a string (ShapeWholePixels), for its first glyph to be where an
+// upright shape result with the font at fontPath has it (ShapeResultGlyph.OffsetX);
+// false when the font cannot shape str.
 func UprightVerticalOffsetX(str, fontPath string, fontSize float64, features []textshape.FontFeature) (float64, bool) {
 	glyphs, ok := uprightVerticalGlyphShaper(fontSize, features).shape(fontPath, str, false)
-	if !ok || len(glyphs) == 0 {
+	_, origins, _, drawn := ShapeWholePixels(str, fontPath, fontSize, features)
+	if !ok || !drawn || len(glyphs) == 0 || len(origins) == 0 {
 		return 0, false
 	}
-	return glyphs[0].OffsetX, true
+	return glyphs[0].OffsetX - origins[0].X, true
 }
 
 // MeasureTextVerticalFromFont returns the inline advance of upright text in a

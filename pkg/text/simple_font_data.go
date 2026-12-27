@@ -222,9 +222,13 @@ func (d simpleFontData) ZeroInlineSize() float64 {
 //
 // Chrome's boxes are those of the hinted glyphs, and these are not: the tops and
 // bottoms differ, and with them HanKerning's types in vertical text at some
-// sizes up to 11px (TestHanKerningFontData_Sizes).
+// sizes up to 11px (TestHanKerningFontData_Sizes). They are of the size the
+// advances have (hasWholePPEM).
 func (d simpleFontData) BoundsForGlyph(g Glyph) textshape.RectF {
 	scale := d.openedScale()
+	if scale != 0 && d.hasWholePPEM() {
+		scale = 1
+	}
 	bounds := getLayout().GlyphBounds(openFont(d.platformData.fontPath, d.platformData.size).FontID, uint32(g))
 	roundOut := func(start, length float64) (float64, float64) {
 		end := math.Ceil(math.Round((start+length)*scale*64) / 64)
@@ -248,6 +252,14 @@ func (d simpleFontData) openedScale() float64 {
 	return effectiveSize / openedSize
 }
 
+// hasWholePPEM reports whether the font's glyphs are those of its size rounded to
+// whole pixels: Skia has a glyph's advance and its box from the one FreeType size,
+// hinted without subpixel positioning, which a font can ask to be whole
+// (hasIntegerPPEM).
+func (d simpleFontData) hasWholePPEM() bool {
+	return !SubpixelPositioning() && typefaceForPath(d.platformData.fontPath).integerPPEM
+}
+
 // widthForUnits returns a horizontal advance of units, of the font's upem to the
 // em, in pixels: SkFont's width of the glyph. Skia cuts the size to 1/64 of a
 // pixel (SkScalerContext_FreeType, src/ports/SkFontHost_FreeType.cpp:1038) and
@@ -261,11 +273,11 @@ func (d simpleFontData) openedScale() float64 {
 //
 // Without subpixel positioning it is the width of the hinted glyph instead
 // (:1386-1387), which a font with an integer ppem has at the size rounded to
-// whole pixels (hasIntegerPPEM). What the font's instructions do to the width is
+// whole pixels (hasWholePPEM). What the font's instructions do to the width is
 // not modeled.
 func (d simpleFontData) widthForUnits(units, upem float64) float64 {
 	size := math.Trunc(EffectiveFontSize(d.platformData.fontPath, d.platformData.size) * 64)
-	if !SubpixelPositioning() && typefaceForPath(d.platformData.fontPath).integerPPEM {
+	if d.hasWholePPEM() {
 		size = math.Floor(size/64+0.5) * 64
 	}
 	unitScale := math.Round(size * (1 << 16) / upem)
@@ -371,8 +383,9 @@ type hanKerningDataKey struct {
 }
 
 // hanKerningDataByFont holds HanKerningData's answers, *hanKerningFontData by
-// hanKerningDataKey, until SetTextLayout. A font's path stands for its bytes,
-// those of an @font-face font included (harfBuzzFontDataByPath).
+// hanKerningDataKey, until SetTextLayout or SetSubpixelPositioning. A font's path
+// stands for its bytes, those of an @font-face font included
+// (harfBuzzFontDataByPath).
 // Blink keeps the last two entries in each SimpleFontData, which here is a
 // value with nothing of its own to keep them in.
 var hanKerningDataByFont sync.Map

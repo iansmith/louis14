@@ -1,6 +1,7 @@
 package render
 
 import (
+	"cmp"
 	"image"
 	"image/color"
 	"image/draw"
@@ -36,18 +37,6 @@ type fontCacheKey struct {
 	path       string
 	size       int32
 	openedSize int32
-}
-
-// fontSize is the font size of a text of layer that is set in the font: with
-// subpixel positioning the whole number of pixels the key has, without it, where
-// the advances are those of the size itself, layer's own if the font was opened
-// at that. A font for a mark or a small capital was not.
-func (key fontCacheKey) fontSize(layer *PaintLayer) float64 {
-	size := float64(key.size)
-	if layer != nil && !text.SubpixelPositioning() && math.Round(layer.FontSize) == size {
-		return layer.FontSize
-	}
-	return size
 }
 
 // Renderer paints a tree of layout boxes onto an image.
@@ -506,6 +495,11 @@ func (r *Renderer) recordFont(fontID int32, key fontCacheKey) {
 // shaped is the shape result the text is a part of, or nil: the full-width
 // punctuation that is halved in it is halved (stringInputs). The text's left
 // end is at start of the result's: where it starts, or with visualOrder ends.
+//
+// fontPath and fontSize are the font the text is set in, where they are not what
+// the font ID tells and the layer has: a font ID is that of a whole number of
+// pixels, and of every path of a face (openFont). "" is the path the font ID was
+// opened with, and 0 the layer's size, which a mark or a small capital has not.
 type fontFeatureInputs struct {
 	features        []textshape.FontFeature
 	settings        []textshape.FontFeature
@@ -515,6 +509,8 @@ type fontFeatureInputs struct {
 	uprightVertical bool
 	shaped          *text.ShapeResult
 	start           int
+	fontPath        string
+	fontSize        float64
 }
 
 // featureInputs returns the layer's fontFeatureInputs, for a text that is not
@@ -4754,7 +4750,7 @@ func (r *Renderer) drawTextRuns(dc textshape.DrawContext, content string, fontID
 			slantAboutBaseline(dc, skewX, y)
 		}
 		run, features := r.runFeatures(run, fontID, in)
-		if glyphs, origins, _, ok := r.shapeWholePixels(run, fontID, in.layer, features); ok {
+		if glyphs, origins, _, ok := r.shapeWholePixels(run, fontID, in, features); ok {
 			for i := range origins {
 				// As drawShapeResult moves a glyph off a slanted baseline.
 				p := &origins[i]
@@ -4776,7 +4772,7 @@ func (r *Renderer) drawTextRuns(dc textshape.DrawContext, content string, fontID
 		return
 	}
 	for i, run := range runs {
-		sub, in := content[run.start:run.end], in.from(run.start)
+		sub, in := content[run.start:run.end], run.inputs(in)
 		draw(sub, run.fontID, x, in)
 		if i < len(runs)-1 {
 			x += r.measureInFont(sub, run.fontID, in)
@@ -4863,7 +4859,7 @@ func (r *Renderer) measureTextStr(text string, fontID int32, in fontFeatureInput
 	}
 	var w float64
 	for _, run := range runs {
-		w += r.measureInFont(text[run.start:run.end], run.fontID, in.from(run.start))
+		w += r.measureInFont(text[run.start:run.end], run.fontID, run.inputs(in))
 	}
 	return w
 }
@@ -4872,13 +4868,13 @@ func (r *Renderer) measureTextStr(text string, fontID int32, in fontFeatureInput
 // it.
 func (r *Renderer) measureInFont(run string, fontID int32, in fontFeatureInputs) float64 {
 	run, features := r.runFeatures(run, fontID, in)
-	return r.measureRun(run, fontID, in.layer, features)
+	return r.measureRun(run, fontID, in, features)
 }
 
-// measureRun is the advance of run, a text of layer, in the font fontID with
-// features.
-func (r *Renderer) measureRun(run string, fontID int32, layer *PaintLayer, features []textshape.FontFeature) float64 {
-	if _, _, advance, ok := r.shapeWholePixels(run, fontID, layer, features); ok {
+// measureRun is the advance of run, a text of in, in the font fontID with
+// features, in's own not among them.
+func (r *Renderer) measureRun(run string, fontID int32, in fontFeatureInputs, features []textshape.FontFeature) float64 {
+	if _, _, advance, ok := r.shapeWholePixels(run, fontID, in, features); ok {
 		return advance
 	}
 	if len(features) > 0 {
@@ -4888,9 +4884,9 @@ func (r *Renderer) measureRun(run string, fontID int32, layer *PaintLayer, featu
 }
 
 // shapeWholePixels is text.ShapeWholePixels of run in the font fontID, a text of
-// layer. ok is false with subpixel positioning, where the rasterizer shapes the
-// strings it draws, and for a font openFont did not open.
-func (r *Renderer) shapeWholePixels(run string, fontID int32, layer *PaintLayer, features []textshape.FontFeature) (glyphs []uint32, origins []textshape.Point, advance float64, ok bool) {
+// in. ok is false where the rasterizer is to shape run: with subpixel positioning,
+// for a font openFont did not open, and when run cannot be shaped.
+func (r *Renderer) shapeWholePixels(run string, fontID int32, in fontFeatureInputs, features []textshape.FontFeature) (glyphs []uint32, origins []textshape.Point, advance float64, ok bool) {
 	if text.SubpixelPositioning() {
 		return nil, nil, 0, false
 	}
@@ -4898,8 +4894,17 @@ func (r *Renderer) shapeWholePixels(run string, fontID int32, layer *PaintLayer,
 	if !ok {
 		return nil, nil, 0, false
 	}
-	glyphs, origins, advance = text.ShapeWholePixels(run, key.path, key.fontSize(layer), features)
-	return glyphs, origins, advance, true
+	return text.ShapeWholePixels(run, cmp.Or(in.fontPath, key.path), in.sizeInFont(key), features)
+}
+
+// sizeInFont is the size in's text is shaped at in the font of key: the whole
+// number of pixels the font was opened for or, without subpixel positioning, the
+// text's own, a fraction included, which layout shaped it at.
+func (in fontFeatureInputs) sizeInFont(key fontCacheKey) float64 {
+	if text.SubpixelPositioning() || in.layer == nil {
+		return float64(key.size)
+	}
+	return cmp.Or(in.fontSize, in.layer.FontSize)
 }
 
 // shapeResultCovers reports whether result is the shape result of a text of
@@ -4974,10 +4979,18 @@ func (r *Renderer) shapeResultToDraw(layer *PaintLayer) *text.ShapeResultView {
 }
 
 // fontRun is a stretch of a painted text set in one font: the bytes
-// [start, end) of the text, drawn with fontID.
+// [start, end) of the text, drawn with fontID, which was opened for fontPath.
 type fontRun struct {
 	start, end int
 	fontID     int32
+	fontPath   string
+}
+
+// inputs returns the fontFeatureInputs of the run in the text of in.
+func (run fontRun) inputs(in fontFeatureInputs) fontFeatureInputs {
+	in = in.from(run.start)
+	in.fontPath = run.fontPath
+	return in
 }
 
 // fontOfLayer is the Font layer's text is shaped with, its style's: the one
@@ -5053,13 +5066,13 @@ func (r *Renderer) fontRuns(str string, fontID int32, in fontFeatureInputs) []fo
 	}
 	runs := make([]fontRun, 0, len(result.Runs))
 	for _, run := range result.Runs {
-		id := fontID
+		id, path := fontID, key.path
 		if run.FontPath != key.path {
-			if id = r.openFont(run.FontPath, key.fontSize(layer)); id < 0 {
-				id = fontID
+			if opened := r.openFont(run.FontPath, in.sizeInFont(key)); opened >= 0 {
+				id, path = opened, run.FontPath
 			}
 		}
-		runs = append(runs, fontRun{start: run.StartIndex, end: run.EndIndex(), fontID: id})
+		runs = append(runs, fontRun{start: run.StartIndex, end: run.EndIndex(), fontID: id, fontPath: path})
 	}
 	if in.visualOrder {
 		// A character and its mirror are as many bytes long.
@@ -5647,7 +5660,7 @@ func (r *Renderer) fillHighlightBackground(c css.Color, x, y, w, h float64) {
 // that of a soft one of the font before scaling. Without text-fit the
 // letter-spacing is missing here.
 func (p *highlightPainter) widenForSoftLineBreak(origin, extent float64) (float64, float64) {
-	space := p.r.measureRun(" ", p.fontID, p.layer, nil)
+	space := p.r.measureRun(" ", p.fontID, fontFeatureInputs{layer: p.layer, fontPath: p.r.fontPathForLayer(p.layer)}, nil)
 	if fit := p.layer.Box.TextFitScale; fit != nil && containingLineBox(p.layer.Box).HasForcedBreak {
 		space = fit.ScalePosition(space + p.layer.LetterSpacing)
 	}
@@ -6579,7 +6592,7 @@ func (r *Renderer) drawTextEmphasis(layer *PaintLayer, characters []emphasizedCh
 	// font (Font::GetEmphasisMarkGlyphData shapes the mark,
 	// platform/fonts/font.cc:251-257 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	markInputs := fontFeatureInputs{layer: layer}
+	markInputs := fontFeatureInputs{layer: layer, fontSize: emphFontSize}
 	markW := r.measureTextStr(mark, emphFontID, markInputs)
 
 	// Compute vertical position of the emphasis mark.
@@ -6640,7 +6653,7 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []emp
 	// font (Font::GetEmphasisMarkGlyphData shapes the mark,
 	// platform/fonts/font.cc:251-257 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	markInputs := fontFeatureInputs{layer: layer}
+	markInputs := fontFeatureInputs{layer: layer, fontSize: emphFontSize}
 
 	// The marks are as high as a ruby annotation of their size: its line
 	// height is the annotation's ascent and descent, rounded up.
@@ -6769,7 +6782,7 @@ func (r *Renderer) drawTextSmallCaps(dc textshape.DrawContext, layer *PaintLayer
 	}
 	smallFontID := r.openFont(r.fontPathForLayer(layer), smallSize)
 	if smallFontID < 0 {
-		smallFontID = fontID // fallback: draw at normal size
+		smallFontID, smallSize = fontID, layer.FontSize // fallback: draw at normal size
 	}
 	// The small font has a smaller ascent; shift down so baselines match.
 	smallShift := math.Round(float64(r.dc.GetFontMetrics(fontID).Ascent-r.dc.GetFontMetrics(smallFontID).Ascent) / 64)
@@ -6784,13 +6797,13 @@ func (r *Renderer) drawTextSmallCaps(dc textshape.DrawContext, layer *PaintLayer
 
 		// small-caps makes the lowercase letters small capitals, and
 		// all-small-caps the uppercase ones too.
-		clusterFontID, y := fontID, baselineY
+		clusterFontID, y, in := fontID, baselineY, c.inputs
 		if unicode.IsLower(c.first) || allSmall && unicode.IsLetter(c.first) {
 			c.text = strings.ToUpper(c.text)
-			clusterFontID, y = smallFontID, baselineY+smallShift
+			clusterFontID, y, in.fontSize = smallFontID, baselineY+smallShift, smallSize
 		}
-		r.drawTextRuns(dc, c.text, clusterFontID, x, y, c.inputs)
-		x += r.measureTextStr(c.text, clusterFontID, c.inputs) + c.spacing
+		r.drawTextRuns(dc, c.text, clusterFontID, x, y, in)
+		x += r.measureTextStr(c.text, clusterFontID, in) + c.spacing
 	}
 }
 
