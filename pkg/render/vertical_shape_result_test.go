@@ -32,6 +32,7 @@ func verticalTextLayer(r *Renderer, props map[string]string, sideways bool, s st
 	} else {
 		box.TextShapeResult = r.fontOfLayer(layer).ShapeUprightVertical(s, layer.FontSize, layer.FontFeatures)
 	}
+	applyLayerSpacing(layer)
 	return layer
 }
 
@@ -41,6 +42,7 @@ func mixedTextLayer(r *Renderer, props map[string]string, s string) *PaintLayer 
 	layer := verticalTextLayer(r, props, true, s)
 	layer.Box.TextShapeResult = text.NewHarfBuzzShaper(s).Shape(r.fontOfLayer(layer), text.FontDescription{
 		Size: layer.FontSize, Features: layer.FontFeatures, Orientation: css.FontOrientationVerticalMixed}, geometry.DirectionLTR, 0, len(s))
+	applyLayerSpacing(layer)
 	return layer
 }
 

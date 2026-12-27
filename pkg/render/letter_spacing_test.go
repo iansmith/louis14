@@ -1,0 +1,121 @@
+package render_test
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"louis14/pkg/render"
+)
+
+// Where the characters of a letter- or word-spaced text are painted, along its
+// line: with the spacing of each after it, as layout has it in the advances of
+// the shape result (ShapeResult::ApplySpacing, platform/fonts/shaping/
+// shape_result.cc:1171 @ feb46ee808abee961e9321277b70b55697d3f8ad). Some texts
+// are not painted from their shape result yet, but as strings: they are at the
+// same places. The spans are Chrome 159's.
+func TestLetterSpacing_PaintedCharacters(t *testing.T) {
+	const (
+		// These two make paint draw a string.
+		firstLine = "first-line"
+		smallCaps = "font-variant-caps: small-caps; "
+
+		word       = "word-spacing: 5px; "
+		rtl        = "direction: rtl; unicode-bidi: bidi-override; "
+		verticalRL = "writing-mode: vertical-rl; "
+		upright    = verticalRL + "text-orientation: upright; "
+		sidewaysLR = "writing-mode: sideways-lr; "
+		emphasis   = "line-height: 60px; color: transparent; text-emphasis: 'X' red; "
+	)
+	abcd := [][2]int{{0, 20}, {30, 50}, {60, 80}, {90, 110}}
+	fromBottom := [][2]int{{10, 30}, {40, 60}, {70, 90}, {100, 120}}
+	spaced := [][2]int{{0, 20}, {30, 50}, {95, 115}, {125, 145}}
+	marks := [][2]int{{5, 15}, {35, 45}, {65, 75}}
+	small := [][2]int{{0, 20}, {30, 44}, {54, 68}, {78, 98}}
+	for _, tt := range []struct {
+		style, class, text string
+		want               [][2]int
+	}{
+		{"", "", "abcd", abcd},
+		{rtl, "", "abcd", abcd},
+		{verticalRL, "", "abcd", abcd},
+		{upright, "", "abcd", abcd},
+		{sidewaysLR, "", "abcd", fromBottom},
+		{word, "", "ab cd", spaced},
+		{verticalRL + word, "", "ab cd", spaced},
+		{upright + word, "", "ab cd", spaced},
+		// A combining mark has no spacing of its own, nor has a U+200C.
+		{"", "", "a&#x301;bcd", abcd},
+		{upright, "", "a&#x301;bcd", abcd},
+
+		{"", firstLine, "abcd", abcd},
+		{"", firstLine, "a&#x301;bcd", abcd},
+		{"", firstLine, "ab&zwnj;cd", abcd},
+		{word, firstLine, "ab cd", spaced},
+		{rtl + word, firstLine, "ab cd", spaced},
+		{verticalRL + word, firstLine, "ab cd", spaced},
+		{upright + word, firstLine, "ab cd", spaced},
+		{sidewaysLR + word, firstLine, "ab cd", [][2]int{{10, 30}, {40, 60}, {105, 125}, {135, 155}}},
+		{smallCaps, "", "AbcD", small},
+		{smallCaps + rtl, "", "AbcD", small},
+		{smallCaps + verticalRL, "", "AbcD", small},
+		// The space that starts the text has word-spacing: the block
+		// preserves white space.
+		{word, "", " ab cd&#9;e", [][2]int{{35, 55}, {65, 85}, {130, 150}, {160, 180}, {280, 300}}},
+
+		// An emphasis mark is over its character, without the spacing, but
+		// in upright text over both.
+		{emphasis, "", "abc", marks},
+		{emphasis + rtl, "", "abc", marks},
+		{emphasis + word, "", "a&#x301;b c", [][2]int{{5, 15}, {35, 45}, {100, 110}}},
+		{emphasis + verticalRL, "", "abc", marks},
+		{emphasis + sidewaysLR, "", "abc", [][2]int{{15, 25}, {45, 55}, {75, 85}}},
+		{emphasis + upright, "", "abc", [][2]int{{10, 20}, {40, 50}, {70, 80}}},
+	} {
+		t.Run(fmt.Sprintf("%s%s/%s", tt.style, tt.class, tt.text), func(t *testing.T) {
+			img := render.RenderPage(t, `<!DOCTYPE html><meta charset="utf-8"><style>
+	body { margin: 0 }
+	div { position: absolute; top: 0; left: 0; white-space: pre; font: 20px/20px Ahem; letter-spacing: 10px; color: red; `+tt.style+` }
+	.first-line::first-line { text-transform: uppercase }
+</style><div class="`+tt.class+`">`+tt.text+`</div>`, 320, 320)
+			if got := colorSpans(img, canvasRed, strings.Contains(tt.style, "writing-mode"), 0, 60); !slices.Equal(got, tt.want) {
+				t.Errorf("painted at %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// A highlight covers the letter-spacing of the characters in its range, which
+// is part of their advances. The rectangles are Chrome 159's.
+func TestLetterSpacing_HighlightedCharacters(t *testing.T) {
+	const rtl = "direction: rtl; unicode-bidi: bidi-override; "
+	for _, tt := range []struct {
+		style      string
+		start, end int
+		want       [2]int
+	}{
+		{"", 0, 4, [2]int{0, 120}},
+		{"", 1, 2, [2]int{30, 60}},
+		{rtl, 0, 4, [2]int{0, 120}},
+		{rtl, 1, 2, [2]int{60, 90}},
+		{"writing-mode: vertical-rl", 1, 3, [2]int{30, 90}},
+		{"writing-mode: vertical-rl; text-orientation: upright", 1, 3, [2]int{30, 90}},
+		{"writing-mode: sideways-lr", 1, 3, [2]int{30, 90}},
+		{"font-variant-caps: small-caps", 0, 4, [2]int{0, 120}},
+	} {
+		t.Run(fmt.Sprintf("%s/%d-%d", tt.style, tt.start, tt.end), func(t *testing.T) {
+			doc := render.ParsePage(t, `<!DOCTYPE html><style>
+	body { margin: 0 }
+	div { position: absolute; top: 0; left: 0; font: 20px/20px Ahem; letter-spacing: 10px; `+tt.style+` }
+	div::highlight(h) { background-color: lime; color: lime }
+</style><div id="d">ABCD</div>`)
+			highlightRange(doc, "highlight", doc.Root.ElementByID("d").Children[0], tt.start, tt.end)
+			img, _ := render.RenderDocument(t, doc, 200, 200, render.WithEditingState())
+			want := [][2]int{tt.want}
+			if got := colorSpans(img, inlineLayerLime, strings.Contains(tt.style, "writing-mode"), 0, 20); !slices.Equal(got, want) {
+				t.Errorf("the highlight covers %v, want %v", got, want)
+			}
+		})
+	}
+}

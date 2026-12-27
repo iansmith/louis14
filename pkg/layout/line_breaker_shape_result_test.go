@@ -204,43 +204,48 @@ func TestLineBreaker_ItemShapeResults(t *testing.T) {
 }
 
 // TestLineBreaker_LetterSpacing: letter-spaced text has no ligatures, sizes its
-// block as wide as its lines are, and has the spacing after its last letter if a
-// soft hyphen follows. The widths are Chrome 159's, less the spacing it has
-// after the last letter of the other texts, which louis14 leaves out until S4.
+// block as wide as its lines are, and has the spacing after its last letter. The
+// widths are Chrome 159's.
 func TestLineBreaker_LetterSpacing(t *testing.T) {
-	fonts := notoSerifFonts(t)
+	fonts := shapeResultFonts(t)
 	const (
 		wide   = "letter-spacing:30px;"
 		narrow = "letter-spacing:-20px;"
 	)
-	// Whatever the spacing: Chrome has 145, 104, … for wide and 95, 54, … for
-	// narrow.
-	letters := [][]float64{{115}, {74}, {74}, {64}, {98}, {107}}
+	letters := func(spacing float64) [][]float64 {
+		return [][]float64{{115 + spacing}, {74 + spacing}, {74 + spacing}, {64 + spacing}, {98 + spacing}, {107 + spacing}}
+	}
 	for _, c := range []struct {
 		name, style, content string
 		block                float64
 		lines                [][]float64
 	}{
-		{"ligature", wide, `office`, 712 - 30, [][]float64{{712 - 30}}},
-		{"ligature asked for", wide + "font-variant-ligatures:common-ligatures", `office`, 712 - 30, [][]float64{{712 - 30}}},
-		{"ligature, word-break: break-all", wide + "width:min-content;word-break:break-all", `office`, 115, letters},
-		{"ligature, line-break: anywhere", wide + "width:min-content;line-break:anywhere", `office`, 115, letters},
-		{"ligature, overflow-wrap: anywhere", wide + "width:min-content;overflow-wrap:anywhere", `office`, 115, letters},
-		{"negative spacing, word-break: break-all", narrow + "width:min-content;word-break:break-all", `office`, 115, letters},
+		{"ligature", wide, `office`, 712, [][]float64{{712}}},
+		{"ligature asked for", wide + "font-variant-ligatures:common-ligatures", `office`, 712, [][]float64{{712}}},
+		// An author asks for more than letter-spacing leaves out (FontFeatures::
+		// Initialize, platform/fonts/shaping/font_features.cc:52-87 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		{"ligature of font-feature-settings", "font-size:100px;letter-spacing:1px;font-feature-settings:'liga' 1", `office`, 265, [][]float64{{265}}},
+		// Letters of a cursive script are not parted, words are.
+		{"Arabic", "letter-spacing:10px;font-size:50px;font-family:" + kufiFamily, "سلام عليكم", 266, [][]float64{{266}}},
+		{"ligature, word-break: break-all", wide + "width:min-content;word-break:break-all", `office`, 145, letters(30)},
+		{"ligature, line-break: anywhere", wide + "width:min-content;line-break:anywhere", `office`, 145, letters(30)},
+		{"ligature, overflow-wrap: anywhere", wide + "width:min-content;overflow-wrap:anywhere", `office`, 145, letters(30)},
+		{"negative spacing, word-break: break-all", narrow + "width:min-content;word-break:break-all", `office`, 95, letters(-20)},
 
 		// Text of another spacing is shaped apart.
-		{"kerning over a tag", "letter-spacing:10px", `A<span>V</span>`, 280 - 20, [][]float64{{135 - 10, 145 - 10}}},
-		{"no kerning of different spacing", "", `A<span style="letter-spacing:10px">V</span>`, 286 - 10, [][]float64{{141, 145 - 10}}},
-		{"no kerning of different spacing, both spaced", "letter-spacing:10px", `A<span style="letter-spacing:20px">V</span>`, 306 - 30, [][]float64{{151 - 10, 155 - 20}}},
+		{"kerning over a tag", "letter-spacing:10px", `A<span>V</span>`, 280, [][]float64{{135, 145}}},
+		{"no kerning of different spacing", "", `A<span style="letter-spacing:10px">V</span>`, 286, [][]float64{{141, 145}}},
+		{"no kerning of different spacing, both spaced", "letter-spacing:10px", `A<span style="letter-spacing:20px">V</span>`, 306, [][]float64{{151, 155}}},
 
-		{"break opportunity after an isolating box", wide, `<bdi>V</bdi><wbr>A`, 336 - 30, [][]float64{{165, 171 - 30}}},
+		{"break opportunity after an isolating box", wide, `<bdi>V</bdi><wbr>A`, 336, [][]float64{{165, 171}}},
 
-		{"soft hyphen before a tag", wide, `AV co&shy;<span>i</span>`, 769 - 30, [][]float64{{675, 94 - 30}}},
-		{"soft hyphen in the text", wide, `ab&shy;cd`, 577 - 30, [][]float64{{577 - 30}}},
+		{"soft hyphen before a tag", wide, `AV co&shy;<span>i</span>`, 769, [][]float64{{675, 94}}},
+		{"soft hyphen in the text", wide, `ab&shy;cd`, 577, [][]float64{{577}}},
 		// The text fits, but not with its last hyphen. The first line's hyphen
 		// is a text of its own.
 		{"soft hyphen at the end", wide, `ab&shy;cd&shy;`, 577, [][]float64{{296, 62}, {281}}},
-		{"soft hyphens before tags", wide, `ab&shy;<span>cd&shy;</span>e`, 714 - 30, [][]float64{{296, 281, 137 - 30}}},
+		{"soft hyphens before tags", wide, `ab&shy;<span>cd&shy;</span>e`, 714, [][]float64{{296, 281, 137}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			block, texts := layoutTextBoxes(t, fonts, c.style, c.content)
@@ -259,7 +264,7 @@ func TestLetterSpacing_GeneratedText(t *testing.T) {
 	fonts := notoSerifFonts(t)
 	const style = "letter-spacing:30px;width:500px;hyphenate-character:'fi';"
 	block, texts := layoutTextBoxes(t, fonts, style, `ab&shy;cd`)
-	checkTextLines(t, block, texts, 500, [][]float64{{296, 138}, {281 - 30}})
+	checkTextLines(t, block, texts, 500, [][]float64{{296, 138}, {281}})
 	if hyphen := texts[1]; !nearChrome(hyphen.TextShapeResult.Width, hyphen.Width) {
 		t.Errorf("hyphen: painted %.2f wide in a box of %.2f", hyphen.TextShapeResult.Width, hyphen.Width)
 	}

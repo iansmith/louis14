@@ -394,25 +394,28 @@ func inkCenter(target *image.RGBA) (center textshape.Point, ink float64) {
 func TestDrawText_BlurredShadowIsAroundTheUnblurred(t *testing.T) {
 	forEachFragmentCase(t, withMixed, func(t *testing.T, c *fragmentCase) {
 		for _, spacing := range []string{"0px", "1px"} {
-			paint := func(shadow string) (textshape.Point, float64) {
-				r, _, target, layer := c.render(t, map[string]string{"color": "transparent", "text-shadow": shadow, "letter-spacing": spacing})
-				// Away from the edges of the canvas.
-				layer.Box.X += 24
-				if layer.IsVerticalText {
-					layer.Box.Y = 16
+			for _, asStrings := range []bool{false, true} {
+				paint := func(shadow string) (textshape.Point, float64) {
+					r, _, target, layer := c.render(t, map[string]string{"color": "transparent", "text-shadow": shadow, "letter-spacing": spacing})
+					layer.HasFirstLineTextTransform = asStrings
+					// Away from the edges of the canvas.
+					layer.Box.X += 24
+					if layer.IsVerticalText {
+						layer.Box.Y = 16
+					}
+					r.drawText(layer)
+					return inkCenter(target)
 				}
-				r.drawText(layer)
-				return inkCenter(target)
-			}
-			at, ink := paint("3px 2px blue")
-			got, blurredInk := paint("3px 2px 4px blue")
-			// The blur loses a little to rounding, and more where the glyphs'
-			// shadows are put over one another.
-			if ink == 0 || math.Abs(blurredInk/ink-1) > 0.1 {
-				t.Errorf("letter-spacing %s: the blurred shadow has %v of ink, the unblurred one %v", spacing, blurredInk, ink)
-			}
-			if d := math.Hypot(got.X-at.X, got.Y-at.Y); !(d <= 0.75) {
-				t.Errorf("letter-spacing %s: the blurred shadow is around %v, the unblurred one around %v", spacing, got, at)
+				at, ink := paint("3px 2px blue")
+				got, blurredInk := paint("3px 2px 4px blue")
+				// The blur loses a little to rounding, and more where the glyphs'
+				// shadows are put over one another.
+				if ink == 0 || math.Abs(blurredInk/ink-1) > 0.1 {
+					t.Errorf("letter-spacing %s, as strings %t: the blurred shadow has %v of ink, the unblurred one %v", spacing, asStrings, blurredInk, ink)
+				}
+				if d := math.Hypot(got.X-at.X, got.Y-at.Y); !(d <= 0.75) {
+					t.Errorf("letter-spacing %s, as strings %t: the blurred shadow is around %v, the unblurred one around %v", spacing, asStrings, got, at)
+				}
 			}
 		}
 	})
@@ -424,8 +427,8 @@ func TestDrawText_BlurredShadowIsAroundTheUnblurred(t *testing.T) {
 // rest are painted as glyphs, all their parts and shadows.)
 func TestDrawText_StringPathPartsAndShadows(t *testing.T) {
 	for _, props := range []map[string]string{
-		{"letter-spacing": "2px"},
 		{"font-variant-caps": "small-caps"},
+		{"font-variant-caps": "small-caps", "letter-spacing": "2px"},
 		{"white-space": "pre"},
 	} {
 		forEachFragmentCase(t, withMixed, func(t *testing.T, c *fragmentCase) {

@@ -11,10 +11,9 @@ import (
 	"louis14/pkg/render"
 )
 
-// The caret after the last character of a text fragment is past its letter
-// spacing, which the fragment's width leaves out. Where justification or a
-// tab has widened the fragment, it is at the fragment's end. Every want is
-// where Chrome 159 paints it.
+// The caret after the last character of a text fragment is at the fragment's
+// end: past its letter spacing, and past what justification or a tab has
+// widened the fragment by. Every want is where Chrome 159 paints it.
 func TestFrameCaret_OffsetAtTextEnd(t *testing.T) {
 	const justified = "width:200px;text-align-last:justify"
 	runCaretCases(t, []caretCase{
@@ -106,6 +105,8 @@ func TestFrameCaret_OffsetInTruncatedText(t *testing.T) {
 		{name: "two lines, the second", css: lines, body: two, offsets: []int{12}, want: image.Pt(80, 20)},
 		{name: "letter spacing, at the cut", css: right + ";letter-spacing:5px", body: eight, offsets: []int{4}, want: image.Pt(100, 0)},
 		{name: "letter spacing, the end", css: right + ";letter-spacing:5px", body: eight, offsets: []int{8}, want: image.Pt(200, 0)},
+		{name: "letter spacing against the line, hidden", css: left + ";letter-spacing:5px", attr: rtl, body: eight, offsets: []int{1}, want: image.Pt(85, 0)},
+		{name: "letter spacing against the line, kept", css: left + ";letter-spacing:5px", attr: rtl, body: eight, offsets: []int{7}, want: image.Pt(235, 0)},
 		{name: "letter spacing, clipped", css: clip110 + ";letter-spacing:5px", body: eight, offsets: []int{5}, none: true},
 		{name: "negative letter spacing, hidden", css: ell + "width:90px;padding-right:120px;letter-spacing:-5px", body: eight, offsets: []int{5}, want: image.Pt(75, 0)},
 		{name: "before a hidden element", css: right, body: second, offsets: []int{5}, want: image.Pt(100, 0)},
@@ -175,6 +176,7 @@ func TestFrameCaret_OffsetInShapedText(t *testing.T) {
 		{"a combining mark", kufi + htb, rtl, "\u0645\u062f\u0651\u062a", []int{279, 257, 234, 234, 203}, false},
 		{"a ligature", noto + htb, "", "office", []int{0, 23, 36, 49, 63, 83, 104}, false},
 		{"joined, justified", kufi + htb + "text-align-last:justify;", rtl, salam + " \u0628\u064a\u062a", []int{279, 245, 231, 217, 191, 61, 49, 33, 0}, false},
+		{"letter spacing after a combining mark", "letter-spacing:5px;" + htb, "", "a\u0301bc", []int{0, 25, 25, 50, 75}, false},
 		{"kerned", liber + htb, "", "AVAVA", []int{0, 32, 64, 96, 128, 167}, false},
 		{"vertical, a ligature", noto + vrl, "", "office", []int{0, 23, 36, 49, 63, 83, 104}, false},
 		{"vertical, joined", kufi + vrl, rtl, salam, []int{109, 75, 61, 47, 21}, false},

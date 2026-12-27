@@ -116,7 +116,16 @@ func shapedTextLayer(r *Renderer, props map[string]string, s string) *PaintLayer
 	box := layer.Box
 	box.Text, box.X, box.Y, box.Width, box.Height = s, 8, 8, 200, 40
 	box.TextShapeResult = r.fontOfLayer(layer).Shape(s, nil, layer.FontSize, layer.FontFeatures)
+	applyLayerSpacing(layer)
 	return layer
+}
+
+// applyLayerSpacing gives the shape result of layer's fragment the spacing of
+// its style, as layout does.
+func applyLayerSpacing(layer *PaintLayer) {
+	if spacing := text.NewShapeResultSpacing(layer.Box.Text, false); spacing.SetSpacing(layer.LetterSpacing, layer.WordSpacing) {
+		layer.Box.TextShapeResult.ApplySpacing(spacing, 0)
+	}
 }
 
 // useCJKFace gives r's fonts the @font-face rule, with Noto Sans CJK as the
@@ -383,22 +392,27 @@ func TestDrawShapeResult_PaintsThePixelsOfTheString(t *testing.T) {
 
 // A plain fragment is painted from the shape result layout made, at its
 // baseline rounded to a whole pixel as the string's is
-// (drawTextRunsWithSpacing), and its string is not shaped again.
+// (drawTextRunsWithSpacing), and its string is not shaped again. The result has
+// the spacing.
 func TestDrawTextSegment_PlainTextDrawsItsShapeResult(t *testing.T) {
-	r, rec, _ := recordingRenderer(t)
-	layer := shapedTextLayer(r, serif20, twoFonts)
-	r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
-	fontID := r.openFont(r.fontPathForLayer(layer), layer.FontSize)
-	baseline := layer.Box.Y + float64(r.dc.GetFontMetrics(fontID).Ascent)/64
-	if baseline == math.Round(baseline) {
-		t.Fatalf("the baseline %v is at a whole pixel, want one that rounding moves", baseline)
-	}
-	want := wantGlyphRuns(r, layer, layer.Box.X, math.Round(baseline))
-	if !reflect.DeepEqual(rec.glyphRuns, want) {
-		t.Errorf("DrawGlyphs calls = %+v, want %+v", rec.glyphRuns, want)
-	}
-	if len(rec.strings) != 0 {
-		t.Errorf("strings drawn: %q, want none", rec.strings)
+	for _, spacing := range []map[string]string{nil, {"letter-spacing": "2px"}, {"word-spacing": "3px"}} {
+		style := maps.Clone(serif20)
+		maps.Copy(style, spacing)
+		r, rec, _ := recordingRenderer(t)
+		layer := shapedTextLayer(r, style, "a "+twoFonts)
+		r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
+		fontID := r.openFont(r.fontPathForLayer(layer), layer.FontSize)
+		baseline := layer.Box.Y + float64(r.dc.GetFontMetrics(fontID).Ascent)/64
+		if baseline == math.Round(baseline) {
+			t.Fatalf("the baseline %v is at a whole pixel, want one that rounding moves", baseline)
+		}
+		want := wantGlyphRuns(r, layer, layer.Box.X, math.Round(baseline))
+		if !reflect.DeepEqual(rec.glyphRuns, want) {
+			t.Errorf("%v: DrawGlyphs calls = %+v, want %+v", spacing, rec.glyphRuns, want)
+		}
+		if len(rec.strings) != 0 {
+			t.Errorf("%v: strings drawn: %q, want none", spacing, rec.strings)
+		}
 	}
 }
 
@@ -426,8 +440,6 @@ func TestDrawTextSegment_StringPath(t *testing.T) {
 	}{
 		{"no shape result", nil, "abcd", func(_ *Renderer, layer *PaintLayer) { layer.Box.TextShapeResult = nil }},
 		{"the result of another text", nil, "abcd", func(_ *Renderer, layer *PaintLayer) { layer.Box.Text = "abc" }},
-		{"letter-spacing", map[string]string{"letter-spacing": "2px"}, "abcd", nil},
-		{"word-spacing", map[string]string{"word-spacing": "3px"}, "ab cd", nil},
 		{"a tab", map[string]string{"white-space": "pre"}, "ab\tcd", nil},
 		{"synthesized small caps", map[string]string{"font-variant-caps": "small-caps"}, "abcd", nil},
 		{"a first-line text-transform", nil, "abcd", func(_ *Renderer, layer *PaintLayer) { layer.HasFirstLineTextTransform = true }},

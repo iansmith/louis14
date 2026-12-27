@@ -26,6 +26,16 @@ func orientationTestStyle(writingMode, orientation string, more ...string) *css.
 	return style
 }
 
+// spacedShapeResult is the shape result of content as the text of an item, with
+// the spacing of style.
+func spacedShapeResult(content string, style *css.Style, bidiLevel int, fonts text.FontConfig) *text.ShapeResult {
+	result := textShapeResult(content, style, bidiLevel, fonts)
+	if spacing := text.NewShapeResultSpacing(content, false); spacing.SetSpacing(style.GetLetterSpacing(), style.GetWordSpacing()) {
+		result.ApplySpacing(spacing, 0)
+	}
+	return result
+}
+
 // Text under text-orientation: mixed is painted as one fragment for each run
 // of upright or rotated characters (InlineNode::SegmentFontOrientation,
 // core/layout/inline/inline_node.cc:1289-1329 @
@@ -44,8 +54,8 @@ func TestSegmentFontOrientation(t *testing.T) {
 	} {
 		for _, level := range []int{0, 1} {
 			style := orientationTestStyle(tc.writingMode, tc.orientation, "letter-spacing", "3px")
-			result := textShapeResult(content, style, level, fonts)
-			size := result.SnappedWidth().Float64() + textSpacing(style, content)
+			result := spacedShapeResult(content, style, level, fonts)
+			size := result.SnappedWidth().Float64()
 			var got []string
 			total := 0.0
 			segments := segmentFontOrientation(content, size, style, result, level, fonts)
@@ -78,7 +88,7 @@ func TestSegmentFontOrientation(t *testing.T) {
 // goes between all of them.
 func TestMeasureMixedOrientation(t *testing.T) {
 	measure := func(s string, style *css.Style) float64 {
-		return textShapeResult(s, style, 0, text.DefaultFontConfig()).Width + textSpacing(style, s)
+		return spacedShapeResult(s, style, 0, text.DefaultFontConfig()).Width
 	}
 	horizontal := orientationTestStyle("horizontal-tb", "")
 	want := measure("ab ", horizontal) + measure("あい", orientationTestStyle("vertical-rl", "upright")) + measure("c", horizontal)
