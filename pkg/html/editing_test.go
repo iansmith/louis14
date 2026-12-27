@@ -55,6 +55,93 @@ func TestUpdateSelectionOnFocus(t *testing.T) {
 	}
 }
 
+// TestUpdateSelectionOnFocusTextArea: focusing a <textarea> puts the
+// selection in it (HTMLTextAreaElement::UpdateSelectionOnFocus, core/html/
+// forms/html_text_area_element.cc:402-417 @
+// feb46ee808abee961e9321277b70b55697d3f8ad: RestoreCachedSelection), at
+// (0, 0) before any edit or selection in it, whatever the selection was
+// elsewhere. A selection already in the control is what it has cached, and
+// stays. Chrome 159 reports the same through selectionStart and selectionEnd.
+func TestUpdateSelectionOnFocusTextArea(t *testing.T) {
+	// A <textarea> takes its own path whether or not it is editable content.
+	doc := editingTestDoc(t, `<p id=p>p</p><textarea id=filled>test</textarea>`+
+		`<textarea id=empty></textarea><textarea id=own contenteditable>own</textarea>`+
+		`<div contenteditable><textarea id=nested>n</textarea></div><input id=in value=v>`)
+	p := doc.Root.ElementByID("p")
+	for _, id := range []string{"filled", "empty", "own", "nested"} {
+		ta := doc.Root.ElementByID(id)
+		doc.Selection = &Range{StartContainer: p, EndContainer: p, EndOffset: 1}
+		doc.UpdateSelectionOnFocus(ta)
+		want := Range{StartContainer: ta, EndContainer: ta, TextControl: ta}
+		if doc.Selection == nil || *doc.Selection != want {
+			t.Errorf("#%s: selection %+v, want collapsed at (textarea, 0) in the control", id, doc.Selection)
+		}
+	}
+
+	// select(), blur, focus: the selection in the control is kept.
+	filled := doc.Root.ElementByID("filled")
+	doc.SelectTextControl(filled)
+	selected := *doc.Selection
+	doc.SetFocusedElement(nil)
+	doc.FocusElement(filled, false, true)
+	if doc.Selection == nil || *doc.Selection != selected {
+		t.Errorf("selection after focusing the control again = %+v, want %+v", doc.Selection, selected)
+	}
+
+	// An <input> is left out on purpose: it has no rendered inner text yet, so
+	// a selection in it would paint a caret in a box that looks empty.
+	doc.Selection = nil
+	doc.UpdateSelectionOnFocus(doc.Root.ElementByID("in"))
+	if doc.Selection != nil {
+		t.Errorf("focusing an <input> set the selection to %+v", *doc.Selection)
+	}
+}
+
+// TestUpdateSelectionOnFocusHostOfTextArea: a selection inside a textarea is
+// not in the editing host around it, as the inner editor is in the control's
+// shadow tree: focusing the host puts the caret at its start.
+func TestUpdateSelectionOnFocusHostOfTextArea(t *testing.T) {
+	doc := editingTestDoc(t, `<div id=h contenteditable>ab<textarea id=t>x</textarea></div>`)
+	host, ta := doc.Root.ElementByID("h"), doc.Root.ElementByID("t")
+	doc.FocusElement(ta, false, true)
+	doc.FocusElement(host, false, true)
+	want := Range{StartContainer: host, EndContainer: host}
+	if doc.Selection == nil || *doc.Selection != want {
+		t.Errorf("selection %+v, want collapsed at (host, 0)", doc.Selection)
+	}
+}
+
+// TestSetTextAreaValueSelectionInControl: the selection in an unfocused
+// <textarea> stands for the range it has cached, which setting a new value
+// moves to the end (HTMLTextAreaElement::SetValueCommon, core/html/forms/
+// html_text_area_element.cc:622-682 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Setting the value the control
+// already has changes nothing (:639-642).
+//
+// The range itself is not stored: once the selection has left the control, or
+// before it was ever in it, focusing gives (0, 0), where Blink restores what
+// the control cached.
+func TestSetTextAreaValueSelectionInControl(t *testing.T) {
+	doc := editingTestDoc(t, `<textarea id=ta>old</textarea>`)
+	ta := doc.Root.ElementByID("ta")
+	doc.FocusElement(ta, false, true)
+
+	doc.SetTextAreaValue(ta, "old")
+	start := Range{StartContainer: ta, EndContainer: ta, TextControl: ta}
+	if doc.Selection == nil || *doc.Selection != start {
+		t.Fatalf("selection after setting the same value = %+v, want it where it was, %+v", doc.Selection, start)
+	}
+
+	doc.SetFocusedElement(nil)
+	doc.SetTextAreaValue(ta, "new")
+	doc.FocusElement(ta, false, true)
+	end := len(ta.Children)
+	want := Range{StartContainer: ta, StartOffset: end, EndContainer: ta, EndOffset: end, TextControl: ta}
+	if doc.Selection == nil || *doc.Selection != want {
+		t.Errorf("selection after blur, new value, focus = %+v, want the caret at the end %+v", doc.Selection, want)
+	}
+}
+
 // TestSupportsFocus checks which elements can take focus as far as the DOM
 // alone tells, among them a control in a disabled <fieldset>
 // (ListedElement::UpdateAncestorDisabledState,
@@ -114,5 +201,48 @@ func TestSupportsFocus(t *testing.T) {
 		if got := SupportsFocus(editingTestDoc(t, tc.src).Root.ElementByID("t"), false, false); got != tc.want {
 			t.Errorf("%s: SupportsFocus = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestSetTextAreaValueLineEndings: CR LF and a lone CR in the new value are
+// LF, before it is compared with the value the control has (SetValueCommon's
+// NormalizeLineEndingsToLf, core/html/forms/html_text_area_element.cc:628-642
+// @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestSetTextAreaValueLineEndings(t *testing.T) {
+	doc := editingTestDoc(t, `<textarea id=ta></textarea>`)
+	ta := doc.Root.ElementByID("ta")
+	doc.SetTextAreaValue(ta, "a\nb")
+	doc.SelectTextControl(ta) // from the start: a new value would put the caret at the end
+
+	for _, same := range []string{"a\r\nb", "a\rb"} {
+		doc.SetTextAreaValue(ta, same)
+		if got := ta.TextFromChildren(); got != "a\nb" || doc.Selection.StartOffset != 0 {
+			t.Errorf("value %q: text %q, selection from %d, want nothing changed", same, got, doc.Selection.StartOffset)
+		}
+	}
+	doc.SetTextAreaValue(ta, "c\r\nd\re\n\r")
+	if got, want := ta.TextFromChildren(), "c\nd\ne\n\n"; got != want {
+		t.Errorf("text %q, want %q", got, want)
+	}
+}
+
+// TestSetTextAreaValueDropsElementChildren: a textarea a script has put an
+// element in is not "unchanged" by a value equal to its text nodes: the value
+// getter reports the text of all its descendants, so the children are
+// replaced and what is read is what was set. Blink's value comes from the text
+// children alone (HTMLTextAreaElement::defaultValue, core/html/forms/
+// html_text_area_element.cc:718-726 @
+// feb46ee808abee961e9321277b70b55697d3f8ad); matching that needs the getter
+// in pkg/js to change with this.
+func TestSetTextAreaValueDropsElementChildren(t *testing.T) {
+	doc := editingTestDoc(t, `<textarea id=ta></textarea>`)
+	ta := doc.Root.ElementByID("ta")
+	span := &Node{Type: ElementNode, TagName: "span"}
+	span.AppendText("x")
+	ta.AddChild(span)
+
+	doc.SetTextAreaValue(ta, "")
+	if n := len(ta.Children); n != 0 {
+		t.Fatalf("value set to \"\": %d children left, want none", n)
 	}
 }

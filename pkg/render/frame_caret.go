@@ -55,7 +55,7 @@ func (r *Renderer) updateFrameCaret() {
 	if sel == nil || sel.StartContainer != sel.EndContainer || sel.StartOffset != sel.EndOffset {
 		return
 	}
-	if !r.shouldShowCaret(sel.StartContainer) {
+	if !r.shouldShowCaret(sel) {
 		return
 	}
 	node, offset := canonicalCaretPosition(sel.StartContainer, sel.StartOffset)
@@ -70,8 +70,34 @@ func (r *Renderer) updateFrameCaret() {
 // 308-337) for louis14's static document: the caret is in editable content
 // and the focused element contains it (FrameSelection::SelectionHasFocus).
 // Caret browsing is not supported.
-func (r *Renderer) shouldShowCaret(node *html.Node) bool {
+//
+// A position in a <textarea> shows its caret while the control itself is
+// focused (frame_selection.cc:753-756 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), readonly included but not
+// disabled (EnclosingCaretNavigableTextControl, editing_utilities.cc:
+// 1910-1920 @ feb46ee808abee961e9321277b70b55697d3f8ad). Other text controls
+// do not render their value yet.
+func (r *Renderer) shouldShowCaret(sel *html.Range) bool {
+	if control := sel.TextControl; control != nil {
+		return control == r.focusedElement && control.HasHTMLTagName("textarea") &&
+			html.SupportsFocus(control, false, false)
+	}
+	node := sel.StartContainer
 	return html.IsEditable(node) && r.focusedElement != nil && r.focusedElement.Contains(node)
+}
+
+// selectionCaretShape is the shape of the selection's caret on a node of this style.
+// caret-shape applies in editable content; the inner editor of a readonly
+// text control is not, and gets a bar (CaretDisplayItemClient::
+// UpdateStyleAndLayoutIfNeeded, core/editing/caret_display_item_client.cc:
+// 250-257 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (r *Renderer) selectionCaretShape(style *css.Style) caretShape {
+	if control := r.selectionRange.TextControl; control != nil {
+		if _, readonly := control.GetAttribute("readonly"); readonly {
+			return caretShapeBar
+		}
+	}
+	return caretShapeFromStyle(style)
 }
 
 // canonicalCaretPosition resolves a caret position in an element to a text
@@ -134,8 +160,9 @@ func lastTextNode(n *html.Node) *html.Node {
 // character the map put it in (characterStart). louis14 lacks an
 // OffsetMapping, so collapsed white space shifts the offset.
 func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
-	// The root editable element's box holds every text box of its text.
-	root := r.nodeBoxIndex[html.RootEditableElementOf(t)]
+	// The box of the text control, or of the root editable element, holds
+	// every text box of its text.
+	root := r.nodeBoxIndex[r.selectionRange.RootEditableElement(t)]
 	if root == nil {
 		return nil
 	}
@@ -159,7 +186,7 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	if fontID < 0 {
 		return nil
 	}
-	shape := caretShapeFromStyle(tb.Style)
+	shape := r.selectionCaretShape(tb.Style)
 	vertical := tb.IsVerticalText
 	rtl := layer.isRightToLeft()
 	// An offset inside a grapheme is moved to its end: Blink's canonical
@@ -265,7 +292,8 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	return c
 }
 
-// caretInEmptyBlock returns the caret in an empty editable element.
+// caretInEmptyBlock returns the caret in an empty editable element or
+// <textarea>.
 // Mirrors LayoutBlock::LocalCaretRect → LocalCaretRectForEmptyElement
 // (core/layout/layout_block.cc:508-526, layout_box_model_object.cc:842-971
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), for a block without in-flow
@@ -282,7 +310,7 @@ func (r *Renderer) caretInEmptyBlock(element *html.Node) *frameCaret {
 	}
 	ascent, descent := r.fontAscentAndDescent(layer, layer.FontSize)
 	fontHeight := ascent + descent
-	shape := caretShapeFromStyle(eb.Style)
+	shape := r.selectionCaretShape(eb.Style)
 	inlineSize := barCaretWidth
 	if shape == caretShapeBlock || shape == caretShapeUnderscore {
 		inlineSize = r.measureTextStr("0", fontID, layer.featureInputs())

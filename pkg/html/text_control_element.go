@@ -1,6 +1,11 @@
 package html
 
-import "strings"
+import (
+	"slices"
+	"strings"
+
+	"louis14/pkg/wtf"
+)
 
 // InputTypeName returns the state of an <input>'s type attribute as its
 // keyword. A missing or unknown value is the Text state. Mirrors
@@ -80,8 +85,13 @@ func (d *Document) SelectTextControl(control *Node) {
 	if d.FocusedElement != control || !IsTextControl(control) {
 		return
 	}
-	d.Selection = &Range{StartContainer: control, StartOffset: 0, EndContainer: control,
-		EndOffset: len(control.Children), TextControl: control}
+	d.Selection = textControlRange(control, 0, len(control.Children))
+}
+
+// textControlRange is the range from start to end of the children of control,
+// in its inner editor.
+func textControlRange(control *Node, start, end int) *Range {
+	return &Range{StartContainer: control, StartOffset: start, EndContainer: control, EndOffset: end, TextControl: control}
 }
 
 // IsDisabledFormControl reports whether the form control control is disabled,
@@ -106,18 +116,29 @@ func isFocusableFormControl(control *Node) bool {
 }
 
 // SetTextAreaValue replaces a <textarea>'s text with value. Mirrors
-// HTMLTextAreaElement::setValueForBinding, whose SetValueCommon with
-// kSetSelectionToEnd ends in SetSelectionRange(end, end)
-// (core/html/forms/html_text_area_element.cc:547-560, 627-630 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a focused control gets the
-// caret at the end of the new value; an unfocused one only caches it
-// (text_control_element.cc:593-598). louis14 keeps the value as the
+// HTMLTextAreaElement::setValueForBinding, whose SetValueCommon makes the
+// line endings LF, returns for the value the control already has and, with
+// kSetSelectionToEnd, ends in SetSelectionRange(end, end) (core/html/forms/
+// html_text_area_element.cc:628-642, 678-681 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): a focused control gets the caret
+// at the end of the new value; an unfocused one only caches it
+// (text_control_element.cc:623-692 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). louis14 keeps the value as the
 // textarea's children, as it has no inner editor; the dirty flag and the
-// cached range are not ported.
+// cached range are not ported. A selection still in an unfocused control
+// stands for the cache: it moves to the end too. The value getter in pkg/js
+// reads all descendants, so a textarea holding an element never has the value
+// already.
 func (d *Document) SetTextAreaValue(textarea *Node, value string) {
+	value = wtf.NormalizeLineEndingsToLF(value)
+	isElement := func(n *Node) bool { return n.Type == ElementNode }
+	if value == textarea.TextFromChildren() && !slices.ContainsFunc(textarea.Children, isElement) {
+		return
+	}
 	d.SetTextContent(textarea, value)
-	if d.FocusedElement == textarea {
+	// As on focus, a frame's textarea takes none of this document's selection.
+	if d.isConnected(textarea) && (d.FocusedElement == textarea || d.Selection != nil && d.Selection.TextControl == textarea) {
 		end := len(textarea.Children)
-		d.Selection = &Range{StartContainer: textarea, StartOffset: end, EndContainer: textarea, EndOffset: end, TextControl: textarea}
+		d.Selection = textControlRange(textarea, end, end)
 	}
 }

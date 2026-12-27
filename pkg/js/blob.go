@@ -10,6 +10,8 @@ import (
 	"golang.org/x/text/encoding/htmlindex"
 	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
+
+	"louis14/pkg/wtf"
 )
 
 // blob is script's Blob (core/fileapi/blob.h and blob.cc, lines cited @
@@ -48,13 +50,6 @@ func normalizeBlobType(contentType string) string {
 		}
 	}
 	return strings.ToLower(contentType)
-}
-
-// normalizeLineEndingsToNative mirrors NormalizeLineEndingsToNative
-// (platform/wtf/text/line_ending.cc:210 at both SHAs) for a platform that
-// is not Windows: CR LF and a lone CR each become LF.
-func normalizeLineEndingsToNative(text string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 }
 
 // clampSliceOffsets mirrors Blob::ClampSliceOffsets (blob.cc:210, :216).
@@ -215,7 +210,7 @@ func registerBlob(ctx *domContext) {
 				// BlobData::AppendText
 				// (platform/blob/blob_data.cc:165 @ feb46ee8, :147 @
 				// a9f50e52).
-				text = normalizeLineEndingsToNative(text)
+				text = wtf.NormalizeLineEndingsToLF(text)
 			}
 			b.data = append(append(b.data, part.bytes...), text...)
 		}
