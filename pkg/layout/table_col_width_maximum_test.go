@@ -205,3 +205,118 @@ func TestTableOrthogonalCellPercentagePadding(t *testing.T) {
 			"t=0,0 32x20; a=0,0 16x20; b=16,0 16x20"},
 	})
 }
+
+// A cell's scrollbar is inside its sizes: only its border and padding are
+// added to them (the call of InlineSizesFromStyle in TableTypes::
+// CreateCellInlineConstraint, core/layout/table/
+// table_layout_algorithm_types.cc:171-173 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestTableCellScrollbarIsInsideItsSizes(t *testing.T) {
+	checkTableColumnCases(t, []tableColumnCase{
+		{"width", `<table id="t"><tr><td style="overflow-y:scroll;width:100px"><b></b><tr>CELLS2</table>`,
+			"t=0,0 116x40; a=0,20 100x20; b=100,20 16x20"},
+		{"min-width", `<table id="t"><tr><td style="overflow-y:scroll;min-width:100px"><b></b><tr>CELLS2</table>`,
+			"t=0,0 116x40; a=0,20 100x20; b=100,20 16x20"},
+		{"max-width", `<table id="t"><tr><td style="overflow-y:scroll;width:200px;max-width:60px"><b></b><tr>CELLS2</table>`,
+			"t=0,0 76x40; a=0,20 60x20; b=60,20 16x20"},
+		{"border-box width under the scrollbar", `<table id="t"><tr><td id="a" style="overflow-y:scroll;box-sizing:border-box;width:5px"></table>`,
+			"t=0,0 15x0; a=0,0 15x0"},
+		{"width with padding", `<table id="t"><tr><td style="overflow-y:scroll;width:100px;padding:0 7px"><b></b><tr>CELLS2</table>`,
+			"t=0,0 130x40; a=0,20 114x20; b=114,20 16x20"},
+		{"percentage in a fixed table", `<table id="t" style="table-layout:fixed;width:300px"><tr><td style="overflow-y:scroll;width:30%"><b></b><tr>CELLS2</table>`,
+			"t=0,0 300x40; a=0,20 90x20; b=90,20 210x20"},
+		{"width in a fixed table", `<table id="t" style="table-layout:fixed;width:300px"><tr><td style="overflow-y:scroll;width:100px"><b></b><tr>CELLS2</table>`,
+			"t=0,0 300x40; a=0,20 100x20; b=100,20 200x20"},
+	})
+}
+
+// A column of an auto-layout table is mergeable when no cell starts in it and
+// no column element gives it a width or a percentage; a min-width does not
+// count. It gets no share of the table or of a spanning cell, but the first
+// column of each spanning cell always takes one, or the first that is not
+// collapsed (EnsureDistributableColumnExists, core/layout/table/
+// table_layout_utils.cc:33-83, and the is_mergeable skips of
+// DistributeInlineSizeToComputedInlineSizeAuto, :466-777), and the columns
+// after the last one a cell starts in do not exist (ComputeMaxColumn,
+// table_layout_utils.h:155-163), all @
+// feb46ee808abee961e9321277b70b55697d3f8ad.
+func TestTableMergeableColumns(t *testing.T) {
+	checkTableColumnCases(t, []tableColumnCase{
+		{"min-width columns under a colspan", `<table id="t"><col style="min-width:36px"><col><tr><td id="a" colspan="2"><b style="width:40px"></b></table>`,
+			"t=0,0 40x20; a=0,0 40x20"},
+		{"a third column of the span", `<table id="t"><col style="min-width:36px"><col><tr><td id="a" colspan="3"><b style="width:40px"></b></table>`,
+			"t=0,0 40x20; a=0,0 40x20"},
+		{"min-width on the second", `<table id="t"><col><col style="min-width:60px"><tr><td id="a" colspan="2"><b style="width:80px"></b></table>`,
+			"t=0,0 80x20; a=0,0 80x20"},
+		{"fixed layout without a width", `<table id="t" style="table-layout:fixed"><col style="min-width:36px"><col><tr><td id="a" colspan="2"><b style="width:40px"></b></table>`,
+			"t=0,0 40x20; a=0,0 40x20"},
+		{"every column is mergeable", `<table id="t"><col><col><col><tr><td id="a" colspan="3"><b style="width:40px"></b><tr><td id="b" colspan="3"><b style="width:16px"></b></table>`,
+			"t=0,0 40x40; a=0,0 40x20; b=0,20 40x20"},
+		{"several side by side", `<table id="t" style="width:300px"><col style="min-width:36px"><col span="3"><tr><td id="a" colspan="4"><b style="width:40px"></b><td id="b"><b style="width:20px"></b></table>`,
+			"t=0,0 300x20; a=0,0 200x20; b=200,0 100x20"},
+		{"min-widths side by side", `<table id="t"><col style="min-width:30px"><col style="min-width:50px"><col><tr><td id="a" colspan="3"><b style="width:40px"></b><td id="b"><b style="width:20px"></b></table>`,
+			"t=0,0 110x20; a=0,0 73.328125x20; b=73.328125,0 36.671875x20"},
+		{"between two real ones", `<table id="t" style="width:300px"><col><col style="min-width:36px"><col><col><tr><td id="a"><b style="width:16px"></b><td id="b" colspan="2"><b style="width:40px"></b><td id="c"><b style="width:20px"></b></table>`,
+			"t=0,0 300x20; a=0,0 63.15625x20; b=63.15625,0 157.890625x20; c=221.046875,0 78.953125x20"},
+		{"a cell starts in the second", `<table id="t" style="width:300px"><col style="min-width:36px"><col><tr><td id="a" colspan="2"><b style="width:40px"></b><tr><td id="b"><b style="width:16px"></b><td id="c"><b style="width:20px"></b></table>`,
+			"t=0,0 300x40; a=0,0 300x20; b=0,20 192.84375x20; c=192.84375,20 107.15625x20"},
+		{"staggered spans", `<table id="t" style="width:300px"><tr><td id="a" colspan="2"><b style="width:40px"></b><td id="b" colspan="2"><b style="width:40px"></b><tr><td><b style="width:16px"></b><td id="c" colspan="2"><b style="width:60px"></b><td><b style="width:16px"></b></table>`,
+			"t=0,0 300x40; a=0,0 181.015625x20; b=181.015625,0 118.984375x20; c=103.4375,20 155.15625x20"},
+		{"rowspan and colspan", `<table id="t" style="width:300px"><col style="min-width:36px"><tr><td id="a" colspan="3" rowspan="2"><b style="width:40px"></b><tr><td id="b" colspan="2"><b style="width:30px"></b><td id="c"><b style="width:20px"></b></table>`,
+			"t=0,0 300x20; a=0,0 133.328125x20; b=133.328125,0 100x20; c=233.328125,0 66.671875x20"},
+		{"max-width and zero width", `<table id="t" style="width:300px"><col style="max-width:30px"><col style="width:0"><col><tr><td id="a" colspan="3"><b style="width:40px"></b><td id="b"><b style="width:20px"></b></table>`,
+			"t=0,0 300x20; a=0,0 200x20; b=200,0 100x20"},
+		{"a percentage column in the span", `<table id="t" style="width:300px"><col style="min-width:36px"><col style="width:30%"><col><tr><td id="a" colspan="3"><b style="width:40px"></b><td id="b"><b style="width:20px"></b></table>`,
+			"t=0,0 300x20; a=0,0 225x20; b=225,0 75x20"},
+		{"a width in the span", `<table id="t" style="width:300px"><col style="min-width:36px"><col style="width:30px"><col><tr><td id="a" colspan="3"><b style="width:80px"></b><td id="b"><b style="width:20px"></b></table>`,
+			"t=0,0 300x20; a=0,0 222.84375x20; b=222.84375,0 77.15625x20"},
+		{"a collapsed column is not the first", `<table id="t"><col style="visibility:collapse"><col><tr><td id="a" colspan="2"><b style="width:40px"></b><td id="b"><b style="width:20px"></b></table>`,
+			"t=0,0 60x20; a=0,0 40x20; b=40,0 20x20"},
+		{"border spacing after the last cell", `<table id="t" style="border-spacing:5px"><tr><td id="a" colspan="3"><b style="width:40px"></b></table>`,
+			"t=0,0 50x30; a=5,5 40x20"},
+		{"collapsed borders", `<table id="t" style="border-collapse:collapse"><tr><td id="a" colspan="3" style="border:4px solid"><b style="width:40px"></b><tr><td id="b" style="border:4px solid"><b style="width:16px"></b></table>`,
+			"t=0,0 48x52; a=2,2 44x24; b=2,26 44x24"},
+	})
+}
+
+// A spanning cell's percentage goes to the columns it spans that are neither
+// mergeable nor a percentage, as 32-bit floats
+// (DistributeColspanCellToColumnsAuto, core/layout/table/
+// table_layout_utils.cc:1010-1123 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestTableColspanCellPercentage(t *testing.T) {
+	checkTableColumnCases(t, []tableColumnCase{
+		{"50% of three columns", `<table id="t"><tr><td id="a" colspan="3" style="width:50%"><b style="width:40px"></b></table>`,
+			"t=0,0 80x20; a=0,0 80x20"},
+		{"10% beside a cell", `<table id="t"><tr><td id="a" colspan="3" style="width:10%"><b style="width:37px"></b><td id="b"><b style="width:20px"></b></table>`,
+			"t=0,0 370x20; a=0,0 37x20; b=37,0 333x20"},
+		{"over columns of its row", `<table id="t" style="width:300px"><tr><td id="a" colspan="3" style="width:50%"><b style="width:40px"></b><tr><td id="b"><b style="width:16px"></b><td id="c"><b style="width:20px"></b></table>`,
+			"t=0,0 300x40; a=0,0 300x20; b=0,20 133.328125x20; c=133.328125,20 166.671875x20"},
+		{"beside a percentage column", `<table id="t" style="width:300px"><col style="width:20%"><col style="min-width:36px"><tr><td id="a" colspan="3" style="width:50%"><b style="width:40px"></b><td id="b"><b style="width:20px"></b></table>`,
+			"t=0,0 300x20; a=0,0 60x20; b=60,0 240x20"},
+		{"every column a percentage", `<table id="t" style="width:301px"><tr><td id="a" colspan="2" style="width:30%"><b style="width:40px"></b><td id="b" style="width:20%"><b style="width:20px"></b><tr><td><b style="width:16px"></b><td id="c"><b style="width:16px"></b><td></table>`,
+			"t=0,0 301x40; a=0,0 180.59375x20; b=180.59375,0 120.40625x20; c=90.296875,20 90.296875x20"},
+		{"100% over three columns", `<div style="width:max-content"><table id="t"><tr><td id="a" colspan="3" style="width:100%"><b style="width:60px"></b><td id="b"><b style="width:20px"></b><tr><td><b style="width:16px"></b><td><b style="width:16px"></b><td><b style="width:16px"></b></table></div>`,
+			"t=0,0 1e+06x40; a=0,0 999980x20; b=999980,0 20x20"},
+		{"one percentage column", `<table id="t" style="width:11857px"><tr><td id="a" style="width:33%"><b style="width:16px"></b></table>`,
+			"t=0,0 11856.984375x20; a=0,0 11856.984375x20"},
+	})
+}
+
+// A table without cells has no mergeable columns, so their min-width gives it
+// no inline size (ApplyCellConstraintsToColumnConstraints, core/layout/table/
+// table_layout_utils.cc:88-119 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestTableWithoutColumns(t *testing.T) {
+	checkTableColumnCases(t, []tableColumnCase{
+		{"column with a min-width", `<table id="t"><col style="min-width:36px"></table>`,
+			"t=0,0 0x0"},
+		{"wider table", `<table id="t" style="width:200px"><col style="min-width:36px"></table>`,
+			"t=0,0 200x0"},
+		{"narrower table", `<table id="t" style="width:100px"><col style="min-width:136px"></table>`,
+			"t=0,0 100x0"},
+		{"caption", `<table id="t"><col style="min-width:80px"><caption id="a"><b style="width:50px"></b></caption></table>`,
+			"t=0,0 50x20; a=0,0 50x20"},
+		{"empty row", `<table id="t"><col style="min-width:36px"><col style="max-width:30px"><tr></table>`,
+			"t=0,0 0x0"},
+	})
+}
