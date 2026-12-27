@@ -132,6 +132,11 @@ type lineHeightQuirk struct {
 	// outsideMarker is the style of the outside list marker on the line, whose
 	// item louis14's lines do not have.
 	outsideMarker *css.Style
+	// hasLineEvenIfEmpty: nothing on the line creates a line box, but its block
+	// has one all the same (LineInfo::HasLineEvenIfEmpty,
+	// core/layout/inline/line_info.h:88 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	hasLineEvenIfEmpty bool
 }
 
 // newLineHeightQuirk is the line-height quirk of the next line of the block, in

@@ -1094,6 +1094,19 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		}
 
 		empty := lineHasOnlyOutOfFlow(&line, itemsData, wdm, lineSpace.PercentageResolutionInlineSize, inLineHeightQuirksMode)
+		// A line with the outside marker makes a line box where it is the
+		// block's last, and a root editable element has a line even if it is
+		// empty (LineBreaker::NextLine, core/layout/inline/line_breaker.cc:
+		// 951-954, :983-988 @ feb46ee808abee961e9321277b70b55697d3f8ad). In
+		// no-quirks mode louis14 does not have this yet.
+		if empty && quirk != nil {
+			if quirk.outsideMarker != nil && line.IsLastLine {
+				empty = false
+			} else if html.IsRootEditableElement(bla.node.DOMNode) {
+				empty = false
+				quirk.hasLineEvenIfEmpty = true
+			}
+		}
 		// An overflowing empty line is broken again as well, where something
 		// comes after it to put on a line. Unlike Blink, one with an
 		// out-of-flow box ahead of its floats stays, or the box would be on no
@@ -1167,18 +1180,27 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 				emptyLine.Results = append(emptyLine.Results, *r)
 				return true
 			})
+			if quirk != nil {
+				ReorderLineVisual(emptyLine.Results, line.BaseDirection.level())
+			}
 			lineFragment, _, _, lineOffsetForTextAlign, _ := createLineBoxEx(
 				itemsData, &emptyLine, effectiveWDM, lineAvailableInline, fonts, wdm.UsesCentralBaselineWithStyle(bla.style), quirk,
 				bla.containerBuilder.ChildAvailableSize(), bla.style, openInlineStack, nil, isFirstLine, atomicInlineContainers, nil, true, textOffsets,
 			)
-			lineOffset := LogicalOffset{InlineOffset: lineBoxInlineOffset(lineOffsetForTextAlign, 0), BlockOffset: blockOffset}
+			lineBoxInlineSize := ToLogicalSize(geomSizeToOld(lineFragment.Size), wdm.WM).InlineSize
+			lineOffset := LogicalOffset{InlineOffset: lineBoxInlineOffset(lineOffsetForTextAlign, lineBoxInlineSize), BlockOffset: blockOffset}
+			// position is how far the item is from the line-left edge of the line
+			// box. Only under the line-height quirk does an item of an empty line
+			// have an inline size, a margin.
+			position := 0.0
 			for i := range emptyLine.Results {
 				r := &emptyLine.Results[i]
 				if r.Item.Type == InlineItemOutOfFlow && r.Item.LayoutNode != nil {
-					// The line is empty, wherever text-align puts it.
+					// A block-level box is at the block's inline start, wherever
+					// text-align puts the line.
 					offset := 0.0
 					if r.Item.Style != nil && r.Item.Style.IsOriginalDisplayInlineType() {
-						offset = lineOffset.InlineOffset
+						offset = lineBoxInlineOffset(lineOffsetForTextAlign+position, 0)
 					}
 					bla.containerBuilder.AddOutOfFlowCandidate(inlineOOFCandidate(
 						r.Item, wdm, offset, blockOffset, positionedInlineMap[r.Item],
@@ -1188,6 +1210,9 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 						exclusionSpace, _ = placeFloat(pf, bfcBlockOrigin+blockOffset, exclusionSpace)
 						delete(pendingFloats, r.Item)
 					}
+				}
+				if quirk != nil {
+					position += r.InlineSize
 				}
 			}
 			// Blink keeps the line box of every empty line
@@ -1302,17 +1327,21 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// inline-start margin, border or padding, and a box empty on the line
 		// (its close tag right after its open tag). An empirical rule matching
 		// Chrome 157 (TestOOFBlockLevelAfterInlineBoxTags), not yet traced to
-		// Blink: LOU-1066.
+		// Blink: LOU-1066. Under the line-height quirk it is Blink's rule: an
+		// open tag that is not empty (InlineLayoutStateStack::OnOpenTag,
+		// core/layout/inline/inline_box_state.cc:374-377 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad), and a box empty on the line.
 		var inflowTags map[*InlineItem]bool
 		for i, r := range line.Results {
-			counts := false
-			switch r.Item.Type {
-			case InlineItemOpenTag:
-				counts = r.InlineSize != 0
-			case InlineItemCloseTag:
-				counts = r.InlineSize != 0 || (i > 0 && line.Results[i-1].Item.Type == InlineItemOpenTag)
+			if !r.isInlineBoxTag() {
+				continue
 			}
-			if counts {
+			hasEdge := r.InlineSize != 0
+			if quirk != nil {
+				hasEdge = r.Item.Type == InlineItemOpenTag && !isEmptyTagItem(r.Item, wdm.WM, lineSpace.PercentageResolutionInlineSize)
+			}
+			isEmptyBox := r.Item.Type == InlineItemCloseTag && i > 0 && line.Results[i-1].Item.Type == InlineItemOpenTag
+			if hasEdge || isEmptyBox {
 				if inflowTags == nil {
 					inflowTags = map[*InlineItem]bool{}
 				}
@@ -4050,9 +4079,10 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 		}
 	}
 	states.OnEndPlaceItems()
-	if quirk != nil && len(line.RubyColumns) > 0 {
+	if quirk != nil && (len(line.RubyColumns) > 0 || quirk.hasLineEvenIfEmpty) {
 		// An annotation is placed by the strut, which what is aligned to the
-		// line's top or bottom has not seen (InlineLayoutAlgorithm::
+		// line's top or bottom has not seen. A line kept though it is empty has
+		// the strut alone (InlineLayoutAlgorithm::
 		// CreateLine, inline/inline_layout_algorithm.cc:404-412 @
 		// feb46ee808abee961e9321277b70b55697d3f8ad).
 		states.EnsureTextMetrics(&states.stack[0], lineStyle, lineStyle, nil)
@@ -4186,7 +4216,8 @@ func forEachLineItemResult(results []InlineItemResult, fn func(r *InlineItemResu
 // are positioned separately in Phase 1c, not by line layout), and
 // collapsible whitespace are ignored for this determination.
 //
-// Such a line is empty (Blink's LineInfo::IsEmptyLine, set by the line
+// Such a line is empty, but for what layoutInlineChildren knows of its block
+// (Blink's LineInfo::IsEmptyLine, set by the line
 // breaker when nothing on it creates a line box, inline/line_breaker.cc:972 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :987 @
 // feb46ee808abee961e9321277b70b55697d3f8ad): it adds no space and has no
