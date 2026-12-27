@@ -326,6 +326,10 @@ type ConstraintSpace struct {
 	// GetGridLayoutSubtree (constraint_space.h:797-799 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	GridLayoutSubtree *gridLayoutSubtree
+
+	// LineClampData is the line clamping that a block goes on with from the
+	// clamped box around it. Mirrors ConstraintSpace::GetLineClampData.
+	LineClampData lineClampData
 }
 
 // AutoSizeBehavior is the behaviour of the 'auto' keyword on a main size.
@@ -859,6 +863,13 @@ func (b *ConstraintSpaceBuilder) SetTableSectionData(d *TableConstraintSpaceData
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (b *ConstraintSpaceBuilder) SetGridLayoutSubtree(subtree *gridLayoutSubtree) *ConstraintSpaceBuilder {
 	b.space.GridLayoutSubtree = subtree
+	return b
+}
+
+// SetLineClampData gives a block the line clamping of its parent at its start.
+// Mirrors ConstraintSpaceBuilder::SetLineClampData.
+func (b *ConstraintSpaceBuilder) SetLineClampData(d lineClampData) *ConstraintSpaceBuilder {
+	b.space.LineClampData = d
 	return b
 }
 

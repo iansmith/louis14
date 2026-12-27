@@ -15,7 +15,8 @@ import (
 // a block 40 wide and 20 high, with XX at the start of the line at y 0 and YX
 // at the start of the one at y 10. A run of characters side by side has one
 // "@x"; the spaces are left out. In the wants "~" is the hyphen of a broken
-// line, U+2010, which Ahem has, and "-" a hyphen-minus of the content. The content stands for: I U+3000; <n> a nowrap
+// line, U+2010, which Ahem has, "-" a hyphen-minus of the content, and "…" the
+// ellipsis of a truncated line, without the text that it hides. The content stands for: I U+3000; <n> a nowrap
 // span and <PW> a pre-wrap one; <S>, <E> and <B> spans with a padding at the
 // start, one at the end and borders on both sides; <m> a span with margins and
 // <M-8> one with a negative end margin; <ib w> an inline-block w wide; <LD> and
@@ -77,7 +78,7 @@ func visualText(b *Box) string {
 }
 
 // linePositions returns the size of m and the positions of the characters in
-// it, in the notation of linePositionCase: a character has its position before it
+// it that paint, in the notation of linePositionCase: a character has its position before it
 // if it is not right after the glyph before it and the letter-spacing.
 func linePositions(m *Box) string {
 	type char struct {
@@ -86,7 +87,7 @@ func linePositions(m *Box) string {
 		text       string
 	}
 	var chars []char
-	for _, b := range collectTextBoxes(m, nil) {
+	for _, b := range paintedTextBoxes(m) {
 		characters := charactersOf(b, false)
 		for i, c := range characters {
 			if strings.ContainsAny(c.text, " \t\n\u00A0\u3000"+rightToLeftMark) {
@@ -105,7 +106,7 @@ func linePositions(m *Box) string {
 		return cmp.Or(cmp.Compare(a.y, b.y), cmp.Compare(a.x, b.x))
 	})
 	var s strings.Builder
-	fmt.Fprintf(&s, "%gx%g", math.Round(m.Width), math.Round(m.Height))
+	s.WriteString(sizeNotation(m))
 	for i, c := range chars {
 		startsLine := i == 0 || c.y != chars[i-1].y
 		if startsLine {
@@ -120,6 +121,11 @@ func linePositions(m *Box) string {
 		s.WriteString(q)
 	}
 	return s.String()
+}
+
+// sizeNotation returns the size of m in the notation of linePositionCase.
+func sizeNotation(m *Box) string {
+	return fmt.Sprintf("%gx%g", math.Round(m.Width), math.Round(m.Height))
 }
 
 // markedBoxes returns the boxes under m of the elements of class q, in the

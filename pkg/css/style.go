@@ -327,6 +327,14 @@ type Style struct {
 	// the layout parent's style, not its element.
 	isFieldSetOrMediaElement bool
 
+	// isSpecifiedDisplayWebkitBox is set by AdjustStyleForDisplay on a
+	// line-clamped box whose display it changed from -webkit-box or
+	// -webkit-inline-box. Mirrors ComputedStyle::IsSpecifiedDisplayWebkitBox
+	// (core/style/computed_style_extra_fields.json5:1107-1111, set at core/css/resolver/
+	// style_adjuster.cc:850-862 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	// Read through HasLineClamp.
+	isSpecifiedDisplayWebkitBox bool
+
 	// topLayerElement is the element rendered in the top layer whose style,
 	// or whose ::backdrop's style, this is; nil for every other style.
 	// adjustStyleForTopLayer sets it for the element,
@@ -499,6 +507,7 @@ func (s *Style) Clone() *Style {
 	dst.isInBlockifyingDisplay = s.isInBlockifyingDisplay
 	dst.isInInlinifyingDisplay = s.isInInlinifyingDisplay
 	dst.isFieldSetOrMediaElement = s.isFieldSetOrMediaElement
+	dst.isSpecifiedDisplayWebkitBox = s.isSpecifiedDisplayWebkitBox
 	dst.topLayerElement = s.topLayerElement
 	dst.originalDisplay = s.originalDisplay
 	dst.transform = s.transform
@@ -8833,6 +8842,26 @@ func (s *Style) GetBoxOrient() string {
 		return strings.TrimSpace(val)
 	}
 	return ""
+}
+
+// isBoxOrientVertical reports whether -webkit-box-orient computes to vertical,
+// which block-axis is another name of (CssValueIDToPlatformEnum<EBoxOrient>,
+// core/css/css_value_id_mappings.h:44-53 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (s *Style) isBoxOrientVertical() bool {
+	orient := asciiToLower(s.GetBoxOrient())
+	return orient == "vertical" || orient == "block-axis"
+}
+
+// HasLineClamp reports whether s is the style of a box that clamps its lines:
+// one with a -webkit-line-clamp and a display of -webkit-box or
+// -webkit-inline-box with a vertical orient, which AdjustStyleForDisplay
+// changes. Mirrors ComputedStyle::HasLineClamp (core/style/
+// computed_style.h:646-651 @ feb46ee808abee961e9321277b70b55697d3f8ad); its
+// branch for `line-clamp` without the prefix is behind CSSLineClamp, off in
+// Chrome 159.
+func (s *Style) HasLineClamp() bool {
+	return s != nil && s.isSpecifiedDisplayWebkitBox && s.GetLineClamp() != 0
 }
 
 // GetContain returns the contain property value (default: "none").

@@ -234,3 +234,81 @@ func TestAdjustStyleForSvgElement_SVGInForeignObject(t *testing.T) {
 		}
 	}
 }
+
+// TestAdjustComputedStyle_LineClamp: a vertical -webkit-box with a
+// -webkit-line-clamp computes to flow-root, a -webkit-inline-box to
+// inline-block, after the changes for its layout parent, and only these have a
+// line clamp (StyleAdjuster::AdjustStyleForDisplay, css/resolver/
+// style_adjuster.cc:850-862, and ComputedStyle::HasLineClamp, style/
+// computed_style.h:646-651, @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestAdjustComputedStyle_LineClamp(t *testing.T) {
+	styles := cascadeHTML(t, `<!DOCTYPE html>
+<style>
+.box { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
+.inline-box { display: -webkit-inline-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
+</style>
+<div id="box" class="box">a</div>
+<div id="inline-box" class="inline-box">a</div>
+<div id="float" class="inline-box" style="float:left">a</div>
+<div style="display:flex"><div id="item" class="box">a</div><div id="inline-item" class="inline-box">a</div></div>
+<ruby>a<rt><div id="in-rt" class="box">a</div></rt></ruby>
+<div id="block-axis" class="box" style="-webkit-box-orient:block-axis">a</div>
+<div id="upper-case" class="box" style="display:-WEBKIT-BOX;-webkit-box-orient:VERTICAL">a</div>
+<div id="horizontal" class="box" style="-webkit-box-orient:horizontal">a</div>
+<div id="inline-axis" class="box" style="-webkit-box-orient:inline-axis">a</div>
+<div id="no-orient" style="display:-webkit-box;-webkit-line-clamp:2">a</div>
+<div id="no-clamp" class="box" style="-webkit-line-clamp:none">a</div>
+<div id="inline-no-clamp" class="inline-box" style="-webkit-line-clamp:none">a</div>
+<div style="display:flex"><div id="item-no-clamp" class="inline-box" style="-webkit-line-clamp:none">a</div></div>
+<ruby>a<rt><div id="in-rt-no-clamp" class="box" style="-webkit-line-clamp:none">a</div></rt></ruby>
+<div id="flex" class="box" style="display:flex">a</div>
+<div id="flow-root" class="box" style="display:flow-root">a</div>
+<div id="none" class="box" style="display:none">a</div>
+`, nil)
+	cases := []struct {
+		id      string
+		display string
+		clamp   bool
+	}{
+		{"box", "flow-root", true},
+		{"inline-box", "inline-block", true},
+		{"float", "flow-root", true},
+		{"item", "flow-root", true},
+		{"inline-item", "flow-root", true},
+		{"in-rt", "inline-block", true},
+		{"block-axis", "flow-root", true},
+		{"upper-case", "flow-root", true},
+		{"horizontal", "-webkit-box", false},
+		{"inline-axis", "-webkit-box", false},
+		{"no-orient", "-webkit-box", false},
+		{"no-clamp", "-webkit-box", false},
+		{"inline-no-clamp", "-webkit-inline-box", false},
+		{"item-no-clamp", "-webkit-box", false},
+		{"in-rt-no-clamp", "-webkit-inline-box", false},
+		{"flex", "flex", false},
+		{"flow-root", "flow-root", false},
+		{"none", "none", false},
+	}
+	for _, c := range cases {
+		s := styleByID(t, styles, c.id)
+		if got, _ := s.Get("display"); got != c.display || s.HasLineClamp() != c.clamp {
+			t.Errorf("#%s: display %q, HasLineClamp %v, want %q, %v", c.id, got, s.HasLineClamp(), c.display, c.clamp)
+		}
+	}
+
+	// A clone keeps the clamp; an anonymous box does not have it, nor a style
+	// adjusted again without a -webkit-box.
+	box := styleByID(t, styles, "box")
+	if !box.Clone().HasLineClamp() {
+		t.Error("clone of #box: HasLineClamp = false, want true")
+	}
+	if CreateAnonymousStyleWithDisplay(box, "block").HasLineClamp() {
+		t.Error("anonymous box in #box: HasLineClamp = true, want false")
+	}
+	again := box.Clone()
+	again.Set("display", "block")
+	AdjustComputedStyle(nil, again, nil)
+	if again.HasLineClamp() {
+		t.Error("#box adjusted again as a block: HasLineClamp = true, want false")
+	}
+}

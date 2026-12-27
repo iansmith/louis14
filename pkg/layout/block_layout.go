@@ -110,6 +110,10 @@ type BlockLayoutAlgorithm struct {
 	// inlineItemsCache holds this block's prepared inline items once
 	// prepareInlineItems has run.
 	inlineItemsCache *inlineItems
+
+	// lineClamp is the line clamping at the place that the layout has come to
+	// (BlockLayoutAlgorithm::line_clamp_data_).
+	lineClamp blockLineClampData
 }
 
 // NewBlockLayoutAlgorithm creates a block layout algorithm for the given
@@ -121,6 +125,7 @@ func NewBlockLayoutAlgorithm(ctx *LayoutContext, node *LayoutInputNode, space Co
 		style:      node.Style(),
 		space:      space,
 		earlyBreak: space.EarlyBreak,
+		lineClamp:  blockLineClampData{lineClampData: space.LineClampData},
 	}
 }
 
@@ -631,6 +636,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// Lay out children in the block direction.
 	// CSS 2.1 §9.2.1.1: a block container has either all block-level or
 	// all inline-level children.
+	bla.lineClamp.setup(bla.node)
 	blockCursor := 0.0 // current block position within content box
 	var prevMarginStrut MarginStrut
 
@@ -817,6 +823,10 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			bfcBlockOrigin+blockCursor, bfcBlockOrigin, bfcInlineOrigin, bfcContainerInlineSize, &inlineContext))
 		var inlineAscent, lastBaselineOff float64
 		var hasLineBaseline bool
+		// Lines past a line clamp give no baseline
+		// (PropagateBaselineFromLineBox, block_layout_algorithm.cc:3764-3791 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		givesBaseline := !bla.lineClamp.isPastClampPoint()
 		var inlineBreakToken *InlineBreakToken
 		if incomingBreakToken != nil && incomingBreakToken.HasSeenAllChildren {
 			// Skip IFC; everything was placed in a prior fragment.
@@ -854,7 +864,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		bla.containerBuilder.SetHasSeenAllChildren()
 		// Shared guard: capture first baseline in layout order (mirrors Blink).
-		if !hasFirstChildBaseline && hasLineBaseline {
+		if !hasFirstChildBaseline && hasLineBaseline && givesBaseline {
 			firstChildBaseline = inlineAscent
 			firstChildBlockOffset = 0
 			hasFirstChildBaseline = true
@@ -862,7 +872,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 		// Track the last line's baseline offset for inline-block alignment.
 		lastChildBaseline = lastBaselineOff
 		lastChildBlockOffset = 0 // Already included in lastBaselineOff.
-		hasLastChildBaseline = hasLineBaseline
+		hasLastChildBaseline = hasLineBaseline && givesBaseline
 		// A line box is content: it resolves this block's BFC block-offset.
 		// An empty line does not: margins collapse through it
 		// (SetIsSelfCollapsing, inline/inline_layout_algorithm.cc:1487-1492
@@ -994,6 +1004,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 					startIdx, startTextOffset = tok.Start.ItemIndex, tok.Start.TextOffset
 				}
 				lineTop := nextBorderEdge(prevMarginStrut)
+				givesBaseline := !bla.lineClamp.isPastClampPoint()
 				prevES := bla.containerBuilder.GetExclusionSpace()
 				var inlineContext InlineChildLayoutContext
 				end, es, ascent, lastBaselineOff, hasLineBaseline, lineBreakToken := bla.layoutInlineChildren(wdm, contentInlineSize, prevES, bfcBlockOrigin, bfcInlineOrigin, bfcContainerInlineSize, startIdx, startTextOffset, inlineSegment{
@@ -1021,12 +1032,12 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 						hasBreakOpportunityBeforeNextChild = true
 					}
 					blockCursor = end
-					if !hasFirstChildBaseline && hasLineBaseline {
+					if !hasFirstChildBaseline && hasLineBaseline && givesBaseline {
 						firstChildBaseline = ascent
 						firstChildBlockOffset = lineTop
 						hasFirstChildBaseline = true
 					}
-					if hasLineBaseline {
+					if hasLineBaseline && givesBaseline {
 						lastChildBaseline = lastBaselineOff
 						lastChildBlockOffset = 0
 						hasLastChildBaseline = true
@@ -1512,6 +1523,9 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 					// position as if floats don't exist, so use margin only.
 					b.SetBfcInlineOffset(layoutunit.FromFloat64Round(bfcInlineOrigin + childMargins.InlineStart))
 					b.SetBfcContainerInlineSize(layoutunit.FromFloat64Round(bfcContainerInlineSize))
+					// block_layout_algorithm.cc:3627-3631 @
+					// feb46ee808abee961e9321277b70b55697d3f8ad.
+					b.SetLineClampData(bla.lineClamp.lineClampData)
 				}
 
 				// Pass child break token if resuming this specific child.
@@ -1964,7 +1978,11 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// CSS Align §9.1: orthogonal children don't contribute baselines
 			// in the parent's writing mode, so skip them.
 			// Shared guard: capture first baseline in layout order (mirrors Blink).
-			if !isOrthogonal && !hasFirstChildBaseline && childResult.HasBaseline {
+			// Nor does a child past a line clamp (PropagateBaselineFromBlockChild,
+			// block_layout_algorithm.cc:3807-3847 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad).
+			givesBaseline := !isOrthogonal && !bla.lineClamp.isPastClampPoint()
+			if givesBaseline && !hasFirstChildBaseline && childResult.HasBaseline {
 				firstChildBaseline = childResult.Baseline
 				firstChildBlockOffset = actualChildBlockOff
 				hasFirstChildBaseline = true
@@ -2005,7 +2023,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			//   block-end margin edge (ForceInlineBaselineSynthesis).
 			// CSS Align §9.1: orthogonal children don't contribute baselines.
 			skipTable := child.IsTable() && inlineBlockBaseline
-			if !isOrthogonal && !skipTable {
+			if givesBaseline && !skipTable {
 				childLastBL, hasChildLastBL := childResult.Baseline, childResult.HasBaseline
 				if !inlineBlockBaseline || childResult.UseLastBaselineForInlineBaseline {
 					childLastBL, hasChildLastBL = childResult.LastBaseline, childResult.HasLastBaseline
@@ -2046,6 +2064,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				token.IsBreakInside() && !token.IsAtBlockEnd {
 				prevMarginStrut = MarginStrut{}
 			}
+			bla.lineClamp.updateAfterBlock(childResult, isChildNewFC, child.IsBlockInInline(), blockCursor)
 			// A break in this box's own flow (AddResult → PropagateBreakInfo
 			// decided) finishes the fragment: no more siblings are laid out
 			// (block_layout_algorithm.cc:1108-1115 @ a9f50e522efa). A child
@@ -2077,7 +2096,8 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// it places the marker without line boxes, here, as the content the
 	// line is: it resolves this block's BFC block-offset and ends the
 	// margins before it, as the lines of the inline path do, and size
-	// containment and the end margin strut rule below see its block size.
+	// containment and the end margin strut rule below see its block size, and
+	// it counts for a line-clamp.
 	// Not where in-flow content broke inside, as at the later call: a line
 	// that holds a block-in-inline can break before this block has a
 	// block-level child (FinishLayout, block_layout_algorithm.cc:1461-1471
@@ -2086,6 +2106,14 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	if !hasBlockLevelChild && !bla.containerBuilder.HasInflowChildBreakInside() && bla.positionListMarkerWithoutLineBoxes(&blockCursor) {
 		resolveBfcBlockOffset(prevMarginStrut)
 		prevMarginStrut = MarginStrut{}
+		bla.lineClamp.updateAfterLine(blockCursor)
+	}
+
+	// The copy that measures a text-fit leaves this to the block it is a copy of.
+	// Blink's hands its request for the relayout over to it (LayoutInlineChild,
+	// block_layout_algorithm.cc:699-725 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	if bla.space.IsNewFormattingContext && !bla.isMeasuringTextFit && bla.lineClamp.shouldRelayoutWithNoForcedTruncate() {
+		return bla.relayoutIgnoringLineClamp()
 	}
 
 	// CSS 2.1 §8.3.1: The bottom margin of an in-flow block box with a
@@ -2115,9 +2143,16 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// in the first balancing pass, where the margin counts toward the column
 	// block-size to be found.
 	breaksBeforeEnd := bla.space.HasKnownFragmentainerBlockSize() && bla.containerBuilder.HasInflowChildBreakInside() && !bla.containerBuilder.FoundColumnSpanner()
-	// While this block's offset is unresolved the strut may still move the
-	// block: whether it does depends on the block-size, below.
-	if !breaksBeforeEnd && !isBfcBlockOffsetUnresolved() {
+	if bla.lineClamp.isClamped {
+		// The content of a block whose lines are clamped ends where the clamp
+		// is, with no margins or floats (block_layout_algorithm.cc:1278-1287 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		blockCursor = bla.lineClamp.clampedOffset
+		prevMarginStrut = MarginStrut{}
+	} else if !breaksBeforeEnd && !isBfcBlockOffsetUnresolved() {
+		// While this block's offset is unresolved the strut may still move the
+		// block: whether it does depends on the block-size, below.
+		//
 		// The margin does not extend the box past the fragmentainer
 		// (block_layout_algorithm.cc:1328-1346 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -2151,8 +2186,11 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// intrinsic_block_size_ does for every new formatting context
 	// (block_layout_algorithm.cc:1255-1261 @
 	// d4ecdfed88f962439247c2ad36b8fe47805b1520).
+	// A box that clamps its lines does not extend past its floats, also when it
+	// is laid out without the clamp (:1296-1303 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	clearedBlock := blockCursor
-	if !breaksBeforeEnd && hasOwnFloats {
+	if !breaksBeforeEnd && hasOwnFloats && !bla.lineClamp.isLineClampContext() {
 		bfcCursor := bfcBlockOrigin + blockCursor
 		clearedBlockBfc := bla.containerBuilder.GetExclusionSpace().ClearanceOffset(css.ClearBoth, layoutunit.FromFloat64Round(bfcCursor), wdm).Float64()
 		clearedBlock = max(blockCursor, clearedBlockBfc-bfcBlockOrigin)
@@ -2479,6 +2517,11 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 		LogicalSize{InlineSize: contentInlineSize, BlockSize: finalBlockSize}, previousConsumedContentBlockSize(bla.space, declaredBlockStart))
 
 	result := bla.containerBuilder.Build()
+	if !bla.space.IsNewFormattingContext {
+		// block_layout_algorithm.cc:1541-1548 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad.
+		result.LinesUntilClamp = bla.lineClamp.linesUntilClamp()
+	}
 
 	// Self-collapsing: this block's BFC block-offset is still unresolved at
 	// the end of layout — a new formatting context or a fragment resumed

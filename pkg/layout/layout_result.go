@@ -22,6 +22,11 @@ type LayoutResult struct {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	IsSelfCollapsing bool
 
+	// LinesUntilClamp is the number of lines until the line clamp at the end
+	// of a block that is not a new formatting context, where its space clamps
+	// by lines. Mirrors LayoutResult::LinesUntilClamp.
+	LinesUntilClamp int
+
 	// Fragment is the physical fragment produced by layout.
 	// Contains the box's physical size and positioned children.
 	Fragment *PhysicalFragment
@@ -230,7 +235,8 @@ type LayoutResult struct {
 // never returned: where Blink aborts with it and the same algorithm's
 // HandleNonsuccessfulLayoutResult relays out (block_layout_algorithm.cc:
 // 617-626), louis14's BlockLayoutAlgorithm calls relayoutAndBreakEarlier
-// directly.
+// directly. So it does relayoutIgnoringLineClamp for
+// LayoutResultNeedsLineClampRelayout.
 // The consumers of a non-success status (BreakBeforeChildIfNeeded,
 // CalculateBreakAppealBefore) are ported so a producer can be added.
 type EStatus int

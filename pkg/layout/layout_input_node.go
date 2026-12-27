@@ -652,8 +652,7 @@ func (n *LayoutInputNode) hasUnsplittableScrollingOverflow() bool {
 // Clauses louis14 cannot express yet are omitted (same Blink cite):
 // IsInline (callers gate inline children separately, as Blink does at
 // fragmentation_utils.cc:336-339), IsSemiReplaced, IsOverscrollContainer,
-// fixed-positioned while printing, IsFrameSet, line-clamp, and
-// scroll-marker-group.
+// fixed-positioned while printing, IsFrameSet, and scroll-marker-group.
 func (n *LayoutInputNode) IsMonolithic(isWritingModeRoot bool) bool {
 	if isWritingModeRoot {
 		return true
@@ -661,7 +660,8 @@ func (n *LayoutInputNode) IsMonolithic(isWritingModeRoot bool) bool {
 	if n.style == nil {
 		return false
 	}
-	return n.hasUnsplittableScrollingOverflow() || n.style.ShouldApplySizeContainment()
+	return n.hasUnsplittableScrollingOverflow() || n.style.ShouldApplySizeContainment() ||
+		n.style.HasLineClamp() // layout_box.cc:3576 @ feb46ee808abee961e9321277b70b55697d3f8ad.
 }
 
 // IsFieldsetContainer reports whether this node is a <fieldset> laid out by

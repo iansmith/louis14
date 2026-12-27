@@ -371,7 +371,7 @@ func TestBalanceProbeLaysAtomicsOutInContentBox(t *testing.T) {
 	lineSpace := NewBlockLayoutAlgorithm(ctx, tree, space).newLineSpace(400, nil)
 	lb := NewLineBreaker(data, ctx, lineSpace, fonts, LineBreakerContent)
 
-	probe, _, finished := paragraphLineBreaker{lb: lb}.breakLines(layoutunit.New(250), maxLinesForBalance)
+	probe := paragraphLineBreaker{lb: lb}.breakLines(layoutunit.New(250), maxLinesForBalance, nil)
 	// Final layout with the lines broken at 250, as layoutInlineChildren breaks
 	// them after balancing. The probe's layouts of the atomics are not used.
 	lb.atomicLayouts = nil
@@ -385,8 +385,8 @@ func TestBalanceProbeLaysAtomicsOutInContentBox(t *testing.T) {
 		}
 		layout++
 	}
-	if probe != 2 || !finished || layout != 2 {
-		t.Errorf("lines at 250 in a 400px container: probe %d, layout %d, want 2 and 2", probe, layout)
+	if probe.numLines != 2 || probe.status != lineBreakFinished || layout != 2 {
+		t.Errorf("lines at 250 in a 400px container: probe %d, layout %d, want 2 and 2", probe.numLines, layout)
 	}
 }
 
