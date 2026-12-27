@@ -3,6 +3,7 @@ package render
 import (
 	"bytes"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -90,11 +91,11 @@ func TestDrawTextSegment_RightToLeftStringPath(t *testing.T) {
 		want  string // the strings drawn, joined
 	}{
 		{"no shape result", nil, func(layer *PaintLayer) { layer.Box.TextShapeResult = nil }, hebrewAndHanVisual},
-		{"a shadow", map[string]string{"text-shadow": "2px 2px blue"}, nil, hebrewAndHanVisual + hebrewAndHanVisual},
+		{"letter-spacing and a shadow", map[string]string{"letter-spacing": "2px", "text-shadow": "2px 2px blue"}, nil, hebrewAndHanVisual + hebrewAndHanVisual},
 		{"letter-spacing", map[string]string{"letter-spacing": "2px"}, nil, hebrewAndHanVisual},
 		{"emphasis marks", map[string]string{"text-emphasis-style": "dot"}, nil, hebrewAndHanVisual + "•••"}, // none over a bracket,
 		{"a first-line text-transform", nil, func(layer *PaintLayer) { layer.HasFirstLineTextTransform = true }, hebrewAndHanVisual},
-		{"a selected part", nil, func(layer *PaintLayer) {
+		{"a selected part with letter-spacing", map[string]string{"letter-spacing": "2px"}, func(layer *PaintLayer) {
 			layer.segmentInlineSize, layer.hasSegmentInlineSize = layer.Box.Width, true
 		}, hebrewAndHanVisual},
 	} {
@@ -155,21 +156,28 @@ func paintLine(t *testing.T, file, direction, content string) []byte {
 </style><div>`+content+`</div>`, 240, 80).Pix
 }
 
-// A word is painted as one, joined, whatever tags are in it.
+// A word is painted as one, joined, whatever tags are in it, and its shadow is
+// too.
 func TestRightToLeftText_JoinsOverTags(t *testing.T) {
 	for _, tt := range []struct{ name, file, direction, word, tagged string }{
 		{"right to left", kufiFace, "rtl", "ععع", "ع<span>ع</span>ع"},
 		{"in a left-to-right line", kufiFace, "ltr", "ععع", "ع<span>ع</span>ع"},
 		{"a ligature", naskhFace, "rtl", "علا", "ع<span>ل</span>ا"},
 		{"brackets", kufiFace, "rtl", "(عع]", "(<span>ع</span>ع]"},
+		{"left to right", serifFace, "ltr", "effi", "ef<span>f</span>i"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			want := paintLine(t, tt.file, tt.direction, tt.word)
-			if bytes.Equal(want, paintLine(t, tt.file, tt.direction, "")) {
-				t.Fatal("test premise: the word is painted")
-			}
-			if !bytes.Equal(paintLine(t, tt.file, tt.direction, tt.tagged), want) {
-				t.Errorf("%s is not painted as %s is", tt.tagged, tt.word)
+			for _, shadow := range []string{"none", "4px 4px blue", "4px 4px 3px blue"} {
+				paint := func(content string) []byte {
+					return paintLine(t, tt.file, tt.direction, `<div style="padding: 0; text-shadow: `+shadow+`">`+content+`</div>`)
+				}
+				want := paint(tt.word)
+				if bytes.Equal(want, paint("")) {
+					t.Fatal("test premise: the word is painted")
+				}
+				if !bytes.Equal(paint(tt.tagged), want) {
+					t.Errorf("text-shadow: %s: %s is not painted as %s is", shadow, tt.tagged, tt.word)
+				}
 			}
 		})
 	}
@@ -208,21 +216,21 @@ func TestLigatureOverTags_IsPaintedWithItsFirstCharacter(t *testing.T) {
 }
 
 // The edges of the parts of a right-to-left fragment are in the order of the
-// line, the first part's at the right, and where the parts' strings are drawn;
-// a part's text is in its own order.
+// line, the first part's at the right, and where the parts' glyphs are; a
+// part's text is in its own order.
 func TestHighlightPainter_RightToLeftParts(t *testing.T) {
 	for _, parts := range [][]string{
 		{"(א", "ב]", "人"},
-		{"T.", "o", "V."}, // each pair kerned as it is drawn
+		{"T.", "o", "V."}, // each pair kerned as it is drawn, also across parts
 	} {
 		s := strings.Join(parts, "")
 		t.Run(s, func(t *testing.T) {
 			r, _, _ := recordingRenderer(t)
 			layer := rightToLeftTextLayer(r, serif20, s)
 			fontID := r.fontIDForLayer(layer)
-			advance := func(s string) float64 { return r.measureSegmentAdvance(s, fontID, layer) }
-			if last := parts[2]; s[0] == 'T' && advance(last) == advance(layout.ReverseAndMirrorRunes(last)) {
-				t.Fatalf("test premise: %q is as wide in the other order", last)
+			// The advance of a part's glyphs in the fragment's shape result.
+			advance := func(seg selectionSegment) float64 {
+				return layer.Box.TextShapeResult.SubRange(seg.start, seg.end).Width
 			}
 			var segs []selectionSegment
 			end := 0
@@ -231,14 +239,19 @@ func TestHighlightPainter_RightToLeftParts(t *testing.T) {
 				end += len(part)
 			}
 			p := r.newHighlightPainter(layer, fontID, segs)
+			if alone := r.measureSegmentAdvance(layout.ReverseAndMirrorRunes(parts[2]), fontID, layer); s[0] == 'T' && advance(segs[2]) == alone {
+				t.Fatalf("test premise: %q is as wide when shaped alone", parts[2])
+			}
+			// The caret is measured from the right, so it is off by rounding.
+			same := func(a, b float64) bool { return math.Abs(a-b) <= 1e-9 }
 			x := 0.0
 			for i, seg := range slices.Backward(segs) {
 				left, right := p.partEdges(seg.start, seg.end)
-				if left.x != x {
+				if !same(left.x, x) {
 					t.Errorf("%q: the left edge is at %v, want %v", parts[i], left.x, x)
 				}
-				x += advance(layout.ReverseAndMirrorRunes(parts[i]))
-				if i > 0 && right.x != x {
+				x += advance(seg)
+				if i > 0 && !same(right.x, x) {
 					t.Errorf("%q: the right edge is at %v, want %v", parts[i], right.x, x)
 				}
 				if got := p.rangeBox(left, right).Text; got != parts[i] {

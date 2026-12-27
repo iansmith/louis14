@@ -3,6 +3,7 @@ package render
 import (
 	"bytes"
 	"image"
+	"image/color"
 	"maps"
 	"math"
 	"reflect"
@@ -26,23 +27,59 @@ type recordedGlyphs struct {
 
 // recordingDrawContext is a host's draw context that keeps the text calls
 // and the matrices the renderer gives it, and passes them on. origins has
-// where each of strings is drawn.
+// where each of strings is drawn, stringColors in what color.
 type recordingDrawContext struct {
 	textshape.DrawContext
 	glyphRuns []recordedGlyphs
 	strings   []string
 	origins   []textshape.Point
 	matrices  [][6]float64
+	// color is the current color, and pushed the colors Pop goes back to.
+	color        color.RGBA
+	pushed       []color.RGBA
+	placed       []placedGlyph // every glyph drawn
+	stringColors []color.RGBA
+}
+
+// placedGlyph is a glyph with the color it is drawn in and the point of the
+// page its origin is at.
+type placedGlyph struct {
+	fontID int32
+	glyph  uint32
+	at     textshape.Point
+	color  color.RGBA
+}
+
+func (dc *recordingDrawContext) SetColor(c color.Color) {
+	dc.color = color.RGBAModel.Convert(c).(color.RGBA)
+	dc.DrawContext.SetColor(c)
+}
+
+func (dc *recordingDrawContext) Push() {
+	dc.pushed = append(dc.pushed, dc.color)
+	dc.DrawContext.Push()
+}
+
+func (dc *recordingDrawContext) Pop() {
+	if last := len(dc.pushed) - 1; last >= 0 {
+		dc.color, dc.pushed = dc.pushed[last], dc.pushed[:last]
+	}
+	dc.DrawContext.Pop()
 }
 
 func (dc *recordingDrawContext) DrawGlyphs(fontID int32, glyphs []uint32, positions []textshape.Point) {
 	dc.glyphRuns = append(dc.glyphRuns, recordedGlyphs{fontID, slices.Clone(glyphs), slices.Clone(positions)})
+	for i, p := range positions {
+		x, y := dc.DrawContext.TransformPoint(p.X, p.Y)
+		dc.placed = append(dc.placed, placedGlyph{fontID, glyphs[i], textshape.Point{X: x, Y: y}, dc.color})
+	}
 	dc.DrawContext.DrawGlyphs(fontID, glyphs, positions)
 }
 
 func (dc *recordingDrawContext) recordText(s string, x, y float64) {
 	dc.strings = append(dc.strings, s)
 	dc.origins = append(dc.origins, textshape.Point{X: x, Y: y})
+	dc.stringColors = append(dc.stringColors, dc.color)
 }
 
 func (dc *recordingDrawContext) DrawText(s string, fontID int32, x, y float64) {
@@ -64,7 +101,7 @@ func (dc *recordingDrawContext) MultiplyMatrix(xx, yx, xy, yy, x0, y0 float64) {
 // and the context's image.
 func recordingRenderer(t *testing.T) (*Renderer, *recordingDrawContext, *image.RGBA) {
 	t.Helper()
-	target := image.NewRGBA(image.Rect(0, 0, 240, 80))
+	target := image.NewRGBA(image.Rect(0, 0, 240, 120))
 	rec := &recordingDrawContext{DrawContext: textshape.NewDrawContextForImage(target, newProvider())}
 	r := NewRendererForDrawContext(rec)
 	t.Cleanup(r.closeTempFonts)
@@ -85,7 +122,12 @@ func shapedTextLayer(r *Renderer, props map[string]string, s string) *PaintLayer
 // useCJKFace gives r's fonts the @font-face rule, with Noto Sans CJK as the
 // rule's source.
 func useCJKFace(r *Renderer, rule css.FontFaceRule) {
-	const file = "NotoSansCJKsc-Regular.otf"
+	useFace(r, rule, "NotoSansCJKsc-Regular.otf")
+}
+
+// useFace gives r's fonts the @font-face rule, with the font of file as the
+// rule's source.
+func useFace(r *Renderer, rule css.FontFaceRule, file string) {
 	rule.Src = []css.FontFaceSrcValue{{URL: css.CSSURIValue{Data: css.URLData{Relative: file, Absolute: file}}}}
 	rule.Weight, rule.Style = "normal", "normal"
 	r.SetFonts(text.DefaultFontConfig().WithUserFontFaces([]css.FontFaceRule{rule}, repoFontFetcher))
@@ -123,7 +165,7 @@ func wantGlyphRuns(r *Renderer, layer *PaintLayer, x, y float64) []recordedGlyph
 // drawWholeResult draws all of layer's shape result at (x, y).
 func drawWholeResult(r *Renderer, layer *PaintLayer, x, y float64) {
 	view := layer.Box.TextShapeResult.View()
-	r.drawShapeResult(r.dc, view, view.StartIndex(), view.EndIndex(), x, y, layer)
+	r.drawShapeResult(r.dc, view, view.StartIndex(), view.EndIndex(), x, y, textshape.Point{}, layer)
 }
 
 // The bloberizer makes a run of each font's glyphs, the second starting
@@ -246,14 +288,14 @@ func TestDrawShapeResult_SlicesDrawAsTheWhole(t *testing.T) {
 	r, rec, _ := recordingRenderer(t)
 	layer := shapedTextLayer(r, serif20, "abcd")
 	view := layer.Box.TextShapeResult.View()
-	r.drawShapeResult(r.dc, view, 0, 4, 10.5, 30, layer)
+	r.drawShapeResult(r.dc, view, 0, 4, 10.5, 30, textshape.Point{}, layer)
 	if len(rec.glyphRuns) != 1 || len(rec.glyphRuns[0].glyphs) != 4 {
 		t.Fatalf("the whole word: DrawGlyphs calls = %+v, want one call of four glyphs", rec.glyphRuns)
 	}
 	whole := rec.glyphRuns[0]
 	rec.glyphRuns = nil
-	r.drawShapeResult(r.dc, view, 0, 2, 10.5, 30, layer)
-	r.drawShapeResult(r.dc, view, 2, 4, 10.5, 30, layer)
+	r.drawShapeResult(r.dc, view, 0, 2, 10.5, 30, textshape.Point{}, layer)
+	r.drawShapeResult(r.dc, view, 2, 4, 10.5, 30, textshape.Point{}, layer)
 	want := []recordedGlyphs{
 		{whole.fontID, whole.glyphs[:2], whole.positions[:2]},
 		{whole.fontID, whole.glyphs[2:], whole.positions[2:]},
@@ -341,7 +383,7 @@ func TestDrawShapeResult_PaintsThePixelsOfTheString(t *testing.T) {
 
 // A plain fragment is painted from the shape result layout made, at its
 // baseline rounded to a whole pixel as the string's is
-// (drawTextStrWithSpacing), and its string is not shaped again.
+// (drawTextRunsWithSpacing), and its string is not shaped again.
 func TestDrawTextSegment_PlainTextDrawsItsShapeResult(t *testing.T) {
 	r, rec, _ := recordingRenderer(t)
 	layer := shapedTextLayer(r, serif20, twoFonts)
@@ -384,14 +426,10 @@ func TestDrawTextSegment_StringPath(t *testing.T) {
 	}{
 		{"no shape result", nil, "abcd", func(_ *Renderer, layer *PaintLayer) { layer.Box.TextShapeResult = nil }},
 		{"the result of another text", nil, "abcd", func(_ *Renderer, layer *PaintLayer) { layer.Box.Text = "abc" }},
-		{"a part of a fragment", nil, "abcd", func(_ *Renderer, layer *PaintLayer) {
-			layer.segmentInlineSize, layer.hasSegmentInlineSize = layer.Box.Width, true
-		}},
 		{"letter-spacing", map[string]string{"letter-spacing": "2px"}, "abcd", nil},
 		{"word-spacing", map[string]string{"word-spacing": "3px"}, "ab cd", nil},
 		{"a tab", map[string]string{"white-space": "pre"}, "ab\tcd", nil},
 		{"synthesized small caps", map[string]string{"font-variant-caps": "small-caps"}, "abcd", nil},
-		{"a shadow", map[string]string{"text-shadow": "2px 2px blue"}, "abcd", nil},
 		{"a first-line text-transform", nil, "abcd", func(_ *Renderer, layer *PaintLayer) { layer.HasFirstLineTextTransform = true }},
 		{"font-variant-alternates", nil, "abcd", func(_ *Renderer, layer *PaintLayer) {
 			layer.FontVariantAlternates = []textshape.FontFeature{feature("salt", 1)}

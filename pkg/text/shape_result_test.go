@@ -667,6 +667,67 @@ func TestShapeResultCachedPositionForOffsetLigature(t *testing.T) {
 	}
 }
 
+// CaretPositionForOffset: the end of the glyphs before the offset, and inside
+// a ligature the ligature's advance shared out evenly among its graphemes.
+func TestShapeResultCaretPositionForOffset(t *testing.T) {
+	const ligature = "e\u0301ffix" // a cluster of two characters, "ffi", "x"
+	for _, direction := range bothDirections {
+		text := ligature
+		if direction == geometry.DirectionRTL {
+			text = "xiffe\u0301" // HarfBuzz forms Latin ligatures from left to right
+		}
+		result := shapeText(ligatureFont(), text, direction, 0, -1)
+		ends := GraphemeClusterEnds(text)
+		clusters := result.Clusters()
+		if len(clusters) != 3 {
+			t.Fatalf("test premise: %v has %d clusters, want 3", direction, len(clusters))
+		}
+		// The three letters of the ligature are clusters of one byte each.
+		want := map[int]float64{len(text): result.Width}
+		before := 0.0
+		for _, c := range clusters {
+			for i := c.Start; i < c.End; i++ {
+				want[i] = before
+				if text[c.Start:c.End] != "e\u0301" {
+					want[i] += c.Advance * float64(i-c.Start) / 3
+				}
+			}
+			before += c.Advance
+		}
+		for offset, x := range want {
+			if direction == geometry.DirectionRTL {
+				x = result.Width - x
+			}
+			if got := result.CaretPositionForOffset(offset, ends); !nearlyEqual(got, x) {
+				t.Errorf("%v: offset %d is at %v, want %v", direction, offset, got, x)
+			}
+		}
+	}
+}
+
+// CaretPositionForOffset walks the runs of the result, and takes the offsets
+// of its text also when the result does not start with it.
+func TestShapeResultCaretPositionForOffsetRuns(t *testing.T) {
+	for _, tc := range []struct {
+		direction geometry.Direction
+		want      []float64
+	}{
+		{geometry.DirectionLTR, []float64{0, 1, 3, 7, 15}},
+		{geometry.DirectionRTL, []float64{15, 14, 12, 8, 0}},
+	} {
+		result := advancesResult(tc.direction, "first", 3, 1, 2)
+		advancesResult(tc.direction, "second", 5, 4, 8).CopyRange(5, 7, result)
+		if len(result.Runs) != 2 {
+			t.Fatalf("test premise: the result has %d runs, want 2", len(result.Runs))
+		}
+		for i, want := range tc.want {
+			if got := result.CaretPositionForOffset(3+i, GraphemeClusterEnds("1234567")); got != want {
+				t.Errorf("%v: offset %d is at %v, want %v", tc.direction, 3+i, got, want)
+			}
+		}
+	}
+}
+
 // CachedWidth takes the offsets of the text, also in a result that does not
 // start with it (ShapeResult::CachedWidth, shape_result.h:180-184).
 func TestShapeResultCachedWidth(t *testing.T) {

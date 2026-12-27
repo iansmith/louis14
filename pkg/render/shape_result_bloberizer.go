@@ -86,9 +86,10 @@ func (b *shapeResultBloberizer) blobs() []blobRun { return b.runs }
 
 // drawShapeResult draws on dc the glyphs of view whose characters are in
 // [from, to), with the origin of view's text at (x, y), in the fonts of
-// layer's text. It is Font::DrawText (font.cc:98-118): fill a bloberizer, then
-// draw its blobs (DrawTextBlobs, shaping/shape_result_bloberizer.cc:641-695),
-// one DrawGlyphs call for each.
+// layer's text. offset, a shadow's, moves each glyph in the space it is drawn
+// in (drawFragmentText). It is Font::DrawText (font.cc:98-118): fill a
+// bloberizer, then draw its blobs (DrawTextBlobs,
+// shaping/shape_result_bloberizer.cc:641-695), one DrawGlyphs call for each.
 //
 // Each run's font is opened at layer's font size: a run of pkg/text has a
 // font path and no size, and openFont gives the size the string path draws
@@ -100,32 +101,32 @@ func (b *shapeResultBloberizer) blobs() []blobRun { return b.runs }
 // upright glyphs, as the text-overflow string of a sideways fragment may
 // have, is drawn turned back a quarter about (x, y), as DrawTextBlobs draws a
 // kRotateCanvasUpright blob (:655-671).
-func (r *Renderer) drawShapeResult(dc textshape.DrawContext, view *text.ShapeResultView, from, to int, x, y float64, layer *PaintLayer) {
+func (r *Renderer) drawShapeResult(dc textshape.DrawContext, view *text.ShapeResultView, from, to int, x, y float64, offset textshape.Point, layer *PaintLayer) {
 	for _, run := range fillGlyphs(view, from, to).blobs() {
 		fontID := r.openFont(run.fontPath, layer.FontSize)
 		if fontID < 0 {
 			// shapeResultToDraw gives no view with such a run.
 			continue
 		}
-		dx := x
+		dx, dy := x+offset.X, y+offset.Y
 		if !run.isHorizontal {
 			dx += verticalBaselineXOffset(run.fontPath, layer.FontSize)
 		}
-		// The canvas is slanted about the baseline y, so a glyph off that
+		// The canvas is slanted about the baseline dy, so a glyph off that
 		// baseline is moved back by what the slant moves its origin.
 		skewX := syntheticItalicSkewXOfFace(run.fontPath, layer)
 		for i := range run.positions {
 			p := &run.positions[i]
 			p.X += dx - skewX*p.Y
-			p.Y += y
+			p.Y += dy
 		}
 		dc.Push()
-		if !run.isHorizontal && (layer.IsSidewaysRL || layer.IsSidewaysLR) {
+		if !run.isHorizontal && layer.isSideways() {
 			// A quarter turn counterclockwise about (x, y).
 			dc.MultiplyMatrix(0, -1, 1, 0, x-y, x+y)
 		}
 		if skewX != 0 {
-			slantAboutBaseline(dc, skewX, y)
+			slantAboutBaseline(dc, skewX, dy)
 		}
 		dc.DrawGlyphs(fontID, run.glyphs, run.positions)
 		dc.Pop()

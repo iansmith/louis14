@@ -35,6 +35,15 @@ func verticalTextLayer(r *Renderer, props map[string]string, sideways bool, s st
 	return layer
 }
 
+// mixedTextLayer is a verticalTextLayer whose one fragment has upright and
+// sideways characters, as an ellipsis' may.
+func mixedTextLayer(r *Renderer, props map[string]string, s string) *PaintLayer {
+	layer := verticalTextLayer(r, props, true, s)
+	layer.Box.TextShapeResult = text.NewHarfBuzzShaper(s).Shape(r.fontOfLayer(layer), text.FontDescription{
+		Size: layer.FontSize, Features: layer.FontFeatures, Orientation: css.FontOrientationVerticalMixed}, geometry.DirectionLTR, 0, len(s))
+	return layer
+}
+
 // mapped is p under matrices, the last one applied first.
 func mapped(matrices [][6]float64, p textshape.Point) textshape.Point {
 	for _, m := range slices.Backward(matrices) {
@@ -139,10 +148,8 @@ func TestDrawTextSegment_VerticalTextDrawsItsShapeResult(t *testing.T) {
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestDrawTextSegment_UprightRunOfSidewaysFragment(t *testing.T) {
 	r, rec, _ := recordingRenderer(t)
-	layer := verticalTextLayer(r, map[string]string{"writing-mode": "vertical-rl"}, true, twoFonts)
-	result := text.NewHarfBuzzShaper(twoFonts).Shape(r.fontOfLayer(layer), text.FontDescription{
-		Size: layer.FontSize, Features: layer.FontFeatures, Orientation: css.FontOrientationVerticalMixed}, geometry.DirectionLTR, 0, len(twoFonts))
-	layer.Box.TextShapeResult = result
+	layer := mixedTextLayer(r, map[string]string{"writing-mode": "vertical-rl"}, twoFonts)
+	result := layer.Box.TextShapeResult
 	r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
 	if len(result.Runs) != 2 || len(rec.glyphRuns) != 2 || len(rec.matrices) != 2 {
 		t.Fatalf("%d runs in %d DrawGlyphs calls under %d matrices, want 2 of each", len(result.Runs), len(rec.glyphRuns), len(rec.matrices))
