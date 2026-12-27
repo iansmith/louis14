@@ -223,3 +223,31 @@ test("shadow host", snaps, "<div id=h></div>",
 
 test("computed style", snaps + "#c::column{scroll-snap-align:center end;scroll-margin:1px;color:red}", multicol(1),
 	({ c }) => { const s = getComputedStyle(c, "::column"); offsets.push(s.scrollSnapAlign, s.scrollMarginLeft, s.color, s.scrollSnapStop); });
+
+// ::column::scroll-marker is another pseudo-element than ::column.
+for (const [name, css] of [
+	["without alignment", start + "#c::column::scroll-marker{scroll-snap-align:none}"],
+	["with a margin", start + "#c::column::scroll-marker{scroll-margin:30px}"],
+	["alone", snaps + "#c::column::scroll-marker{scroll-snap-align:start}"],
+])
+	test("scroll marker of a column, " + name, css, multicol(4), ({ c }) => { scrolls(c, [60,160]); });
+
+const sized = snaps + "#w{container-type:inline-size;width:500px} ", sizedMulticol = "<div id=w>" + multicol(4) + "</div>";
+const query = (condition) => "@container " + condition + "{#c::column{scroll-snap-align:start}}";
+for (const [name, css] of [
+	["ancestor", sized + query("(min-width:400px)")],
+	["no container", snaps + query("(min-width:1px)")],
+	["multicol", sized + "#c{container-type:inline-size} " + query("(max-width:200px)")],
+	["multicol too small", sized + "#c{container-type:inline-size} " + query("(min-width:400px)")],
+	["named ancestor", sized + "#w{container-name:w} #c{container-type:inline-size} " + query("w (min-width:400px)")],
+])
+	test("container query, " + name, css, sizedMulticol, ({ c }) => { scrolls(c, [60]); });
+
+// Chrome computes the style again only when it lays the multicol out, which
+// the new column-width makes it do.
+test("container query, width changed", sized + query("(min-width:900px)"), sizedMulticol,
+	({ c, w }) => { scrolls(c, [60]); w.style.width = "900px"; c.style.columnWidth = "100px"; at(); });
+
+for (const selector of ["::column", "#c::column", "#c::before::column"])
+	test("multicol ::before, " + selector, snaps + "#c>*{height:400px} #c::before{content:'';display:block;height:100px;columns:1} " +
+		selector + "{scroll-snap-align:start}", "<div id=c><div></div></div>", ({ c }) => { scrolls(c, [60], true); });
