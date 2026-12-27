@@ -99,6 +99,38 @@ func TestShape_WholePixelAdvances(t *testing.T) {
 	}
 }
 
+// HarfBuzz makes a space character the font has no glyph for from the glyph of
+// U+0020 and a width of its own: a part of the em, the width of a digit or of a
+// full stop, or half that of U+0020. It is rounded as any glyph's. The widths are
+// Chrome 159's.
+func TestShape_WholePixelFallbackSpaces(t *testing.T) {
+	useOwnFontSlots(t)
+	setSubpixelPositioning(t, false)
+	const spaces = "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
+	fontPath := bundled("AtkinsonHyperlegible-Regular.ttf")
+	font := DefaultFontConfig().NewFontForPath(fontPath)
+	for _, tc := range []struct {
+		size float64
+		want []float64
+	}{
+		{16, []float64{8, 16, 8, 16, 5, 4, 3, 10, 3, 3, 1, 2, 4, 16}},
+		{17, []float64{9, 17, 9, 17, 6, 4, 3, 11, 3, 3, 1, 3, 4, 17}},
+		{18, []float64{9, 18, 9, 18, 6, 5, 3, 12, 4, 4, 1, 3, 4, 18}},
+		{20, []float64{10, 20, 10, 20, 7, 5, 3, 13, 4, 4, 1, 3, 4, 20}},
+		{20.4, []float64{10, 20, 10, 20, 7, 5, 3, 13, 4, 4, 1, 3, 5, 20}},
+		{24, []float64{12, 24, 12, 24, 8, 6, 4, 16, 5, 5, 2, 4, 5, 24}},
+	} {
+		for i, c := range []rune(spaces) {
+			// After "é" the space's index among the characters is not its byte
+			// offset.
+			got := advancesOf(font.Shape("é"+string(c), nil, tc.size, nil))
+			if len(got) != 2 || got[1] != tc.want[i] {
+				t.Errorf("%vpx %U: advances %v, want %v for the space", tc.size, c, got, tc.want[i])
+			}
+		}
+	}
+}
+
 // The widths of a text follow the setting each time it changes: what was
 // measured with the other value is not used.
 func TestSetSubpixelPositioning_BothWays(t *testing.T) {
@@ -220,6 +252,7 @@ func TestShapeUprightVertical_WholePixels(t *testing.T) {
 		{"a placed mark, between two sizes", bundled("LiberationSerif-Regular.ttf"), "x\u0323y", 20.4, nil},
 		{"a mark with an advance", bundled("NotoSansDevanagari-Regular.ttf"), "\u0915\u0902", 21, nil},
 		{"a subscript consonant", bundled("NotoSansKhmer-Regular.ttf"), "\u1780\u17d2\u1781", 21, nil},
+		{"spaces the font has no glyphs for", bundled("AtkinsonHyperlegible-Regular.ttf"), "\u2004\u2005\u2008\u2009\u202f", 17, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			font := DefaultFontConfig().NewFontForPath(tc.fontPath)
@@ -378,5 +411,21 @@ func TestMeasureText_UnopenedFontWholePixels(t *testing.T) {
 				t.Errorf("%q %vpx: MeasureText gives %v, want the glyphs' %v", text, size, got.Float64(), want)
 			}
 		}
+	}
+}
+
+// A string painted for an upright shape result starts where that has its first
+// glyph. Where the string's first glyph is another, as for a vowel sign the
+// string puts before its consonant, that one's place says nothing.
+func TestUprightVerticalOffsetX_FirstGlyph(t *testing.T) {
+	setSubpixelPositioning(t, false)
+	fontPath := bundled("NotoSansDevanagari-Regular.ttf")
+	const size, consonant = 40, "\u0915"
+	alone, ok := UprightVerticalOffsetX(consonant, fontPath, size, nil)
+	if !ok || alone >= 0 {
+		t.Errorf("a consonant: %v, %v, want an offset to the left", alone, ok)
+	}
+	if got, ok := UprightVerticalOffsetX(consonant+"\u093f", fontPath, size, nil); ok {
+		t.Errorf("a vowel sign before its consonant: %v, want none", got)
 	}
 }
