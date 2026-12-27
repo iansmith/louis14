@@ -475,7 +475,7 @@ func (n *LayoutInputNode) IsAnonymous() bool {
 // (core/layout/layout_block_flow.cc:157-168 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (n *LayoutInputNode) canContainFirstFormattedLine() bool {
-	if !n.IsAnonymous() || n.parent == nil || n.Style() == nil || n.Style().GetDisplay() != css.DisplayBlock {
+	if n.parent == nil || !isAnonymousBlockFlow(n) {
 		return true
 	}
 	// A details has its first summary apart from the block that holds the

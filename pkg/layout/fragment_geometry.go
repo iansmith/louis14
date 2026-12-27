@@ -874,7 +874,7 @@ func CalculateInitialFragmentGeometry(
 	var measuredSizes, ratioSizes func() MinMaxSizes
 	ensureSizes := func() {
 		if measuredSizes == nil {
-			measuredSizes, ratioSizes = lazyContentSizes(ctx, node, space, geom, false)
+			measuredSizes, ratioSizes = lazyContentSizes(ctx, node, space, geom, minMaxSizesInput{})
 		}
 	}
 	contentSizes := func() MinMaxSizes {

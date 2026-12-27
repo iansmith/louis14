@@ -175,11 +175,8 @@ func (bla *BlockLayoutAlgorithm) childAvailableBlockSize(wdm WritingDirectionMod
 // dedicated one the multicol passes in (CreateConstraintSpaceForFragmentainer,
 // fragmentation_utils.cc:1388, :1393 @ a9f50e522efa). So does an anonymous
 // block (a block-in-inline split, say), so that the percentages reach the
-// real containing block: LayoutObject::IsAnonymousBlockFlow
-// (core/layout/layout_object.h:1334-1338 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which a fieldset's anonymous
-// content box, a flow root, is not. Any other block gives its child
-// available block size, and when that is indefinite, its own
+// real containing block (isAnonymousBlockFlow). Any other block gives its
+// child available block size, and when that is indefinite, its own
 // percentage-resolution block-size if it passes it through: in a
 // quirks-mode document, most auto-height boxes
 // (https://quirks.spec.whatwg.org/#the-percentage-height-calculation-quirk).
@@ -202,13 +199,22 @@ func childPercResolutionBlockSize(bla *BlockLayoutAlgorithm, childAvailableBlock
 	if bla.space.IsBlockSizeIndefinite() || bla.node == nil {
 		return Indefinite
 	}
-	if (bla.node.isAnonymous && bla.style.GetDisplay() == css.DisplayBlock) ||
+	if isAnonymousBlockFlow(bla.node) ||
 		(!isTableCellChild(bla.node) && useParentPercentageResolutionBlockSizeForChildren(bla.node)) {
 		return spacePercentageBlockSize
 	}
 	// Otherwise an auto block-size gives children an indefinite percentage
 	// block-size.
 	return Indefinite
+}
+
+// isAnonymousBlockFlow reports whether n is an anonymous block, which a
+// fieldset's anonymous content box, a flow root, is not. Mirrors
+// LayoutObject::IsAnonymousBlockFlow (core/layout/layout_object.h:1382-1386 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1334-1338 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isAnonymousBlockFlow(n *LayoutInputNode) bool {
+	return n.IsAnonymous() && n.Style() != nil && n.Style().GetDisplay() == css.DisplayBlock
 }
 
 // calculateQuirkyBodyMarginBlockSum returns the block margins of a <body>

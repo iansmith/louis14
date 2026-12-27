@@ -15,25 +15,39 @@ import (
 //
 // Mirrors Blink's ComputeMinMaxSizes (layout_box.h).
 func ComputeMinMaxSizes(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace) MinMaxSizes {
-	return computeMinMaxSizesImpl(ctx, node, space, false)
+	return computeMinMaxSizesImpl(ctx, node, space, minMaxSizesInput{})
 }
 
-// computeMinMaxSizesImpl is ComputeMinMaxSizes plus the column-BFC bit.
-// isInColumnBfc means this node's content lives in a multicol container's
-// column formatting context, so valid column-span:all children are NOT column
-// content and must be excluded from the measurement. Blink threads this bit as
-// ConstraintSpace::IsInColumnBfc() — set by CreateConstraintSpaceForMinMax
-// (column_layout_algorithm.cc:1896-1904 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
-// and inherited by non-new-FC descendant spaces. Louis14's ConstraintSpace has
-// no such field (out of scope for LOU-364), so the bit is threaded as a
-// parameter within this file, with the same propagation rules.
-func computeMinMaxSizesImpl(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace, isInColumnBfc bool) MinMaxSizes {
+// minMaxSizesInput is what a box's parent tells the measurement of the box
+// about the formatting context they share.
+type minMaxSizesInput struct {
+	// The max-content inline sizes of the floats beside an anonymous block,
+	// which its parent has met before it. Mirrors
+	// MinMaxSizesInput::float_left_inline_size and float_right_inline_size
+	// (core/layout/layout_input_node.h:33-55 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	floatLeftInlineSize, floatRightInlineSize float64
+
+	// isInColumnBfc means the box's content lives in a multicol container's
+	// column formatting context, so valid column-span:all children are NOT
+	// column content and must be excluded from the measurement. Blink threads
+	// this bit as ConstraintSpace::IsInColumnBfc(), set by
+	// CreateConstraintSpaceForMinMax (column_layout_algorithm.cc:1896-1904 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and inherited by non-new-FC
+	// descendant spaces. Louis14's ConstraintSpace has no such field (out of
+	// scope for LOU-364), so it is threaded here, with the same propagation
+	// rules.
+	isInColumnBfc bool
+}
+
+// computeMinMaxSizesImpl is ComputeMinMaxSizes with an input.
+func computeMinMaxSizesImpl(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace, input minMaxSizesInput) MinMaxSizes {
 	style := node.Style()
 	if style == nil {
 		return MinMaxSizes{}
 	}
 	geom := NodeFragmentGeometry(node, style, space.WritingDirection)
-	measured, contentSizes := lazyContentSizes(ctx, node, space, geom, isInColumnBfc)
+	measured, contentSizes := lazyContentSizes(ctx, node, space, geom, input)
 	return computeMinMaxSizesOfGeometry(ctx, node, space, geom, measured, contentSizes, false)
 }
 
@@ -146,13 +160,12 @@ func computeMinMaxSizesOfGeometry(ctx *LayoutContext, node *LayoutInputNode, spa
 // keyword is the content sizes its min-content and max-content lengths resolve
 // against (min_max_sizes_func(kContent)): a replaced box's natural ones, else
 // the measured ones, or those its preferred aspect ratio transfers.
-// isInColumnBfc: see computeMinMaxSizesImpl.
-func lazyContentSizes(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace, geom FragmentGeometry, isInColumnBfc bool) (measured, keyword func() MinMaxSizes) {
+func lazyContentSizes(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace, geom FragmentGeometry, input minMaxSizesInput) (measured, keyword func() MinMaxSizes) {
 	style := node.Style()
 	wdm := space.WritingDirection
 	measured = lazyOnce(func() MinMaxSizes {
 		// Size containment is applied by the measurement itself.
-		return measureNodeContentMinMax(node, ctx, style, wdm, space, isInColumnBfc)
+		return measureNodeContentMinMax(node, ctx, style, wdm, space, input)
 	})
 	keyword = lazyOnce(func() MinMaxSizes {
 		if node.IsReplaced() {
@@ -362,7 +375,7 @@ func ratioAutomaticMinInlineSize(ctx *LayoutContext, node *LayoutInputNode, wdm 
 func flexItemContribution(ctx *LayoutContext, child *LayoutInputNode, space ConstraintSpace, geom FragmentGeometry, stretchAvailable float64) (MinMaxSizes, func() MinMaxSizes) {
 	style := child.Style()
 	wdm := space.WritingDirection
-	measured, contentSizes := lazyContentSizes(ctx, child, space, geom, false)
+	measured, contentSizes := lazyContentSizes(ctx, child, space, geom, minMaxSizesInput{})
 
 	stretched := stretchAvailable != Indefinite
 	if child.IsReplaced() {
@@ -467,7 +480,7 @@ func applyMinMaxInlineSizes(ctx *LayoutContext, node *LayoutInputNode, wdm Writi
 		intrinsic := content
 		if isUsableAspectRatio(style.GetAspectRatio()) {
 			intrinsic = func() MinMaxSizes {
-				return measureNodeContentMinMax(node, ctx, style, wdm, space, false)
+				return measureNodeContentMinMax(node, ctx, style, wdm, space, minMaxSizesInput{})
 			}
 		}
 		sizes.Encompass(intrinsic().MinContent)
@@ -585,9 +598,8 @@ func handlesSizeContainmentItself(node *LayoutInputNode, style *css.Style) bool 
 // min-content from contentMinimumInlineSize, whatever the measure, size
 // containment included (BlockNode::ComputeMinMaxSizes, block_node.cc:1070-1081
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-// isInColumnBfc: see computeMinMaxSizesImpl.
-func measureNodeContentMinMax(node *LayoutInputNode, ctx *LayoutContext, style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, isInColumnBfc bool) MinMaxSizes {
-	sizes := computeMinMaxSizesWithAlgorithm(node, ctx, style, wdm, space, isInColumnBfc)
+func measureNodeContentMinMax(node *LayoutInputNode, ctx *LayoutContext, style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, input minMaxSizesInput) MinMaxSizes {
+	sizes := computeMinMaxSizesWithAlgorithm(node, ctx, style, wdm, space, input)
 	if node.IsSlider() || html.IsTextField(node.DOMNode) {
 		if minSize, ok := contentMinimumInlineSize(node, wdm, NodeFragmentGeometry(node, style, wdm)); ok {
 			sizes.MinContent = minSize
@@ -602,8 +614,7 @@ func measureNodeContentMinMax(node *LayoutInputNode, ctx *LayoutContext, style *
 // computeMinMaxSizesImpl, computeContentMinMaxSizes, and the fit-content()
 // evaluation. Mirrors Blink's ComputeMinMaxSizesWithAlgorithm dispatch to the
 // display type's layout algorithm (flex, grid, multicol, block/inline).
-// isInColumnBfc: see computeMinMaxSizesImpl.
-func computeMinMaxSizesWithAlgorithm(node *LayoutInputNode, ctx *LayoutContext, style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, isInColumnBfc bool) MinMaxSizes {
+func computeMinMaxSizesWithAlgorithm(node *LayoutInputNode, ctx *LayoutContext, style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, input minMaxSizesInput) MinMaxSizes {
 	// Size containment: a contain-intrinsic inline length is the intrinsic
 	// size whatever the algorithm (CalculateMinMaxSizesIgnoringChildren,
 	// length_utils.cc:1904-1915; GridLayoutAlgorithm::ComputeMinMaxSizes,
@@ -654,10 +665,10 @@ func computeMinMaxSizesWithAlgorithm(node *LayoutInputNode, ctx *LayoutContext, 
 		return measureGridMinMax(node, ctx, space)
 	} else if hasOnlyInlineChildren(node) {
 		// Inline formatting context: measure via line breaker.
-		return measureInlineMinMax(node, ctx, space)
+		return measureInlineMinMax(node, ctx, space, input)
 	}
 	// Block formatting context: take max of children's sizes.
-	return measureBlockMinMax(node, ctx, space, isInColumnBfc)
+	return measureBlockMinMax(node, ctx, space, input)
 }
 
 // measureMulticolMinMax computes the intrinsic min/max inline sizes of a
@@ -690,9 +701,9 @@ func measureMulticolMinMax(node *LayoutInputNode, ctx *LayoutContext, space Cons
 	switch {
 	case contained:
 	case hasOnlyInlineChildren(node):
-		result = measureInlineMinMax(node, ctx, space)
+		result = measureInlineMinMax(node, ctx, space, minMaxSizesInput{})
 	default:
-		result = measureBlockMinMax(node, ctx, space, true)
+		result = measureBlockMinMax(node, ctx, space, minMaxSizesInput{isInColumnBfc: true})
 	}
 
 	// 2. column-width min/max rules (cla.cc:458-471).
@@ -794,7 +805,7 @@ func ComputeSpannersMinMaxSizes(searchParent *LayoutInputNode, ctx *LayoutContex
 
 // measureInlineMinMax computes min/max content sizes for a node with
 // only inline-level children by running the line breaker in both modes.
-func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space ConstraintSpace) MinMaxSizes {
+func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space ConstraintSpace, input minMaxSizesInput) MinMaxSizes {
 	fonts := ctx.FontConfig
 	wdm := space.WritingDirection
 	itemsData := prepareInlineSizing(node, fonts, wdm.Dir)
@@ -861,7 +872,7 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 			// min-content (LineBreaker::HandleBlockInInline →
 			// ComputeMinMaxContentSizeForBlockChild, inline/
 			// line_breaker.cc:3293-3296 @ a9f50e522efa).
-			min, max := childInlineContribution(ctx, line.Results[0].Item.LayoutNode, space, availBlock, blockForPct, false)
+			min, max := childInlineContribution(ctx, line.Results[0].Item.LayoutNode, space, availBlock, blockForPct, minMaxSizesInput{})
 			blockInInlineMax[line.Results[0].Item] = max
 			minContent = math.Max(minContent, min+lineIndent)
 			continue
@@ -883,7 +894,7 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	maxLB.textIndent = indent
 	maxLB.useFirstLineStyle = minLB.useFirstLineStyle
 	var maxContent float64
-	cbDirection := node.Style().GetDirection()
+	maxSizeOfLines := newFloatsMaxSize(node.Style().GetDirection(), input)
 	for isFirstLine := true; ; isFirstLine = false {
 		maxLB.setLineIndent(isFirstLine)
 		lineIndent := maxLB.appliedTextIndent
@@ -894,7 +905,7 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 			maxContent = math.Max(maxContent, blockInInlineMax[line.Results[0].Item]+lineIndent)
 			continue
 		}
-		maxContent = floatsMaxSizeForLine(lineFloats(ctx, &line, space, availBlock, blockForPct), cbDirection, line.Width+lineIndent, maxContent)
+		maxContent = maxSizeOfLines.computeMaxSizeForLine(lineFloats(ctx, &line, space, availBlock, blockForPct), line.Width+lineIndent, maxContent)
 	}
 
 	// A negative inline-end margin or text-indent can make min > max: the
@@ -941,36 +952,50 @@ func lineFloats(ctx *LayoutContext, line *LineInfo, space ConstraintSpace, avail
 		if r.Item.Type != InlineItemFloat || r.Item.LayoutNode == nil || r.Item.LayoutNode.Style() == nil {
 			continue
 		}
-		min, max := childInlineContribution(ctx, r.Item.LayoutNode, space, availBlock, blockForPct, false)
+		min, max := childInlineContribution(ctx, r.Item.LayoutNode, space, availBlock, blockForPct, minMaxSizesInput{})
 		floats = append(floats, inlineFloat{style: r.Item.LayoutNode.Style(), min: min, max: max})
 	}
 	return floats
 }
 
-// floatsMaxSizeForLine folds one max-content line into maxInlineSize: the
+// floatsMaxSize computes the max-content size of lines with floats. Port of
+// FloatsMaxSize (core/layout/inline/inline_node.cc:1990-2046 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+type floatsMaxSize struct {
+	cbDirection css.Direction
+	// The sum of the floats beside the next line that has a float itself.
+	floatsInlineSize float64
+}
+
+func newFloatsMaxSize(cbDirection css.Direction, input minMaxSizesInput) *floatsMaxSize {
+	return &floatsMaxSize{cbDirection: cbDirection, floatsInlineSize: input.floatLeftInlineSize + input.floatRightInlineSize}
+}
+
+// computeMaxSizeForLine folds one max-content line into maxInlineSize: the
 // line's floats sit beside its content, so their max-content sizes add to
 // the line width, except that a float clearing the previous float's side
-// starts a new row. Port of FloatsMaxSize::ComputeMaxSizeForLine
-// (inline_node.cc:2025-2059 @ d4ecdfed88f962439247c2ad36b8fe47805b1520).
-// Blink's MinMaxSizesFloatInput (floats preceding the inline content in the
-// parent block) has no louis14 analog: measureBlockMinMax flushes floats
-// before each in-flow child.
-func floatsMaxSizeForLine(floats []inlineFloat, cbDirection css.Direction, lineInlineSize, maxInlineSize float64) float64 {
-	floatsInlineSize := 0.0
+// starts a new row. The floats before the inline content count only with the
+// first line that has a float.
+func (m *floatsMaxSize) computeMaxSizeForLine(floats []inlineFloat, lineInlineSize, maxInlineSize float64) float64 {
+	if len(floats) == 0 {
+		return math.Max(maxInlineSize, lineInlineSize)
+	}
 	previous := css.FloatNone
 	for _, f := range floats {
-		clear := f.style.Clear(cbDirection)
+		clear := f.style.Clear(m.cbDirection)
 		if (previous == css.FloatLeft && (clear == css.ClearBoth || clear == css.ClearLeft)) ||
 			(previous == css.FloatRight && (clear == css.ClearBoth || clear == css.ClearRight)) {
-			maxInlineSize = math.Max(maxInlineSize, lineInlineSize+floatsInlineSize)
-			floatsInlineSize = 0
+			maxInlineSize = math.Max(maxInlineSize, lineInlineSize+m.floatsInlineSize)
+			m.floatsInlineSize = 0
 		}
 		// A negative margin that moves the float outside the content area
 		// must not affect the content size.
-		floatsInlineSize += math.Max(f.max, 0)
-		previous = f.style.Floating(cbDirection)
+		m.floatsInlineSize += math.Max(f.max, 0)
+		previous = f.style.Floating(m.cbDirection)
 	}
-	return math.Max(maxInlineSize, lineInlineSize+floatsInlineSize)
+	maxInlineSize = math.Max(maxInlineSize, lineInlineSize+m.floatsInlineSize)
+	m.floatsInlineSize = 0
+	return maxInlineSize
 }
 
 // contentMinimumInlineSize is the content-box min-content size a percentage
@@ -1022,7 +1047,7 @@ func computeContentMinMaxSizes(ctx *LayoutContext, node *LayoutInputNode, space 
 	// no in-flow content; measureNodeContentMinMax applies it (grid and
 	// multicol keep their tracks / column formula), and the min-width /
 	// max-width clamps below still apply.
-	result := measureNodeContentMinMax(node, ctx, style, wdm, space, false)
+	result := measureNodeContentMinMax(node, ctx, style, wdm, space, minMaxSizesInput{})
 
 	// Apply the min/max inline-size constraints (but NOT the explicit
 	// inline-size).
@@ -1602,7 +1627,7 @@ func buildParallelChildMinMaxSpace(space ConstraintSpace, childWDM WritingDirect
 // width, all floats fit beside each other). Min-content = max single float
 // inline size (floats can always stack when width is insufficient).
 //
-// isInColumnBfc excludes valid column-span:all children from the
+// input.isInColumnBfc excludes valid column-span:all children from the
 // measurement — set when measuring a multicol container's column content,
 // whose spanners are encompassed separately (measureMulticolMinMax). Mirrors
 // BlockLayoutAlgorithm::ComputeMinMaxSizes skipping `child.IsColumnSpanAll()
@@ -1612,10 +1637,9 @@ func buildParallelChildMinMaxSpace(space ConstraintSpace, childWDM WritingDirect
 // (new FC, nested spanner, table internals, transforms — the same ancestry
 // gate layout-time spanner detection uses), matching Blink's constraint-space
 // inheritance + IsColumnSpanAll tree validity.
-func measureBlockMinMax(node *LayoutInputNode, ctx *LayoutContext, space ConstraintSpace, isInColumnBfc bool) MinMaxSizes {
+func measureBlockMinMax(node *LayoutInputNode, ctx *LayoutContext, space ConstraintSpace, input minMaxSizesInput) MinMaxSizes {
 	var result MinMaxSizes
 
-	parentWDM := space.WritingDirection
 	// Children's logical float and clear resolve against this block's
 	// direction (child_style.Clear(Style()), child_style.Floating(Style()),
 	// block_layout_algorithm.cc:430, :507 @
@@ -1627,9 +1651,11 @@ func measureBlockMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constra
 	// Accumulate float inline sizes by side for max-content computation.
 	// Mirrors Blink's NGBlockLayoutAlgorithm::ComputeMinMaxSizes: at max-content
 	// width, same-side floats are placed side-by-side, so their total inline
-	// size = sum of individual sizes.
-	var floatStartMaxSum float64 // sum of inline-start (left) float max-content sizes
-	var floatEndMaxSum float64   // sum of inline-end (right) float max-content sizes
+	// size = sum of individual sizes. The floats before an anonymous block count
+	// too (block_layout_algorithm.cc:394-395 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	floatStartMaxSum := input.floatLeftInlineSize // inline-start (left) floats
+	floatEndMaxSum := input.floatRightInlineSize  // inline-end (right) floats
 
 	for _, child := range node.Children() {
 		if child.IsText() {
@@ -1652,63 +1678,54 @@ func measureBlockMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constra
 
 		// Valid column-span:all children of a multicol container are not
 		// column content (block_layout_algorithm.cc:418-419, see doc comment).
-		if isInColumnBfc && isColumnSpanAll(child) {
+		if input.isInColumnBfc && isColumnSpanAll(child) {
 			continue
 		}
 
-		isOrthogonal := parentWDM.IsOrthogonalTo(NewWritingDirectionMode(childStyle))
 		// Propagate the column-BFC bit so spanners nested in non-FC
 		// wrappers are excluded at every depth, mirroring Blink's
 		// constraint-space inheritance of is_in_column_bfc. The bit dies
 		// where the child could not host a valid spanner descendant
 		// (shouldPreventColumnSpannerDescendants: new FC, spanner itself,
 		// table internals, transforms — layout_box.cc:3003 analogue).
-		childInColumnBfc := isInColumnBfc && !shouldPreventColumnSpannerDescendants(child)
-		childMin, childMax := childInlineContribution(ctx, child, space, availBlockSize, nodeBlockSize, childInColumnBfc)
+		childInput := minMaxSizesInput{isInColumnBfc: input.isInColumnBfc && !shouldPreventColumnSpannerDescendants(child)}
+		if isAnonymousBlockFlow(child) {
+			// The floats of the open row are beside its lines
+			// (block_layout_algorithm.cc:436-441 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad).
+			childInput.floatLeftInlineSize = floatStartMaxSum
+			childInput.floatRightInlineSize = floatEndMaxSum
+		}
+		childMin, childMax := childInlineContribution(ctx, child, space, availBlockSize, nodeBlockSize, childInput)
+		result.MinContent = math.Max(result.MinContent, childMin)
 
 		floatType := childStyle.Floating(cbDirection)
-		if !isOrthogonal && floatType != css.FloatNone {
+		if floatType != css.FloatNone {
 			flushFloatRowForClear(childStyle.Clear(cbDirection), &floatStartMaxSum, &floatEndMaxSum, &result.MaxContent)
 
+			// A float that negative margins move outside the content area does
+			// not affect the content size (block_layout_algorithm.cc:487-495 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad).
+			floatInlineSize := math.Max(childMax, 0)
 			if floatType == css.FloatLeft {
-				floatStartMaxSum += childMax
+				floatStartMaxSum += floatInlineSize
 			} else {
-				floatEndMaxSum += childMax
-			}
-			if childMin > result.MinContent {
-				result.MinContent = childMin
+				floatEndMaxSum += floatInlineSize
 			}
 			continue
 		}
 
-		// Non-float child (or orthogonal child — floats handled above for parallel).
-		if childMin > result.MinContent {
-			result.MinContent = childMin
-		}
-
-		if floatType != css.FloatNone {
-			// Orthogonal float: check clear before accumulating.
-			flushFloatRowForClear(childStyle.Clear(cbDirection), &floatStartMaxSum, &floatEndMaxSum, &result.MaxContent)
-			// Orthogonal float: accumulate as start-side (conservative).
-			floatStartMaxSum += childMax
-		} else {
-			// Non-float block child: flush any pending float row, since
-			// floats preceding this child occupy their own block positions
-			// and don't extend into this child's inline space at max-content.
-			flushFloatRowForClear(css.ClearBoth, &floatStartMaxSum, &floatEndMaxSum, &result.MaxContent)
-			if childMax > result.MaxContent {
-				result.MaxContent = childMax
-			}
-		}
+		// Any other child ends the open float row
+		// (block_layout_algorithm.cc:540-545 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		flushFloatRowForClear(css.ClearBoth, &floatStartMaxSum, &floatEndMaxSum, &result.MaxContent)
+		result.MaxContent = math.Max(result.MaxContent, childMax)
 	}
 
 	// Incorporate accumulated float sizes into max-content.
 	// Start-side and end-side floats are on opposite sides, so they add.
 	// Multiple same-side floats are placed side-by-side → sum.
-	floatMaxSum := floatStartMaxSum + floatEndMaxSum
-	if floatMaxSum > result.MaxContent {
-		result.MaxContent = floatMaxSum
-	}
+	flushFloatRowForClear(css.ClearBoth, &floatStartMaxSum, &floatEndMaxSum, &result.MaxContent)
 
 	return result
 }
@@ -1722,7 +1739,7 @@ func measureBlockMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constra
 // inside a div with height: 100px). Mirrors
 // ComputeMinAndMaxContentContribution plus the ComputeMarginsFor inline sum
 // that Blink's block and inline min/max algorithms add to it.
-func childInlineContribution(ctx *LayoutContext, child *LayoutInputNode, space ConstraintSpace, availBlockSize, nodeBlockSize float64, childInColumnBfc bool) (min, max float64) {
+func childInlineContribution(ctx *LayoutContext, child *LayoutInputNode, space ConstraintSpace, availBlockSize, nodeBlockSize float64, input minMaxSizesInput) (min, max float64) {
 	childStyle := child.Style()
 	parentWDM := space.WritingDirection
 	childWDM := NewWritingDirectionMode(childStyle)
@@ -1734,7 +1751,7 @@ func childInlineContribution(ctx *LayoutContext, child *LayoutInputNode, space C
 		return measureOrthogonalChild(child, childStyle, childWDM, parentWDM, ctx, space, availBlockSize, nodeBlockSize)
 	}
 	childSpace := buildParallelChildMinMaxSpace(space, childWDM, ctx, nodeBlockSize, false)
-	childMM := computeMinMaxSizesImpl(ctx, child, childSpace, childInColumnBfc)
+	childMM := computeMinMaxSizesImpl(ctx, child, childSpace, input)
 	extra := NodeFragmentGeometry(child, childStyle, childWDM).InlineBorderPadding() +
 		ResolveMargins(childStyle, childWDM, 0).InlineSum()
 	return childMM.MinContent + extra, childMM.MaxContent + extra

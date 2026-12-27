@@ -1272,8 +1272,8 @@ func (b *LayoutTreeBuilder) generateMissingTableParents(
 }
 
 // isBlockLevel returns true if the child is a block-level box.
-// Floats and abs-pos are excluded from this classification — they go into
-// whichever group they're adjacent to.
+// Floats and out-of-flow boxes are not: wrapInlineRuns says which of them an
+// anonymous block takes in.
 func isBlockLevel(child *LayoutInputNode) bool {
 	if child.IsText() {
 		return false
