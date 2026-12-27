@@ -167,20 +167,44 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	// fragment's (cursor_block_size, caret_rect.cc:172-176). caretBlockExtent
 	// keeps the extent the caret has used since LOU-344 until LOU-960 moves
 	// it to the text fragment's own block size.
-	inlineLen := tb.Width
-	if vertical {
-		inlineLen = tb.Height
-	}
+	inlineLen := layer.decorationInlineSize()
 	blockStart, blockSize := caretBlockExtent(tb, vertical)
-	// The end of the text is where the fragment ends, whatever justification
-	// or a tab made of its width, past the letter spacing the width leaves out.
-	advance := inlineLen + tb.LeftOutSpacing
-	if local < len(tb.Text) {
-		advance = r.measureSegmentAdvance(layer.visualText(tb.Text[:local]), fontID, layer)
-	}
-	caretLeft := advance
-	if rtl {
-		caretLeft = inlineLen - advance
+	var caretLeft float64
+	switch {
+	case local >= len(tb.Text):
+		// The end of the text is where the fragment ends, whatever
+		// justification or a tab made of its width, past the letter spacing
+		// the width leaves out.
+		caretLeft = inlineLen + tb.LeftOutSpacing
+		if rtl {
+			caretLeft = -tb.LeftOutSpacing
+		}
+	case local == 0:
+		// The start is the fragment's other end, which in right-to-left text
+		// is past what justification widened a space by.
+		if rtl {
+			caretLeft = inlineLen
+		}
+	case r.shapeResultToDraw(layer) != nil:
+		// Between characters the caret is where the glyphs drawn have it
+		// (FragmentItem::CaretInlinePositionForOffset, core/layout/inline/
+		// fragment_item.cc:1099-1130 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An offset inside a
+		// grapheme moves to its end for the caret's width below too: Blink's
+		// canonical position is never inside one (InRenderedText,
+		// core/editing/visible_units.cc:524-547 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		clusterEnds := text.GraphemeClusterEnds(tb.Text)
+		local = adjustOffsetMidCluster(clusterEnds, local, adjustMidClusterToEnd)
+		caretLeft = tb.TextShapeResult.CaretPositionForOffset(local, clusterEnds)
+	default:
+		// Text that is drawn as strings. An offset inside a grapheme stays
+		// there: the string measure gives each character letter spacing, so
+		// it is wrong at the grapheme's end.
+		caretLeft = r.measureSegmentAdvance(layer.visualText(tb.Text[:local]), fontID, layer)
+		if rtl {
+			caretLeft = inlineLen - caretLeft
+		}
 	}
 
 	inlineSize := barCaretWidth
