@@ -50,7 +50,7 @@ type InlineItemResult struct {
 	InlineSize float64
 	// textFitScale is how text-fit scales the text; InlineSize does not have it
 	// (InlineItemResult::text_fit_scale, core/layout/inline/
-	// inline_item_result.h @ a9f50e52 and @ feb46ee8).
+	// inline_item_result.h:156 @ a9f50e52 and @ feb46ee8).
 	textFitScale *TextFitScale
 	// LayoutResult is set for atomic inlines (inline-block, replaced).
 	LayoutResult *LayoutResult

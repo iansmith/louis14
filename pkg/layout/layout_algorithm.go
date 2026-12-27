@@ -120,7 +120,7 @@ type LayoutContext struct {
 	// textFitMeasures caches what the measuring layouts of the blocks with
 	// text-fit: consistent found, so that nested ones do not double the
 	// layouts at every level (measurePerBlockScale).
-	textFitMeasures map[textFitMeasureKey]ParagraphScale
+	textFitMeasures map[textFitMeasureKey]textFitMeasured
 
 	// subgrids is what is kept of the subgrids measured so far.
 	subgrids subgridCaches

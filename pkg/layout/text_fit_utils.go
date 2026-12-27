@@ -27,7 +27,7 @@ const textFitEpsilon = 2.0
 
 // TextFitScale is how text-fit scales a text, nil for a text that is not
 // scaled. Mirrors blink::TextFitScale and TextFitBlockScale
-// (core/layout/inline/text_fit_scale.h @
+// (core/layout/inline/text_fit_scale.h:15, :27 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type TextFitScale struct {
 	// Scale is the factor the text, in its font of the scaled size, is painted
@@ -267,7 +267,7 @@ func shouldApplyTextFit(style *css.Style, itemsData *InlineItemsData) bool {
 }
 
 // ParagraphScale is the scale that text-fit: consistent gives all lines of a
-// block. Mirrors blink::ParagraphScale (core/layout/inline/text_fit_utils.h @
+// block. Mirrors blink::ParagraphScale (core/layout/inline/text_fit_utils.h:22 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type ParagraphScale struct {
 	Scale float32
@@ -373,7 +373,9 @@ func (data *InlineItemsData) additionalPaintTimeScale(line *LineInfo, scale, sta
 // textFitMeasureKey is all that the scale of a block under text-fit: consistent
 // depends on: the block (whose styles, that of the first line included, do not
 // change during a layout), the type of its fragment, and its constraint space.
-// Two parts of that are not in space:
+// Three parts of that are not in space:
+//   - of the table data of a cell only that there is one is known to a block
+//     (isTableCell);
 //   - the exclusion space, which cannot be compared: only one without exclusions
 //     has a key, and what else is in it is in the last fields;
 //   - BfcBlockOffset, which differs between the two layouts, as it includes the
@@ -390,6 +392,43 @@ type textFitMeasureKey struct {
 	isOffsetForced bool
 	forcedShift    float64
 	isEstimate     bool
+	isTableCell    bool
+}
+
+// textFitMeasured is a scale that a measuring layout found, with the auto
+// scrollbars that the block and the boxes in it had then: they take width, and
+// the real layout after it adds and removes them (updateScrollbarsAfterLayout).
+type textFitMeasured struct {
+	scale      ParagraphScale
+	scrollbars []autoScrollbars
+}
+
+// autoScrollbars are the auto scrollbars of the box of node.
+type autoScrollbars struct {
+	node                                                   *LayoutInputNode
+	horizontal, vertical, frozenHorizontal, frozenVertical bool
+}
+
+func autoScrollbarsOf(node *LayoutInputNode) autoScrollbars {
+	return autoScrollbars{node, node.hasHorizontalScrollbar, node.hasVerticalScrollbar,
+		node.frozenHorizontalScrollbar, node.frozenVerticalScrollbar}
+}
+
+// appendAutoScrollbars appends those of node and the boxes in it that may have
+// any.
+func appendAutoScrollbars(all []autoScrollbars, node *LayoutInputNode) []autoScrollbars {
+	if style := node.Style(); style != nil && (style.GetOverflowX() == css.OverflowAuto || style.GetOverflowY() == css.OverflowAuto) {
+		all = append(all, autoScrollbarsOf(node))
+	}
+	for _, child := range node.Children() {
+		all = appendAutoScrollbars(all, child)
+	}
+	return all
+}
+
+// isCurrent reports that no auto scrollbar has changed since the measure.
+func (m textFitMeasured) isCurrent() bool {
+	return !slices.ContainsFunc(m.scrollbars, func(s autoScrollbars) bool { return s != autoScrollbarsOf(s.node) })
 }
 
 // newTextFitMeasureKey is the key of a measuring layout, and false for a layout
@@ -397,7 +436,7 @@ type textFitMeasureKey struct {
 // that would have to be compared.
 func newTextFitMeasureKey(node *LayoutInputNode, boxType BoxType, space ConstraintSpace) (textFitMeasureKey, bool) {
 	if space.BreakToken != nil || space.EarlyBreak != nil || space.ColumnSpannerPath != nil ||
-		space.TableSectionData != nil || space.GridLayoutSubtree != nil {
+		space.GridLayoutSubtree != nil {
 		return textFitMeasureKey{}, false
 	}
 	key := textFitMeasureKey{node: node, boxType: boxType, space: space}
@@ -408,6 +447,7 @@ func newTextFitMeasureKey(node *LayoutInputNode, boxType BoxType, space Constrai
 		key.isOffsetForced, key.forcedShift, key.isEstimate = es.isOffsetForced, es.forcedShift, es.isEstimate
 		key.space.ExclusionSpace = nil
 	}
+	key.isTableCell, key.space.TableSectionData = space.TableSectionData != nil, nil
 	key.space.BfcBlockOffset = layoutunit.LayoutUnit{}
 	return key, true
 }
@@ -415,7 +455,10 @@ func newTextFitMeasureKey(node *LayoutInputNode, boxType BoxType, space Constrai
 // measureTextFit is the scale that fits the longest line of the block to its
 // width, its Scale 0 without one. It lays out a copy of the block with no
 // scaling, and without block fragmentation, so that the lines of all its
-// fragments count.
+// fragments count. That layout stores no results and adds no scrollbars
+// (BlockLayoutAlgorithm::LayoutInlineChild, core/layout/
+// block_layout_algorithm.cc:676-700 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// from :660 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 //
 // The scale is kept for the next layout of the block in the same space: a block
 // in one that is measured is laid out in the measuring layout and in the real
@@ -430,9 +473,11 @@ func (bla *BlockLayoutAlgorithm) measureTextFit() ParagraphScale {
 	space := bla.space.CloneWithoutFragmentation()
 	space.BreakToken, space.EarlyBreak = nil, nil
 	key, isCacheable := newTextFitMeasureKey(bla.node, bla.boxType, space)
-	if scale, ok := bla.ctx.textFitMeasures[key]; ok && isCacheable {
-		return scale
+	if measured, ok := bla.ctx.textFitMeasures[key]; ok && isCacheable && measured.isCurrent() {
+		return measured.scale
 	}
+	enableSideEffects := bla.ctx.DisableLayoutSideEffects()
+	defer enableSideEffects()
 	measuring := NewBlockLayoutAlgorithm(bla.ctx, bla.node, space)
 	measuring.SetBoxType(bla.boxType)
 	measuring.isMeasuringTextFit = true
@@ -441,9 +486,9 @@ func (bla *BlockLayoutAlgorithm) measureTextFit() ParagraphScale {
 	scale := measuring.textFitMeasure.scale
 	if isCacheable {
 		if bla.ctx.textFitMeasures == nil {
-			bla.ctx.textFitMeasures = map[textFitMeasureKey]ParagraphScale{}
+			bla.ctx.textFitMeasures = map[textFitMeasureKey]textFitMeasured{}
 		}
-		bla.ctx.textFitMeasures[key] = scale
+		bla.ctx.textFitMeasures[key] = textFitMeasured{scale, appendAutoScrollbars(nil, bla.node)}
 	}
 	return scale
 }
