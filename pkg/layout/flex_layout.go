@@ -1284,9 +1284,13 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 		}
 	}
 
-	// CSS Contain 1 §4.2: size containment — collapse intrinsic block-size to 0
-	// when no explicit block-size is set (see contain_utils.go).
-	intrinsicBlockSize = sizeContainedIntrinsicBlockSize(fla.style, hasExplicitBlock, intrinsicBlockSize)
+	// CSS Contain 1 §4.2: under size containment the intrinsic block-size is
+	// the contain-intrinsic one, or 0 when no explicit block-size is set
+	// (CalculateIntrinsicBlockSizeIgnoringChildren, core/layout/
+	// length_utils.cc:1943-1947 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if size, hasLength, contained := overrideIntrinsicContentBlockSize(fla.style, wdm); contained && (hasLength || !hasExplicitBlock) {
+		intrinsicBlockSize = size
+	}
 
 	_, finalBlockSize := ComputeBlockSizeForFragment(fla.style, wdm, fla.space, geom, intrinsicBlockSize)
 
@@ -1436,11 +1440,16 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 			}
 		}
 
-		if bl, ok := accum.firstBaseline(); ok {
-			builder.SetBaseline(bl)
-		}
-		if bl, ok := accum.lastBaseline(); ok {
-			builder.SetLastBaseline(bl)
+		// A range input has no baselines (ClearBaselines,
+		// flex_layout_algorithm.cc:2030-2034 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if !fla.node.IsSlider() {
+			if bl, ok := accum.firstBaseline(); ok {
+				builder.SetBaseline(bl)
+			}
+			if bl, ok := accum.lastBaseline(); ok {
+				builder.SetLastBaseline(bl)
+			}
 		}
 	}
 
@@ -1673,8 +1682,13 @@ func (fla *FlexLayoutAlgorithm) collectItems(
 			containerMainSize, hasDefiniteMain)
 
 		// Compute CSS max main size for §9.7 freeze loop.
+		// A max with a percentage in a math function resolves like a plain
+		// percentage, which ResolveMaxInlineSize does not do for a space
+		// inside a flexible box (LOU-820).
+		maxSizeSpace := itemSizingSpace
+		maxSizeSpace.IsInsideFlexibleBox = false
 		maxMainSize := fla.itemMaxMainSize(child, childStyle, childWDM, childGeom,
-			itemSizingSpace, isRow, contentInlineSize, containerCrossSize, hasDefiniteCross)
+			maxSizeSpace, isRow, contentInlineSize, containerCrossSize, hasDefiniteCross)
 
 		// Per CSS Flexbox §9.2 step 4: "The hypothetical main size is the item's
 		// flex base size clamped according to its used min and max main sizes

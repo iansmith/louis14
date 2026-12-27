@@ -565,10 +565,9 @@ func (d *Document) UnscheduleShadowTreeCreation(element *Node) {
 // forms/html_input_element.cc:1915-1925 @ the same SHA), and html.Node has
 // no removal hook that knows its document.
 //
-// The trees of the input buttons need no scheduling
-// (updateTextButtonShadowTrees).
+// The trees of the inputs need no scheduling (updateInputShadowTrees).
 func (d *Document) ProcessScheduledShadowTreeCreationsNow() {
-	d.updateTextButtonShadowTrees()
+	d.updateInputShadowTrees()
 	if len(d.elementsNeedingShadowTree) == 0 {
 		return
 	}

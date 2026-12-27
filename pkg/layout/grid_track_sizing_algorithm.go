@@ -1057,7 +1057,7 @@ func gridItemDependsOnPercentageBlockSize(node *LayoutInputNode, wdm WritingDire
 // its grid area's block size indefinite, storing nothing on the box.
 func (gla *GridLayoutAlgorithm) measureItemAtInlineSize(item *gridItem, inlineSize float64) float64 {
 	size := LogicalSize{InlineSize: inlineSize, BlockSize: Indefinite}
-	result := gla.layoutForMeasure(item.node, gla.itemSpaceBuilder(item, size, size).Build())
+	result := gla.layoutForMeasure(item.node, gla.itemColumnsSpaceBuilder(item, size).Build())
 	return NewLogicalFragment(gla.space.WritingDirection, result.Fragment).BlockSize()
 }
 
@@ -1209,8 +1209,8 @@ func (gla *GridLayoutAlgorithm) ownMinMaxSizes(item *gridItem) MinMaxSizes {
 		SetGridLayoutSubtree(subtree).
 		Build()
 	if subtree != nil {
-		// A percentage max size is none here. It is 0 for other items, whose
-		// geometry this keeps as it was.
+		// Its content is measured without a percentage resolution inline
+		// size. That is 0 for other items, whose measure this keeps as it was.
 		space.PercentageResolutionSize.InlineSize = layoutunit.IndefiniteSize
 	}
 	return ComputeMinMaxSizes(gla.ctx, item.node, space)

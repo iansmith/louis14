@@ -98,6 +98,29 @@ func getNaturalDimensions(ctx *LayoutContext, node *LayoutInputNode) NaturalSizi
 	}
 }
 
+// sliderIntrinsicInlineSize is the default content inline-size of a range input
+// and of the container of its slider. Mirrors SliderIntrinsicInlineSize
+// (core/layout/layout_box.cc:302-305 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :307-310 @
+// feb46ee808abee961e9321277b70b55697d3f8ad); zoom is not modelled.
+const sliderIntrinsicInlineSize = 129
+
+// defaultIntrinsicContentInlineSize returns the content inline-size a
+// non-replaced box has whatever its children, if it has one. Mirrors
+// LayoutBox::DefaultIntrinsicContentInlineSize (core/layout/layout_box.cc:
+// 1338-1385 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the other controls
+// with one are replaced here (getNaturalDimensions).
+func defaultIntrinsicContentInlineSize(node *LayoutInputNode) (float64, bool) {
+	if node.DOMNode == nil {
+		return 0, false
+	}
+	part, _ := html.SliderPartOf(node.DOMNode)
+	if node.IsSlider() || part == html.SliderPartContainer {
+		return sliderIntrinsicInlineSize, true
+	}
+	return 0, false
+}
+
 // textareaNaturalSizingInfo is a textarea's default size, with no aspect
 // ratio, and the scrollbars and gutters its box has.
 func textareaNaturalSizingInfo(node *LayoutInputNode) NaturalSizingInfo {
