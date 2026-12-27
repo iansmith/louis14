@@ -61,6 +61,11 @@ func TestTextIndentOfEachLine(t *testing.T) {
 		{"80px", "text-indent:40px each-line", `a<br>` + wideFloat + `xx xx<br>xxxx`, "80x55 |0:@40a |25:@40xx |35:@0xx |45:@40xxxx"},
 		{"80px", "text-indent:40px hanging", `a<br>` + wideFloat + `xx xx<br>xxxx`, "80x55 |0:@0a |25:@40xx |35:@40xx |45:@40xxxx"},
 		{"80px", "text-indent:40px each-line", `a<br>` + wideFloat + `<br>xx`, "80x45 |0:@40a |35:@40xx"},
+		// With no line after it there, the float's line moves nothing: the
+		// block and what follows it are as with no indent.
+		{"80px", "text-indent:40px hanging", `aa<br>` + wideFloat, "80x10 |0:@0aa"},
+		{"80px", "text-indent:40px each-line", `aa<br>` + wideFloat, "80x10 |0:@40aa"},
+		{"80px", "text-indent:40px hanging", `aa<br>` + wideFloat + `<div>d</div>`, "80x20 |0:@0aa |10:@70d"},
 	})
 }
 
@@ -83,15 +88,23 @@ func TestTextIndentOfAnonymousBlocks(t *testing.T) {
 	})
 }
 
-// TestTextIndentOnALineOfOnlyFloats checks that the first formatted line, left
-// with only floats by an indent that does not fit beside them, does not
-// overflow and so stays where it is, with what else is on it.
+// TestTextIndentOnALineOfOnlyFloats checks a line left with only floats by an
+// indent that does not fit beside them. The first formatted line does not
+// overflow. A later one does, but takes no space. Both stay where they are,
+// with what else is on them.
 func TestTextIndentOnALineOfOnlyFloats(t *testing.T) {
 	const abs = `<div id="a" style="position:absolute;width:10px;height:10px"></div>`
 	full := leftFloat(80, 15)
-	for _, content := range []string{abs + full + "x", full + abs + "x"} {
-		root := layoutRootTestHTML(t, ahemBlockPage("width:80px;position:relative;text-indent:40px", content))
-		assertBoxGeometry(t, content, findBoxByID(root, "a"), 0, 0, 10, 10)
+	for _, c := range []struct {
+		indent, content string
+		y               float64
+	}{
+		{"40px", abs + full + "x", 0},
+		{"40px", full + abs + "x", 0},
+		{"40px hanging", "aa<br>" + abs + full, 10},
+	} {
+		root := layoutRootTestHTML(t, ahemBlockPage("width:80px;position:relative;text-indent:"+c.indent, c.content))
+		assertBoxGeometry(t, c.content, findBoxByID(root, "a"), 0, c.y, 10, 10)
 	}
 }
 
