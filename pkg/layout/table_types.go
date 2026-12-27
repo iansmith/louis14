@@ -154,9 +154,12 @@ type TableTypesColumn struct {
 	IsConstrained bool
 	IsTableFixed  bool
 	// IsMergeable is true for a column of an auto-layout table that no cell
-	// and no column element's width or percentage makes one of its own. So far
-	// only the number of columns depends on it (computeColumnCount).
+	// and no column element's width or percentage makes one of its own: it
+	// gets no inline-size of its own.
 	IsMergeable bool
+	// IsCollapsed is true for a column with visibility: collapse. So far only
+	// ensureDistributableColumnExists reads it.
+	IsCollapsed bool
 }
 
 // takesNothingFromCells reports whether the column's own width stands: a
@@ -201,6 +204,12 @@ func (c TableTypesColumn) IsFixed() bool {
 // TableTypesColumns mirrors Blink's TableTypes::Columns.
 type TableTypesColumns struct {
 	Data []TableTypesColumn
+}
+
+// spannedBy returns the columns cell spans, without those past the last one.
+func (c *TableTypesColumns) spannedBy(cell TableTypesColspanCell) []TableTypesColumn {
+	start := min(cell.StartColumn, len(c.Data))
+	return c.Data[start:min(start+cell.Span, len(c.Data))]
 }
 
 // ResolvePercentInlineSize mirrors TableTypes::Column::

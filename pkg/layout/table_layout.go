@@ -109,6 +109,7 @@ func createColumn(style *css.Style, tableWD WritingDirectionMode, defaultInlineS
 		MaxInlineSize: sizes.size, HasMax: sizes.hasSize,
 		IsConstrained: sizes.hasSize,
 		IsTableFixed:  isTableFixed,
+		IsCollapsed:   style.GetVisibility() == "collapse",
 	}
 	// A 0% width is dropped (:102-103).
 	if sizes.hasPercent && sizes.percent != 0 {
@@ -142,7 +143,13 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 	// Collect rows, captions, col/colgroup constraints, and col/colgroup border styles.
 	rows, captions, colConstraints, colStyleSpecs := tla.collectRowsAndCaptions()
 
-	numCols := max(computeColumnCount(rows, colConstraints), 1)
+	numCols := tla.computeColumnCount(rows, colConstraints)
+	if numCols == 0 {
+		// A table without columns is laid out with one, which takes its
+		// inline size. No Blink analog: its column locations may be empty.
+		numCols = 1
+		colConstraints = []TableTypesColumn{{IsTableFixed: tla.isFixedTableLayout()}}
+	}
 
 	borderCollapse := tla.style.GetBorderCollapse() == css.BorderCollapseCollapse
 
@@ -1129,7 +1136,7 @@ func resolveCollapsedCellBorders(rows []tableRow, colStyleSpecs []tableColStyle,
 func (tla *TableLayoutAlgorithm) ComputeMinMaxSizes() MinMaxSizes {
 	wdm := tla.space.WritingDirection
 	rows, captions, colConstraints, colStyleSpecs := tla.collectRowsAndCaptions()
-	numCols := computeColumnCount(rows, colConstraints)
+	numCols := tla.computeColumnCount(rows, colConstraints)
 	borderCollapse := tla.style.GetBorderCollapse() == css.BorderCollapseCollapse
 	if borderCollapse {
 		resolveCollapsedCellBorders(rows, colStyleSpecs, tla.style, wdm, numCols)
@@ -1399,13 +1406,28 @@ func (tla *TableLayoutAlgorithm) collectColumns(columns []*LayoutInputNode) (con
 }
 
 // computeColumnCount assigns the cells their column indices and returns the
-// table's number of columns: those the cells take, or more when a later
-// column element is not mergeable. Mirrors
-// ApplyCellConstraintsToColumnConstraints (core/layout/table/
-// table_layout_utils.cc:88-119) and ComputeMaximumNonMergeableColumnCount
-// (:1431-1451), both @ feb46ee808abee961e9321277b70b55697d3f8ad.
-func computeColumnCount(rows []tableRow, colConstraints []TableTypesColumn) int {
-	count := assignColumnIndices(rows)
+// table's number of columns. In a fixed-layout table those are all the columns
+// its cells span; in an auto-layout table the last one is the last that a cell
+// starts in. A later column element that is not mergeable adds more. Mirrors
+// ComputeMaxColumn (core/layout/table/table_layout_utils.h:155-163),
+// ApplyCellConstraintsToColumnConstraints (table_layout_utils.cc:88-119) and
+// ComputeMaximumNonMergeableColumnCount (:1431-1451), all @
+// feb46ee808abee961e9321277b70b55697d3f8ad.
+func (tla *TableLayoutAlgorithm) computeColumnCount(rows []tableRow, colConstraints []TableTypesColumn) int {
+	assignColumnIndices(rows)
+	isFixedLayout := tla.isFixedTableLayout()
+	count := 0
+	for _, row := range rows {
+		if len(row.cells) == 0 {
+			continue
+		}
+		last := row.cells[len(row.cells)-1]
+		if isFixedLayout {
+			count = max(count, last.colIndex+last.colSpan)
+		} else {
+			count = max(count, last.colIndex+1)
+		}
+	}
 	for i := len(colConstraints); i > count; i-- {
 		if !colConstraints[i-1].IsMergeable {
 			return i
@@ -1525,12 +1547,7 @@ func (tla *TableLayoutAlgorithm) buildRow(node *LayoutInputNode, style *css.Styl
 //     cell at row N-1 with rowSpan=10 ends up spanning only row N-1.
 //     Matches CSS 2.1 §17.6.1 / HTML5 behavior (rowspan clamps to
 //     end of the table; cross-section handling is a future concern).
-//
-// Returns the total number of columns (max reserved slot + 1).
-func assignColumnIndices(rows []tableRow) int {
-	if len(rows) == 0 {
-		return 0
-	}
+func assignColumnIndices(rows []tableRow) {
 	occupied := make([][]bool, len(rows))
 	for i := range occupied {
 		occupied[i] = make([]bool, 0, 8)
@@ -1540,7 +1557,6 @@ func assignColumnIndices(rows []tableRow) int {
 			occupied[rowIdx] = append(occupied[rowIdx], false)
 		}
 	}
-	maxCol := 0
 	for rowIdx := range rows {
 		col := 0
 		for ci := range rows[rowIdx].cells {
@@ -1563,12 +1579,8 @@ func assignColumnIndices(rows []tableRow) int {
 				}
 			}
 			col += cell.colSpan
-			if col > maxCol {
-				maxCol = col
-			}
 		}
 	}
-	return maxCol
 }
 
 // specifiedBlockSize returns style's specified block-axis length in the
@@ -1786,7 +1798,7 @@ func cellBorderBoxLength(style *css.Style, prop string, borderPadding float64) (
 // (:181-190).
 func (tla *TableLayoutAlgorithm) createCellInlineConstraint(cell tableCell, isFixedLayout bool) TableTypesCellInlineConstraint {
 	tableWD := tla.space.WritingDirection
-	borderPadding := ComputeFragmentGeometry(cell.style, tableWD).InlineBorderPadding()
+	borderPadding := ComputeFragmentGeometry(cell.style, tableWD).borderPadding().InlineBorderPadding()
 	sizes := inlineSizesFromStyle(cell.style, tableWD, borderPadding)
 	constraint := TableTypesCellInlineConstraint{
 		IsConstrained: sizes.hasSize,
@@ -1901,9 +1913,8 @@ func orthogonalCellInlineSize(ctx *LayoutContext, cell *LayoutInputNode, tableWD
 // them (TableTypesColumn.Encompass), then the colspan cells do. Mirrors
 // Blink's ComputeColumnConstraints (table/table_layout_utils.cc:1453-1488)
 // and ApplyCellConstraintsToColumnConstraints (:88-170), both @
-// feb46ee808abee961e9321277b70b55697d3f8ad, except that mergeable columns
-// count in the distribution as any other. inlineSpacing is the table's inline
-// border spacing (0 when collapsed).
+// feb46ee808abee961e9321277b70b55697d3f8ad. inlineSpacing is the table's
+// inline border spacing (0 when collapsed).
 //
 // In a fixed-layout table (isFixedLayout) only the first row's cells count
 // (ComputeSectionInlineConstraints, table/table_layout_utils.cc:418-419 @
@@ -1933,9 +1944,11 @@ func (tla *TableLayoutAlgorithm) computeColumnConstraints(rows []tableRow, numCo
 			}
 			constraint := tla.createCellInlineConstraint(cell, isFixedLayout)
 			if cell.colSpan > 1 {
-				colspanCells = append(colspanCells, TableTypesColspanCell{
+				colspanCell := TableTypesColspanCell{
 					CellInlineConstraint: constraint, StartColumn: cell.colIndex, Span: cell.colSpan,
-				})
+				}
+				ensureDistributableColumnExists(columns.spannedBy(colspanCell))
+				colspanCells = append(colspanCells, colspanCell)
 			} else if hasCellConstraint[cell.colIndex] {
 				cellConstraints[cell.colIndex].Encompass(constraint)
 			} else {
@@ -1968,20 +1981,21 @@ func (tla *TableLayoutAlgorithm) computeColumnConstraints(rows []tableRow, numCo
 
 	// Column total percentage is clamped to 100%: in an auto table to
 	// max(0, 100% minus the percentages of the prior columns); in a fixed
-	// table all percentages scale so they total 100% (:144-169).
-	totalPercentage := 0.0
+	// table all percentages scale so they total 100% (:144-169). The sum is
+	// a 32-bit float.
+	totalPercentage := float32(0)
 	for i := range columns.Data {
 		if columns.Data[i].HasPercent {
 			if !isFixedLayout {
-				columns.Data[i].Percent = min(columns.Data[i].Percent, 100-totalPercentage)
+				columns.Data[i].Percent = min(columns.Data[i].Percent, float64(100-totalPercentage))
 			}
-			totalPercentage += columns.Data[i].Percent
+			totalPercentage += float32(columns.Data[i].Percent)
 		}
 	}
 	if isFixedLayout && totalPercentage > 100 {
 		for i := range columns.Data {
 			if columns.Data[i].HasPercent {
-				columns.Data[i].Percent = columns.Data[i].Percent * 100 / totalPercentage
+				columns.Data[i].Percent = float64(float32(columns.Data[i].Percent) * 100 / totalPercentage)
 			}
 		}
 	}
