@@ -225,3 +225,24 @@ func TestSetTextAreaValueLineEndings(t *testing.T) {
 		t.Errorf("text %q, want %q", got, want)
 	}
 }
+
+// TestSetTextAreaValueDropsElementChildren: a textarea a script has put an
+// element in is not "unchanged" by a value equal to its text nodes: the value
+// getter reports the text of all its descendants, so the children are
+// replaced and what is read is what was set. Blink's value comes from the text
+// children alone (HTMLTextAreaElement::defaultValue, core/html/forms/
+// html_text_area_element.cc:718-726 @
+// feb46ee808abee961e9321277b70b55697d3f8ad); matching that needs the getter
+// in pkg/js to change with this.
+func TestSetTextAreaValueDropsElementChildren(t *testing.T) {
+	doc := editingTestDoc(t, `<textarea id=ta></textarea>`)
+	ta := doc.Root.ElementByID("ta")
+	span := &Node{Type: ElementNode, TagName: "span"}
+	span.AppendText("x")
+	ta.AddChild(span)
+
+	doc.SetTextAreaValue(ta, "")
+	if n := len(ta.Children); n != 0 {
+		t.Fatalf("value set to \"\": %d children left, want none", n)
+	}
+}
