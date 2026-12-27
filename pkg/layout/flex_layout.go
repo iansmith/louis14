@@ -1854,12 +1854,6 @@ func (fla *FlexLayoutAlgorithm) resolveFlexBasis(
 	}
 
 	// Numeric flex-basis (non-negative lengths/percentages only).
-	parentSpace := NewConstraintSpaceBuilder(parentWDM, parentWDM, false).
-		SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
-		SetAvailableSize(LogicalSize{InlineSize: contentInlineSize, BlockSize: Indefinite}).
-		SetPercentageResolutionSize(LogicalSize{InlineSize: contentInlineSize}).
-		SetPercentageResolutionInlineSize(contentInlineSize).
-		Build()
 	// A numeric basis is a LayoutUnit before box-sizing takes the border and
 	// padding out of it (ResolveInlineLengthInternal, length_utils.cc:79-107 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -1891,7 +1885,14 @@ func (fla *FlexLayoutAlgorithm) resolveFlexBasis(
 			}
 		}
 	} else {
-		// Resolve as block-size.
+		// Resolve as block-size. An orthogonal item's main axis is its inline
+		// axis, whose percentage base falls back to orthogonalFallbackSize where
+		// the main size is indefinite (BuildSpaceForFlexBasis,
+		// flex/flex_layout_algorithm.cc:685-697 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if !hasDefiniteMain && computeMainIsItemInline(parentWDM, childWDM, isRow) {
+			containerMainSize, hasDefiniteMain = orthogonalFallbackSize(childWDM, fla.ctx), true
+		}
 		if v, ok := style.GetLength("flex-basis"); ok && v >= 0 {
 			return contentBasis(v)
 		}
@@ -1916,7 +1917,6 @@ func (fla *FlexLayoutAlgorithm) resolveFlexBasis(
 			}
 		}
 	}
-	_ = parentSpace
 
 	// Fallback: use max-content.
 	return fla.itemContentMainSizes(child, style, childWDM, childGeom, parentWDM,

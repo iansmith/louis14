@@ -1691,15 +1691,15 @@ func isAnonymousWhitespaceOnly(n *LayoutInputNode) bool {
 	return true
 }
 
-// gridItemInlineAutoBehavior is the behaviour of a grid item's auto
-// size along the grid's inline axis: its column_auto_behavior
-// (kStretchExplicit for `stretch`, kStretchImplicit for `normal`) when it
-// stretches, fit-content otherwise (a replaced item under `normal`
-// included). Mirrors the auto_behavior AxisEdgeFromItemPosition sets
-// (grid_item.cc:48, :120-141 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func gridItemInlineAutoBehavior(item *gridItem, stretchInline bool) AutoSizeBehavior {
-	if stretchInline {
-		return item.columns.autoBehavior
+// gridItemAutoBehavior is the behaviour of a grid item's auto size along
+// axis, its columns or its rows: that axis's auto_behavior (kStretchExplicit
+// for `stretch`, kStretchImplicit for `normal`) when it stretches there,
+// fit-content otherwise (a replaced item under `normal` included). Mirrors
+// the auto_behavior AxisEdgeFromItemPosition sets (grid_item.cc:48, :120-141
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func gridItemAutoBehavior(axis gridItemAxisData, stretch bool) AutoSizeBehavior {
+	if stretch {
+		return axis.autoBehavior
 	}
 	return AutoSizeBehaviorFitContent
 }
@@ -1712,10 +1712,15 @@ func gridItemInlineAutoBehavior(item *gridItem, stretchInline bool) AutoSizeBeha
 // ComputeInlineSizeForFragmentInternal, length_utils.cc:535-569, :820-845 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The grid then must not fix
 // that size, so the ratio transfers it. A definite size in the other axis
-// is a non-auto size property there.
+// is a non-auto size property there, or for a parallel item's rows the
+// inline size it stretches to. A fit-content inline size is not: it takes the
+// ratio's size from the stretched block size.
 func (gla *GridLayoutAlgorithm) implicitStretchYieldsToAspectRatio(item *gridItem, forColumns bool) bool {
 	if item.axis(forColumns).autoBehavior != AutoSizeBehaviorStretchImplicit || !boxAspectRatio(gla.ctx, item.node, item.style).IsSet {
 		return false
+	}
+	if !forColumns && item.isParallelWithGrid() && item.columns.stretches() {
+		return true
 	}
 	// The size in the other axis: the block size for the columns, the
 	// inline size for the rows.
@@ -1964,13 +1969,13 @@ func (g gridTrackGeometry) outOfFlowLines(style *css.Style, columns bool, trackC
 }
 
 // clampBlockSizeAround clamps a content block size by the grid's min/max
-// block size, intrinsic keywords there resolving against intrinsic.
+// block size, intrinsic keywords there resolving against intrinsic. The
+// minimum wins over a smaller maximum (MinMaxSizes::ClampSizeToMinAndMax).
 func (gla *GridLayoutAlgorithm) clampBlockSizeAround(size, intrinsic float64, wdm WritingDirectionMode, geom FragmentGeometry) float64 {
-	size = max(size, ResolveMinBlockSizeWithIntrinsic(gla.style, wdm, gla.space, geom, intrinsic))
 	if maxBlock, hasMax := ResolveMaxBlockSizeWithIntrinsic(gla.style, wdm, gla.space, geom, intrinsic); hasMax {
 		size = min(size, maxBlock)
 	}
-	return size
+	return max(size, ResolveMinBlockSizeWithIntrinsic(gla.style, wdm, gla.space, geom, intrinsic))
 }
 
 // clampBlockSize is the content block size an indefinite grid resolves to
@@ -2062,7 +2067,7 @@ func (gla *GridLayoutAlgorithm) itemSpaceBuilder(item *gridItem, available, perc
 	// grid_layout_algorithm.cc:1358-1409; ComputeInlineSizeForFragment,
 	// length_utils.cc:559-568 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	return NewConstraintSpaceBuilder(wdm, childWDM, true).
-		SetInlineAutoBehavior(gridItemInlineAutoBehavior(item, stretchInline)).
+		SetInlineAutoBehavior(gridItemAutoBehavior(item.columns, stretchInline)).
 		SetOrthogonalFallbackInlineSize(orthogonalFallbackSize(childWDM, gla.ctx)).
 		SetOrthogonalFallbackBlockSize(gla.space.OrthogonalFallbackBlockSize).
 		SetAvailableSize(available).
@@ -2113,6 +2118,7 @@ func (gla *GridLayoutAlgorithm) itemAreaSpaceBuilder(item *gridItem, layoutData 
 	return gla.itemSpaceBuilder(item,
 		LogicalSize{InlineSize: itemInline, BlockSize: reLayoutBlock},
 		LogicalSize{InlineSize: itemInline, BlockSize: availBlock}).
+		SetBlockAutoBehavior(gridItemAutoBehavior(item.rows, stretchBlock)).
 		SetIsFixedBlockSize(stretchBlock)
 }
 

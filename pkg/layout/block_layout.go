@@ -3168,7 +3168,11 @@ func createsFormattingContext(style *css.Style, nodes ...*LayoutInputNode) bool 
 		return true
 	}
 
-	// overflow != visible on either axis creates a BFC.
+	// A scroll container creates a BFC; overflow: clip alone does not
+	// (LayoutBlockFlow::CreatesNewFormattingContext,
+	// layout_block_flow_hot.cc:18-31 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	// CSS Overflow 3 §3.1: The <body> element's overflow value is propagated
 	// to the viewport (when <html> has overflow:visible), so the body element
 	// itself does NOT establish a BFC from its overflow property.
@@ -3176,7 +3180,7 @@ func createsFormattingContext(style *css.Style, nodes ...*LayoutInputNode) bool 
 	if len(nodes) > 0 && nodes[0] != nil && nodes[0].DOMNode != nil {
 		isBody = nodes[0].DOMNode.TagName == "body"
 	}
-	if !isBody && (style.GetOverflowX() != css.OverflowVisible || style.GetOverflowY() != css.OverflowVisible) {
+	if !isBody && style.IsScrollContainer() {
 		return true
 	}
 

@@ -177,7 +177,7 @@ func transferAspectRatioSizes(style *css.Style, wdm WritingDirectionMode, space 
 		return
 	}
 	if blockSize, ok := resolveRatioBlockSize(style, wdm, space, geom); ok {
-		inline := transferBlockContentSize(style, wdm, geom, blockSize.Float64())
+		inline := transferBlockContentSize(style, wdm, geom, blockSize)
 		*sizes = MinMaxSizes{MinContent: inline, MaxContent: inline}
 	}
 	clampToRatioTransferredLimits(style, wdm, space, geom, sizes)
@@ -199,13 +199,14 @@ func replacedContentSizes(ctx *LayoutContext, node *LayoutInputNode, space Const
 }
 
 // resolveRatioBlockSize is the content-box block-size a box's preferred
-// aspect ratio transfers from. Content suggestion layout leaves the box's own
-// block-size out, as in resolveInitialBorderBoxBlockSize.
-func resolveRatioBlockSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) (layoutunit.LayoutUnit, bool) {
-	if space.IsContentSuggestionLayout {
-		return layoutunit.LayoutUnit{}, false
-	}
-	return ResolveBlockSize(style, wdm, space, geom)
+// aspect ratio transfers from: its own, or the one its parent fixed
+// (BlockNode::ComputeMinMaxSizes over its IntrinsicFragmentGeometry,
+// block_node.cc:1029-1043 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// :1026-1040 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func resolveRatioBlockSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) (float64, bool) {
+	return explicitContentBlockSize(
+		resolveInitialBorderBoxBlockSize(style, wdm, space, geom, logicalBlockSizeValue(style, wdm)),
+		geom.BlockBorderPadding())
 }
 
 // transferBlockContentSize is the content-box inline-size a box's preferred
