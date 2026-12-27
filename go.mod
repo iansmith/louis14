@@ -29,4 +29,4 @@ require (
 
 // Upstream goja and one fix: script that calls too deep gets a RangeError it
 // can catch (LOU-1588). To go once upstream has it.
-replace github.com/dop251/goja => github.com/iansmith/goja v0.0.0-20261227123806-e421fbbdf2da
+replace github.com/dop251/goja => github.com/iansmith/goja v0.0.0-20261227125417-26a27757d3dc
