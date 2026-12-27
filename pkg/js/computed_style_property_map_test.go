@@ -142,12 +142,5 @@ var singleKeywordTypes = map[string]string{
 // mixedKeywordTypes has the entries of louis14 with more than one interface.
 const mixedKeywordTypes = `
 caret-color CSSKeywordValue(auto) CSSStyleValue(currentcolor)
-flex-basis CSSKeywordValue(auto content fit-content max-content min-content) CSSStyleValue(stretch)
 font-weight CSSKeywordValue(bold normal) CSSStyleValue(bolder lighter)
-height CSSKeywordValue(-webkit-fit-content -webkit-max-content -webkit-min-content auto fit-content max-content min-content) CSSStyleValue(-webkit-fill-available stretch)
-max-height CSSKeywordValue(-webkit-fit-content -webkit-max-content -webkit-min-content fit-content max-content min-content none) CSSStyleValue(-webkit-fill-available stretch)
-max-width CSSKeywordValue(-webkit-fit-content -webkit-max-content -webkit-min-content fit-content max-content min-content none) CSSStyleValue(-webkit-fill-available stretch)
-min-height CSSKeywordValue(-webkit-fit-content -webkit-max-content -webkit-min-content auto fit-content max-content min-content) CSSStyleValue(-webkit-fill-available stretch)
-min-width CSSKeywordValue(-webkit-fit-content -webkit-max-content -webkit-min-content auto fit-content max-content min-content) CSSStyleValue(-webkit-fill-available stretch)
-width CSSKeywordValue(-webkit-fit-content -webkit-max-content -webkit-min-content auto fit-content max-content min-content) CSSStyleValue(-webkit-fill-available stretch)
 `

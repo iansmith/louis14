@@ -373,9 +373,7 @@ func (item *gridItem) setAlignmentFallback(forColumns, hasSynthesizedBaseline bo
 	if item.wdm.IsOrthogonalTo(itemWDM) == forColumns {
 		prop = logicalBlockSizeProperty(itemWDM)
 	}
-	// Length::HasPercentOrStretch: the parser maps stretch keywords to
-	// 100%, so a percentage test covers both.
-	if gridItemHasPercentageSize(item.style, prop) {
+	if hasPercentOrStretch(item.style, prop) {
 		d.fallBack()
 	}
 }

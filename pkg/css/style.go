@@ -1314,41 +1314,6 @@ var absoluteLengthUnits = []struct {
 // isASCIILetter reports whether b is an ASCII letter of either case.
 func isASCIILetter(b byte) bool { return b|0x20 >= 'a' && b|0x20 <= 'z' }
 
-// IsFitContentFunction returns true if val is fit-content(<length-percentage>),
-// i.e., the functional form with an argument. This is distinct from the bare
-// keyword "fit-content" (shrink-to-fit). Mirrors CSS Sizing 3 §5.1.5.
-//
-// Examples that return true:  "fit-content(100px)", "fit-content(50%)"
-// Examples that return false: "fit-content" (bare keyword), "min-content"
-func IsFitContentFunction(val string) bool {
-	val = strings.TrimSpace(val)
-	return strings.HasPrefix(val, "fit-content(") && strings.HasSuffix(val, ")")
-}
-
-// ParseFitContentArg extracts the argument string from a fit-content(<L>) value.
-// Returns the trimmed inner argument and true if val is a fit-content() function;
-// otherwise returns ("", false).
-func ParseFitContentArg(val string) (string, bool) {
-	val = strings.TrimSpace(val)
-	if !strings.HasPrefix(val, "fit-content(") || !strings.HasSuffix(val, ")") {
-		return "", false
-	}
-	inner := strings.TrimSpace(val[len("fit-content(") : len(val)-1])
-	return inner, true
-}
-
-// FitContentArgHasPercent returns true if the argument of a fit-content(<L>)
-// value contains a percentage term (bare "%" or calc-with-%). Used to detect
-// cyclic-percentage arguments that must be treated differently during intrinsic
-// size contribution computation (CSS Sizing 3 §5.1.5).
-func FitContentArgHasPercent(val string) bool {
-	inner, ok := ParseFitContentArg(val)
-	if !ok {
-		return false
-	}
-	return strings.Contains(inner, "%")
-}
-
 // calcContext holds all parameters needed to resolve a length or a math
 // function: louis14's CSSToLengthConversionData
 // (core/css/css_to_length_conversion_data.h @
@@ -2488,23 +2453,6 @@ func parseInlineDeclarations(styleAttr string, ctx *ParserContext) *DeclarationR
 	return parseDeclarations(ctx.RewriteURLs(StripComments(styleAttr)))
 }
 
-// normalizeVendorPrefixedValue resolves common vendor-prefixed length/width keywords
-// to their standard CSS equivalents.
-func normalizeVendorPrefixedValue(val string) string {
-	lower := strings.ToLower(strings.TrimSpace(val))
-	switch lower {
-	case "-webkit-fill-available", "-moz-available", "-webkit-stretch", "stretch":
-		return "100%"
-	case "-webkit-fit-content", "-moz-fit-content":
-		return "fit-content"
-	case "-webkit-max-content", "-moz-max-content":
-		return "max-content"
-	case "-webkit-min-content", "-moz-min-content":
-		return "min-content"
-	}
-	return val
-}
-
 // expandShorthand expands shorthand CSS properties into individual properties
 func expandShorthand(style *Style, property, value string) {
 	// Custom properties (--*) are never shorthands — store as-is
@@ -2817,7 +2765,7 @@ func expandShorthand(style *Style, property, value string) {
 	case "scroll-margin", "scroll-padding":
 		expandSides(style, property+"-", value, "")
 	case "inline-size", "block-size", "min-inline-size", "min-block-size", "max-inline-size", "max-block-size":
-		style.Set("_"+property, normalizeVendorPrefixedValue(value))
+		style.Set("_"+property, value)
 	case "outline":
 		expandOutlineShorthand(style, value)
 	case "column-rule":
@@ -2878,9 +2826,6 @@ func expandShorthand(style *Style, property, value string) {
 		if len(styleParts) > 0 {
 			style.Set("text-emphasis-style", strings.Join(styleParts, " "))
 		}
-	case "width", "height", "min-width", "max-width", "min-height", "max-height", "flex-basis":
-		// Normalize vendor-prefixed size keywords before storing
-		style.Set(property, normalizeVendorPrefixedValue(value))
 	case "border-image":
 		// border-image shorthand per CSS Backgrounds 3 §6.6:
 		//   <source> [<slice>{1,4}[/<width>{1,4}[/<outset>{1,4}]]?]? <repeat>{1,2}?
@@ -4187,13 +4132,17 @@ func expandFlexProperty(style *Style, value string) {
 	} else if len(parts) == 0 {
 		return
 	}
+	isBasis := func(part string) bool {
+		_, ok := parseDeclaredLonghand("flex-basis", part)
+		return ok
+	}
 	for _, part := range parts {
 		switch number := isFlexNumber(part); {
 		case number && grow == "":
 			grow = part
 		case number && shrink == "":
 			shrink = part
-		case basis == "" && isValidLonghandValue("flex-basis", part): // of the numbers, only a literal zero
+		case basis == "" && isBasis(part): // of the numbers, only a literal zero
 			basis = part
 			if grow != "" && shrink == "" {
 				// The basis does not come between the two.
@@ -4496,12 +4445,16 @@ func consumeLengthOrPercentText(stream *CSSParserTokenStream) string {
 	// sibling-index() is resolved in the cascade, and no list names it, if() or
 	// a custom function.
 	token := stream.Peek()
-	asWritten := token.GetType() == FunctionToken ||
-		token.GetType() == DimensionToken && token.NumericValue() >= 0 &&
-			numericTokenCategory(token) == CalcOther
+	asWritten := token.GetType() == FunctionToken || isUntypedDimension(token)
 	return consumeComponentTextIf(stream, func() bool {
 		return asWritten || ConsumeLengthOrPercent(stream, ValueRangeNonNegative) != nil
 	})
+}
+
+// isUntypedDimension reports whether token is a non-negative dimension whose
+// unit louis14 does not type.
+func isUntypedDimension(token CSSParserToken) bool {
+	return token.GetType() == DimensionToken && token.NumericValue() >= 0 && numericTokenCategory(token) == CalcOther
 }
 
 // Phase 19: Enhanced color with alpha channel

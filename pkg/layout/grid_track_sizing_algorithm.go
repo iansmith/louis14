@@ -941,10 +941,11 @@ func (c gridColumnContribution) measured() (content gridColumnMeasure, edges flo
 }
 
 // columnContribution is the contribution of an item of the grid itself that is
-// not a subgrid, before the rows are sized.
-func (gla *GridLayoutAlgorithm) columnContribution(item *gridItem) gridColumnContribution {
+// not a subgrid, in rows that span areaBlockSize (Indefinite before they are
+// sized).
+func (gla *GridLayoutAlgorithm) columnContribution(item *gridItem, areaBlockSize float64) gridColumnContribution {
 	var c gridColumnContribution
-	c.minContent, c.maxContent, c.edges = gridItemInlineContribution(item.node, item.style, gla.space.WritingDirection, gla.ctx, gla.space)
+	c.minContent, c.maxContent, c.edges = gridItemInlineContribution(item.node, item.style, gla.space.WritingDirection, gla.ctx, gla.space, areaBlockSize)
 	return c
 }
 
@@ -1000,7 +1001,7 @@ func (gla *GridLayoutAlgorithm) layoutRowContribution(layoutData *gridTrackGeome
 	wdm := gla.space.WritingDirection
 	return func(item *gridItem) (gridBlockMeasure, LogicalEdges) {
 		if layoutData.explicitBlockSize != Indefinite && gridItemDependsOnPercentageBlockSize(item.node, wdm) {
-			if gridItemHasPercentageSize(item.style, logicalBlockSizeProperty(wdm)) {
+			if hasPercentOrStretch(item.style, logicalBlockSizeProperty(wdm)) {
 				return measuredBlockSize(gla.measureItemAtInlineSize(item, item.measuredInlineSize)), item.margins
 			}
 			gla.layoutItemAtColumns(item, item.measuredInlineSize, Indefinite)
@@ -1020,21 +1021,10 @@ type gridBlockMeasure func() float64
 // measuredBlockSize is the gridBlockMeasure of an item measured already.
 func measuredBlockSize(size float64) gridBlockMeasure { return func() float64 { return size } }
 
-// gridItemHasPercentageSize reports whether the size property prop, or its
-// min or max, is a percentage (or calc() with one).
-func gridItemHasPercentageSize(style *css.Style, prop string) bool {
-	for _, p := range []string{prop, "min-" + prop, "max-" + prop} {
-		if propertyHasPercent(style, p) {
-			return true
-		}
-	}
-	return false
-}
-
 // gridItemDependsOnPercentageBlockSize reports whether node's layout may
 // depend on the percentage resolution block size it is given: its own block
-// size, or its min or max, is a percentage, or it passes the size on to its
-// children (useParentPercentageResolutionBlockSizeForChildren: in a
+// size, or its min or max, is a percentage or `stretch`, or it passes the size
+// on to its children (useParentPercentageResolutionBlockSizeForChildren: in a
 // quirks-mode document, a box of auto block size) and one that it reaches
 // depends on it. A box that does not pass it on gives its children, its
 // lines included (newLineSpace), an indefinite size or its own. Mirrors what
@@ -1047,7 +1037,7 @@ func gridItemHasPercentageSize(style *css.Style, prop string) bool {
 // has_descendant_that_depends_on_percentage_block_size_), for
 // MinBlockSizeShouldEncompassIntrinsicSize too.
 func gridItemDependsOnPercentageBlockSize(node *LayoutInputNode, wdm WritingDirectionMode) bool {
-	return gridItemHasPercentageSize(node.Style(), logicalBlockSizeProperty(wdm)) ||
+	return hasPercentOrStretch(node.Style(), logicalBlockSizeProperty(wdm)) ||
 		(useParentPercentageResolutionBlockSizeForChildren(node) &&
 			gridItemHasDescendantThatDependsOnPercentageBlockSize(node, wdm))
 }
@@ -1229,7 +1219,7 @@ func (gla *GridLayoutAlgorithm) ownMinMaxSizes(item *gridItem) MinMaxSizes {
 func gridItemIsAutoLike(style *css.Style, prop string) bool {
 	main, _ := style.Get(prop)
 	switch main = strings.TrimSpace(main); main {
-	case "", "auto", "fit-content", "-webkit-fit-content", "stretch", "-webkit-fill-available":
+	case "", "auto", "fit-content", "stretch":
 		return true
 	}
 	return valueHasPercent(main)
@@ -1238,8 +1228,8 @@ func gridItemIsAutoLike(style *css.Style, prop string) bool {
 // gridItemMinimum is an auto-like item's minimum contribution when its
 // automatic minimum does not apply, and whether its min size is auto. It is
 // its min size, border box, plus its margins: edges is its border, padding
-// and margins (gridItemInlineContribution). A percentage min size is
-// unresolvable against the indefinite grid area, so it is 0; an intrinsic
+// and margins (gridItemInlineContribution). A percentage or `stretch` min size
+// is unresolvable against the indefinite grid area, so it is 0; an intrinsic
 // keyword is the matching contribution (CalculateIntrinsicMinimumContribution,
 // grid_layout_utils.cc:506-600 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
 // except that a subgrid's in its own block axis is 0 too, and does not measure
@@ -1252,14 +1242,14 @@ func gridItemMinimum(it *gridSizingItem, style *css.Style, containerWDM WritingD
 		return edges, true
 	case it.item.subgrid != nil && IsIntrinsicKeyword(v) && sizeProp == logicalBlockSizeProperty(NewWritingDirectionMode(style)):
 		return edges, false
-	case v == "min-content" || v == "-webkit-min-content":
+	case v == "min-content":
 		it.runMeasure()
 		return it.minContent, false
-	case v == "max-content" || v == "-webkit-max-content", v == "fit-content" || v == "-webkit-fit-content":
+	case v == "max-content", v == "fit-content":
 		// fit-content against an indefinite available size is max-content.
 		it.runMeasure()
 		return it.maxContent, false
-	case valueHasPercent(v):
+	case v == "stretch", valueHasPercent(v):
 		return edges, false
 	}
 	geom := ComputeFragmentGeometry(style, containerWDM)
@@ -1286,9 +1276,7 @@ func boolInt(b bool) int {
 // constraint to reuse. Mirrors the additional pass of ComputeTotalColumnSize
 // (grid_layout_algorithm.cc:304-317 @
 // feb46ee808abee961e9321277b70b55697d3f8ad; :299-312 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not ported: block-size
-// dependence other than orthogonality (a percentage or stretched block
-// size).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (gla *GridLayoutAlgorithm) measureBlockSizeDependentColumns(node *gridSizingNode, constraint gridSizingConstraint, measured map[gridItemMeasure]float64) {
 	wdm := gla.space.WritingDirection
 	columns := &node.layoutData.columns
@@ -1311,23 +1299,40 @@ type gridItemMeasure struct {
 	inline float64
 }
 
+// gridItemDependsOnRows reports whether an item's column contribution depends
+// on its rows: an orthogonal item, or a parallel one, not a subgrid, that a
+// block size resolved against its grid area gives its inline size through a ratio
+// (is_sizing_dependent_on_block_size, grid/grid_layout_algorithm.cc:656-660 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Not ported: a parallel item whose
+// descendants, or whose ratio through a stretched auto block size, depend on
+// the area.
+func gridItemDependsOnRows(wdm WritingDirectionMode, item *gridItem) bool {
+	if wdm.IsOrthogonalTo(NewWritingDirectionMode(item.style)) {
+		return true
+	}
+	return item.subgrid == nil &&
+		(item.node.IsReplaced() || isUsableAspectRatio(item.style.GetAspectRatio())) &&
+		hasPercentOrStretch(item.style, logicalBlockSizeProperty(wdm))
+}
+
 // hasBlockSizeDependentSizingItem reports whether an item the column sizing
-// measured depends on its rows: an orthogonal item. Gating on the sizing
+// measured depends on its rows (gridItemDependsOnRows). Gating on the sizing
 // items, not all items, keeps a grid with no such item from sizing its rows
 // during measurement at all.
 func hasBlockSizeDependentSizingItem(wdm WritingDirectionMode, colSizing []*gridSizingItem) bool {
 	for _, it := range colSizing {
-		if wdm.IsOrthogonalTo(NewWritingDirectionMode(it.item.style)) {
+		if gridItemDependsOnRows(wdm, it.item) {
 			return true
 		}
 	}
 	return false
 }
 
-// remeasureBlockSizeDependentItems is colSizing with each orthogonal
-// item's contribution measured against its rows' span (the single layout,
-// orthogonalFlowRootContribution, plus margins), or nil when there is none;
-// the additional column pass, for measurement and for layout.
+// remeasureBlockSizeDependentItems is colSizing with the contribution of each
+// item that depends on its rows measured against their span (for an orthogonal
+// one the single layout, orthogonalFlowRootContribution, plus margins), or nil
+// when there is none; the additional column pass, for measurement and for
+// layout.
 func (gla *GridLayoutAlgorithm) remeasureBlockSizeDependentItems(colSizing []*gridSizingItem, rows *gridLayoutTrackCollection) []*gridSizingItem {
 	if !hasBlockSizeDependentSizingItem(gla.space.WritingDirection, colSizing) {
 		return nil
@@ -1362,6 +1367,9 @@ func (gla *GridLayoutAlgorithm) remeasureBlockSizeDependentItems(colSizing []*gr
 			c, _ := orthogonalFlowRootMeasure(gla.ctx, item.node, item.itemWDM, gla.space, blockSize, blockSize, gla.space.OrthogonalFallbackBlockSize)
 			c += ResolveMargins(item.style, wdm, 0).InlineSum()
 			cp.minContent, cp.maxContent = c, c
+		} else if gridItemDependsOnRows(wdm, item) {
+			c := gla.columnContribution(item, rowsOf(item))
+			cp.minContent, cp.maxContent = c.minContent, c.maxContent
 		}
 		cp.minShim, cp.maxShim = gla.columnBaselineShims(item, baselines, measured, cp.minContent, cp.maxContent)
 		cp.minContent += cp.minShim

@@ -202,22 +202,11 @@ func placeVerticalScrollbarOnLeft(wdm WritingDirectionMode) bool {
 	return wdm.IsRTL() && !wdm.IsVertical()
 }
 
-// IsIntrinsicKeyword returns true if val is a CSS intrinsic sizing keyword:
-// min-content, max-content, fit-content, -webkit-min-content, -webkit-max-content,
-// -webkit-fill-available, -moz-min-content, -moz-max-content, -moz-fit-content.
+// IsIntrinsicKeyword reports whether val is a content-based sizing keyword:
+// min-content, max-content or fit-content. The -webkit- spellings are gone
+// from a computed style (css.computeSizingKeyword). `stretch` is not one: it
+// names the available size (isStretch).
 func IsIntrinsicKeyword(val string) bool {
-	switch val {
-	case "min-content", "max-content", "fit-content",
-		"-webkit-min-content", "-webkit-max-content", "-webkit-fill-available",
-		"-moz-min-content", "-moz-max-content", "-moz-fit-content":
-		return true
-	}
-	return false
-}
-
-// isBareSizingKeyword reports whether val is an unprefixed intrinsic sizing
-// keyword, the ones flex layout limits its items by.
-func isBareSizingKeyword(val string) bool {
 	switch val {
 	case "min-content", "max-content", "fit-content":
 		return true
@@ -225,14 +214,17 @@ func isBareSizingKeyword(val string) bool {
 	return false
 }
 
+// isStretch reports whether the sizing property prop is `stretch`
+// (Length::IsStretch, platform/geometry/length.h @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func isStretch(style *css.Style, prop string) bool {
+	v, _ := style.Get(prop)
+	return v == "stretch"
+}
+
 // isAutoSizeValue reports whether the computed value of the sizing property
 // prop is auto: it holds no length, no percentage (on its own or in a math
-// function) and no intrinsic keyword. The cascade keeps `AUTO` and an invalid
-// value as written; Blink's parser matches keywords whatever their case and
-// drops a declaration it cannot parse (CssValueKeywordID and
-// CSSPropertyParser::ParseValue, css/parser/css_property_parser.cc:388-406,
-// :75-98 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :432-450, :75-98 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
+// function) and no sizing keyword.
 func isAutoSizeValue(style *css.Style, prop string) bool {
 	if _, ok := style.GetLength(prop); ok {
 		return false
@@ -244,22 +236,22 @@ func isAutoSizeValue(style *css.Style, prop string) bool {
 	return !isKeywordOrPercentMath(v)
 }
 
-// isKeywordOrPercentMath reports whether the sizing value v is an intrinsic
+// isKeywordOrPercentMath reports whether the sizing value v is a sizing
 // keyword or a math function holding a percentage.
 func isKeywordOrPercentMath(v string) bool {
 	v = strings.ToLower(strings.TrimSpace(v))
-	return IsIntrinsicKeyword(v) || css.IsMathFunctionWithPercent(v)
+	return v == "stretch" || IsIntrinsicKeyword(v) || css.IsMathFunctionWithPercent(v)
 }
 
 // ResolveIntrinsicInlineSize resolves an intrinsic sizing keyword for inline-size
 // given pre-computed MinMaxSizes. Returns the content-box inline-size.
 func ResolveIntrinsicInlineSize(keyword string, minMax MinMaxSizes, available float64) float64 {
 	switch keyword {
-	case "min-content", "-webkit-min-content", "-moz-min-content":
+	case "min-content":
 		return minMax.MinContent
-	case "max-content", "-webkit-max-content", "-moz-max-content":
+	case "max-content":
 		return minMax.MaxContent
-	case "fit-content", "-moz-fit-content", "-webkit-fill-available":
+	case "fit-content":
 		return minMax.ShrinkToFit(available)
 	}
 	return 0
@@ -274,10 +266,7 @@ func ResolveIntrinsicInlineSize(keyword string, minMax MinMaxSizes, available fl
 // Mirrors Blink's ComputeMinMaxSizes block-axis treatment: the keyword resolves
 // against the natural block-axis content size (what auto block-size produces).
 func ResolveIntrinsicBlockSize(keyword string, intrinsicBlockSize float64) float64 {
-	switch keyword {
-	case "min-content", "-webkit-min-content", "-moz-min-content",
-		"max-content", "-webkit-max-content", "-moz-max-content",
-		"fit-content", "-moz-fit-content", "-webkit-fill-available":
+	if IsIntrinsicKeyword(keyword) {
 		return intrinsicBlockSize
 	}
 	return 0
@@ -532,6 +521,72 @@ func isIndefinitePercentageInlineLength(val string, space ConstraintSpace) bool 
 	return space.PercentageResolutionSize.InlineSize.Float64() < 0 && valueHasPercent(val)
 }
 
+// stretchMargins are the margins `stretch` leaves room for: the box's, except
+// the ones space.IgnoreMarginsForStretch leaves alone (length_utils.cc:46-65
+// and :178-199 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func stretchMargins(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace) LogicalEdges {
+	margins := ResolveMargins(style, wdm, space.PercentageResolutionInlineSize)
+	ignore := space.IgnoreMarginsForStretch
+	if ignore.InlineStart {
+		margins.InlineStart = 0
+	}
+	if ignore.InlineEnd {
+		margins.InlineEnd = 0
+	}
+	if ignore.BlockStart {
+		margins.BlockStart = 0
+	}
+	if ignore.BlockEnd {
+		margins.BlockEnd = 0
+	}
+	return margins
+}
+
+// stretchInlineSize is the border-box inline-size `stretch` names in space:
+// what is available less the box's margins (stretchMargins), and no less than
+// its border and padding; Indefinite where the available inline-size is.
+// Mirrors the kStretch case of ResolveInlineLengthInternal
+// (length_utils.cc:46-65 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func stretchInlineSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) float64 {
+	available := space.AvailableSize.InlineSize.Float64()
+	if isIndefiniteAvailableSize(available) {
+		return Indefinite
+	}
+	return max(geom.InlineBorderPadding(), available-stretchMargins(style, wdm, space).InlineSum())
+}
+
+// stretchBlockSize is stretchInlineSize for the block axis. Where the
+// available block-size is indefinite, a block-size takes the content's size
+// and a limit does not apply. Mirrors the kStretch case of
+// ResolveBlockLengthInternal (length_utils.cc:178-199 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func stretchBlockSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) float64 {
+	available := space.AvailableSize.BlockSize.Float64()
+	if isIndefiniteAvailableSize(available) {
+		return Indefinite
+	}
+	return max(geom.BlockBorderPadding(), available-stretchMargins(style, wdm, space).BlockSum())
+}
+
+// stretchContentInlineSize is stretchInlineSize for the content box, false
+// where it is indefinite. box-sizing does not matter to it.
+func stretchContentInlineSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) (layoutunit.LayoutUnit, bool) {
+	size := stretchInlineSize(style, wdm, space, geom)
+	if size == Indefinite {
+		return layoutunit.LayoutUnit{}, false
+	}
+	return layoutunit.FromFloat64Round(max(0, size-geom.InlineBorderPadding())), true
+}
+
+// stretchContentBlockSize is stretchContentInlineSize for the block axis.
+func stretchContentBlockSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) (layoutunit.LayoutUnit, bool) {
+	size := stretchBlockSize(style, wdm, space, geom)
+	if size == Indefinite {
+		return layoutunit.LayoutUnit{}, false
+	}
+	return layoutunit.FromFloat64Round(max(0, size-geom.BlockBorderPadding())), true
+}
+
 // ResolveInlineSize resolves the element's inline-size from CSS.
 // Returns the content inline-size and whether it was explicitly set.
 // If not explicit (auto), the caller should use the available inline-size.
@@ -554,6 +609,9 @@ func ResolveInlineSize(style *css.Style, wdm WritingDirectionMode, space Constra
 	val, ok := style.Get(prop)
 	if !ok || val == "" || val == "auto" {
 		return layoutunit.LayoutUnit{}, false
+	}
+	if val == "stretch" {
+		return stretchContentInlineSize(style, wdm, space, geom)
 	}
 	if isIndefinitePercentageInlineLength(val, space) {
 		return layoutunit.LayoutUnit{}, false
@@ -600,6 +658,10 @@ func ResolveMinInlineSize(style *css.Style, wdm WritingDirectionMode, space Cons
 	if wdm.IsVertical() {
 		prop = "min-height"
 	}
+	if isStretch(style, prop) {
+		size, _ := stretchContentInlineSize(style, wdm, space, geom)
+		return size
+	}
 	// Percentages resolve against the containing block's inline-size, or
 	// against 0 when it is indefinite (minLengthPercentageBase). CSS Values
 	// 4 §10: a math function with a % term (calc(50% - 3px), max(50%,
@@ -638,6 +700,9 @@ func ResolveMaxInlineSize(style *css.Style, wdm WritingDirectionMode, space Cons
 	val, ok := style.Get(prop)
 	if !ok || val == "none" || val == "" {
 		return layoutunit.LayoutUnit{}, false
+	}
+	if val == "stretch" {
+		return stretchContentInlineSize(style, wdm, space, geom)
 	}
 	if isIndefinitePercentageInlineLength(val, space) {
 		return layoutunit.LayoutUnit{}, false
@@ -680,6 +745,10 @@ func ResolveMinBlockSize(style *css.Style, wdm WritingDirectionMode, space Const
 	if wdm.IsVertical() {
 		prop = "min-width"
 	}
+	if isStretch(style, prop) {
+		size, _ := stretchContentBlockSize(style, wdm, space, geom)
+		return size
+	}
 	// Percentages resolve against the containing block's block-size (not
 	// inline-size), or against 0 when it is indefinite
 	// (minLengthPercentageBase). Flex item branch is skipped — see
@@ -717,6 +786,9 @@ func ResolveMaxBlockSize(style *css.Style, wdm WritingDirectionMode, space Const
 	if !ok || val == "none" || val == "" {
 		return layoutunit.LayoutUnit{}, false
 	}
+	if val == "stretch" {
+		return stretchContentBlockSize(style, wdm, space, geom)
+	}
 	// CSS Values 4 §10: math functions with a % term resolve against
 	// the containing block's block-size for max-height. Mirrors
 	// ResolveMinBlockSize. Flex item branch is skipped — see
@@ -751,6 +823,9 @@ func ResolveBlockSize(style *css.Style, wdm WritingDirectionMode, space Constrai
 
 	prop := logicalBlockSizeProperty(wdm)
 	val, _ := style.Get(prop)
+	if val == "stretch" {
+		return stretchContentBlockSize(style, wdm, space, geom)
+	}
 
 	// CSS Values 4 §10: math functions (calc/min/max/clamp) with a %
 	// term: resolve against the containing block's block-size. GetLength
@@ -881,17 +956,12 @@ func CalculateInitialFragmentGeometry(
 		ensureSizes()
 		return ratioSizes()
 	}
-	// keywordSize is the content-box inline size a sizing keyword or
-	// fit-content(<length-percentage>) names (CSS Sizing 3 §5.1), false for any
-	// other value.
+	// keywordSize is the content-box inline size a content-based sizing keyword
+	// names (CSS Sizing 3 §5.1), false for any other value.
 	keywordSize := func(val string) (float64, bool) {
 		if IsIntrinsicKeyword(val) {
 			available := max(0, space.AvailableSize.InlineSize.Float64()-geom.InlineBorderPadding())
 			return ResolveIntrinsicInlineSize(val, contentSizes(), available), true
-		}
-		if css.IsFitContentFunction(val) {
-			cbInline := space.PercentageResolutionSize.InlineSize.Float64()
-			return ResolveFitContentInlineSize(val, style, contentSizes(), cbInline), true
 		}
 		return 0, false
 	}
@@ -989,6 +1059,14 @@ func CalculateInitialFragmentGeometry(
 	// contentInline goes down to -inlineScrollbar: a box too narrow for
 	// its scrollbar, which the clamp below then fits.
 	contentInline := max(borderBoxInline-geom.InlineBorderPadding(), -inlineScrollbar)
+	// The limits an auto inline-size takes from the block ones through the
+	// ratio come before its own (ComputeMinMaxInlineSizes, length_utils.cc:
+	// 783-793 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	if hasRatio && inlineSizeIsAuto && space.InlineAutoBehavior != AutoSizeBehaviorStretchExplicit {
+		transferred := singleMinMaxSize(contentInline + inlineScrollbar)
+		clampToRatioTransferredLimits(style, wdm, space, lengthGeom, &transferred)
+		contentInline = transferred.MaxContent - inlineScrollbar
+	}
 
 	// Resolve max-inline-size first (so min can override it).
 	maxInlineProp := "max-width"
@@ -1006,16 +1084,8 @@ func CalculateInitialFragmentGeometry(
 	// already, by lengths and by min-content, max-content and fit-content, an
 	// aspect-ratio box's from its ratio. Limiting it again here would undo
 	// that: a length max-width alone would cut down an item its larger keyword
-	// min-width holds wider. Only a limit flex layout does not read is still
-	// applied here.
-	flexLimited := space.IsFixedInlineSize && space.IsInsideFlexibleBox
-	for _, prop := range []string{minInlineProp, maxInlineProp} {
-		val, _ := style.Get(prop)
-		if css.IsFitContentFunction(val) || IsIntrinsicKeyword(val) && !isBareSizingKeyword(val) {
-			flexLimited = false
-		}
-	}
-	if !flexLimited {
+	// min-width holds wider.
+	if !space.IsFixedInlineSize || !space.IsInsideFlexibleBox {
 		maxInlineVal, _ := style.Get(maxInlineProp)
 		if limit, ok := keywordSize(maxInlineVal); ok {
 			contentInline = min(contentInline, limit)
@@ -1124,65 +1194,6 @@ func mayApplyAspectRatio(autoBlockSize bool, space ConstraintSpace) bool {
 	return !autoBlockSize || space.BlockAutoBehavior == AutoSizeBehaviorStretchExplicit
 }
 
-// resolveFitContentArgInline resolves the argument of a fit-content(<L>) value
-// against the containing block's inline-size. Returns (resolvedPx, true) on
-// success; (0, false) if the argument cannot be resolved (e.g. a percentage
-// against an indefinite CB — caller should treat as max-content).
-//
-// Mirrors Blink's length_utils.cc ResolveInlineLengthInternal kFitContent branch
-// @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-func resolveFitContentArgInline(argStr string, style *css.Style, cbInlineSize float64) (float64, bool) {
-	// A math function (calc / min / max / clamp) with percentage terms
-	if css.IsMathFunctionWithPercent(argStr) {
-		if result, ok := style.EvalMathWithBase(argStr, cbInlineSize); ok {
-			return truncateLength(result), true
-		}
-		return 0, false
-	}
-	// Plain length (px, em, rem, vw, etc.)
-	if v, ok := style.GetLengthForVal(argStr); ok {
-		return truncateLength(v), true
-	}
-	// Percentage
-	if pct, ok := css.ParsePercentage(argStr); ok {
-		if cbInlineSize <= 0 {
-			// Indefinite CB: percentage is unresolvable → treat as max-content.
-			return 0, false
-		}
-		return truncateLength(pct / 100.0 * cbInlineSize), true
-	}
-	return 0, false
-}
-
-// ResolveFitContentInlineSize applies the CSS Sizing 3 §5.1.5 formula to a
-// fit-content(<length-percentage>) value on the inline axis:
-//
-//	min(max-content, max(min-content, resolved-arg))
-//
-// When the argument is unresolvable (e.g. percentage against indefinite CB),
-// returns max-content per CSS Sizing 3 §5.1.5 (treat as if arg ≥ max-content).
-func ResolveFitContentInlineSize(fitContentVal string, style *css.Style, minMax MinMaxSizes, cbInlineSize float64) float64 {
-	argStr, ok := css.ParseFitContentArg(fitContentVal)
-	if !ok {
-		// Malformed — fall back to shrink-to-fit (bare fit-content behaviour).
-		return minMax.ShrinkToFit(cbInlineSize)
-	}
-	resolved, argOK := resolveFitContentArgInline(argStr, style, cbInlineSize)
-	if !argOK {
-		// Unresolvable percentage against indefinite CB → clamp to max-content.
-		return minMax.MaxContent
-	}
-	// min(max-content, max(min-content, resolved))
-	result := resolved
-	if result < minMax.MinContent {
-		result = minMax.MinContent
-	}
-	if result > minMax.MaxContent {
-		result = minMax.MaxContent
-	}
-	return result
-}
-
 // resolveInitialBorderBoxBlockSize is the border-box block size
 // CalculateInitialFragmentGeometry starts from, before aspect-ratio, or
 // Indefinite: the element's own block size, or one its parent fixed
@@ -1201,12 +1212,8 @@ func resolveInitialBorderBoxBlockSize(style *css.Style, wdm WritingDirectionMode
 		// without this override, the item's explicit width would replace the
 		// flex-resolved size.
 		borderBoxBlock = space.AvailableSize.BlockSize.Float64()
-	} else if IsIntrinsicKeyword(blockVal) || css.IsFitContentFunction(blockVal) {
+	} else if IsIntrinsicKeyword(blockVal) {
 		// Treat as auto — layout will determine block-size from content.
-		// fit-content(<L>) on the block axis resolves against the natural content
-		// block-size (same as min-content/max-content/fit-content bare keyword).
-		// The clamping is applied post-layout via ResolveMinBlockSizeWithIntrinsic /
-		// ResolveMaxBlockSizeWithIntrinsic when the result feeds min/max-block-size.
 	} else if space.IsContentSuggestionLayout {
 		// §4.5 content suggestion: ignore the element's own explicit CSS
 		// block-size — only content determines the size.

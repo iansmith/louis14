@@ -2,6 +2,7 @@ package css
 
 import (
 	"cmp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -21,6 +22,7 @@ type longhandValueParser struct {
 // consumers, at parse time (validateDeclaredLonghand) or, for a value with a
 // var() or attr(), at computed-value time (parseSubstitutedValue).
 var longhandValueParsers = map[string]longhandValueParser{
+	"flex-basis":              {parse: parseSizingLonghand("auto content min-content max-content fit-content stretch")},
 	"font-language-override":  {parse: parseFontLanguageOverride},
 	"font-variation-settings": {parse: parseFontVariationSettings, computed: computeFontVariationSettings},
 	"hyphenate-character":     {parse: parseHyphenateCharacter},
@@ -49,9 +51,16 @@ var computedLonghands []string
 func init() {
 	margin := longhandValueParser{parse: parseScrollMargin, computed: computeScrollLength}
 	padding := longhandValueParser{parse: parseScrollPadding, computed: computeScrollLength}
+	widthOrHeight := longhandValueParser{parse: parseSizingLonghand("auto " + widthOrHeightKeywords)}
+	maxWidthOrHeight := longhandValueParser{parse: parseSizingLonghand("none " + widthOrHeightKeywords)}
 	for _, side := range [...]string{"top", "right", "bottom", "left", "block-start", "block-end", "inline-start", "inline-end"} {
 		longhandValueParsers["scroll-margin-"+side] = margin
 		longhandValueParsers["scroll-padding-"+side] = padding
+	}
+	for _, size := range [...]string{"width", "height", "inline-size", "block-size"} {
+		longhandValueParsers[size] = widthOrHeight
+		longhandValueParsers["min-"+size] = widthOrHeight
+		longhandValueParsers["max-"+size] = maxWidthOrHeight
 	}
 	for property, parser := range longhandValueParsers {
 		if parser.computed != nil && storageKey(property) == property {
@@ -122,11 +131,55 @@ func computeLonghandValues(style *Style) {
 			style.Set(property, longhandValueParsers[property].computed(style, value))
 		}
 	}
+	// Not with the others: every box has these, and only a keyword changes.
+	for _, property := range [...]string{"width", "height", "min-width", "min-height", "max-width", "max-height"} {
+		if value, ok := style.Get(property); ok && strings.HasPrefix(value, "-webkit-") {
+			style.Set(property, computeSizingKeyword(value))
+		}
+	}
 }
 
 // formatCSSNumber serializes a number at float precision.
 func formatCSSNumber(value float64) string {
 	return strconv.FormatFloat(float64(float32(value)), 'f', -1, 32)
+}
+
+// widthOrHeightKeywords are the keywords of ValidWidthOrHeightKeyword
+// (core/css/properties/css_parsing_utils.cc:8273-8283 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+const widthOrHeightKeywords = "-webkit-min-content -webkit-max-content -webkit-fill-available -webkit-fit-content min-content max-content fit-content stretch"
+
+// parseSizingLonghand parses one of keywords or a non-negative
+// <length-percentage>, which is kept as written: ConsumeWidthOrHeight and
+// ConsumeMaxWidthOrHeight (css_parsing_utils.cc:8898 and :8883 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) and FlexBasis::ParseSingleValue
+// (longhands_custom.cc:4386-4404 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func parseSizingLonghand(keywords string) func(*CSSParserTokenStream) (string, bool) {
+	valid := strings.Fields(keywords)
+	size := lengthOrPercent(ValueRangeNonNegative)
+	return func(stream *CSSParserTokenStream) (string, bool) {
+		if keyword, ok := ConsumeIdent(stream); ok {
+			return keyword, slices.Contains(valid, keyword)
+		}
+		text := consumeComponentTextIf(stream, func() bool {
+			return isUntypedDimension(stream.Peek()) || size(stream)
+		})
+		return text, text != ""
+	}
+}
+
+// computeSizingKeyword returns the computed value of the physical sizing
+// property set to value: a prefixed keyword is the unprefixed one
+// (StyleBuilderConverter::ConvertLengthSizing, core/css/resolver/
+// style_builder_converter.cc:2144-2171 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func computeSizingKeyword(value string) string {
+	keyword, prefixed := strings.CutPrefix(value, "-webkit-")
+	if prefixed && keyword == "fill-available" {
+		return "stretch"
+	}
+	return keyword
 }
 
 func parseKeywordLonghand(property string) func(*CSSParserTokenStream) (string, bool) {

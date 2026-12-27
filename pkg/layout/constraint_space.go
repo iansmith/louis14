@@ -327,6 +327,18 @@ type ConstraintSpace struct {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	GridLayoutSubtree *gridLayoutSubtree
 
+	// IgnoreMarginsForStretch are the sides whose margins a `stretch` size
+	// does not take off the available size. Mirrors ConstraintSpace::
+	// IgnoreMarginsForStretch (constraint_space.h:805-810 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad), which block layout sets on
+	// the block sides where the child's margin may collapse with its parent's.
+	//
+	// It has a second use here. Several of louis14's parents (block layout for
+	// an in-flow box, grid, out-of-flow layout) hand a child an available size
+	// its margins are already taken off, where Blink's hand it the whole one;
+	// they set the sides they took off, so that no margin counts twice.
+	IgnoreMarginsForStretch geometry.LogicalBoxSides
+
 	// LineClampData is the line clamping that a block goes on with from the
 	// clamped box around it. Mirrors ConstraintSpace::GetLineClampData.
 	LineClampData lineClampData
@@ -611,6 +623,16 @@ func (b *ConstraintSpaceBuilder) SetBlockAutoBehavior(v AutoSizeBehavior) *Const
 	} else {
 		b.space.InlineAutoBehavior = v
 	}
+	return b
+}
+
+// SetIgnoreMarginsForStretch sets the sides, logical in the parent's writing
+// direction, whose margins `stretch` leaves alone. Mirrors Blink's
+// ConstraintSpaceBuilder::SetIgnoreMarginsForStretch
+// (constraint_space_builder.h:415-431 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (b *ConstraintSpaceBuilder) SetIgnoreMarginsForStretch(sides geometry.LogicalBoxSides) *ConstraintSpaceBuilder {
+	b.space.IgnoreMarginsForStretch = sides.ToPhysical(b.parentWDM.toGeom()).ToLogical(b.childWDM.toGeom())
 	return b
 }
 

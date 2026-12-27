@@ -388,7 +388,7 @@ func (gla *GridLayoutAlgorithm) subgridSpaceBuilder(item *gridItem, area Logical
 			available.BlockSize = max(0, area.BlockSize-item.margins.BlockStart-item.margins.BlockEnd)
 		}
 	}
-	b := gla.itemSpaceBuilder(item, available, area).
+	b := gla.itemSpaceBuilder(item, available, area, stretchBlock).
 		SetPercentageResolutionInlineSize(max(0, area.InlineSize)).
 		SetIsFixedBlockSize(stretchBlock && area.BlockSize != Indefinite).
 		SetGridLayoutSubtree(item.layoutSubtree(stage))
@@ -468,9 +468,10 @@ func (node *gridSizingNode) setExplicitBlockSize(geom FragmentGeometry) {
 // ComputeInlineSizeForFragmentInternal, length_utils.cc:47-76, :520-600 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (gla *GridLayoutAlgorithm) isInlineSizeIndefiniteLength() bool {
-	// `stretch` is stored as 100%.
-	value, _ := gla.style.Get(logicalInlineSizeProperty(gla.space.WritingDirection))
-	return !gla.space.IsFixedInlineSize && isIndefinitePercentageInlineLength(value, gla.space)
+	prop := logicalInlineSizeProperty(gla.space.WritingDirection)
+	value, _ := gla.style.Get(prop)
+	return !gla.space.IsFixedInlineSize && (isIndefinitePercentageInlineLength(value, gla.space) ||
+		isStretch(gla.style, prop) && isIndefiniteAvailableSize(gla.space.AvailableSize.InlineSize.Float64()))
 }
 
 // minInlineSize is the subgrid's min inline size, content-box.
@@ -793,13 +794,13 @@ type columnContributionMeasure struct {
 func (node *gridSizingNode) ordinaryColumnContribution(item *gridItem) gridColumnContribution {
 	kept := node.root().columnContributions
 	if kept == nil {
-		return node.algorithm.columnContribution(item)
+		return node.algorithm.columnContribution(item, Indefinite)
 	}
 	key := columnContributionMeasure{item, node.algorithm.space}
 	key.space.GridLayoutSubtree = nil
 	c, ok := kept[key]
 	if !ok {
-		c = node.algorithm.columnContribution(item)
+		c = node.algorithm.columnContribution(item, Indefinite)
 		kept[key] = c
 	}
 	return c
@@ -895,7 +896,7 @@ func (gla *GridLayoutAlgorithm) layoutItemAtFallbackSize(item *gridItem, inlineS
 	item.measuredInlineSize, item.availableBlockSize = inlineSize, fallbackSizeLayout
 	available := LogicalSize{InlineSize: max(0, inlineSize-item.margins.InlineSum()), BlockSize: Indefinite}
 	item.result = gla.layoutForMeasure(item.node,
-		gla.itemSpaceBuilder(item, available, LogicalSize{InlineSize: Indefinite, BlockSize: Indefinite}).
+		gla.itemSpaceBuilder(item, available, LogicalSize{InlineSize: Indefinite, BlockSize: Indefinite}, false).
 			SetPercentageResolutionInlineSize(0).SetIsFixedInlineSize(true).Build())
 }
 
