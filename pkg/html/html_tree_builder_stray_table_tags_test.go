@@ -94,8 +94,9 @@ func TestHTMLTreeBuilder_StrayTableTags(t *testing.T) {
 			`table(caption('a' table(tbody(tr(td('b')))) 'c') tbody(tr(td('e'))))`},
 		// Foreign content keeps them, its integration points do not.
 		{`<svg><tr>a</svg>b`, `s:svg(s:tr('a')) 'b'`},
+		{`<svg><col>a</svg>b`, `s:svg(s:col('a')) 'b'`},
 		{`<svg><frame>a</svg>b`, `s:svg(s:frame('a')) 'b'`},
-		{`<svg><foreignobject><p><td>a</svg>b`, `s:svg(s:foreignobject(p('ab')))`},
+		{`<svg><foreignobject><p><td>a</p></svg>b`, `s:svg(s:foreignobject(p('a'))) 'b'`},
 		{`<math><mi><td>a</math>b`, `math(mi('a')) 'b'`},
 	})
 	checkDocuments(t, []parsedTree{
@@ -146,7 +147,7 @@ func TestHTMLTreeBuilder_TableTagsInFragment(t *testing.T) {
 			{`<div>a</div>`, `div('a')`},
 		},
 		"tbody": {
-			{`<td>a<tr>b`, `tr(td('a')) tr 'b'`},
+			{`<td>a<tr><td>b`, `tr(td('a')) tr(td('b'))`},
 			{`<tr><td>a<tr><td>b<tbody><td>c`, `tr(td('a')) tr(td('b')) tr(td('c'))`},
 		},
 		"thead":    {{`<caption>a<col>b`, `'ab'`}},
@@ -254,6 +255,9 @@ func TestHTMLTreeBuilder_LateFrameset(t *testing.T) {
 		{`<frameset><tr><div>a<frameset><frame></frameset><frame></frameset>`, `html(head frameset(frameset(frame) frame))`},
 		{`<frameset></br><frame></frameset>`, framesetDocument},
 		{`<frameset><noframes><p>a</p></noframes><frame></frameset>`, `html(head frameset(noframes('<p>a</p>') frame))`},
+		// Before the body a noframes is head content.
+		{`<noframes>a<p></noframes><title>t</title>`, `html(head(noframes('a<p>') title('t')) body)`},
+		{`<head></head><noframes>a</noframes><frameset><frame></frameset>`, `html(head(noframes('a')) frameset(frame))`},
 	})
 }
 
