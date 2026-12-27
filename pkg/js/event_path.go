@@ -1,6 +1,10 @@
 package js
 
-import "louis14/pkg/html"
+import (
+	"slices"
+
+	"louis14/pkg/html"
+)
 
 // Every Blink reference in this file is under
 // third_party/blink/renderer/core/dom/events/ @
@@ -46,8 +50,11 @@ func (ctx *domContext) newEventPath(target *html.Node, typ string, composed bool
 	path := &eventPath{}
 	tree := path.treeScope(target)
 	targetRoot := tree.root
+	// On the stack, as nodes_in_path is there, for a path that is not longer.
+	var inPath [128]nodeEventContext
+	nodes := inPath[:0]
 	for node := target; node != nil; {
-		path.nodes = append(path.nodes, nodeEventContext{node: node, tree: tree})
+		nodes = append(nodes, nodeEventContext{node: node, tree: tree})
 		if shadow := node.ParentElementShadowRoot(); shadow != nil {
 			if slot := shadow.AssignedSlotFor(node); slot != nil {
 				node, tree = slot, path.treeScope(slot)
@@ -64,6 +71,7 @@ func (ctx *domContext) newEventPath(target *html.Node, typ string, composed bool
 			tree = path.treeScope(node)
 		}
 	}
+	path.nodes = slices.Clone(nodes)
 	path.shrinkForRelatedTarget(target, relatedTarget)
 	// WindowEventContext's constructor (window_event_context.cc:39-62): a load
 	// event does not reach the window, and is left with no target, as is an
