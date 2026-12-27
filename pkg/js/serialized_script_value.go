@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"math/big"
 	"reflect"
+	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"louis14/pkg/html"
 
@@ -49,7 +52,7 @@ var cloneIntrinsicsProgram = goja.MustCompile("cloneIntrinsics", `(function () {
 	var uncurry = Function.prototype.bind.bind(Function.prototype.call);
 	var getterOf = (prototype, key) => uncurry(Object.getOwnPropertyDescriptor(prototype, key).get);
 	var getPrototypeOf = Object.getPrototypeOf, getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
-	var freeze = Object.freeze, setPrototypeOf = Object.setPrototypeOf, newInstance = Reflect.construct, toString = String;
+	var defineProperty = Object.defineProperty, freeze = Object.freeze, setPrototypeOf = Object.setPrototypeOf, newInstance = Reflect.construct, toString = String;
 	// A list to fill by index: no setter script gave Array.prototype sees it.
 	var newList = () => setPrototypeOf([], null);
 	var hasOwn = uncurry(Object.prototype.hasOwnProperty);
@@ -94,6 +97,8 @@ var cloneIntrinsicsProgram = goja.MustCompile("cloneIntrinsics", `(function () {
 		// The name and message of a DOMException, whose getters throw for any other object.
 		domException: object => { try { return [domExceptionName(object), domExceptionMessage(object)]; } catch (e) { return []; } },
 		ownData, ownSymbols: Object.getOwnPropertySymbols,
+		keys: Object.keys, get: (object, key) => object[key],
+		defineData: (object, key, value) => { defineProperty(object, key, {__proto__: null, value, writable: true, enumerable: true, configurable: true}); },
 	};
 })()`, false)
 
@@ -166,6 +171,9 @@ type structuredCloner struct {
 	// id_map_): an object met twice, in a cycle too, has one clone.
 	clones map[*goja.Object]*goja.Object
 	depth  int
+	// unreadable is whether the message has something that Chrome writes and
+	// cannot read again, which makes null of the whole of it.
+	unreadable bool
 }
 
 // structuredClone returns the clone of message in the runtime of target, with
@@ -195,6 +203,9 @@ func (ctx *domContext) structuredClone(context string, message goja.Value, trans
 	}
 	for _, buffer := range buffers {
 		buffer.Detach()
+	}
+	if c.unreadable {
+		return goja.Null()
 	}
 	return clone
 }
@@ -304,9 +315,14 @@ func (c *structuredCloner) cloneObject(object *goja.Object) *goja.Object {
 		// v8_script_value_serializer.cc:840-849, and
 		// V8ScriptValueDeserializer::ReadDOMObject,
 		// v8_script_value_deserializer.cc:813-822, both @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). They are written as UTF-8,
+		// and a surrogate that is not half of a pair cannot be read from that
+		// (WriteUTF8String, :416-420, ReadUTF8String, :454-466, both @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
 		if exception := c.from.list("domException", object); len(exception) > 0 {
-			return c.add(object, jsbinding.NewDOMException(c.to.vm, exception[0].String(), exception[1].String()))
+			name, message := jsbinding.ToDOMString[string](c.ctx.bindings, exception[0]), jsbinding.ToDOMString[string](c.ctx.bindings, exception[1])
+			c.unreadable = c.unreadable || !utf8.ValidString(name) || !utf8.ValidString(message)
+			return c.add(object, jsbinding.NewDOMException(c.to.vm, name, message))
 		}
 		return c.cloneError(object)
 	case "Arguments":
@@ -435,7 +451,18 @@ func (c *structuredCloner) dataProperty(object *goja.Object, key goja.Value) goj
 // turn is left out (ValueSerializer::WriteJSObjectPropertiesSlow, :1306,
 // :1283).
 func (c *structuredCloner) cloneProperties(object, clone *goja.Object) *goja.Object {
-	for _, key := range object.Keys() {
+	keys := object.Keys()
+	if slices.ContainsFunc(keys, func(key string) bool { return strings.ContainsRune(key, utf8.RuneError) }) {
+		// A name can have a surrogate that is not half of a pair, which a Go
+		// string has not.
+		for _, key := range c.from.list("keys", object) {
+			if c.from.hasOwn(object, key) {
+				c.to.call("defineData", clone, key, c.clone(c.from.call("get", object, key)))
+			}
+		}
+		return clone
+	}
+	for _, key := range keys {
 		if c.from.hasOwn(object, c.from.vm.ToValue(key)) {
 			defineDataProperty(clone, key, c.clone(object.Get(key)))
 		}
