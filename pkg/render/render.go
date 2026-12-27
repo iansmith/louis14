@@ -5109,11 +5109,7 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 				if pl.background == nil || pl.background.A == 0 {
 					return
 				}
-				// Only the ::selection rect reaches a selected soft line
-				// break (ComputeBackgroundRectForSelection; see
-				// backgroundRect).
-				widen := pl.id.kind == "selection" && segs[last].selectsSoftLineBreak
-				x, y, w, h := p.backgroundRect(segs[first].start, segs[last].end, widen)
+				x, y, w, h := p.backgroundRect(pl.id, segs[first].start, segs[last].end, segs[last].selectsSoftLineBreak)
 				r.fillHighlightBackground(*pl.background, x, y, w, h)
 			})
 		forEachMergedHighlightPart(segs, index,
@@ -5212,9 +5208,9 @@ func (r *Renderer) drawFastSelection(p *highlightPainter, segs []selectionSegmen
 		p.drawRange(after, info, textProperOnly, spaceSkipWidths{})
 	}
 
-	x, y, w, h := p.backgroundRect(seg.start, seg.end, seg.selectsSoftLineBreak)
 	// The selection is the fragment's only highlight layer.
 	selection := &seg.layers[0]
+	x, y, w, h := p.backgroundRect(selection.id, seg.start, seg.end, seg.selectsSoftLineBreak)
 	if selection.background != nil && selection.background.A != 0 {
 		r.fillHighlightBackground(*selection.background, x, y, w, h)
 	}
@@ -5312,20 +5308,25 @@ func (p *highlightPainter) drawRange(rangeLayer PaintLayer, info textFragmentPai
 	}
 }
 
-// backgroundRect is the rect of a highlight's background over the
-// fragment's text from startOffset to endOffset, widened for a selected soft
-// line break when selectsSoftLineBreak, not pixel-snapped
-// (HighlightPainter::ComputeBackgroundRect and
-// ComputeBackgroundRectForSelection, core/paint/highlight_painter.cc:850-861
-// @ feb46ee808abee961e9321277b70b55697d3f8ad, :829-845 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, both FragmentItem::LocalRect of
-// the offsets).
+// backgroundRect is the rect of the highlight layer id's background over the
+// fragment's text from startOffset to endOffset, not pixel-snapped: the
+// characters' part of the fragment's own rect (HighlightPainter::
+// ComputeBackgroundRect, FragmentItem::LocalRect of the offsets), and only
+// for ::selection as high as the line, and widened for a selected soft line
+// break when selectsSoftLineBreak (ComputeBackgroundRectForSelection;
+// core/paint/highlight_painter.cc:850-861, and :901-905 for which layer asks
+// which, @ feb46ee808abee961e9321277b70b55697d3f8ad, :829-845 and :885-889 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
 // It is between the range's edges (newHighlightPainter), so it covers the
 // letter-spacing and word-spacing after the last character too.
-func (p *highlightPainter) backgroundRect(startOffset, endOffset int, selectsSoftLineBreak bool) (x, y, w, h float64) {
+func (p *highlightPainter) backgroundRect(id highlightLayerName, startOffset, endOffset int, selectsSoftLineBreak bool) (x, y, w, h float64) {
 	lineLeft, lineRight := p.lineLeftAndRightForOffsets(startOffset, endOffset)
 	inlineStart, inlineSize := lineLeft.x, lineRight.x-lineLeft.x
+	if id.kind != "selection" {
+		crossOrigin, crossExtent := crossAxisOriginExtent(p.layer.Box, p.layer.IsVerticalText)
+		return localRect(p.layer, inlineStart, inlineSize, crossOrigin, crossExtent)
+	}
 	if selectsSoftLineBreak {
 		inlineStart, inlineSize = p.widenForSoftLineBreak(inlineStart, inlineSize)
 	}
@@ -5464,7 +5465,7 @@ func (p *highlightPainter) widenForSoftLineBreak(origin, extent float64) (float6
 // partEdges), so neighbouring segments' clips meet with no gap between them
 // where one's trailing letter- or word-spacing lies; across the line the
 // rect starts from the painter's crossOrigin/crossExtent
-// (selectionRectCrossAxis's result, shared with the highlight fill rect).
+// (selectionRectCrossAxis's result, shared with the ::selection fill rect).
 // The rect is made along the line and then placed as localRect places one,
 // so in sideways-lr its line-left edge is its bottom.
 //

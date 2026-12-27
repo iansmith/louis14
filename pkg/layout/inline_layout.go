@@ -2497,15 +2497,16 @@ func newFirstLineStyleResolver(firstLineStyle, containerStyle *css.Style, fonts 
 
 // open opens the frame of an inline box with style.
 //
-// vertical-align is blocked for every inline box, as if declared: it is not
-// inherited, so the ::first-line's value never reaches an inline box on the
-// line. The box's first-line style takes from its parent's only what it
-// inherits, and its text takes the box's
+// vertical-align and the background are blocked for every inline box, as if
+// declared: they are not inherited, so the ::first-line's values never reach
+// an inline box on the line. The box's first-line style takes from its
+// parent's only what it inherits, and its text takes the box's
 // (blink::LayoutObject::FirstLineStyleWithoutFallback, core/layout/
 // layout_object.cc:4384-4407 and :4324-4328 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The other non-inherited
-// ::first-line properties (background, text-decoration, opacity) are still
-// merged into the styles of the boxes, which louis14 paints them from.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a background declared
+// `inherit` is taken by inheritFirstLineBackground. The other non-inherited
+// ::first-line properties (text-decoration, opacity) are still merged into
+// the styles of the boxes, which louis14 paints them from.
 func (f *firstLineStyleResolver) open(style *css.Style) {
 	top := f.stack[len(f.stack)-1]
 	blocked := top.blocked
@@ -2524,10 +2525,48 @@ func (f *firstLineStyleResolver) open(style *css.Style) {
 				blocked[p] = true
 			}
 		}
-		blocked["vertical-align"] = true
+		for _, p := range firstLineAllowedProperties {
+			if p == "vertical-align" || strings.HasPrefix(p, "background") {
+				blocked[p] = true
+			}
+		}
 	}
 	firstLine := mergeFirstLineStyleExcept(style, f.firstLineStyle, top.firstLine, blocked, declared, f.fonts)
+	parent := top.firstLine
+	if len(f.stack) == 1 {
+		// The parent is the ::first-line box, which does not inherit the
+		// container's background.
+		parent = f.firstLineStyle
+	}
+	firstLine = inheritFirstLineBackground(style, firstLine, parent)
 	f.stack = append(f.stack, firstLineFrame{style: style, firstLine: firstLine, blocked: blocked})
+}
+
+// inheritFirstLineBackground returns firstLine, the first-line style of an
+// inline box with style, with the background properties that style declares
+// `inherit` taken from parent, its parent's first-line style.
+//
+// Blink resolves the box's style again against parent
+// (kPseudoIdFirstLineInherited: LayoutObject::FirstLineStyleWithoutFallback,
+// core/layout/layout_object.cc:4389-4408, and
+// Element::StyleForPseudoElement, core/dom/element.cc:11252-11265, @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which gives `inherit` parent's
+// value. Reading the keyword that the cascade recorded stands in for that.
+func inheritFirstLineBackground(style, firstLine, parent *css.Style) *css.Style {
+	for _, p := range firstLineAllowedProperties {
+		if !strings.HasPrefix(p, "background") || !style.InheritsExplicitly(p) {
+			continue
+		}
+		if firstLine == style {
+			firstLine = style.Clone()
+		}
+		if value, ok := parent.Properties[p]; ok {
+			firstLine.Properties[p] = value
+		} else {
+			delete(firstLine.Properties, p)
+		}
+	}
+	return firstLine
 }
 
 // visit takes the next item in document order, opens or closes its frame,
@@ -2794,17 +2833,13 @@ func createLineBoxEx(
 	}
 	lineScale, boxScales := line.textFitScale, line.boxTextFitScales()
 	if firstLineStyle != nil && hasVisibleInlinePaint(firstLineStyle) {
-		// Same band geometry as an inline span background (see the Step 3a
-		// pre-pass below): max(font box, line box), font box baseline-anchored.
+		// The geometry of an inline box (see the Step 3a pre-pass below): its
+		// font's height, on the baseline.
 		flAscent, flTextHeight := scaledTextFragmentMetrics(firstLineStyle, fonts, wdm, centralBaseline, lineScale)
-		flBlockSize, flBlockOffset := lineHeight, 0.0
-		if flTextHeight >= lineHeight || boxScales != nil {
-			flBlockSize, flBlockOffset = flTextHeight, maxAscent-flAscent
-		}
 		bgFrag := &PhysicalFragment{
 			Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
 				InlineSize: line.Width,
-				BlockSize:  flBlockSize,
+				BlockSize:  flTextHeight,
 			}, wdm.WM)),
 			Type:             FragmentBox,
 			Style:            firstLineStyle,
@@ -2813,7 +2848,7 @@ func createLineBoxEx(
 		}
 		lineBox.AddChild(LogicalLineItem{
 			Fragment:   bgFrag,
-			Offset:     LogicalOffset{InlineOffset: alignOffset, BlockOffset: flBlockOffset},
+			Offset:     LogicalOffset{InlineOffset: alignOffset, BlockOffset: maxAscent - flAscent},
 			InlineSize: line.Width,
 		})
 	}
@@ -2928,48 +2963,17 @@ func createLineBoxEx(
 				spanInlineSize = 0
 			}
 			blockOverhang := geom.Border.BlockStart + geom.Padding.BlockStart
-			// An inline background covers at least the font box (CSS 2.1
-			// §10.6.1: the content area is font-derived, not line-height) and
-			// grows to the line box when line-height exceeds it — max(font box,
-			// line box). When line-height is SMALLER than the font (e.g.
-			// line-height:0) the font box still paints: the t32-opacity-offscreen
-			// WPT tests need a full font-box band even though the line box collapsed.
-			// When line-height is normal/larger, the band fills the line box,
-			// matching the block's own line height and how a ::first-line or
-			// sibling-span background covered it. The font box is baseline-
-			// anchored at maxAscent − spanAscent (Blink
-			// InlineBoxState::ComputeTextMetrics, inline_box_state.cc:105-132 @
-			// 4883d11fef); the line box is anchored at line top.
-			//
-			// A box that vertical-align applies to, or that an ancestor's
-			// moves, is always its font box, as every inline box is in
-			// Blink (its placeholder,
-			// InlineLayoutStateStack::AddBoxFragmentPlaceholder,
-			// inline_box_state.cc:503-544 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a band the height of
-			// the line has no baseline to be aligned by. That holds when the
-			// shift comes out as zero too, and on a line that text-fit scales,
-			// where the boxes on the line can differ in scale.
+			// An inline box is as high as its font, whatever the line height
+			// (CSS 2.1 §10.6.1), between its borders and padding, and sits on
+			// its baseline, where its text is
+			// (InlineLayoutStateStack::AddBoxFragmentPlaceholder,
+			// inline/inline_box_state.cc:503-544 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). vertical-align moves it
+			// with its content: its placeholder is the first of the items
+			// InlineLayoutStateStack::ApplyBaselineShift moves.
 			spanAscent, spanTextHeight := scaledTextFragmentMetrics(span.style, fonts, wdm, centralBaseline, span.textFitScale)
-			spanFontBox := spanTextHeight >= lineHeight || span.baselineShift != 0 || boxScales != nil ||
-				span.style.GetVerticalAlign() != css.VerticalAlignBaseline
-			spanContentBlock := lineHeight
-			if spanFontBox {
-				spanContentBlock = spanTextHeight
-			}
-			// Anchor: a font box sits on the baseline (maxAscent − spanAscent)
-			// — the same place the text pass puts this span's text fragments
-			// (blockPos = maxAscent − ascent), so band and glyph font boxes
-			// coincide; a line box fills the line from its top.
-			//
-			// CSS 2.1 §10.8.1: vertical-align moves the inline box (including
-			// its background) with its content: its placeholder is the first
-			// of the items InlineLayoutStateStack::ApplyBaselineShift moves.
-			spanBlockSize := blockOverhang + spanContentBlock + geom.Padding.BlockEnd + geom.Border.BlockEnd
-			spanBlockOffset := -blockOverhang
-			if spanFontBox {
-				spanBlockOffset += maxAscent - spanAscent + span.baselineShift
-			}
+			spanBlockSize := blockOverhang + spanTextHeight + geom.Padding.BlockEnd + geom.Border.BlockEnd
+			spanBlockOffset := maxAscent - spanAscent + span.baselineShift - blockOverhang
 			if isEmptyLine {
 				// A box on an empty line has no block size, borders and
 				// padding or not, and starts at the baseline
@@ -3312,8 +3316,6 @@ func createLineBoxEx(
 					subLinePlacement{
 						blockBaseline:  baseBlockBaseline,
 						atomicBaseline: baseBlockBaseline,
-						boxBandTop:     baseBlockBaseline - maxAscent,
-						boxBandHeight:  lineHeight,
 						isBaseLine:     true,
 					},
 					relativeOffset,

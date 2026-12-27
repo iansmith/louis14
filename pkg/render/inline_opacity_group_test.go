@@ -238,15 +238,11 @@ func TestPaintTree_SiblingOpacitySpans_TwoGroups(t *testing.T) {
 // CSS 2.1 §10.6.1: the content area of a non-replaced inline is based on the
 // FONT (em box), not on line-height. Blink: InlineBoxState::ComputeTextMetrics
 // (inline_box_state.cc:105-132 @ 4883d11f) takes ascent/descent from
-// GetFontHeight; line-height only affects line box stacking. With
-// line-height:0 the span's background fragment must still be em-box tall,
-// vertically coincident with the text fragment's em box.
+// GetFontHeight; line-height only affects line box stacking. Whatever the
+// line-height, the span's background fragment must be em-box tall, vertically
+// coincident with the text fragment's em box.
 func TestInlineBackgroundFragment_HeightFromFontMetrics(t *testing.T) {
-	// max(em box, line box). line-height:0 collapses the line box below the
-	// em box, so the band must be the em box, coincident with the text. A
-	// large line-height grows the band to the line box, still covering the
-	// text em box vertically.
-	collapsed := func(b *layout.Box) (bg, text *layout.Box) {
+	spanBoxes := func(b *layout.Box) (bg, text *layout.Box) {
 		var walk func(b *layout.Box)
 		walk = func(b *layout.Box) {
 			if b.Node != nil && b.Node.TagName == "span" && b.Style != nil {
@@ -264,38 +260,25 @@ func TestInlineBackgroundFragment_HeightFromFontMetrics(t *testing.T) {
 		return
 	}
 
-	t.Run("line-height:0 collapses to em box", func(t *testing.T) {
-		_, root := layoutAndBuildPaintTree(t, `<!DOCTYPE html>
-<div style="line-height: 0; font-family: monospace"><span style="background: blue; color: blue">XXXXX</span></div>`)
-		bgBox, textBox := collapsed(root)
-		if bgBox == nil || textBox == nil {
-			t.Fatalf("missing span boxes: bg=%v text=%v", bgBox != nil, textBox != nil)
-		}
-		if textBox.Height <= 0 {
-			t.Fatalf("text em-box height %v must be positive", textBox.Height)
-		}
-		if bgBox.Height != textBox.Height {
-			t.Errorf("with line-height:0 the band must be the em box %v, got %v", textBox.Height, bgBox.Height)
-		}
-		if bgBox.Y != textBox.Y {
-			t.Errorf("span background top %v != text em-box top %v", bgBox.Y, textBox.Y)
-		}
-	})
-
-	t.Run("large line-height grows to line box and covers the text", func(t *testing.T) {
-		_, root := layoutAndBuildPaintTree(t, `<!DOCTYPE html>
-<div style="line-height: 2em; font-family: monospace"><span style="background: blue; color: blue">XXXXX</span></div>`)
-		bgBox, textBox := collapsed(root)
-		if bgBox == nil || textBox == nil {
-			t.Fatalf("missing span boxes: bg=%v text=%v", bgBox != nil, textBox != nil)
-		}
-		if bgBox.Height <= textBox.Height {
-			t.Errorf("with line-height:2em the band must fill the line box (> em box %v), got %v", textBox.Height, bgBox.Height)
-		}
-		if bgBox.Y > textBox.Y || bgBox.Y+bgBox.Height < textBox.Y+textBox.Height {
-			t.Errorf("band [%v,%v] must cover the text em box [%v,%v]", bgBox.Y, bgBox.Y+bgBox.Height, textBox.Y, textBox.Y+textBox.Height)
-		}
-	})
+	for _, lineHeight := range []string{"0", "2em"} {
+		t.Run("line-height:"+lineHeight, func(t *testing.T) {
+			_, root := layoutAndBuildPaintTree(t, `<!DOCTYPE html>
+<div style="line-height: `+lineHeight+`; font-family: monospace"><span style="background: blue; color: blue">XXXXX</span></div>`)
+			bgBox, textBox := spanBoxes(root)
+			if bgBox == nil || textBox == nil {
+				t.Fatalf("missing span boxes: bg=%v text=%v", bgBox != nil, textBox != nil)
+			}
+			if textBox.Height <= 0 {
+				t.Fatalf("text em-box height %v must be positive", textBox.Height)
+			}
+			if bgBox.Height != textBox.Height {
+				t.Errorf("the band must be the em box %v high, got %v", textBox.Height, bgBox.Height)
+			}
+			if bgBox.Y != textBox.Y {
+				t.Errorf("span background top %v != text em-box top %v", bgBox.Y, textBox.Y)
+			}
+		})
+	}
 }
 
 // CSS Compositing 1 §8: a mix-blend-mode child inside an inline opacity group
