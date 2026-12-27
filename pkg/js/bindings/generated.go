@@ -33,6 +33,8 @@ type DOMTokenList interface {
 	SetValueAttr(V string)
 }
 
+type Element = any
+
 type Event interface {
 	TypeAttr() string
 	TargetAttr() EventTarget
@@ -101,5 +103,41 @@ type MessageEventInit struct {
 }
 
 type MessagePort = any
+
+type ProgressEvent interface {
+	Event
+	LengthComputableAttr() bool
+	LoadedAttr() float64
+	TotalAttr() float64
+}
+
+func NewProgressEvent(Type string, EventInitDict ProgressEventInit) ProgressEvent {
+	panic("NewProgressEvent: not implemented")
+}
+
+type ProgressEventInit struct {
+	EventInit
+	LengthComputable *bool    `json:"lengthComputable,omitempty"`
+	Loaded           *float64 `json:"loaded,omitempty"`
+	Total            *float64 `json:"total,omitempty"`
+}
+
+type ToggleEvent interface {
+	Event
+	OldStateAttr() string
+	NewStateAttr() string
+	SourceAttr() Element
+}
+
+func NewToggleEvent(Type string, EventInitDict ToggleEventInit) ToggleEvent {
+	panic("NewToggleEvent: not implemented")
+}
+
+type ToggleEventInit struct {
+	EventInit
+	OldState *string  `json:"oldState,omitempty"`
+	NewState *string  `json:"newState,omitempty"`
+	Source   *Element `json:"source,omitempty"`
+}
 
 type UserActivation = any

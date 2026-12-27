@@ -1,0 +1,16 @@
+// https://xhr.spec.whatwg.org/#interface-progressevent (Blink:
+// core/events/progress_event.idl and progress_event_init.idl @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+[Exposed=Window]
+interface ProgressEvent : Event {
+  constructor(DOMString type, optional ProgressEventInit eventInitDict = {});
+  readonly attribute boolean lengthComputable;
+  readonly attribute double loaded;
+  readonly attribute double total;
+};
+
+dictionary ProgressEventInit : EventInit {
+  boolean lengthComputable = false;
+  double loaded = 0;
+  double total = 0;
+};

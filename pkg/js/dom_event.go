@@ -15,7 +15,7 @@ import (
 // renderer/) @ feb46ee808abee961e9321277b70b55697d3f8ad.
 
 // event is an object of Event or of an interface that inherits from it: a
-// *domEvent, *customEvent or *messageEvent.
+// *domEvent or a struct that embeds one, such as *customEvent.
 type event interface {
 	bindings.Event
 	jsbinding.ScriptWrappable
@@ -218,6 +218,13 @@ func (ctx *domContext) constructEvent(arguments []any) event {
 		return &customEvent{domEvent: ctx.makeDOMEventOf(typ, init.EventInit), detail: *init.Detail}
 	case bindings.MessageEventInit:
 		return ctx.constructMessageEvent(typ, init)
+	case bindings.ToggleEventInit:
+		return ctx.constructToggleEvent(typ, init)
+	case bindings.ProgressEventInit:
+		return &progressEvent{
+			domEvent:         ctx.makeDOMEventOf(typ, init.EventInit),
+			lengthComputable: *init.LengthComputable, loaded: *init.Loaded, total: *init.Total,
+		}
 	}
 	panic(fmt.Sprintf("js: no event interface is constructed with a %T", arguments[1]))
 }

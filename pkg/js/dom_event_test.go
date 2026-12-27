@@ -65,9 +65,12 @@ var eventBindingMessages = func() []string {
 	}
 	// The members of MessageEventInit. An object that is not of the member's
 	// type gets Chrome's message, from the engine.
-	member := func(name string) string {
-		return "Failed to construct 'MessageEvent': Failed to read the '" + name + "' property from 'MessageEventInit': "
+	memberOf := func(iface, name string) string {
+		return "Failed to construct '" + iface + "': Failed to read the '" + name + "' property from '" + iface + "Init': "
 	}
+	member := func(name string) string { return memberOf("MessageEvent", name) }
+	loaded, total := memberOf("ProgressEvent", "loaded"), memberOf("ProgressEvent", "total")
+	const nonFinite, notFinite = "The provided double value is non-finite.", " is not a finite floating-point value"
 	return append(messages,
 		"Failed to execute 'initMessageEvent' on 'MessageEvent': parameter 7 is not of type 'EventTarget'.", notAnObject,
 		member("ports")+"The provided value cannot be converted to a sequence.", "the value is not a sequence: it is not an object that can be iterated",
@@ -75,5 +78,12 @@ var eventBindingMessages = func() []string {
 		"4 TypeError: "+member("userActivation")+"Failed to convert value to 'UserActivation'.", "4 TypeError: "+notAnObject,
 		member("origin")+"Cannot convert a Symbol value to a string", notAString,
 		member("lastEventId")+"Cannot convert a Symbol value to a string", notAString,
+		"4 TypeError: "+memberOf("ToggleEvent", "source")+"Failed to convert value to 'Element'.", "4 TypeError: "+notAnObject,
+		memberOf("ToggleEvent", "oldState")+"Cannot convert a Symbol value to a string", notAString,
+		"0 TypeError: "+loaded+nonFinite, "0 TypeError: NaN"+notFinite,
+		"1 TypeError: "+loaded+nonFinite, "1 TypeError: Infinity"+notFinite,
+		"2 TypeError: "+total+nonFinite, "2 TypeError: NaN"+notFinite,
+		"3 TypeError: "+total+nonFinite, "3 TypeError: -Infinity"+notFinite,
+		loaded+"Cannot convert", "Cannot convert",
 	)
 }()

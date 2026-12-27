@@ -1,6 +1,7 @@
 // ToggleEvent and ProgressEvent as interfaces: what script constructs, the
 // source of an event script dispatches, and the objects the engine makes.
 document.documentElement.className = "reftest-wait";
+document.body.id = "body";
 function attempt(f) { try { return String(f()); } catch (e) { return e.name + ": " + e.message; } }
 function show(value) { return typeof value === "string" ? JSON.stringify(value) : value === null || typeof value !== "object" ? typeof value + " " + value : value.id || Object.prototype.toString.call(value); }
 var interfaces = [[ToggleEvent, ["oldState", "newState", "source"]], [ProgressEvent, ["lengthComputable", "loaded", "total"]]];
@@ -83,5 +84,5 @@ var reader = new FileReader();
     log([type, e instanceof ProgressEvent, Object.getPrototypeOf(e) === ProgressEvent.prototype, e, Object.getOwnPropertyNames(e), e.lengthComputable, e.loaded, e.total, e.isTrusted].join(" "));
   });
 });
-reader.onloadend = function () { setTimeout(function () { log("end"); document.documentElement.className = ""; }, 100); };
+reader.onloadend = function () { document.documentElement.className = ""; };
 setTimeout(function () { reader.readAsText(new Blob(["hello"])); }, 50);
