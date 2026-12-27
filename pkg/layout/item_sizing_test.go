@@ -1,0 +1,118 @@
+package layout
+
+import (
+	"fmt"
+	"testing"
+)
+
+type itemSizingCase struct {
+	container, style string
+	text             string // the item's content, instead of a 30x10 block
+	// The item's border box and its container's size, both in Chrome 159.
+	want, wantContainer string
+}
+
+func runItemSizingCases(t *testing.T, cases []itemSizingCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.container+"/"+tc.style, func(t *testing.T) {
+			content := tc.text
+			if content == "" {
+				content = `<b style="display:block;width:30px;height:10px"></b>`
+			}
+			fl := layoutFallbackHTML(t, `<!DOCTYPE html><style>
+				body { margin: 0; font: 16px/20px Ahem }
+				section { position: relative; width: 600px; display: flow-root }
+			</style><section><div id=c style="`+tc.container+`"><div id=b style="`+tc.style+`">`+content+`</div></div></section>`, nil)
+			container := findBox(fl.root, byID("c"))
+			if container == nil {
+				t.Fatal("no container box")
+			}
+			if got := boxRect(findBox(container, byID("b"))); got != tc.want {
+				t.Errorf("the item is at %s, Chrome 159 has %s", got, tc.want)
+			}
+			if got := fmt.Sprintf("%gx%g", container.Width, container.Height); got != tc.wantContainer {
+				t.Errorf("the container is %s, Chrome 159 has %s", got, tc.wantContainer)
+			}
+		})
+	}
+}
+
+// A grid item fills or shrinks to its grid area less its margins, in the layout
+// that sizes the rows too. The area is the item's available size
+// (GridLayoutAlgorithm::CreateConstraintSpace, core/layout/grid/
+// grid_layout_algorithm.cc:1358-1408), and the item's length takes the margins
+// off (ResolveInlineLengthInternal, core/layout/length_utils.cc:46-64 and
+// :143-146). Both @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+func TestGridItemInlineSizeLessMargins(t *testing.T) {
+	runItemSizingCases(t, []itemSizingCase{
+		{container: "display:grid;width:200px", style: "margin:2px 5px 3px 7px", want: "7,2 188x10", wantContainer: "200x15"},
+		{container: "display:grid;width:200px", style: "margin:5%", want: "10,10 180x10", wantContainer: "200x30"},
+		{container: "display:grid;width:200px", style: "margin:0 -10px", want: "-10,0 220x10", wantContainer: "200x10"},
+		{container: "display:grid;width:200px", style: "margin:0 auto", want: "85,0 30x10", wantContainer: "200x10"},
+		{container: "display:grid;width:200px", style: "margin:0 150px", want: "150,0 30x10", wantContainer: "200x10"},
+		{container: "display:grid;width:200px", style: "margin:4px;display:flex", want: "4,4 192x10", wantContainer: "200x18"},
+		{container: "display:grid;width:200px", style: "margin:4px 6px;writing-mode:vertical-rl", want: "6,4 188x10", wantContainer: "200x18"},
+		{container: "display:grid;width:200px", style: "margin:4px;display:table", want: "4,4 192x10", wantContainer: "200x18"},
+		{container: "display:grid;width:200px", style: "margin:4px;aspect-ratio:2", want: "4,4 192x96", wantContainer: "200x104"},
+		{container: "display:grid;width:200px", style: "margin:4px;max-width:50%", want: "4,4 100x10", wantContainer: "200x18"},
+		{container: "display:grid;width:200px", style: "margin:4px;width:50%", want: "4,4 100x10", wantContainer: "200x18"},
+		{container: "display:grid;width:200px;grid-template-columns:80px 60px", style: "margin:2px 5px 3px 7px", want: "7,2 68x10", wantContainer: "200x15"},
+		{container: "display:grid;width:200px;grid-template-columns:80px 60px", style: "margin:4px", text: "aa bb cc dd", want: "4,4 72x80", wantContainer: "200x88"},
+		{container: "display:grid;width:200px;grid-template-columns:80px 60px", style: "margin:4px;width:fit-content", text: "aa bb cc dd", want: "4,4 72x80", wantContainer: "200x88"},
+		{container: "display:inline-grid;grid-template-columns:min-content", style: "margin:2px 5px 3px 7px", want: "7,5 30x10", wantContainer: "42x15"},
+		{container: "display:inline-grid;grid-template-columns:min-content", style: "margin:5%", want: "1.5,5 27x10", wantContainer: "30x13"},
+		{container: "display:inline-grid;grid-template-columns:min-content", style: "margin:4px", text: "aa bb cc dd", want: "4,4 32x80", wantContainer: "40x88"},
+		{container: "display:grid;width:200px;justify-items:start", style: "margin:2px 5px 3px 7px", want: "7,2 30x10", wantContainer: "200x15"},
+		{container: "display:grid;width:200px;justify-items:start", style: "margin:4px", text: "aa bb cc dd", want: "4,4 176x20", wantContainer: "200x28"},
+		{container: "display:grid;width:200px;justify-items:end", style: "margin:2px 5px 3px 7px", want: "165,2 30x10", wantContainer: "200x15"},
+		{container: "display:grid;width:200px;direction:rtl", style: "margin:2px 5px 3px 7px", want: "7,2 188x10", wantContainer: "200x15"},
+		{container: "display:grid;width:200px;direction:rtl", style: "margin:0 150px", want: "20,0 30x10", wantContainer: "200x10"},
+		{container: "display:grid;writing-mode:vertical-lr;width:100px;height:90px", style: "margin:2px 5px 3px 7px", want: "7,2 88x85", wantContainer: "100x90"},
+		{container: "display:grid;writing-mode:vertical-lr;width:100px;height:90px", style: "margin:4px", text: "aa bb cc dd", want: "4,4 92x82", wantContainer: "100x90"},
+		{container: "display:grid;width:200px;height:60px", style: "margin:2px 5px 3px 7px", want: "7,2 188x55", wantContainer: "200x60"},
+	})
+}
+
+// A percentage max-width limits a box's final size and not its contributions,
+// which have no percentage resolution inline-size, so its shrink-to-fit
+// container is as wide as without it (MinMaxConstraintSpaceBuilder::
+// SetPercentageResolutionBlockSize, core/layout/constraint_space_builder.h:
+// 743-745 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestPercentageMaxWidthInShrinkToFitContainer(t *testing.T) {
+	runItemSizingCases(t, []itemSizingCase{
+		{container: "float:left", style: "display:block;max-width:50%", want: "0,0 15x10", wantContainer: "30x10"},
+		{container: "float:left", style: "display:inline-block;max-width:50%", want: "0,5 15x10", wantContainer: "30x20"},
+		{container: "float:left", style: "display:inline-block;max-width:50%;width:60px", want: "0,5 30x10", wantContainer: "60x20"},
+		{container: "display:inline-block", style: "display:inline-flex;max-width:50%", want: "0,5 15x10", wantContainer: "30x20"},
+		{container: "width:min-content", style: "display:inline-block;max-width:50%", want: "0,5 15x10", wantContainer: "30x20"},
+		{container: "width:max-content", style: "display:inline-grid;max-width:50%", want: "0,5 15x10", wantContainer: "30x20"},
+		{container: "position:absolute", style: "display:inline-table;max-width:50%;width:60px", want: "0,5 30x10", wantContainer: "60x20"},
+		{container: "display:table-cell", style: "display:inline-block;max-width:50%", want: "0,5 15x10", wantContainer: "30x20"},
+		{container: "display:inline-grid", style: "display:block;max-width:50%", want: "0,5 15x10", wantContainer: "30x10"},
+		{container: "display:inline-grid", style: "display:block;max-width:50%;width:60px", want: "0,5 30x10", wantContainer: "60x10"},
+		{container: "display:inline-flex", style: "display:block;max-width:50%", want: "0,5 15x10", wantContainer: "30x10"},
+		{container: "display:inline-flex", style: "display:block;max-width:calc(50% + 5px)", want: "0,5 20x10", wantContainer: "30x10"},
+		{container: "display:inline-flex", style: "display:flex;max-width:calc(50% + 5px)", want: "0,5 20x10", wantContainer: "30x10"},
+		{container: "float:left", style: "display:inline-block;min-width:50%", want: "0,5 30x10", wantContainer: "30x20"},
+	})
+}
+
+// contain-intrinsic-size gives a size-contained flex container its content block
+// size (CalculateIntrinsicBlockSizeIgnoringChildren, core/layout/
+// length_utils.cc:1939-1967 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFlexContainerContainIntrinsicBlockSize(t *testing.T) {
+	runItemSizingCases(t, []itemSizingCase{
+		{style: "display:flex;contain:size;contain-intrinsic-size:40px 50px", want: "0,0 600x50", wantContainer: "600x50"},
+		{style: "display:flex;contain:size;contain-intrinsic-height:50px;padding:3px", want: "0,0 600x56", wantContainer: "600x56"},
+		{style: "display:flex;contain:size;contain-intrinsic-width:50px", want: "0,0 600x0", wantContainer: "600x0"},
+		{style: "display:flex;contain:size;contain-intrinsic-size:40px 50px;max-height:20px", want: "0,0 600x20", wantContainer: "600x20"},
+		{style: "display:flex;contain:size;contain-intrinsic-size:40px 50px;min-height:70px", want: "0,0 600x70", wantContainer: "600x70"},
+		{style: "display:flex;contain:size;contain-intrinsic-size:40px 50px;height:25px", want: "0,0 600x25", wantContainer: "600x25"},
+		{style: "display:inline-flex;contain:size;contain-intrinsic-size:40px 50px", want: "0,5 40x50", wantContainer: "600x55"},
+		{style: "display:flex;flex-direction:column;contain:size;contain-intrinsic-size:40px 50px", want: "0,0 600x50", wantContainer: "600x50"},
+		{style: "display:flex;writing-mode:vertical-rl;contain:size;contain-intrinsic-size:40px 50px", want: "0,0 40x50", wantContainer: "600x50"},
+		{container: "display:flex", style: "display:flex;contain:size;contain-intrinsic-size:40px 50px", want: "0,0 40x50", wantContainer: "600x50"},
+		{container: "display:grid;width:200px", style: "display:flex;contain:size;contain-intrinsic-size:40px 50px", want: "0,0 200x50", wantContainer: "200x50"},
+	})
+}

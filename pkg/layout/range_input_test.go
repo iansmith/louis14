@@ -3,9 +3,11 @@ package layout
 import "testing"
 
 // rangeInputPage is an inputButtonPage with the list of marks that the list
-// attribute of a slider names, and an element that is no such list.
+// attribute of a slider names, an element that is no such list, and a tall
+// ::before.
 func rangeInputPage(container, content string) string {
-	return inputButtonPage(container, content) + `<datalist id=marks><option value=10></datalist><p id=box></p>`
+	return inputButtonPage(container, content) + `<datalist id=marks><option value=10></datalist><p id=box></p>
+		<style>.tall::before { content: ""; width: 5px; height: 30px }</style>`
 }
 
 // An <input type=range> is a flex container (RangeInputType::
@@ -81,9 +83,9 @@ func TestRangeInputBox(t *testing.T) {
 		{style: "display:table;appearance:none", before: "xx", want: "2,27 129x16", after: "0,47 20x20"},
 		{style: "display:list-item;appearance:none", before: "xx", want: "2,27 129x16", after: "0,47 20x20"},
 		{style: "display:block;margin:auto", want: "135.5,0 129x16"},
-		{style: "display:flex;flex-direction:column;justify-content:end;align-items:end;height:40px", want: "2,0 129x40"},
-		{style: "display:grid;grid-template-columns:20px 20px", want: "2,0 129x16"},
-		{style: "display:block;columns:2", want: "2,0 129x16"},
+		{style: "display:flex;flex-direction:column;justify-content:end;align-items:end;height:40px", want: "2,2 129x40"},
+		{style: "display:grid;grid-template-columns:20px 20px", want: "2,2 129x16"},
+		{style: "display:block;columns:2", want: "2,2 129x16"},
 
 		// Out of flow and floating.
 		{style: "float:right", before: "xx", want: "269,2 129x16", after: "40,2 20x20"},
@@ -131,7 +133,13 @@ func TestRangeInputBox(t *testing.T) {
 
 		// Generated content is a flex item beside the slider.
 		{attributes: "class=before", want: "2,2 129x20"},
-		{attributes: "class=before", style: "display:block", want: "2,0 129x20"},
+		{attributes: "class=before", style: "display:block", want: "2,2 129x20"},
+
+		// It keeps its own display: the input's computed one does not blockify it.
+		{attributes: "class=tall", want: "2,2 129x16"},
+		{attributes: "class=tall", style: "display:block", want: "2,2 129x16"},
+		{attributes: "class=tall", style: "display:flex;appearance:none", want: "2,2 129x30"},
+		{attributes: "class=tall", style: "display:table-column;appearance:none", want: "2,2 129x16"},
 	}
 	for _, tc := range cases {
 		slider := `<input type=range id=b ` + tc.attributes + ` style="` + tc.style + `">`
@@ -145,8 +153,9 @@ func TestRangeInputBox(t *testing.T) {
 // min, max and step attributes allow (RangeInputType::CreateStepRange,
 // core/html/forms/range_input_type.cc:149-174, and StepRange::ClampValue,
 // step_range.cc:88-102). All @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b. The
-// slider is 116px long, so a hundredth of the range is one pixel. want agrees
-// with the thumb in a screenshot of Chrome 159, to the pixel.
+// slider is 116px long, so a hundredth of the range is one pixel. want, from
+// the slider's corner, agrees with the thumb in a screenshot of Chrome 159, to
+// the pixel.
 func TestRangeInputThumbPosition(t *testing.T) {
 	cases := []struct{ attributes, style, want string }{
 		{want: "50,0 16x16"},
@@ -196,7 +205,11 @@ func TestRangeInputThumbPosition(t *testing.T) {
 		slider := `<input type=range id=b ` + tc.attributes + ` style="margin:0;width:116px;` + tc.style + `">`
 		t.Run(slider, func(t *testing.T) {
 			fl := layoutFallbackHTML(t, rangeInputPage("", slider), nil)
-			if got := boxRect(findBox(findBox(fl.root, byID("b")), byID("thumb"))); got != tc.want {
+			input := findBox(fl.root, byID("b"))
+			thumb := *findBox(input, byID("thumb"))
+			thumb.X -= input.X
+			thumb.Y -= input.Y
+			if got := boxRect(&thumb); got != tc.want {
 				t.Errorf("the thumb is at %s, Chrome 159 has %s", got, tc.want)
 			}
 		})
