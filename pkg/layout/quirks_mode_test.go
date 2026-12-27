@@ -642,14 +642,30 @@ func TestQuirksModeCaptionPercentageBlockSize(t *testing.T) {
 // limitedQuirksDoctype puts a document in limited-quirks mode.
 const limitedQuirksDoctype = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">`
 
+// limitedQuirksLineRects is what Chrome 159 gives, in limited-quirks mode, for
+// the pages of quirksLinePercentageRows whose only line has nothing but an
+// atomic inline shorter than the strut, in a block of auto height: the line
+// has no strut.
+var limitedQuirksLineRects = map[string]string{
+	`<body><span id=t style="display:inline-block;height:50%;width:5px;vertical-align:top"></span>`:                       `html=0,0 800x16 body=8,8 784x0 t=8,8 5x0`,
+	`<body style="padding:50px"><span id=t style="display:inline-block;height:100%;width:5px;vertical-align:top"></span>`: `html=0,0 800x116 body=8,8 784x100 t=58,58 5x0`,
+	`<body><div><span id=t style="display:inline-block;height:50%;width:5px;vertical-align:top"></span></div>`:            `html=0,0 800x16 body=8,8 784x0 t=8,8 5x0`,
+	`<body><div><canvas id=t width=10 height=10 style="min-height:50%;vertical-align:top"></canvas></div>`:                `html=0,0 800x26 body=8,8 784x10 t=8,8 10x10`,
+}
+
 // Limited-quirks mode has only the line-height quirk: percentages and the
 // viewport fill are those of no-quirks mode (both ask Document::InQuirksMode).
-// None of these rows has a line the line-height quirk changes, but see
-// testLineHeightQuirkRows.
+// So a page of these rows lays out as in no-quirks mode, except one whose line
+// the line-height quirk changes: those are in limitedQuirksLineRects. The rest
+// of that quirk is in testLineHeightQuirkRows.
 func TestLimitedQuirksModeLaysOutAsNoQuirks(t *testing.T) {
 	for _, rows := range [][]quirksRow{quirksViewportFillRows, quirksListItemMarginRows, quirksPercentageRows, quirksLinePercentageRows, quirksGridRowRows, quirksEmptyTableRows, quirksCaptionRows} {
 		for _, row := range rows {
-			checkQuirksPage(t, "limited-quirks", limitedQuirksDoctype, row.page, quirksRowElements, row.noQuirks)
+			want, ok := limitedQuirksLineRects[row.page]
+			if !ok {
+				want = row.noQuirks
+			}
+			checkQuirksPage(t, "limited-quirks", limitedQuirksDoctype, row.page, quirksRowElements, want)
 		}
 	}
 }

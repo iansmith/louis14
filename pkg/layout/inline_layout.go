@@ -935,8 +935,14 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	// a9f50e522efa). It survives the restart that re-breaks a line below a
 	// float (the `continue` after placing pending floats).
 	lineStartBlockOffset := blockOffset
+	inLineHeightQuirksMode := nodeDocument(bla.node).InLineHeightQuirksMode()
 
 	for {
+		// quirk is the line's line-height quirk, nil without it.
+		var quirk *lineHeightQuirk
+		if inLineHeightQuirksMode {
+			quirk = bla.newLineHeightQuirk(isFirstLine)
+		}
 		// Floats positioned in the previous iteration are kept: the floats
 		// of a kept line, and leading floats that pushed the line being
 		// re-broken below them, which stay in this fragmentainer when that
@@ -1087,7 +1093,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			return lineInlineOffset + offsetForTextAlign
 		}
 
-		empty := lineHasOnlyOutOfFlow(&line, itemsData, wdm, lineSpace.PercentageResolutionInlineSize)
+		empty := lineHasOnlyOutOfFlow(&line, itemsData, wdm, lineSpace.PercentageResolutionInlineSize, inLineHeightQuirksMode)
 		// An overflowing empty line is broken again as well, where something
 		// comes after it to put on a line. Unlike Blink, one with an
 		// out-of-flow box ahead of its floats stays, or the box would be on no
@@ -1162,7 +1168,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 				return true
 			})
 			lineFragment, _, _, lineOffsetForTextAlign, _ := createLineBoxEx(
-				itemsData, &emptyLine, effectiveWDM, lineAvailableInline, fonts, wdm.UsesCentralBaselineWithStyle(bla.style),
+				itemsData, &emptyLine, effectiveWDM, lineAvailableInline, fonts, wdm.UsesCentralBaselineWithStyle(bla.style), quirk,
 				bla.containerBuilder.ChildAvailableSize(), bla.style, openInlineStack, nil, isFirstLine, atomicInlineContainers, nil, true, textOffsets,
 			)
 			lineOffset := LogicalOffset{InlineOffset: lineBoxInlineOffset(lineOffsetForTextAlign, 0), BlockOffset: blockOffset}
@@ -1232,7 +1238,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 					lineStyle = mergeFirstLineStyle(bla.style, bla.node.FirstLineStyle, fonts)
 				}
 				centralBaseline := wdm.UsesCentralBaselineWithStyle(bla.style)
-				ascent, descent, baselineShifts := computeLineMetricsEx(&line, wdm, fonts, centralBaseline, lineStyle, openInlineStack, bla.containerBuilder.ChildAvailableSize().InlineSize)
+				ascent, descent, baselineShifts := computeLineMetricsEx(&line, wdm, fonts, centralBaseline, quirk, lineStyle, openInlineStack, bla.containerBuilder.ChildAvailableSize().InlineSize)
 				// "Also include the ruby annotations so that they don't
 				// intersect with any floats" (:1399-1420 @ a9f50e52,
 				// :1412-1433 @ feb46ee8).
@@ -1421,7 +1427,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			truncator.isEllipsisCausedByLineClamp = isLastBeforeClamp
 		}
 		lineFragment, lineHeight, lineAscent, lineOffsetForTextAlign, lineOOFCandidates := createLineBoxEx(
-			itemsData, &line, effectiveWDM, lineAvailableInline, fonts, centralBaseline, relativeAvailableSize, bla.style, openInlineStack, firstLineBgStyle, isFirstLineForCreate, atomicInlineContainers, truncator, false, textOffsets,
+			itemsData, &line, effectiveWDM, lineAvailableInline, fonts, centralBaseline, quirk, relativeAvailableSize, bla.style, openInlineStack, firstLineBgStyle, isFirstLineForCreate, atomicInlineContainers, truncator, false, textOffsets,
 		)
 		clearanceAfterLine, lineStatus := addAnyClearanceAfterLine(
 			lb.space, lastLogicalItem, bfcBlockOrigin+blockOffset+lineHeight)
@@ -2640,7 +2646,7 @@ func createLineBox(
 	availableInline float64,
 	fonts text.FontConfig,
 ) (*PhysicalFragment, float64, float64) {
-	frag, h, a, _, _ := createLineBoxEx(itemsData, line, wdm, availableInline, fonts, wdm.UsesCentralBaseline(), LogicalSize{}, nil, nil, nil, true, nil, nil, false, nil)
+	frag, h, a, _, _ := createLineBoxEx(itemsData, line, wdm, availableInline, fonts, wdm.UsesCentralBaseline(), nil, LogicalSize{}, nil, nil, nil, true, nil, nil, false, nil)
 	return frag, h, a
 }
 
@@ -2666,6 +2672,7 @@ func createLineBoxEx(
 	availableInline float64,
 	fonts text.FontConfig,
 	centralBaseline bool,
+	quirk *lineHeightQuirk,
 	relativeAvailableSize LogicalSize,
 	parentStyle *css.Style,
 	enteringSpanStack []*InlineItem,
@@ -2687,7 +2694,7 @@ func createLineBoxEx(
 	if firstLineStyle != nil {
 		lineStyle = mergeFirstLineStyle(parentStyle, firstLineStyle, fonts)
 	}
-	maxAscent, maxDescent, baselineShifts := computeLineMetricsEx(line, wdm, fonts, centralBaseline, lineStyle, enteringSpanStack, relativeAvailableSize.InlineSize)
+	maxAscent, maxDescent, baselineShifts := computeLineMetricsEx(line, wdm, fonts, centralBaseline, quirk, lineStyle, enteringSpanStack, relativeAvailableSize.InlineSize)
 	var lineOOFCandidates []OutOfFlowCandidate
 
 	rbpc, rubyLineBox := growLineForAnnotations(line, wdm, fonts, centralBaseline, baselineShifts, &maxAscent, &maxDescent)
@@ -3746,9 +3753,24 @@ func (s lineBaselineShifts) enteringBox(i int) float64 {
 //
 // Under line-height: normal each InlineItemText run unites the metrics of the
 // fonts its text is set in.
-func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, lineStyle *css.Style, enteringSpanStack []*InlineItem, percentageBase float64) (maxAscent, maxDescent float64, shifts lineBaselineShifts) {
-	states := InlineLayoutStateStack{wdm: wdm, fonts: fonts, centralBaseline: centralBaseline, percentageBase: percentageBase}
+//
+// quirk is the line's line-height quirk (InlineLayoutStateStack.quirk).
+func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, quirk *lineHeightQuirk, lineStyle *css.Style, enteringSpanStack []*InlineItem, percentageBase float64) (maxAscent, maxDescent float64, shifts lineBaselineShifts) {
+	states := InlineLayoutStateStack{wdm: wdm, fonts: fonts, centralBaseline: centralBaseline, percentageBase: percentageBase, quirk: quirk}
 	enteringPlaceholders := states.OnBeginPlaceItems(lineStyle, enteringSpanStack, line.textFitScale)
+	if quirk != nil {
+		// "List items trigger strict line height, i.e. we make room for the
+		// line box strut, for *every* line": in the innermost open box, and
+		// not on a line with a ::first-line style, which is no list item's
+		// (logical_line_builder.cc:144-155 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		if !quirk.useFirstLineStyle && lineStyle != nil && lineStyle.IsListItemDisplay() {
+			box := states.current()
+			states.ComputeTextMetrics(box, lineStyle, cmp.Or(box.style, lineStyle), line.textFitScale)
+		}
+		// LogicalLineBuilder::PlaceListMarker (:683-691, same SHA).
+		states.EnsureTextMetrics(&states.stack[0], quirk.outsideMarker, quirk.outsideMarker, nil)
+	}
 	boxScales := line.boxTextFitScales()
 	// resultItems[i] is the index in the line's items of line.Results[i],
 	// or -1 for a result that adds none.
@@ -3765,8 +3787,45 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 		if r.LayoutResult == nil {
 			return text.FontHeight{}, false
 		}
+		if quirk != nil && r.Item.LayoutNode.IsTextCombine() {
+			// "The metrics should be as text instead of atomic inline box"
+			// (PlaceAtomicInline, logical_line_builder.cc:487-495 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad): of its parent's
+			// style, also on a line with a ::first-line style.
+			if parent := r.Item.LayoutNode.Parent(); parent != nil && parent.Style() != nil {
+				metrics, _ := states.textMetricsOf(parent.Style())
+				return metrics, true
+			}
+		}
 		blockSize := NewLogicalFragment(wdm, r.LayoutResult.Fragment).BlockSize()
 		return atomicInlineBaselineMetrics(r, blockSize, wdm, centralBaseline), true
+	}
+
+	// tagHasTextMetrics reports whether an open or close tag gives its box the
+	// text metrics of its style: every tag does ("even empty inlines influence
+	// the line height"), but under the line-height quirk only one that is not
+	// empty (LogicalLineBuilder::HandleOpenTag and HandleCloseTag, core/layout/
+	// inline/logical_line_builder.cc:372, :392-397 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	tagHasTextMetrics := func(item *InlineItem) bool {
+		return quirk == nil || !isEmptyTagItem(item, wdm.WM, percentageBase)
+	}
+
+	// ensureControlMetrics gives box, the one a control is in, its text metrics
+	// under the line-height quirk, where nothing before the control has given
+	// it any (LogicalLineBuilder::PlaceControlItem, logical_line_builder.cc:
+	// 440-444 @ feb46ee808abee961e9321277b70b55697d3f8ad): the line-height is
+	// the control's own. A control is a text in Blink, whose ::first-line style
+	// is its parent's (LayoutObject::FirstLineStyle).
+	ensureControlMetrics := func(box *InlineBoxState, r *InlineItemResult) {
+		if quirk == nil || r.Item.isGeneratedForLineBreak || r.TextEnd <= r.TextStart || box.HasMetrics() {
+			return
+		}
+		style := r.Item.Style
+		if quirk.useFirstLineStyle {
+			style = box.style
+		}
+		states.EnsureTextMetrics(box, style, box.style, nil)
 	}
 
 	// handleRubyBase unites the item results of a ruby column's base line
@@ -3795,8 +3854,28 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	// box here, and a length moves the metrics as it moves the box
 	// (ApplyBaselineShift, inline_box_state.cc:1306-1314, :1349-1352 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	var handleRubyBase func(base []InlineItemResult)
-	handleRubyBase = func(base []InlineItemResult) {
+	//
+	// boxes are the box the column is in and above it the inline boxes of the
+	// bases that are open where base starts. What is in a box is united into
+	// all of them, so that a control finds whether its own box has metrics.
+	var handleRubyBase func(base []InlineItemResult, boxes []*InlineBoxState)
+	handleRubyBase = func(base []InlineItemResult, boxes []*InlineBoxState) {
+		unite := func(metrics text.FontHeight) {
+			for _, box := range boxes {
+				box.metrics.Unite(metrics)
+			}
+		}
+		uniteTagMetrics := func(r *InlineItemResult) {
+			if style := r.EffectiveStyle(); style != nil && tagHasTextMetrics(r.Item) {
+				metrics, _ := states.textMetricsOf(style)
+				unite(metrics)
+			}
+		}
+		handleControl := func(r *InlineItemResult) {
+			box := boxes[len(boxes)-1]
+			ensureControlMetrics(box, r)
+			unite(box.metrics)
+		}
 		var topBottomDepth int
 		for _, j := range logicalOrder(base) {
 			r := &base[j]
@@ -3806,25 +3885,44 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			rStyle := r.EffectiveStyle()
 			switch r.Item.fragmentItemType() {
 			case InlineItemOpenTag:
-				if rStyle == nil {
-					continue
+				box := newInlineBoxState(rStyle)
+				box.itemStyle = r.Item.Style
+				if quirk != nil && len(boxes) == 1 {
+					states.shouldCreateBoxFragmentForChildOf(len(states.stack)-1, &box)
 				}
+				boxes = append(boxes, &box)
 				if isTopOrBottomAligned(rStyle) {
 					topBottomDepth++
 				}
 				if topBottomDepth == 0 {
-					metrics, _ := states.textMetricsOf(rStyle)
-					states.current().metrics.Unite(metrics)
+					uniteTagMetrics(r)
 				}
 			case InlineItemCloseTag:
+				if quirk != nil && topBottomDepth == 0 {
+					uniteTagMetrics(r)
+				}
 				if isTopOrBottomAligned(rStyle) {
 					topBottomDepth--
 				}
+				if len(boxes) > 1 {
+					boxes = boxes[:len(boxes)-1]
+				}
+			case InlineItemControl:
+				if topBottomDepth == 0 {
+					handleControl(r)
+				}
 			case InlineItemText:
+				if quirk != nil && topBottomDepth == 0 && r.Item.isTab() {
+					handleControl(r)
+					continue
+				}
 				if r.TextEnd > r.TextStart && topBottomDepth == 0 && !isTopOrBottomAligned(rStyle) {
-					states.current().metrics.Unite(states.textMetricsWithUsedFonts(rStyle, r.usedFonts()))
+					unite(states.textMetricsWithUsedFonts(rStyle, r.usedFonts()))
 				}
 			case InlineItemAtomicInline:
+				if quirk != nil && len(boxes) == 1 {
+					states.shouldCreateBoxFragmentForAtomicInline()
+				}
 				metrics, ok := atomicInlineMetrics(r)
 				switch {
 				case !ok:
@@ -3834,11 +3932,11 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 						PendingPositions{n, n, metrics, r.Item.Style.GetVerticalAlign()})
 				default:
 					metrics.Move(verticalAlignLengthShift(r.Item.Style))
-					states.current().metrics.Unite(metrics)
+					unite(metrics)
 				}
 			case InlineItemOpenRubyColumn:
 				if r.RubyColumn != nil && r.RubyColumn.BaseLine != nil {
-					handleRubyBase(r.RubyColumn.BaseLine.Results)
+					handleRubyBase(r.RubyColumn.BaseLine.Results, boxes)
 				}
 			}
 		}
@@ -3849,19 +3947,29 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 		rStyle := r.EffectiveStyle()
 		switch r.Item.fragmentItemType() {
 		case InlineItemOpenTag:
-			// An inline box's metrics, even an empty one's, are its primary
-			// font's (LogicalLineBuilder::HandleOpenTag →
+			// An inline box's metrics are its primary font's
+			// (LogicalLineBuilder::HandleOpenTag →
 			// InlineBoxState::ComputeTextMetrics, core/layout/inline/
 			// logical_line_builder.cc:355-370, inline_box_state.cc:109-163 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			box := states.OnOpenTag(rStyle, r.Item.Node)
+			box := states.OnOpenTag(rStyle, r.Item)
 			resultItems[i] = box.fragmentStart
 			if rStyle != nil {
-				states.ComputeTextMetrics(box, rStyle, boxTextFitScale(boxScales, i))
+				if tagHasTextMetrics(r.Item) {
+					states.ComputeTextMetrics(box, rStyle, rStyle, boxTextFitScale(boxScales, i))
+					box.hasNonEmptyItem = true
+				}
 				states.ShouldCreateBoxFragmentForChild(box)
 			}
 
 		case InlineItemCloseTag:
+			if quirk != nil && tagHasTextMetrics(r.Item) {
+				if i := states.openBoxIndex(r.Item.Node); i > 0 {
+					box := &states.stack[i]
+					states.EnsureTextMetrics(box, rStyle, box.style, nil)
+					box.hasNonEmptyItem = true
+				}
+			}
 			states.OnCloseTagOf(r.Item.Node)
 
 		case InlineItemText:
@@ -3869,14 +3977,23 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 				continue
 			}
 			switch {
+			case quirk != nil && r.Item.isTab():
+				ensureControlMetrics(states.current(), r)
+			case quirk != nil:
+				// logical_line_builder.cc:237-247 @ feb46ee8.
+				box := states.current()
+				states.EnsureTextMetrics(box, rStyle, box.style, r.textFitScale)
+				if box.includeUsedFonts {
+					states.AccumulateUsedFonts(rStyle, r.usedFonts(), r.textFitScale)
+				}
 			case line.textFitScale == nil:
 				states.current().metrics.Unite(states.textMetricsWithUsedFonts(rStyle, r.usedFonts()))
-			case !r.Item.isTab():
+			case !r.Item.isTab() && rStyle.IsLineHeightNormal():
 				// Tabs are controls, which add no metrics of their own: here
 				// theirs, not scaled, are not those of the box.
 				states.AccumulateUsedFonts(rStyle, r.usedFonts(), r.textFitScale)
 			}
-			resultItems[i] = states.AddItem()
+			resultItems[i] = states.AddNonEmptyItem()
 
 		case InlineItemControl:
 			if r.Item.isGeneratedForLineBreak {
@@ -3884,13 +4001,13 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			}
 			// A forced break or a <wbr> adds no metrics of its own
 			// (LogicalLineBuilder::PlaceControlItem, logical_line_builder.cc:
-			// 404-445 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; only the
-			// line-height quirk, not ported, measures one): it sits in its
-			// box, whose metrics are its primary font's
+			// 404-445 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): it sits in
+			// its box, whose metrics are its primary font's
 			// (ComputeTextMetrics). So a blank line in white-space: pre
 			// content has a text line's height (CSS 2.1 §10.8), and a first
 			// line that ends in <br> has its ::first-line strut's.
-			resultItems[i] = states.AddItem()
+			ensureControlMetrics(states.current(), r)
+			resultItems[i] = states.AddNonEmptyItem()
 
 		case InlineItemAtomicInline:
 			// blink::LogicalLineBuilder::PlaceAtomicInline
@@ -3903,19 +4020,42 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			box := states.OnOpenAtomicInline(r.Item.Style)
 			box.isTextCombine = r.Item.LayoutNode.IsTextCombine()
 			box.metrics.Unite(metrics)
-			resultItems[i] = states.AddItem()
+			resultItems[i] = states.AddNonEmptyItem()
 			states.OnCloseTag()
+
+		case InlineItemFloat, InlineItemOutOfFlow:
+			// An item with no extent, which keeps the box it is in from holding
+			// its placeholder alone (AddBoxData; HandleItemResults,
+			// logical_line_builder.cc:317-342 @ feb46ee8).
+			if quirk != nil {
+				states.AddItem()
+			}
 
 		case InlineItemOpenRubyColumn:
 			// The column is one item of the line: the box it is in moves
 			// its base and annotation together.
-			resultItems[i] = states.AddItem()
+			resultItems[i] = states.AddNonEmptyItem()
+			if quirk != nil && r.RubyColumn != nil {
+				// The `<rt>` is a child of the `<ruby>` too.
+				for _, annotation := range r.RubyColumn.AnnotationLines {
+					rt := newInlineBoxState(annotation.LineStyle)
+					rt.itemStyle = annotation.LineStyle
+					states.shouldCreateBoxFragmentForChildOf(len(states.stack)-1, &rt)
+				}
+			}
 			if r.RubyColumn != nil && r.RubyColumn.BaseLine != nil {
-				handleRubyBase(r.RubyColumn.BaseLine.Results)
+				handleRubyBase(r.RubyColumn.BaseLine.Results, []*InlineBoxState{states.current()})
 			}
 		}
 	}
 	states.OnEndPlaceItems()
+	if quirk != nil && len(line.RubyColumns) > 0 {
+		// An annotation is placed by the strut, which what is aligned to the
+		// line's top or bottom has not seen (InlineLayoutAlgorithm::
+		// CreateLine, inline/inline_layout_algorithm.cc:404-412 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		states.EnsureTextMetrics(&states.stack[0], lineStyle, lineStyle, nil)
+	}
 
 	// A side nothing reaches is empty: no extent.
 	root := states.stack[0].metrics
@@ -4056,16 +4196,21 @@ func forEachLineItemResult(results []InlineItemResult, fn func(r *InlineItemResu
 // covering a column with ruby-text: it surfaces OOFs and places floats from
 // the walked results only. percentageBase is the line breaker's inline-box
 // margin/padding percentage base (percentageMarginBase).
-func lineHasOnlyOutOfFlow(line *LineInfo, itemsData *InlineItemsData, wdm WritingDirectionMode, percentageBase float64) bool {
+func lineHasOnlyOutOfFlow(line *LineInfo, itemsData *InlineItemsData, wdm WritingDirectionMode, percentageBase float64, inLineHeightQuirksMode bool) bool {
+	// Only under the line-height quirk can a tag with a width be empty.
+	if !inLineHeightQuirksMode && line.Width > 0 {
+		return false
+	}
 	// A forced break by itself does not create a line box: a <br> or
 	// preserved newline does (its InlineItemControl below), the forced break
 	// before a block-in-inline does not (LineBreaker::HandleBlockInInline →
 	// HandleForcedLineBreak(nullptr), inline/line_breaker.cc:3226-3231 @
 	// a9f50e522efa).
-	if line.Width > 0 {
-		return false
-	}
-	return forEachLineItemResult(line.Results, func(r *InlineItemResult) bool {
+	//
+	// emptyTagsWidth is the width of the tags that are empty all the same:
+	// margins, under the line-height quirk.
+	var emptyTagsWidth float64
+	allEmpty := forEachLineItemResult(line.Results, func(r *InlineItemResult) bool {
 		// A ruby column with ruby-text creates the line box, empty or not
 		// (LineBreaker::HandleRuby sets column_result->
 		// should_create_line_box, inline/line_breaker.cc:3608 @
@@ -4098,27 +4243,57 @@ func lineHasOnlyOutOfFlow(line *LineInfo, itemsData *InlineItemsData, wdm Writin
 			// inline/line_breaker.cc:3947-4030, inline/inline_item.cc:
 			// 32-67, :128-139 @ a9f50e522efa). Empty span with padding/
 			// border is the canonical case (wpt-css2/linebox/empty-inline-002).
-			if r.Item.Style != nil && !isInlineBoxEdgeEmpty(r.Item.Style, wdm.WM, percentageBase, r.Item.Type == InlineItemOpenTag) {
+			if r.Item.Style != nil && !isEmptyTagItem(r.Item, wdm.WM, percentageBase) {
 				return false
 			}
+			emptyTagsWidth += r.InlineSize
 		}
 		return true
 	})
+	width := line.Width
+	if emptyTagsWidth != 0 {
+		width = layoutunit.FromFloat64Round(width - emptyTagsWidth).Float64()
+	}
+	return allEmpty && width <= 0
+}
+
+// isEmptyTagItem reports whether an open or close tag makes no line box: its
+// edge of the inline box has no inline-axis border, padding or margin, and
+// under the line-height quirk a margin does not count
+// (https://quirks.spec.whatwg.org/#the-line-height-calculation-quirk).
+// Mirrors InlineItem::IsEmptyItem of a tag (IsInlineBoxStartEmpty /
+// IsInlineBoxEndEmpty, core/layout/inline/inline_item.cc:28-68 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func isEmptyTagItem(item *InlineItem, wm WritingMode, percentageBase float64) bool {
+	hasBorderOrPadding, hasMargin := inlineBoxEdge(item.Style, wm, percentageBase, item.Type == InlineItemOpenTag)
+	if hasBorderOrPadding {
+		return false
+	}
+	return !hasMargin || item.Node != nil && item.Node.GetDocument().InLineHeightQuirksMode()
 }
 
 // isInlineBoxEdgeEmpty reports whether an inline box's start (or end) edge
 // has no inline-axis border, padding or margin. Mirrors Blink's
 // IsInlineBoxStartEmpty / IsInlineBoxEndEmpty (inline/inline_item.cc:32-67
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 has no line-height
-// quirks mode, so a margin always counts.
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), without the line-height quirk,
+// which isEmptyTagItem adds: text is shaped apart at a margin in every mode
+// (ShouldBreakShapingBeforeBox, inline/inline_node.cc:494-527 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func isInlineBoxEdgeEmpty(style *css.Style, wm WritingMode, percentageBase float64, isStart bool) bool {
+	hasBorderOrPadding, hasMargin := inlineBoxEdge(style, wm, percentageBase, isStart)
+	return !hasBorderOrPadding && !hasMargin
+}
+
+// inlineBoxEdge reports what an inline box has on its start (or end) edge in
+// the inline axis: a border or padding, and a margin.
+func inlineBoxEdge(style *css.Style, wm WritingMode, percentageBase float64, isStart bool) (hasBorderOrPadding, hasMargin bool) {
 	wdm := inlineBoxWritingDirection(style, wm)
 	geom := ComputeFragmentGeometry(style, wdm, percentageBase)
 	margins := ResolveMargins(style, wdm, percentageBase)
 	if isStart {
-		return geom.Border.InlineStart == 0 && geom.Padding.InlineStart == 0 && margins.InlineStart == 0
+		return geom.Border.InlineStart != 0 || geom.Padding.InlineStart != 0, margins.InlineStart != 0
 	}
-	return geom.Border.InlineEnd == 0 && geom.Padding.InlineEnd == 0 && margins.InlineEnd == 0
+	return geom.Border.InlineEnd != 0 || geom.Padding.InlineEnd != 0, margins.InlineEnd != 0
 }
 
 // inlineBoxWritingDirection is the writing direction an inline box's inline

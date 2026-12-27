@@ -34,8 +34,8 @@ func wantFontSizes(t *testing.T, src string, want map[string]float64) {
 // is the generic monospace. FontSizeFunctions::FontSizeForKeyword
 // (core/css/font_size_functions.cc:221-243, kStrictFontSizeTable :71-80, the
 // same lines @ feb46ee808abee961e9321277b70b55697d3f8ad and @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 tracks no quirks mode,
-// so kQuirksFontSizeTable has no caller (LOU-1176).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not ported: quirks mode's table,
+// kQuirksFontSizeTable (LOU-1176).
 func TestFontSizeForKeyword(t *testing.T) {
 	for _, tc := range []struct {
 		keyword              string

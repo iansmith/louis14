@@ -2969,7 +2969,7 @@ func (lb *LineBreaker) isEmptyResult(r *InlineItemResult) bool {
 	case InlineItemControl:
 		return r.Item.isGeneratedForLineBreak
 	case InlineItemOpenTag, InlineItemCloseTag:
-		return r.Item.Style == nil || isInlineBoxEdgeEmpty(r.Item.Style, lb.space.WritingDirection.WM, lb.percentageMarginBase(), r.Item.Type == InlineItemOpenTag)
+		return r.Item.Style == nil || isEmptyTagItem(r.Item, lb.space.WritingDirection.WM, lb.percentageMarginBase())
 	}
 	return false
 }

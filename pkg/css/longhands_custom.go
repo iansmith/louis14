@@ -143,8 +143,8 @@ func parseKeywordLonghand(property string) func(*CSSParserTokenStream) (string, 
 // letter-spacing and word-spacing (core/css/properties/css_parsing_utils.cc:
 // 9677-9686 @ feb46ee808abee961e9321277b70b55697d3f8ad; :9670-9685 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, which puts the percentage behind
-// a flag): `normal | <length-percentage>`. Blink's unitless quirk is for
-// quirks mode, which louis14 does not track.
+// a flag): `normal | <length-percentage>`. The unitless length quirk, for
+// quirks mode, is not ported.
 func parseSpacing(stream *CSSParserTokenStream) (string, bool) {
 	if ConsumeIfIdent(stream, "normal") {
 		return "normal", true

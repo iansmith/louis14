@@ -62,6 +62,16 @@ type InlineBoxState struct {
 	// isTextCombine marks an atomic inline's state whose box holds combined
 	// text (LayoutInputNode.IsTextCombine).
 	isTextCombine bool
+	// itemStyle is the style of the box's item, where style may have the
+	// line's ::first-line style.
+	itemStyle *css.Style
+	// includeUsedFonts: the line-height textMetrics have is normal, so each
+	// font a text in the box is set in counts (include_used_fonts). Set only
+	// under the line-height quirk.
+	includeUsedFonts bool
+	// hasNonEmptyItem: the box holds more than empty inline boxes, floats and
+	// out-of-flow boxes. Read only under the line-height quirk.
+	hasNonEmptyItem bool
 	// textFitScale is the text-fit scale of the box's metrics
 	// (InlineBoxState::text_fit_scale).
 	textFitScale *TextFitScale
@@ -103,6 +113,37 @@ type InlineLayoutStateStack struct {
 	centralBaseline bool
 	// percentageBase resolves an inline box's percentage padding.
 	percentageBase float64
+	// quirk: the line has the line-height quirk, so a box has text metrics
+	// only once something on the line needs them
+	// (https://quirks.spec.whatwg.org/#the-line-height-calculation-quirk).
+	// Mirrors LogicalLineBuilder::quirks_mode_ (core/layout/inline/
+	// logical_line_builder.cc:144, :237, :372, :392, :440 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	quirk *lineHeightQuirk
+}
+
+// lineHeightQuirk is what a line needs to know under the line-height quirk; a
+// line without the quirk has none.
+type lineHeightQuirk struct {
+	// useFirstLineStyle: the line has a ::first-line style (LineInfo::
+	// UseFirstLineStyle, core/layout/inline/line_info.h).
+	useFirstLineStyle bool
+	// outsideMarker is the style of the outside list marker on the line, whose
+	// item louis14's lines do not have.
+	outsideMarker *css.Style
+}
+
+// newLineHeightQuirk is the line-height quirk of the next line of the block, in
+// a document that has it (Document::InLineHeightQuirksMode).
+func (bla *BlockLayoutAlgorithm) newLineHeightQuirk(isFirstLine bool) *lineHeightQuirk {
+	quirk := &lineHeightQuirk{}
+	if isFirstLine {
+		quirk.useFirstLineStyle = bla.node.FirstLineStyle != nil
+		if marker := bla.node.ListMarkerBlockNodeIfListItem(); marker != nil {
+			quirk.outsideMarker = marker.Style()
+		}
+	}
+	return quirk
 }
 
 // AddItem adds an item to the line and returns its index.
@@ -111,6 +152,13 @@ type InlineLayoutStateStack struct {
 func (s *InlineLayoutStateStack) AddItem() int {
 	s.lineBox = append(s.lineBox, 0)
 	return len(s.lineBox) - 1
+}
+
+// AddNonEmptyItem is AddItem for an item that is content of the innermost open
+// box: not a placeholder, a float or an out-of-flow box.
+func (s *InlineLayoutStateStack) AddNonEmptyItem() int {
+	s.current().hasNonEmptyItem = true
+	return s.AddItem()
 }
 
 // MoveInBlockDirection moves the items [start, end) by delta. Mirrors
@@ -142,16 +190,37 @@ func (s *InlineLayoutStateStack) fontHeight(style *css.Style) text.FontHeight {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with the text-fit scale of the
 // text it is for, which the box keeps. Not ported: SVG text and emphasis mark
 // outsets (louis14 grows the line for emphasis marks in createLineBoxEx).
-func (s *InlineLayoutStateStack) ComputeTextMetrics(box *InlineBoxState, style *css.Style, scale *TextFitScale) {
+//
+// The line-height is style's and the font is font's. They differ when an item
+// in the box gives the box its metrics: style is then the item's, and font the
+// box's.
+func (s *InlineLayoutStateStack) ComputeTextMetrics(box *InlineBoxState, style, font *css.Style, scale *TextFitScale) {
 	box.textFitScale = scale
-	box.textMetrics, box.textTop = s.scaledTextMetricsOf(style, scale)
+	box.textMetrics, box.textTop = s.scaledTextMetricsOf(style, font, scale)
 	box.metrics.Unite(box.textMetrics)
+	box.includeUsedFonts = s.quirk != nil && style.IsLineHeightNormal()
+}
+
+// EnsureTextMetrics is ComputeTextMetrics for a box that has no text metrics
+// yet. Mirrors blink::InlineBoxState::EnsureTextMetrics (core/layout/inline/
+// inline_box_state.h:136-139 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (s *InlineLayoutStateStack) EnsureTextMetrics(box *InlineBoxState, style, font *css.Style, scale *TextFitScale) {
+	if style != nil && font != nil && box.textMetrics.IsEmpty() {
+		s.ComputeTextMetrics(box, style, font, scale)
+	}
+}
+
+// HasMetrics reports whether anything has given the box metrics, or will.
+// Mirrors blink::InlineBoxState::HasMetrics (inline_box_state.h:125-127 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (box *InlineBoxState) HasMetrics() bool {
+	return !box.metrics.IsEmpty() || len(box.pendingDescendants) > 0
 }
 
 // textMetricsOf is what ComputeTextMetrics computes for a style: the text
 // metrics, and the top of the font without the leading (text_top).
 func (s *InlineLayoutStateStack) textMetricsOf(style *css.Style) (textMetrics text.FontHeight, textTop float64) {
-	return s.scaledTextMetricsOf(style, nil)
+	return s.scaledTextMetricsOf(style, style, nil)
 }
 
 // scaledFontHeight is fontHeight at a text-fit scale.
@@ -159,10 +228,14 @@ func (s *InlineLayoutStateStack) scaledFontHeight(style *css.Style, scale *TextF
 	return scale.applyToFont(s.fontHeight(scale.scaledFontStyle(style)), s.centralBaseline)
 }
 
-// scaledLineHeight is the line-height of style at a text-fit scale. A length or
-// a percentage is not scaled (inline_box_state.cc:142-147 @
+// scaledLineHeight is the line-height of style in font at a text-fit scale: a
+// normal line-height is the font's (ComputedStyle::ComputedLineHeightAsFixed).
+// A length or a percentage is not scaled (inline_box_state.cc:142-147 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func scaledLineHeight(style *css.Style, scale *TextFitScale) float64 {
+func scaledLineHeight(style, font *css.Style, scale *TextFitScale) float64 {
+	if style != font && style.IsLineHeightNormal() {
+		style = font
+	}
 	if scale == nil || isLineHeightFixed(style) {
 		return style.GetLineHeight()
 	}
@@ -181,26 +254,24 @@ func isLineHeightFixed(style *css.Style) bool {
 	return err != nil
 }
 
-// scaledTextMetricsOf is textMetricsOf at a text-fit scale.
-func (s *InlineLayoutStateStack) scaledTextMetricsOf(style *css.Style, scale *TextFitScale) (textMetrics text.FontHeight, textTop float64) {
-	textMetrics = s.scaledFontHeight(style, scale)
+// scaledTextMetricsOf is textMetricsOf at a text-fit scale, for the line-height
+// of style in the font of font.
+func (s *InlineLayoutStateStack) scaledTextMetricsOf(style, font *css.Style, scale *TextFitScale) (textMetrics text.FontHeight, textTop float64) {
+	textMetrics = s.scaledFontHeight(font, scale)
 	textTop = -textMetrics.Ascent
-	over, under := calculateLeadingSpace(scaledLineHeight(style, scale), textMetrics.LineHeight())
+	over, under := calculateLeadingSpace(scaledLineHeight(style, font, scale), textMetrics.LineHeight())
 	textMetrics.AddLeading(text.FontHeight{Ascent: over, Descent: under})
 	return textMetrics, textTop
 }
 
 // AccumulateUsedFonts unites into the innermost open box the height of each
-// font a text of style is set in, at the text-fit scale of the text, under
-// line-height: normal. Mirrors InlineBoxState::AccumulateUsedFonts
+// font a text of style is set in, at the text-fit scale of the text: for a text
+// under line-height: normal. Mirrors InlineBoxState::AccumulateUsedFonts
 // (inline_box_state.cc:245-262 @ feb46ee808abee961e9321277b70b55697d3f8ad,
 // :248-264 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), where the scale is of
 // the font with its leading: that can differ from ComputeTextMetrics's by the
 // rounding, also for the primary font.
 func (s *InlineLayoutStateStack) AccumulateUsedFonts(style *css.Style, usedFonts []string, scale *TextFitScale) {
-	if !style.IsLineHeightNormal() {
-		return
-	}
 	fontSize, _, _, _, _ := fontPropsFromStyle(scale.scaledFontStyle(style))
 	for _, font := range usedFonts {
 		s.current().metrics.Unite(scale.applyToFont(s.usedFontMetrics(fontSize, font), false))
@@ -233,7 +304,10 @@ func (s *InlineLayoutStateStack) TextTop(box *InlineBoxState) float64 {
 // 294-373 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); Blink keeps the stack
 // between lines, louis14 rebuilds it from the boxes open where the line
 // starts (advanceOpenInlineStack). It returns the index of each entering
-// box's placeholder. Not ported: the line-height quirk.
+// box's placeholder.
+//
+// Under the line-height quirk no box starts with text metrics (:307, :339 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 //
 // lineStyle is the line's style (LineInfo::LineStyle): the block's, or its
 // ::first-line style on the first line. The line box takes lineStyle, so a
@@ -251,32 +325,35 @@ func (s *InlineLayoutStateStack) TextTop(box *InlineBoxState) float64 {
 // metrics of the line the box opened on (:307): the two are the same under
 // text-fit: consistent.
 func (s *InlineLayoutStateStack) OnBeginPlaceItems(lineStyle *css.Style, entering []*InlineItem, lineScale *TextFitScale) []int {
-	s.stack = append(s.stack[:0], InlineBoxState{style: lineStyle, metrics: text.EmptyFontHeight(), textMetrics: text.EmptyFontHeight()})
-	if lineStyle != nil {
+	s.stack = append(s.stack[:0], newInlineBoxState(lineStyle))
+	if lineStyle != nil && s.quirk == nil {
 		// A "strut": https://drafts.csswg.org/css2/visudet.html#strut
-		s.ComputeTextMetrics(&s.stack[0], lineStyle, lineScale)
+		s.ComputeTextMetrics(&s.stack[0], lineStyle, lineStyle, lineScale)
 	}
 	placeholders := make([]int, len(entering))
 	for i, item := range entering {
 		// A box with no style has no tag on any line (LineBreaker.
 		// handleOpenTag); it closes with its parent (OnCloseTagOf).
 		var style *css.Style
-		var node *html.Node
 		if item != nil {
-			style, node = item.Style, item.Node
+			style = item.Style
 		}
-		box := s.OnOpenTag(style, node)
+		box := s.OnOpenTag(style, item)
 		if style != nil {
-			s.ComputeTextMetrics(box, style, lineScale)
+			if s.quirk == nil {
+				s.ComputeTextMetrics(box, style, style, lineScale)
+			}
 			s.ShouldCreateBoxFragmentForChild(box)
 		}
+		box.hasNonEmptyItem = true // what is on the lines before
 		placeholders[i] = box.fragmentStart
 	}
 	return placeholders
 }
 
-// OnOpenTag opens an inline box of the given style in the innermost open
-// box, with a placeholder for its box fragment as its first item. Mirrors
+// OnOpenTag opens the inline box of item, if any, in the innermost open box:
+// style is the box's on this line. The box has a placeholder for its box
+// fragment as its first item. Mirrors
 // blink::InlineLayoutStateStack::OnOpenTag (inline_box_state.cc:375-419 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink adds the placeholder only
 // for a box that creates a box fragment; louis14 finds that out as the box's
@@ -285,10 +362,12 @@ func (s *InlineLayoutStateStack) OnBeginPlaceItems(lineStyle *css.Style, enterin
 // item of its content (an empty one creates a box fragment,
 // InlineItemsBuilder::ExitInline, core/layout/inline/inline_items_builder.cc:
 // 1676-1696), so its range of items is never empty either way.
-func (s *InlineLayoutStateStack) OnOpenTag(style *css.Style, node *html.Node) *InlineBoxState {
+func (s *InlineLayoutStateStack) OnOpenTag(style *css.Style, item *InlineItem) *InlineBoxState {
 	box := s.openBox(style)
-	box.node = node
-	box.needsBoxFragment = s.initialShouldCreateBoxFragment(style, node)
+	if item != nil {
+		box.node, box.itemStyle = item.Node, item.Style
+	}
+	box.needsBoxFragment = s.initialShouldCreateBoxFragment(style, box.node)
 	s.AddBoxFragmentPlaceholder(box)
 	return box
 }
@@ -298,13 +377,9 @@ func (s *InlineLayoutStateStack) OnOpenTag(style *css.Style, node *html.Node) *I
 // result's. Mirrors the OnOpenTag overload
 // blink::LogicalLineBuilder::PlaceAtomicInline calls (inline_box_state.cc:
 // 391-419, core/layout/inline/logical_line_builder.cc:466-504 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An inline box that holds an
-// atomic inline creates a box fragment (InlineItemsBuilder::
-// AppendAtomicInline, inline_items_builder.cc:1296-1303).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *InlineLayoutStateStack) OnOpenAtomicInline(style *css.Style) *InlineBoxState {
-	if len(s.stack) > 1 {
-		s.current().needsBoxFragment = true
-	}
+	s.shouldCreateBoxFragmentForAtomicInline()
 	parentScale := s.current().textFitScale
 	box := s.openBox(style)
 	box.isAtomicInline = true
@@ -312,14 +387,26 @@ func (s *InlineLayoutStateStack) OnOpenAtomicInline(style *css.Style) *InlineBox
 	return box
 }
 
+// shouldCreateBoxFragmentForAtomicInline makes the innermost open box create a
+// box fragment, since it holds an atomic inline (InlineItemsBuilder::
+// AppendAtomicInline, inline_items_builder.cc:1296-1303 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *InlineLayoutStateStack) shouldCreateBoxFragmentForAtomicInline() {
+	if len(s.stack) > 1 {
+		s.current().needsBoxFragment = true
+	}
+}
+
 func (s *InlineLayoutStateStack) openBox(style *css.Style) *InlineBoxState {
-	s.stack = append(s.stack, InlineBoxState{
-		fragmentStart: len(s.lineBox),
-		style:         style,
-		metrics:       text.EmptyFontHeight(),
-		textMetrics:   text.EmptyFontHeight(),
-	})
-	return s.current()
+	s.stack = append(s.stack, newInlineBoxState(style))
+	box := s.current()
+	box.fragmentStart = len(s.lineBox)
+	return box
+}
+
+// newInlineBoxState is the state of a box of style that has no metrics yet.
+func newInlineBoxState(style *css.Style) InlineBoxState {
+	return InlineBoxState{style: style, metrics: text.EmptyFontHeight(), textMetrics: text.EmptyFontHeight()}
 }
 
 // initialShouldCreateBoxFragment reports that an inline box of this style
@@ -365,15 +452,36 @@ func isTopOrBottomAligned(style *css.Style) bool {
 // inline items are collected (:1606-1618); louis14 has no per-item flag and
 // applies it to the boxes of the line being placed.
 func (s *InlineLayoutStateStack) ShouldCreateBoxFragmentForChild(child *InlineBoxState) {
-	if len(s.stack) < 3 || child.style == nil {
+	s.shouldCreateBoxFragmentForChildOf(len(s.stack)-2, child)
+}
+
+// shouldCreateBoxFragmentForChildOf is ShouldCreateBoxFragmentForChild for a
+// child of the open box at parentIndex.
+func (s *InlineLayoutStateStack) shouldCreateBoxFragmentForChildOf(parentIndex int, child *InlineBoxState) {
+	if parentIndex < 1 || child.style == nil {
 		return // The parent is the line box.
 	}
-	parent := &s.stack[len(s.stack)-2]
+	parent := &s.stack[parentIndex]
+	if parent.needsBoxFragment {
+		return
+	}
 	if hasBoxEdge(child.style.GetMargin()) ||
 		child.style.GetVerticalAlign() != css.VerticalAlignBaseline ||
-		child.textMetrics != parent.textMetrics {
+		s.hasOtherTextMetrics(child, parent) {
 		parent.needsBoxFragment = true
 	}
+}
+
+// hasOtherTextMetrics reports whether two boxes differ in text metrics. Blink
+// compares the heights of the fonts, as the items have them: with no
+// ::first-line style and no text-fit scale (BoxInfo::text_metrics,
+// inline_items_builder.cc:244 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// Without the line-height quirk louis14 compares them with their leading.
+func (s *InlineLayoutStateStack) hasOtherTextMetrics(a, b *InlineBoxState) bool {
+	if s.quirk == nil {
+		return a.textMetrics != b.textMetrics
+	}
+	return s.fontHeight(a.itemStyle) != s.fontHeight(b.itemStyle)
 }
 
 // AddBoxFragmentPlaceholder adds the placeholder for the box's box
@@ -405,9 +513,21 @@ func (s *InlineLayoutStateStack) boxFragmentPlaceholder(style *css.Style, scale 
 // AddBoxData records a closing box that creates a box fragment. Mirrors
 // blink::InlineLayoutStateStack::AddBoxData (inline_box_state.cc:547-585 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), for what
-// MetricsForTopAndBottomAlign reads.
+// MetricsForTopAndBottomAlign reads. A box that holds nothing but its
+// placeholder has its fragment made at once, and none recorded (:557-630 @
+// feb46ee808abee961e9321277b70b55697d3f8ad); louis14 does so under the
+// line-height quirk alone.
 func (s *InlineLayoutStateStack) AddBoxData(box *InlineBoxState) {
+	if s.quirk != nil && s.holdsOnlyPlaceholder(box) {
+		return
+	}
 	s.boxDataList = append(s.boxDataList, inlineBoxData{fragmentStart: box.fragmentStart, style: box.style, textFitScale: box.textFitScale})
+}
+
+// holdsOnlyPlaceholder reports whether the innermost open box has no item on
+// the line but its placeholder.
+func (s *InlineLayoutStateStack) holdsOnlyPlaceholder(box *InlineBoxState) bool {
+	return len(s.lineBox) == box.fragmentStart+1
 }
 
 // OnCloseTag closes the innermost open box. Mirrors
@@ -427,14 +547,22 @@ func (s *InlineLayoutStateStack) OnCloseTag() {
 // can be open where a line starts. So a close tag is matched to its box by
 // node, and one with no open box is ignored.
 func (s *InlineLayoutStateStack) OnCloseTagOf(node *html.Node) {
-	for i := len(s.stack) - 1; i > 0; i-- {
-		if s.stack[i].node == node {
-			for len(s.stack) > i {
-				s.OnCloseTag()
-			}
-			return
+	if i := s.openBoxIndex(node); i > 0 {
+		for len(s.stack) > i {
+			s.OnCloseTag()
 		}
 	}
+}
+
+// openBoxIndex returns the index in the stack of the open inline box of node,
+// or 0, the line box's, when it has none.
+func (s *InlineLayoutStateStack) openBoxIndex(node *html.Node) int {
+	for i := len(s.stack) - 1; i > 0; i-- {
+		if s.stack[i].node == node {
+			return i
+		}
+	}
+	return 0
 }
 
 // OnEndPlaceItems ends the line: every box still open, innermost first, and
@@ -461,6 +589,9 @@ func (s *InlineLayoutStateStack) EndBoxState(stackIndex int) {
 	if stackIndex == 0 {
 		return
 	}
+	if box.hasNonEmptyItem {
+		s.stack[stackIndex-1].hasNonEmptyItem = true
+	}
 	// Unite the metrics to the parent box.
 	if !positionPending {
 		s.stack[stackIndex-1].metrics.Unite(box.metrics)
@@ -468,17 +599,23 @@ func (s *InlineLayoutStateStack) EndBoxState(stackIndex int) {
 }
 
 // shouldCreateBoxFragment reports that the closing box creates a box
-// fragment: its style or a child asks for one (needsBoxFragment), or it is
-// empty, with no item but its placeholder (InlineItemsBuilder::ExitInline,
+// fragment: its style or a child asks for one (needsBoxFragment), or it holds
+// nothing but empty items (InlineItemsBuilder::ExitInline,
 // inline_items_builder.cc:1676-1696 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The line box and an atomic
 // inline's state never do.
+//
+// Without the line-height quirk louis14 takes a box as empty only when it holds
+// nothing at all.
 func (s *InlineLayoutStateStack) shouldCreateBoxFragment(stackIndex int) bool {
 	box := &s.stack[stackIndex]
 	if stackIndex == 0 || box.isAtomicInline || box.style == nil {
 		return false
 	}
-	return box.needsBoxFragment || len(s.lineBox) == box.fragmentStart+1
+	if s.quirk == nil {
+		return box.needsBoxFragment || s.holdsOnlyPlaceholder(box)
+	}
+	return box.needsBoxFragment || !box.hasNonEmptyItem
 }
 
 // ApplyBaselineShift applies the vertical-align of the box at stackIndex:
@@ -588,7 +725,12 @@ func (s *InlineLayoutStateStack) ApplyBaselineShift(stackIndex int) (positionPen
 			baselineShift = box.textFitScale.apply(baselineShift)
 		}
 	case css.VerticalAlignMiddle:
-		baselineShift = layoutunit.FromFloat64Round(box.metrics.Ascent - box.metrics.Descent).DivInt(2).Float64()
+		// A box without metrics is centred on its baseline: the sides of an
+		// empty FontHeight are the same (FontHeight::Empty).
+		baselineShift = 0
+		if !box.metrics.IsEmpty() {
+			baselineShift = layoutunit.FromFloat64Round(box.metrics.Ascent - box.metrics.Descent).DivInt(2).Float64()
+		}
 		baselineShift -= layoutunit.FromFloat64Round(s.xHeight(parentBox.style) / 2).Float64()
 	case css.VerticalAlignTop, css.VerticalAlignBottom:
 		// 'top' and 'bottom' require the layout size of the nearest ancestor
@@ -665,7 +807,7 @@ func (s *InlineLayoutStateStack) MetricsForTopAndBottomAlign(box *InlineBoxState
 		boxMetrics.Descent -= paddingUnder
 		// Include the line-height property. The inline box has the height
 		// of the font metrics without the line-height included.
-		over, under := calculateLeadingSpace(scaledLineHeight(boxData.style, boxData.textFitScale), boxMetrics.LineHeight())
+		over, under := calculateLeadingSpace(scaledLineHeight(boxData.style, boxData.style, boxData.textFitScale), boxMetrics.LineHeight())
 		boxMetrics.AddLeading(text.FontHeight{Ascent: over, Descent: under})
 		metrics.Unite(boxMetrics)
 	}

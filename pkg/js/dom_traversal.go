@@ -123,7 +123,8 @@ func documentElement(document *html.Node) *html.Node {
 }
 
 // registerDocumentProperties adds document.body, document.head,
-// document.documentElement and document.scrollingElement.
+// document.documentElement, document.scrollingElement, document.dir and
+// document.compatMode.
 func registerDocumentProperties(ctx *domContext, docObj *goja.Object, doc *html.Document) {
 	// Define getter-like properties by setting them as values that are
 	// looked up dynamically. Since goja doesn't support defineProperty on
@@ -164,9 +165,9 @@ func registerDocumentProperties(ctx *domContext, docObj *goja.Object, doc *html.
 	`)
 
 	// Set document.documentElement, and document.scrollingElement — the
-	// document element, louis14 having no quirks mode (Document::
-	// ScrollingElementNoLayout, dom/document.cc:2051-2066 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// document element (Document::ScrollingElementNoLayout,
+	// dom/document.cc:2051-2066 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b);
+	// not ported: quirks mode's, the body.
 	htmlNode := documentElement(doc.Root)
 	if htmlNode != nil {
 		docObj.Set("documentElement", ctx.elementProxy(htmlNode))
@@ -183,6 +184,17 @@ func registerDocumentProperties(ctx *domContext, docObj *goja.Object, doc *html.
 	} else {
 		docObj.Set("head", goja.Null())
 	}
+
+	// document.compatMode is read-only: Document::compatMode (core/dom/
+	// document.cc:1231-1233 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+	// :1218-1220 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	compatMode := ctx.vm.ToValue(func(goja.FunctionCall) goja.Value {
+		if doc.InQuirksMode() {
+			return ctx.vm.ToValue("BackCompat")
+		}
+		return ctx.vm.ToValue("CSS1Compat")
+	})
+	_ = docObj.DefineAccessorProperty("compatMode", compatMode, nil, goja.FLAG_TRUE, goja.FLAG_TRUE)
 
 	// Set document.dir accessor: reflects to the documentElement's
 	// `dir` attribute. Per HTML §3.2.6 "Document.dir IDL attribute", the

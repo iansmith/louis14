@@ -575,7 +575,7 @@ func TestHasScriptWork(t *testing.T) {
 // TestScrollingElementScrollsViewport pins the document's scrolling
 // element: the document element in standards mode (Document::
 // ScrollingElementNoLayout, dom/document.cc:2051-2066 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b — louis14 has no quirks mode),
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; quirks mode's is not ported),
 // whose scrollLeft / scrollTop / scrollWidth / scrollHeight act on the
 // layout viewport instead of its own box (Element::scrollLeft,
 // setScrollLeft, scrollWidth, scrollHeight, dom/element.cc:2724-2975 @
