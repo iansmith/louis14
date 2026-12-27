@@ -63,8 +63,8 @@ type typeface struct {
 	avgCharWidth, xMin, xMax int
 	// underline is the post table's, nil when the font has none.
 	underline *underlineUnits
-	// aatFeatures is the feat table of a font with morx and without GSUB, empty
-	// for any other (aatFeaturesOf).
+	// aatFeatures is the feat table of a system font with morx and without
+	// GSUB, empty for any other (aatFeaturesOf).
 	aatFeatures tables.Feat
 	// varied is the font at a variation position, for a typeface makeClone
 	// made; nil for any other.
@@ -108,6 +108,13 @@ func copyOpenTypeTable(ld *opentype.Loader, tag uint32) []byte {
 func newRegisteredTypeface(data []byte) *typeface {
 	t := &typeface{}
 	t.once.Do(func() { t.parse(data) })
+	// Chrome's web font decoder drops morx and feat. The registered fonts of the
+	// system have neither. To go once decodeWebFont's callers drop the tables
+	// themselves (BlinkOTSContext::GetTableAction, platform/fonts/
+	// web_font_decoder.cc:125-179 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad, and GetTableAction,
+	// src/ots.cc:553-571, OTS @ 46bea9879127d0ff1c6601b078e2ce98e83fcd33).
+	t.aatFeatures = tables.Feat{}
 	return t
 }
 

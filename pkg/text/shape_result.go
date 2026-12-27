@@ -66,7 +66,8 @@ type ShapeResultRun struct {
 	// FontPath is the font the run's glyphs belong to (font_data_).
 	FontPath string
 	// FontSize is the size to open FontPath at (font_data_'s): the style's, or a
-	// smaller one for synthesized small capitals.
+	// smaller one for synthesized small capitals. 0 in a run HarfBuzzShaper did
+	// not make.
 	FontSize float64
 	// StartIndex and NumCharacters are the run's text (start_index_,
 	// num_characters_).
