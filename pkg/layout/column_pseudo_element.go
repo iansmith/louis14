@@ -53,7 +53,11 @@ func (ctx *LayoutContext) columnPseudoStyle(multicol *LayoutInputNode) *css.Styl
 
 func (ctx *LayoutContext) computeColumnPseudoStyle(multicol *LayoutInputNode) *css.Style {
 	node := multicol.DOMNode
-	if node == nil {
+	// No selector names the ::column of a pseudo-element
+	// (IsSimpleSelectorValidAfterPseudoElement,
+	// core/css/parser/css_selector_parser.cc:1239-1254 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if node == nil || isPseudoElementNode(node) {
 		return nil
 	}
 	doc := node.GetDocument()
@@ -66,7 +70,7 @@ func (ctx *LayoutContext) computeColumnPseudoStyle(multicol *LayoutInputNode) *c
 	if !css.HasPseudoElementRules(node, pseudo, stylesheets, width, height) {
 		return nil
 	}
-	return css.ComputePseudoElementStyle(node, pseudo, stylesheets, width, height, multicol.Style())
+	return css.ComputePseudoElementStyleInContainers(node, pseudo, stylesheets, ctx.ComputedStyles, width, height)
 }
 
 // columnPseudoElement returns the ::column of the column with the given index

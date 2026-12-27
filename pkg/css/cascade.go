@@ -2396,7 +2396,18 @@ func resolvePseudoInheritKeyword(finalStyle *Style, parentStyles []*Style) {
 // Phase 11: ComputePseudoElementStyle computes the style for a pseudo-element
 // Phase 22: Added viewport dimensions for media query evaluation
 func ComputePseudoElementStyle(node *html.Node, pseudoElement string, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64, parentStyles ...*Style) *Style {
-	return computePseudoElementStyle(node, pseudoElement, stylesheets, viewportWidth, viewportHeight, nil, nil, parentStyles...)
+	return computePseudoElementStyle(node, pseudoElement, stylesheets, nil, viewportWidth, viewportHeight, nil, nil, parentStyles...)
+}
+
+// ComputePseudoElementStyleInContainers is ComputePseudoElementStyle for a
+// caller that has styles, the computed styles of node and its ancestors: a
+// rule in an @container applies only when its query matches. The first
+// candidate for the container is node itself
+// (StyleRecalcContext::FromPseudoElementAncestors,
+// core/css/style_recalc_context.cc:119-124 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func ComputePseudoElementStyleInContainers(node *html.Node, pseudoElement string, stylesheets []*Stylesheet, styles map[*html.Node]*Style, viewportWidth, viewportHeight float64) *Style {
+	return computePseudoElementStyle(node, pseudoElement, stylesheets, styles, viewportWidth, viewportHeight, nil, nil, styles[node])
 }
 
 // ComputeHighlightPseudoElementStyle computes a HIGHLIGHT pseudo-element
@@ -2415,13 +2426,15 @@ func ComputePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 // style for this highlight) and behaves exactly like
 // ComputePseudoElementStyle.
 func ComputeHighlightPseudoElementStyle(node *html.Node, pseudoElement string, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64, highlightParent *Style, parentStyles ...*Style) *Style {
-	return computePseudoElementStyle(node, pseudoElement, stylesheets, viewportWidth, viewportHeight, nil, highlightParent, parentStyles...)
+	return computePseudoElementStyle(node, pseudoElement, stylesheets, nil, viewportWidth, viewportHeight, nil, highlightParent, parentStyles...)
 }
 
 // computePseudoElementStyle is ComputePseudoElementStyle, with transitions,
 // the values of its running transitions over its base style, and
 // ComputeHighlightPseudoElementStyle's highlightParent, both nil for none.
-func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64, transitions *activeInterpolations, highlightParent *Style, parentStyles ...*Style) *Style {
+// With styles nil the @container queries of the rules are not evaluated
+// (ComputePseudoElementStyleInContainers).
+func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheets []*Stylesheet, styles map[*html.Node]*Style, viewportWidth, viewportHeight float64, transitions *activeInterpolations, highlightParent *Style, parentStyles ...*Style) *Style {
 	finalStyle := NewStyle()
 	// Match within the originating element's frame (Style.scopeFrame).
 	var frame *styleScopeFrame
@@ -2487,12 +2500,11 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 			},
 			rulesOfDescendants: true,
 		},
-		frame: frame,
-		// There are no ancestor styles here to evaluate a query against.
-		skipContainerQueries: true,
-		viewportWidth:        viewportWidth,
-		viewportHeight:       viewportHeight,
-		documentSheets:       stylesheets,
+		frame:          frame,
+		styles:         styles,
+		viewportWidth:  viewportWidth,
+		viewportHeight: viewportHeight,
+		documentSheets: stylesheets,
 	}
 	matchAuthorRules(&collector)
 	allRules := collector.result
@@ -4483,21 +4495,20 @@ func resolveComputedTimeDeclarations(node *html.Node, style *Style, styles map[*
 // evaluateContainerQuery reports whether every level of cq's chain matches
 // (EvaluateAndAddContainerQueries, element_rule_collector.cc:288-316 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): each level finds its own
-// container from node.
-func evaluateContainerQuery(node *html.Node, cq *ContainerQuery, styles map[*html.Node]*Style) bool {
+// container, the first candidate being first.
+func evaluateContainerQuery(first *html.Node, cq *ContainerQuery, styles map[*html.Node]*Style) bool {
 	for ; cq != nil; cq = cq.Parent {
-		if !evaluateContainerQueryLevel(node, cq, styles) {
+		if !evaluateContainerQueryLevel(first, cq, styles) {
 			return false
 		}
 	}
 	return true
 }
 
-// evaluateContainerQueryLevel walks up the flat tree to find a matching
-// container and evaluates size conditions.
-func evaluateContainerQueryLevel(node *html.Node, cq *ContainerQuery, styles map[*html.Node]*Style) bool {
-	// Walk up ancestors to find a container
-	ancestor := styleParent(node)
+// evaluateContainerQueryLevel walks up the flat tree from first to find a
+// matching container and evaluates size conditions.
+func evaluateContainerQueryLevel(first *html.Node, cq *ContainerQuery, styles map[*html.Node]*Style) bool {
+	ancestor := first
 	for ancestor != nil {
 		ancestorStyle, ok := styles[ancestor]
 		if !ok {

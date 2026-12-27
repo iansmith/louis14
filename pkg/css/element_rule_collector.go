@@ -33,14 +33,9 @@ type elementRuleCollector struct {
 	// styles holds the ancestors' computed styles, which a rule's
 	// @container query is evaluated against as the rule is collected, so
 	// that it cascades with the rest (CollectMatchingRulesForListInternal,
-	// core/css/element_rule_collector.cc:662-702, same SHA). With none (a
-	// probe) no @container rule matches.
+	// core/css/element_rule_collector.cc:662-702, same SHA). It may be nil
+	// (matchesContainerQuery).
 	styles map[*html.Node]*Style
-	// skipContainerQueries collects a rule in an @container without
-	// evaluating the query. Blink evaluates it for a pseudo-element's
-	// style as for an element's (element_rule_collector.cc:672-682, same
-	// SHA).
-	skipContainerQueries bool
 	// viewportWidth and viewportHeight are the frame size the rules' media
 	// queries are evaluated against (styleViewport.width / height).
 	viewportWidth, viewportHeight float64
@@ -207,13 +202,37 @@ func (c *elementRuleCollector) collectMatchingRules(request matchRequest) {
 				c.anyRuleMatched = true
 				return
 			}
-			if rule.ContainerQuery != nil && !c.skipContainerQueries &&
-				(c.styles == nil || !evaluateContainerQuery(c.element, rule.ContainerQuery, c.styles)) {
+			if !c.matchesContainerQuery(rule) {
 				continue
 			}
 			c.matchedRules = append(c.matchedRules, matched)
 		}
 	}
+}
+
+// matchesContainerQuery reports whether the @container query of rule, if any,
+// matches. Without styles, a pseudo-element takes the rule and an element does
+// not; Blink evaluates the query for both (element_rule_collector.cc:672-682 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// The first candidate for the container is the originating element for a
+// pseudo-element, and the parent for an element (FromPseudoElementAncestors
+// and FromAncestors, core/css/style_recalc_context.cc:112-124 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The pseudo-elements whose box is
+// a sibling of the originating element's start at its parent too (:65-67, same
+// SHA), but no caller has styles for those.
+func (c *elementRuleCollector) matchesContainerQuery(rule *Rule) bool {
+	if rule.ContainerQuery == nil {
+		return true
+	}
+	if c.styles == nil {
+		return c.pseudoStyleRequest != nil
+	}
+	first := c.element
+	if c.pseudoStyleRequest == nil {
+		first = styleParent(first)
+	}
+	return evaluateContainerQuery(first, rule.ContainerQuery, c.styles)
 }
 
 // takes reports whether a rule whose selector names the pseudo-element

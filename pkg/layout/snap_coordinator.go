@@ -351,10 +351,16 @@ type pseudoElementID struct {
 	index int
 }
 
+// isPseudoElementNode reports whether node is one that the layout tree builder
+// made for the box of a pseudo-element.
+func isPseudoElementNode(node *html.Node) bool {
+	return strings.HasPrefix(node.TagName, "::")
+}
+
 // snapElementID returns the identity of node as a snap area, the same after
 // another layout. Mirrors CompositorElementIdFromDOMNodeId.
 func snapElementID(node *html.Node) input.ElementID {
-	if strings.HasPrefix(node.TagName, "::") {
+	if isPseudoElementNode(node) {
 		return pseudoElementID{parent: node.Parent, name: node.TagName}
 	}
 	return node

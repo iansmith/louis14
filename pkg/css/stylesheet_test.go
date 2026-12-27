@@ -189,9 +189,9 @@ func TestParseStylesheet_MultipleProperties(t *testing.T) {
 // CSSSelectorParser::ConsumePseudo classifies these vendor-prefixed tokens as
 // pseudo-elements. If parseSelector leaves PseudoElement empty, the rule's
 // Parts list ends up empty, matchesCompoundSelector treats it as a universal
-// match, and the declarations leak onto every element. With the tokens
-// registered, PseudoElement is non-empty so FindMatchingRules skips the rule
-// from the normal element cascade (louis14 paints no scrollbar pseudos).
+// match, and the declarations leak onto every element. With a name in
+// PseudoElement FindMatchingRules skips the rule from the normal element
+// cascade (louis14 paints no scrollbar pseudos).
 func TestParseSelector_WebkitScrollbarPseudoElements(t *testing.T) {
 	cases := []struct{ raw, want string }{
 		{"::-webkit-scrollbar", "-webkit-scrollbar"},
