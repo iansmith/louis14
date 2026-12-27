@@ -321,6 +321,31 @@ func lineRelativeFontHeight(wdm WritingDirectionMode, blockStart, blockEnd float
 	return text.FontHeight{Ascent: over, Descent: under}
 }
 
+// verticalAlignLengthShift is the baseline_shift of a box with style's
+// vertical-align length or percentage, toward line-under (blink::
+// InlineLayoutStateStack::ApplyBaselineShift, inline_box_state.cc:1306-1314 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); 0 for a keyword.
+func verticalAlignLengthShift(style *css.Style) float64 {
+	if style == nil {
+		return 0
+	}
+	return -style.GetVerticalAlignOffset()
+}
+
+// lineShiftToBlock converts a shift toward line-under to one toward the
+// block-end: the sign flips in flipped lines, whose line-under side is the
+// block-start. Blink keeps the line's offsets line-relative and converts them
+// at the end (FragmentItemsBuilder::ConvertToPhysical's
+// line_converter, fragment_items_builder.cc:377-419, with ToLineWritingMode,
+// platform/text/writing_mode.h:76-79 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func lineShiftToBlock(wdm WritingDirectionMode, shift float64) float64 {
+	if wdm.IsFlippedLines() {
+		return -shift
+	}
+	return shift
+}
+
 // rubyBaseAtomicInlineBlockOffset is the block offset from the line's
 // baseline of the border box of r, an atomic inline of a ruby base line:
 // blink::LogicalLineItem::BlockOffset() once the line is built, which is
@@ -330,19 +355,16 @@ func lineRelativeFontHeight(wdm WritingDirectionMode, blockStart, blockEnd float
 // 506-528 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) moved by the box's
 // vertical-align (blink::InlineLayoutStateStack::ApplyBaselineShift,
 // inline_box_state.cc:1141-1354). The box is aligned in lineBox as
-// createLineBoxEx aligns an atomic inline in its line, and like one is kept
-// below the line box's block-start. Both the box's placement and its em
-// height read this, so the annotation sits on the box where it is.
+// createLineBoxEx aligns an atomic inline in its line. Both the box's
+// placement and its em height read this, so the annotation sits on the box
+// where it is.
 func rubyBaseAtomicInlineBlockOffset(r *InlineItemResult, lineBox rubyLineBoxMetrics, wdm WritingDirectionMode, centralBaseline bool) float64 {
 	if r.LayoutResult == nil || r.LayoutResult.Fragment == nil {
 		return 0
 	}
 	blockSize := NewLogicalFragment(wdm, r.LayoutResult.Fragment).BlockSize()
 	top := atomicInlineLineTop(r, blockSize, lineBox.ascent+lineBox.descent, lineBox.ascent, wdm, centralBaseline)
-	if r.Item.Style != nil {
-		top -= r.Item.Style.GetVerticalAlignOffset()
-	}
-	return max(top, 0) - lineBox.ascent
+	return top + lineShiftToBlock(wdm, verticalAlignLengthShift(r.Item.Style)) - lineBox.ascent
 }
 
 // rubyAnnotationAtomicInlineBlockOffset is rubyBaseAtomicInlineBlockOffset
@@ -355,12 +377,8 @@ func rubyAnnotationAtomicInlineBlockOffset(r *InlineItemResult, wdm WritingDirec
 		return 0
 	}
 	blockSize := NewLogicalFragment(wdm, r.LayoutResult.Fragment).BlockSize()
-	ascent, _ := atomicInlineAscent(r, blockSize, wdm, centralBaseline)
-	offset := -ascent
-	if r.Item.Style != nil {
-		offset -= r.Item.Style.GetVerticalAlignOffset()
-	}
-	return offset
+	ascent := atomicInlineAscent(r, blockSize, wdm, centralBaseline)
+	return lineShiftToBlock(wdm, verticalAlignLengthShift(r.Item.Style)) - ascent
 }
 
 // computeEmHeight is ComputeEmHeight's height for one text item drawn in
