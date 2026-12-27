@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"slices"
 	"testing"
 
 	"louis14/pkg/css"
@@ -155,6 +156,51 @@ func TestFragmentIsStampedWithItsOffsetFromTheDecoratingBox(t *testing.T) {
 						t.Errorf("%q decoration %d: offset from decorating box %v, want %v", text, i, td.OffsetFromDecoratingBox, want[i])
 					}
 				}
+			}
+		})
+	}
+}
+
+// A decoration is painted with its decorating box's style: that of the line
+// for a block's decoration, whichever ancestor declares it, and the inline
+// box's own for an inline's, each the ::first-line one on a first line
+// (InlinePaintContext::SetLineBox, core/paint/inline_paint_context.cc:317-354
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). In a vertical writing mode it
+// is the text's own (TextDecorationInfo::ResolveDecorationAt,
+// core/paint/text_decoration_info.cc:201-208 @ the same SHA). The text
+// of the declaring block itself needs no stamp: it is the declaring element's.
+func TestDecorationTakesTheStyleOfItsDecoratingBox(t *testing.T) {
+	for _, tc := range []struct {
+		name, html string
+		want       []float64 // the font size of each decoration's style, outermost first
+	}{
+		{"declaring block", `<div class="u">b</div>`, []float64{10}},
+		{"inline in the declaring block", `<div class="u"><i style="font-size:30px">b</i></div>`, []float64{10}},
+		{"block in the declaring block", `<div class="u"><p>b</p></div>`, []float64{20}},
+		{"inline", `<p><u style="font-size:15px"><i style="font-size:30px">b</i></u></p>`, []float64{15}},
+		{"both", `<div class="u"><p><u style="font-size:15px">b</u></p></div>`, []float64{20, 15}},
+		{"first line of the declaring block", `<div class="u first">b</div>`, []float64{40}},
+		{"inline on a first line", `<div class="first"><u>b</u></div>`, []float64{40}},
+		{"inline open from the first line", `<div class="first"><u>a<br>b</u></div>`, []float64{10}},
+		{"vertical writing mode", `<div class="u" style="writing-mode:vertical-rl"><i style="font-size:30px">b</i></div>`, []float64{30}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fl := layoutFallbackHTML(t, `<!DOCTYPE html><style>
+				body { font: 10px/1 Ahem }
+				p { font-size: 20px }
+				.u { text-decoration: underline }
+				.first::first-line { font-size: 40px }
+			</style>`+tc.html, nil)
+			b := findTextBox(fl.root, "b")
+			if b == nil {
+				t.Fatal("no text box")
+			}
+			var got []float64
+			for _, td := range effectiveDecorations(b) {
+				got = append(got, td.SourceStyle.GetFontSize())
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("font sizes of the decorations' styles %v, want %v", got, tc.want)
 			}
 		})
 	}

@@ -12,8 +12,9 @@ import (
 // Where a decoration line is painted: Blink's TextDecorationOffset
 // (core/layout/text_decoration_offset.cc:16-120) and TextDecorationInfo's
 // ComputeUnderlineLineData and ComputeLineThroughLineData (core/paint/
-// text_decoration_info.cc:337-355, :379-389), all @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. The rows are those Chrome 159
+// text_decoration_info.cc:337-355, :379-389), with the decorating box's style
+// (InlinePaintContext::SetLineBox, core/paint/inline_paint_context.cc:317-354),
+// all @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b. The rows are those Chrome 159
 // paints the 3px lines in, of a 60px line of text in a 100px block.
 //
 // Far and Close are UnderlineTest faces whose post table puts the underline
@@ -68,9 +69,21 @@ func TestTextDecorationLinePosition(t *testing.T) {
 		{"under, smaller text", "font: 48px/60px Far; " + under, "font: 20px Close", "", 56, 3},
 		{"line-through, smaller text", "font: 48px/60px Far; text-decoration-line: line-through", "font: 20px Close", "", 56, 3},
 
+		// The decorating box of a block's decoration is the line the text is
+		// in, with the style of the block that has the line, and percentages
+		// are of its font size.
+		{"auto, inner block", "font: 48px/60px Far", "display: block; font: 20px/60px Close", "", 39, 3},
+		{"from-font, inner block", "font: 48px/60px Far; " + fromFont, "display: block; font: 20px/60px Close", "", 37, 3},
+		{"under, inner block", "font: 48px/60px Far; " + under, "display: block; font: 20px/60px Close", "", 42, 3},
+		{"line-through, inner block", "font: 48px/60px Far; text-decoration-line: line-through", "display: block; font: 20px/60px Close", "", 29, 3},
+		{"thickness 10%, inner block", "font: 48px/60px Far; text-decoration-thickness: 10%", "display: block; font: 20px/60px Close", "", 38, 2},
+		{"offset 25%, inner block", "font: 48px/60px Far; text-underline-offset: 25%", "display: block; font: 20px/60px Close", "", 42, 3},
+
 		// The used font is the first line's, and its ascent the face's
 		// ascent-override.
 		{"from-font, 60px first line", "font-family: Far; " + fromFont, "", "first-line", 59, 3},
+		{"from-font, inline on a 60px first line", "font: 20px/60px Far; text-decoration: none", "text-decoration: underline blue 3px; " + fromFont, "first-line", 59, 3},
+		{"under, inline on a 60px first line", "font: 20px/60px Far; text-decoration: none", "text-decoration: underline blue 3px; " + under, "first-line", 63, 3},
 		{"ascent-override, auto", "font-family: Low", "", "", 37, 3},
 		{"ascent-override, from-font", "font-family: Low; " + fromFont, "", "", 41, 3},
 		{"ascent-override, under", "font-family: Low; " + under, "", "", 44, 3},

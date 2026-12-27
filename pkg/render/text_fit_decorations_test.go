@@ -94,20 +94,14 @@ func TestTextFitDecorations(t *testing.T) {
 	})
 }
 
-// An underline with no offset is where that of text of the scaled size is.
-// Chrome 159 has both at y = 53 to 55, below a gap that louis14 leaves out at
-// any size (LOU-1021).
+// An underline with no offset is as far below the text as that of text of the
+// scaled size, the gap to the baseline included.
 func TestTextFitAutoUnderlineOffset(t *testing.T) {
-	paintedAt := func(style string) image.Rectangle {
-		return pixelBounds(render.RenderPage(t, textFitPage(style+underline+thick2, "XXX"), textFitPageWidth, textFitPageHeight), isLime)
-	}
-	want := paintedAt("font-size:40px;")
-	if want.Empty() {
-		t.Fatal("no underline")
-	}
-	if got := paintedAt(textFitGrow); got != want {
-		t.Errorf("painted at %v, want %v", got, want)
-	}
+	want := image.Rect(10, 53, 130, 55)
+	checkLimeRects(t, []textFitCase{
+		{"scaled", textFitGrow + underline + thick2, "XXX", want},
+		{"text of the scaled size", "font-size:40px;" + underline + thick2, "XXX", want},
+	})
 }
 
 // An inline box with a box fragment of its own, which text-fit does not scale,
