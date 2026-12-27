@@ -121,3 +121,27 @@ func TestFrameOwner_StylesDocumentWithoutBox(t *testing.T) {
 		}
 	}
 }
+
+// The viewport of a frame with no box is empty, and taking the root's
+// scrollbars off it for the viewport units leaves it empty
+// (LayoutView::SubtractUnconditionalScrollbarsFromViewportUnits,
+// core/layout/layout_view.cc:939-950 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Chrome 159 reads 0px of both.
+func TestFrameOwner_ViewportUnitsWithoutBox(t *testing.T) {
+	doc, err := html.Parse(`<!doctype html><body><iframe id=f hidden src=child.html></iframe></body>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := NewLayoutEngine(400, 400)
+	e.SetDocumentFetcher(func(string) (string, string, error) {
+		return `<!doctype html><style>html { overflow: scroll } body { font-size: 20px }
+			#w { font-size: 10vw } #h { font-size: 10vh }</style><p id=w>w</p><p id=h>h</p>`, "", nil
+	})
+	e.Layout(doc)
+	frame := doc.Root.ElementByID("f").NestedDocument
+	for _, id := range []string{"w", "h"} {
+		if size := e.ComputedStyles()[frame.Root.ElementByID(id)].GetFontSize(); size != 0 {
+			t.Errorf("#%s: font size %v, want 0", id, size)
+		}
+	}
+}
