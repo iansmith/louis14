@@ -17,16 +17,16 @@ func (n *Node) IsSVGElement() bool {
 func (n *Node) IsSVGUseElement() bool { return n.IsSVGElement() && n.TagName == "use" }
 
 // HrefString returns the reference of an element with an SVGURIReference:
-// its href attribute or, without one, xlink:href. Mirrors
-// SVGURIReference::HrefString over SVGAnimatedHref::CurrentValue
-// (core/svg/svg_animated_href.cc:71-81 @
+// its href attribute in no namespace or, without one, its XLink href, whatever
+// prefix that has. Mirrors SVGURIReference::HrefString over
+// SVGAnimatedHref::CurrentValue (core/svg/svg_animated_href.cc:71-81 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (n *Node) HrefString() string {
-	if href, ok := n.GetAttribute("href"); ok {
-		return href
+	name, ok := n.AttributeNameNS("", "href")
+	if !ok {
+		name, _ = n.AttributeNameNS(XLinkNamespaceURI, "href")
 	}
-	href, _ := n.GetAttribute("xlink:href")
-	return href
+	return n.Attributes[name]
 }
 
 // CorrespondingElement returns the element n, an instance in a <use>

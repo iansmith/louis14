@@ -18,9 +18,10 @@ func (n *Node) AttributeNamespace(name string) string {
 
 // defaultAttributeNamespace is the namespace of the attribute name when
 // neither the XML parser nor a script recorded one: the one the HTML tree
-// builder puts it in on an SVG or MathML element (foreignAttributeName), and
-// the XMLNS namespace for a namespace declaration, which of an HTML
-// document's foreign element is xmlns or xmlns:xlink alone.
+// builder puts it in on an SVG or MathML element
+// (foreignAttributeNamespace), and the XMLNS namespace for a namespace
+// declaration, which of an HTML document's foreign element is xmlns or
+// xmlns:xlink alone.
 func (n *Node) defaultAttributeNamespace(name string) string {
 	switch {
 	case !n.declaresNamespaces():
@@ -29,8 +30,37 @@ func (n *Node) defaultAttributeNamespace(name string) string {
 		n.xmlnsDeclarations && strings.HasPrefix(name, xmlnsAttribute+":"):
 		return xmlnsNamespaceURI
 	}
-	_, _, namespace := foreignAttributeName(n, name)
-	return namespace
+	return foreignAttributeNamespace(name)
+}
+
+// declaresNamespaces reports whether the element's xmlns and xmlns:*
+// attributes are namespace declarations: the XML parser's elements and
+// foreign ones.
+func (n *Node) declaresNamespaces() bool {
+	return n.xmlnsDeclarations || n.namespaceURI != ""
+}
+
+// foreignAttributeNamespace is the namespace the parser's "adjust foreign
+// attributes" step puts the attribute name of a foreign element in, "" for
+// none (HTML §13.2.6.5; AdjustForeignAttributes,
+// core/html/parser/html_tree_builder.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Namespace declarations are
+// defaultAttributeNamespace's.
+func foreignAttributeNamespace(name string) string {
+	prefix, local := SplitQualifiedName(name)
+	switch prefix {
+	case "xlink":
+		switch local {
+		case "actuate", "arcrole", "href", "role", "show", "title", "type":
+			return XLinkNamespaceURI
+		}
+	case "xml":
+		switch local {
+		case "lang", "space":
+			return xmlNamespaceURI
+		}
+	}
+	return ""
 }
 
 // SetAttributeNamespace sets the namespace of the attribute name, "" for
