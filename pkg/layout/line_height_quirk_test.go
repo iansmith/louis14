@@ -720,6 +720,32 @@ var lineHeightQuirkBoxFragmentRows = []quirksRow{
 	{`<div id=t style="width:200px;text-fit:grow consistent"><span style="vertical-align:top"></span><span><span>x<canvas width=10 height=10 style="vertical-align:-50%"></canvas></span>xxx<span style="vertical-align:-50%">xxx</span></span>xxx</div>`,
 		`t=0,0 200x106`,
 		`t=0,0 200x106`},
+	// A box with only a collapsed white space on the line, and no box fragment, has
+	// no item there to align (InlineLayoutStateStack::ApplyBaselineShift,
+	// core/layout/inline/inline_box_state.cc:1251-1254 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	{`<div id=t style="width:100px"><canvas id=a width=30 height=10></canvas> <span style="line-height:80px"><canvas width=5 height=10></canvas><span style="vertical-align:bottom"> xx</span></span></div>`,
+		`a=0,16 30x10 t=0,0 100x120`,
+		`a=0,36 30x10 t=0,0 100x160`},
+	{`<div id=t style="width:100px"><canvas id=a width=30 height=10></canvas> <span style="line-height:80px"><canvas width=5 height=10></canvas><span style="vertical-align:top"> xx</span></span></div>`,
+		`a=0,16 30x10 t=0,0 100x120`,
+		`a=0,36 30x10 t=0,0 100x160`},
+	{`<div id=t style="width:100px"><canvas id=a width=30 height=10></canvas> <span style="line-height:80px"><canvas width=5 height=10></canvas><span style="vertical-align:bottom"><b> xx</b></span></span></div>`,
+		`a=0,16 30x10 t=0,0 100x120`,
+		`a=0,36 30x10 t=0,0 100x160`},
+	{`<div id=t style="width:100px"><canvas id=a width=30 height=10></canvas> <span style="line-height:80px"><canvas width=5 height=10></canvas><b style="margin-left:1px"><span style="vertical-align:bottom"> xx</span></b></span></div>`,
+		`a=0,16 30x10 t=0,0 100x120`,
+		`a=0,36 30x10 t=0,0 100x160`},
+	{`<div id=t style="width:100px"><span style="vertical-align:top"><canvas id=a width=30 height=10></canvas> <span style="line-height:80px"><canvas width=5 height=10></canvas><span style="vertical-align:bottom"> xx</span></span></span></div>`,
+		`a=0,16 30x10 t=0,0 100x120`,
+		`a=0,36 30x10 t=0,0 100x160`},
+	{`<div id=t style="width:auto;writing-mode:vertical-rl;height:70px;float:left"><canvas id=a width=30 height=10></canvas> <span style="line-height:80px"><canvas width=5 height=10></canvas><span style="vertical-align:bottom"> xx</span></span></div>`,
+		`a=85,0 30x10 t=0,0 120x70`,
+		`a=105,0 30x10 t=0,0 160x70`},
+	// With a box fragment it has one.
+	{`<div id=t style="width:100px"><canvas id=a width=30 height=10></canvas> <span style="line-height:80px"><canvas width=5 height=10></canvas><span style="vertical-align:bottom;margin-left:1px"> xx</span></span></div>`,
+		`a=0,16 30x10 t=0,0 100x140`,
+		`a=0,36 30x10 t=0,0 100x160`},
 }
 
 var lineHeightQuirkElements = []string{"a", "t"}
