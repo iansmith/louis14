@@ -155,6 +155,24 @@ func TestFrameLocation(t *testing.T) {
 	}
 }
 
+// Which frames a script may navigate: its own, one whose document, or one
+// around that, has the script's origin, and the page's to a URL of the page's
+// origin. For any other the script gets an error, and nothing comes of the
+// Location of a removed frame. Chrome had the page from http://a.test, and the
+// same files under two other host names.
+func TestFrameCanNavigate(t *testing.T) {
+	const pageURL = "http://a.test/frame_can_navigate.html"
+	hosts := []string{"http://a.test/", "http://b.test/", "http://c.test/"}
+	if err := runChrome159PageWithFrames(t, "frame_can_navigate", pageURL, pageURL, hosts); err != nil {
+		t.Error(err)
+	}
+}
+
+// Documents of file: URLs may navigate each other's frames.
+func TestFrameNavigatesSibling(t *testing.T) {
+	runChrome159PageWithAndWithoutBaseURL(t, "frame_navigates_sibling")
+}
+
 // A frame that navigates in every document it gets neither hangs the page nor
 // holds its load event for ever.
 func TestFrameNavigation_EndlessFrameDoesNotHoldPage(t *testing.T) {

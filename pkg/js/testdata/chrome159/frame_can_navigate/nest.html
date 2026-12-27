@@ -1,0 +1,5 @@
+<!DOCTYPE html>
+<iframe name="inner" src="http://b.test/frame_can_navigate/actor.html?inner"></iframe>
+<script>
+onload = () => top.postMessage("loaded " + location.href, "*");
+</script>

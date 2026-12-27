@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<script>
+// A document of a file: URL navigates the frame of another.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+var loads = 0;
+function loaded() { log("target load " + ++loads); }
+addEventListener("message", e => log(e.data));
+onload = () => setTimeout(() => {
+  log("end");
+  document.documentElement.classList.remove("reftest-wait");
+}, 200);
+</script>
+<iframe name="target" src="frame_navigates_sibling/plain.html" onload="loaded()"></iframe>
+<iframe src="frame_navigates_sibling/actor.html"></iframe>

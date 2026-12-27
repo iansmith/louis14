@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe id="a" name="a" src="http://a.test/frame_can_navigate/actor.html?a"></iframe>
+<iframe id="b" name="b" src="http://b.test/frame_can_navigate/actor.html?b"></iframe>
+<iframe id="c" name="c" src="http://c.test/frame_can_navigate/nest.html?c"></iframe>
+<iframe id="d" name="d" src="http://c.test/frame_can_navigate/actor.html?d"></iframe>
+<script>
+// Which frames a script may navigate. The page is http://a.test's; the frames
+// a, b, c and d are its children and inner, of http://b.test, is a child of c.
+// A document that loads tells its URL.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+var atB = "http://b.test/frame_can_navigate/actor.html?", atC = "http://c.test/frame_can_navigate/actor.html?";
+var kept;
+var steps = [
+  // The frame whose script it is, or null for the page, what it does, and the
+  // code. A frame's code has the page's window as page.
+  [() => frames.b, "b sets its sibling's location", `parent.frames.d.location = "${atC}1"`],
+  [() => frames.b, "b sets its sibling's href", `parent.frames.d.location.href = "${atC}2"`],
+  [() => frames.b, "b sends its sibling to a URL that is not valid", `parent.frames.d.location = "http://["`],
+  [() => frames.b, "b changes its sibling's fragment", `parent.frames.d.location = "${atC}d#fragment"`],
+  [() => frames.b, "b sets the document of its sibling's child, of its own origin", `parent.frames.c.frames.inner.location = "${atB}3"`],
+  [() => frames.b, "b navigates itself", `location = "?4"`],
+  [() => frames.a, "a, of the page's origin, navigates its sibling", `parent.frames.d.location = "${atC}5"`],
+  [() => frames.a, "a changes its sibling's fragment", `parent.frames.d.location = "${atC}5#fragment"`],
+  [() => frames.a, "a navigates its sibling's child", `parent.frames.c.frames.inner.location = "${atB}6"`],
+  [() => frames.a, "a runs a javascript: URL in its sibling", `parent.frames.d.location = "javascript:void 0"`],
+  [() => null, "the page navigates its child", `frames.d.location = "${atC}7"`],
+  [() => null, "the page navigates its grandchild", `frames.c.frames.inner.location = "${atB}8"`],
+  [() => null, "the page sends its child to a URL that is not valid", `frames.d.location = "http://["`],
+  [() => null, "the page runs a javascript: URL in its child", `frames.d.location = "javascript:void 0"`],
+  [() => null, "the page runs a javascript: URL in a child of its origin", `frames.a.location = "javascript:void 0"`],
+  [() => frames.c.frames.inner, "inner navigates its parent", `parent.location = "${atC}9"`],
+  [() => frames.c.frames.inner, "inner changes its parent's fragment", `parent.location = "http://c.test/frame_can_navigate/nest.html?c#fragment"`],
+  [() => frames.b, "b sends the page to its own origin", `top.location = "${atB}10"`],
+  [() => frames.b, "b sends the page to a URL that is not valid", `top.location = "http://["`],
+  [() => frames.b, "b runs a javascript: URL in the page", `top.location = "javascript:void 0"`],
+  [() => frames.b, "b changes the page's fragment", `top.location = "http://a.test/frame_can_navigate.html#from-b"`],
+  [() => null, "the page removes a, and a then navigates its sibling", `
+    kept = frames.a.location;
+    frames.a.postMessage('parent.document.getElementById("a").remove(); page.frames.d.location = "${atC}11"; page.document.getElementById("log").append("a went on;")', "*")`],
+  [() => null, "the page sets the href of the Location it kept", `kept.href = "http://a.test/frame_can_navigate/actor.html?12"`],
+  [() => null, "the page sets that to a URL that is not valid", `kept.href = "http://["`],
+  [() => null, "the page sets its hash", `kept.hash = "fragment"`],
+];
+onload = () => setTimeout(function () {
+  addEventListener("message", e => log(e.data));
+  (function next() {
+    if (!steps.length) {
+      log("the page's fragment is " + location.hash);
+      document.documentElement.classList.remove("reftest-wait");
+      return;
+    }
+    var [script, title, code] = steps.shift();
+    log(title);
+    var frame = script();
+    if (frame) {
+      frame.postMessage(code, "*");
+    } else {
+      try {
+        new Function(code)();
+        log("no exception");
+      } catch (error) {
+        log(error.name + (error instanceof DOMException ? "" : " (of another kind)") + ": " + error.message);
+      }
+    }
+    setTimeout(next, 100);
+  })();
+}, 100);
+</script>

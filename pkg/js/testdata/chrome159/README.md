@@ -19,6 +19,8 @@ A `NAME.html` with a `NAME.txt` is a whole page, whose scripts and frames append
 to its `#log`; `runChrome159Page` runs it with layout and compares the log. The
 documents its frames load by URL are in and under the directory `NAME`. A frame's
 timer of 0 ms and the commit of a navigation race in Chrome, so no page has both.
+`frame_can_navigate.html` was served over HTTP as `http://a.test`'s, with the same
+files under `b.test` and `c.test`.
 The `reftest-wait`
 class keeps louis14's event loop running until the page is done and means
 nothing to Chrome. Chrome's `--dump-dom` runs no frame callback in a frame, so

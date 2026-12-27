@@ -115,14 +115,25 @@ func runChrome159Page(t *testing.T, name string, missing ...string) error {
 // of a frame is then fetched as the relative URL it is.
 func runChrome159PageAt(t *testing.T, name, baseURL string, missing ...string) error {
 	t.Helper()
-	doc := parseHTMLWithBaseURL(t, scenarioDocumentURL, baseURL, readChrome159File(t, name+".html"))
+	frameBaseURLs := []string{scenarioBaseURL}
+	if baseURL == "" {
+		frameBaseURLs = append(frameBaseURLs, "")
+	}
+	return runChrome159PageWithFrames(t, name, scenarioDocumentURL, baseURL, frameBaseURLs, missing...)
+}
+
+// runChrome159PageWithFrames is runChrome159PageAt for a page loaded from
+// pageURL, whose frames find testdata/chrome159/ at each of frameBaseURLs.
+func runChrome159PageWithFrames(t *testing.T, name, pageURL, baseURL string, frameBaseURLs []string, missing ...string) error {
+	t.Helper()
+	doc := parseHTMLWithBaseURL(t, pageURL, baseURL, readChrome159File(t, name+".html"))
 	frames := make(map[string]string)
 	files := os.DirFS(filepath.Join("testdata", "chrome159"))
 	if err := fs.WalkDir(files, name, func(path string, entry fs.DirEntry, err error) error {
 		if err == nil && !entry.IsDir() {
-			frames[scenarioBaseURL+path] = readChrome159File(t, path)
-			if baseURL == "" {
-				frames[path] = frames[scenarioBaseURL+path]
+			content := readChrome159File(t, path)
+			for _, frameBaseURL := range frameBaseURLs {
+				frames[frameBaseURL+path] = content
 			}
 		}
 		return err
