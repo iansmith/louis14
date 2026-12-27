@@ -80,9 +80,7 @@ func TestDrawTextSegment_RightToLeftBracketsAreMirroredOnce(t *testing.T) {
 }
 
 // A right-to-left fragment that keeps the string path is drawn as the string
-// that reads along the line from left to right, its brackets mirrored. The
-// marks of text-emphasis go over the characters as that path draws them, so
-// the text under them is on it too.
+// that reads along the line from left to right, its brackets mirrored.
 func TestDrawTextSegment_RightToLeftStringPath(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
@@ -93,7 +91,6 @@ func TestDrawTextSegment_RightToLeftStringPath(t *testing.T) {
 		{"no shape result", nil, func(layer *PaintLayer) { layer.Box.TextShapeResult = nil }, hebrewAndHanVisual},
 		{"letter-spacing and a shadow", map[string]string{"letter-spacing": "2px", "text-shadow": "2px 2px blue"}, nil, hebrewAndHanVisual + hebrewAndHanVisual},
 		{"letter-spacing", map[string]string{"letter-spacing": "2px"}, nil, hebrewAndHanVisual},
-		{"emphasis marks", map[string]string{"text-emphasis-style": "dot"}, nil, hebrewAndHanVisual + "•••"}, // none over a bracket,
 		{"a first-line text-transform", nil, func(layer *PaintLayer) { layer.HasFirstLineTextTransform = true }, hebrewAndHanVisual},
 		{"a selected part with letter-spacing", map[string]string{"letter-spacing": "2px"}, func(layer *PaintLayer) {
 			layer.segmentInlineSize, layer.hasSegmentInlineSize = layer.Box.Width, true
@@ -112,6 +109,28 @@ func TestDrawTextSegment_RightToLeftStringPath(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The emphasis marks over a text drawn as a string are glyphs too: one for each
+// character that takes one, which a bracket does not.
+func TestDrawTextSegment_RightToLeftStringPathEmphasisMarks(t *testing.T) {
+	r, rec, _ := recordingRenderer(t)
+	style := maps.Clone(serif20)
+	maps.Copy(style, map[string]string{"letter-spacing": "2px", "text-emphasis-style": "dot"})
+	layer := rightToLeftTextLayer(r, style, hebrewAndHan)
+	r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
+	if got := strings.Join(rec.strings, ""); got != hebrewAndHanVisual {
+		t.Errorf("strings drawn: %q, want %q", got, hebrewAndHanVisual)
+	}
+	dot := emphasisMarkGlyph(r, layer, "•")
+	if want := []uint32{dot, dot, dot}; len(rec.glyphRuns) != 1 || !slices.Equal(rec.glyphRuns[0].glyphs, want) {
+		t.Errorf("DrawGlyphs calls = %+v, want one of %v", rec.glyphRuns, want)
+	}
+}
+
+// emphasisMarkGlyph is the glyph of the text-emphasis mark of layer.
+func emphasisMarkGlyph(r *Renderer, layer *PaintLayer, mark string) uint32 {
+	return r.fontOfLayer(layer).Shape(mark, nil, layout.EmphasisMarkFontSize(layer.FontSize), layer.FontFeatures).EmphasisMarkGlyphData().Glyph
 }
 
 // The string of a right-to-left text is drawn in the fonts of the text's own

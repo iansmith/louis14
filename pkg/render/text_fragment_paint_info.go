@@ -12,11 +12,13 @@ import (
 // fragment is painted from its one result, from the fragment's one origin, so
 // a glyph is at the same place in all of them.
 type textFragmentPaintInfo struct {
-	// box is the whole fragment's, whose origin the glyphs are placed from.
+	// box is the one whose origin the glyphs are placed from: the whole
+	// fragment's, but for a part painted as strings.
 	box *layout.Box
 	// shapeResult is nil for a fragment that is painted as strings
 	// (shapeResultToDraw). A part of it is a text of its own then, that of
-	// its layer (highlightPainter.rangeLayer), and from and to say nothing.
+	// its layer (highlightPainter.rangeLayer) and with that layer's box
+	// (highlightPainter.drawRange), and from and to say nothing.
 	shapeResult *text.ShapeResultView
 	// from and to are the range to paint.
 	from, to int

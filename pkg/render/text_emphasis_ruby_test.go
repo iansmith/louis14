@@ -21,6 +21,11 @@ import (
 // makes room for it. Each reference writes the marks as the ruby
 // text of a ruby whose base is the test's ruby.
 //
+// The vertical references move the marks up by a pixel: a mark has the middle
+// of its glyph's box at the middle of the character, a ruby text the middle of
+// its advance, and Chrome 159.0.8154.59 paints the marks of the tests a pixel
+// before those of the unmoved references.
+//
 // The reference needs the ruby in the base drawn, with the outer annotation
 // on the second ruby line (LogicalLineBuilder::PlaceRubyColumn,
 // third_party/blink/renderer/core/layout/inline/logical_line_builder.cc:

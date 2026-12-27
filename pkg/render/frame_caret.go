@@ -172,15 +172,25 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 		inlineLen = tb.Height
 	}
 	blockStart, blockSize := caretBlockExtent(tb, vertical)
-	// The end of the text is where the fragment ends, whatever justification
-	// or a tab made of its width, past the letter spacing the width leaves out.
-	advance := inlineLen + tb.LeftOutSpacing
-	if local < len(tb.Text) {
-		advance = r.measureSegmentAdvance(layer.visualText(tb.Text[:local]), fontID, layer)
-	}
-	caretLeft := advance
-	if rtl {
-		caretLeft = inlineLen - advance
+	var caretLeft float64
+	if local < len(tb.Text) && r.shapeResultToDraw(layer) != nil {
+		// Before a character the caret is where the glyphs drawn have it
+		// (FragmentItem::CaretInlinePositionForOffset, core/layout/inline/
+		// fragment_item.cc:1099-1130 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		clusterEnds := text.GraphemeClusterEnds(tb.Text)
+		caretLeft = tb.TextShapeResult.CaretPositionForOffset(adjustOffsetMidCluster(clusterEnds, local, adjustMidClusterToEnd), clusterEnds)
+	} else {
+		// The end of the text is where the fragment ends, whatever
+		// justification or a tab made of its width, past the letter spacing
+		// the width leaves out.
+		caretLeft = inlineLen + tb.LeftOutSpacing
+		if local < len(tb.Text) {
+			caretLeft = r.measureSegmentAdvance(layer.visualText(tb.Text[:local]), fontID, layer)
+		}
+		if rtl {
+			caretLeft = inlineLen - caretLeft
+		}
 	}
 
 	inlineSize := barCaretWidth

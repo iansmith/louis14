@@ -203,21 +203,19 @@ type FontDescription struct {
 //
 // Not ported: ShapeOptions, which only han kerning reads.
 type HarfBuzzShaper struct {
-	text string
-	// is8Bit is String::Is8Bit: the text has no character after U+00FF.
+	text   string
 	is8Bit bool
+}
+
+// Is8Bit reports whether Blink can have s in 8 bits a character
+// (String::Is8Bit): it has no character after U+00FF.
+func Is8Bit(s string) bool {
+	return !strings.ContainsFunc(s, func(c rune) bool { return c > unicode.MaxLatin1 })
 }
 
 // NewHarfBuzzShaper returns a shaper of text.
 func NewHarfBuzzShaper(text string) *HarfBuzzShaper {
-	is8Bit := true
-	for _, c := range text {
-		if c > unicode.MaxLatin1 {
-			is8Bit = false
-			break
-		}
-	}
-	return &HarfBuzzShaper{text: text, is8Bit: is8Bit}
+	return &HarfBuzzShaper{text: text, is8Bit: Is8Bit(text)}
 }
 
 // Shape shapes text[start:end] with font (HarfBuzzShaper::Shape, :1091 @
