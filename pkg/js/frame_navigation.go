@@ -1,8 +1,12 @@
 package js
 
 import (
+	"net/netip"
 	"slices"
+	"strings"
 	"time"
+
+	"golang.org/x/net/publicsuffix"
 
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
@@ -110,15 +114,7 @@ func (r *navigationRateLimiter) canProceed(now time.Duration) bool {
 // LocalFrame::CanNavigate (core/frame/local_frame.cc:2188).
 //
 // Not ported: the rules for sandboxes, fenced frames, openers and user
-// activation, none of which louis14 has. Nor, for want of a list of public
-// suffixes, that a script may send the page to a URL of the page's registrable
-// domain and scheme (:2363-2373): it gets an error here, where Chrome loads
-// another page.
-//
-// A data: document and the srcdoc and about:blank documents in it share one
-// opaque origin in Blink. Here no opaque origin equals another
-// (SecurityOrigin.IsSameOriginWith), so a script of one of them gets an error
-// for the frame of another, unless that frame is inside its own.
+// activation, none of which louis14 has.
 func (l *eventLoop) canNavigate(initiator, target *html.Document, destination string) bool {
 	switch {
 	case target == initiator:
@@ -128,8 +124,38 @@ func (l *eventLoop) canNavigate(initiator, target *html.Document, destination st
 	case l.canAccessAncestor(initiator, target):
 		return true
 	}
-	// The page, by a script of another origin (:2353-2361).
-	return target == l.page.doc && l.securityOrigin(target).IsSameOriginWith(weborigin.Create(destination))
+	// A script of another origin may send the page to a URL of the page's
+	// origin (:2353-2361), or of its registrable domain and scheme (:2363-2373).
+	if target != l.page.doc {
+		return false
+	}
+	origin := l.securityOrigin(target)
+	if origin.IsSameOriginWith(weborigin.Create(destination)) {
+		return true
+	}
+	url := urlpkg.NewKURL(destination)
+	domain := domainAndRegistry(urlpkg.NewKURL(origin.ToString()).Host())
+	return domain != "" && domain == domainAndRegistry(url.Host()) && origin.Protocol() == url.Protocol()
+}
+
+// domainAndRegistry returns the registrable domain of host, a KURL's: the public
+// suffix it ends in, private ones included, and the label before that. It is ""
+// for an IP address and for a host that is no more than a suffix. A host that
+// ends in a dot keeps it. Mirrors network_utils::GetDomainAndRegistry
+// (platform/network/network_utils.cc:62) with kIncludePrivateRegistries.
+func domainAndRegistry(host string) string {
+	if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+		return ""
+	}
+	name, isRooted := strings.CutSuffix(host, ".")
+	domain, err := publicsuffix.EffectiveTLDPlusOne(name)
+	if err != nil {
+		return ""
+	}
+	if isRooted {
+		domain += "."
+	}
+	return domain
 }
 
 // canAccessAncestor reports whether target, or a document around its frame,

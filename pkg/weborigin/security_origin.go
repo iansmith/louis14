@@ -6,6 +6,7 @@ package weborigin
 
 import (
 	"strconv"
+	"sync/atomic"
 
 	urlpkg "louis14/pkg/url"
 )
@@ -16,18 +17,27 @@ import (
 // is not known, such as that of a page rendered from a string; Blink has no
 // such document.
 //
-// Blink's opaque origin equals itself by its nonce. Here it equals nothing:
-// a URL has no origin to compare but the one Create makes, so no two values
-// ever stand for one opaque origin.
+// An opaque origin equals itself and its copies only, not another made for the
+// same URL. So a document keeps the one it got: the srcdoc and about:blank
+// documents in it share it.
 type SecurityOrigin struct {
 	protocol string
 	// host is canonical, as KURL::Host has it: in lower case, an IPv6
 	// address with its brackets.
 	host string
 	// port is the effective port: the scheme's default when a URL has none.
-	port   uint16
-	opaque bool
+	port uint16
+	// nonceIfOpaque tells opaque origins apart: 0 is none
+	// (nonce_if_opaque_, security_origin.h:484 @ feb46ee8).
+	nonceIfOpaque uint64
 }
+
+// lastNonce is the nonce of the opaque origin made last.
+var lastNonce atomic.Uint64
+
+// createUniqueOpaque returns an opaque origin that no other equals. Mirrors
+// SecurityOrigin::CreateUniqueOpaque (security_origin.cc:256 @ feb46ee8).
+func createUniqueOpaque() SecurityOrigin { return SecurityOrigin{nonceIfOpaque: lastNonce.Add(1)} }
 
 // defaultPortForProtocol returns the default port of a scheme whose URLs
 // have a host, and 0 for any other. Mirrors DefaultPortForProtocol
@@ -49,7 +59,7 @@ func defaultPortForProtocol(protocol string) uint16 {
 // may hold megabytes, and an origin is asked for with every request.
 func Create(url string) SecurityOrigin {
 	if urlpkg.ProtocolIs(url, "data") {
-		return SecurityOrigin{opaque: true}
+		return createUniqueOpaque()
 	}
 	return CreateFromKURL(urlpkg.NewKURL(url))
 }
@@ -64,7 +74,7 @@ func Create(url string) SecurityOrigin {
 // (url::SchemeHostPort::ShouldDiscardHostAndPort).
 func CreateFromKURL(url urlpkg.KURL) SecurityOrigin {
 	if shouldTreatAsOpaqueOrigin(url) {
-		return SecurityOrigin{opaque: true}
+		return createUniqueOpaque()
 	}
 	if shouldUseInnerURL(url) {
 		url = extractInnerURL(url)
@@ -115,12 +125,12 @@ func (o SecurityOrigin) IsZero() bool { return o == SecurityOrigin{} }
 // origin and for one that is not known (SecurityOrigin::Protocol).
 func (o SecurityOrigin) Protocol() string { return o.protocol }
 
-// IsSameOriginWith reports whether both origins are known, neither is
-// opaque, and their scheme, host and port are equal
+// IsSameOriginWith reports whether both origins are known and are one opaque
+// origin, or have the same scheme, host and port
 // (SecurityOrigin::IsSameOriginWith, security_origin.cc:592 @ feb46ee8, :587
 // @ a9f50e52).
 func (o SecurityOrigin) IsSameOriginWith(other SecurityOrigin) bool {
-	return o == other && !o.opaque && !o.IsZero()
+	return o == other && !o.IsZero()
 }
 
 // ToString is the origin's serialization: "null" for an opaque one, and no
@@ -128,7 +138,7 @@ func (o SecurityOrigin) IsSameOriginWith(other SecurityOrigin) bool {
 // security_origin.cc:527 @ feb46ee8, :522 @ a9f50e52; BuildRawString, :554,
 // :549).
 func (o SecurityOrigin) ToString() string {
-	if o.opaque {
+	if o.nonceIfOpaque != 0 {
 		return "null"
 	}
 	s := o.protocol + "://" + o.host
