@@ -129,6 +129,18 @@ window.addEventListener("load", function () {
 	}
 }
 
+// Whether the case of a class name counts depends on the document searched, not
+// on the one of the script that asks. What Chrome 159 answers.
+func TestChildFrame_ClassNameCaseIsOfTheDocumentSearched(t *testing.T) {
+	doc, _ := runPageWithFrames(t, `<body onload="var child = document.getElementById('frame').contentDocument;
+document.body.setAttribute('data-found', [document, child, child.body].map(function(root) { return root.getElementsByClassName('A').length }).join())">
+<p class="a"></p><iframe id="frame" src="child.html"></iframe></body>`,
+		map[string]string{"child.html": `<!DOCTYPE html><p class="a"></p>`})
+	if got, want := bodyAttr(t, doc, "data-found"), "1,0,0"; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
 // frameScrollChild is a frame document 1000px square with a box at
 // (300, 300); script is its script. pkg/layout's frame_view_scroll_test.go
 // has the same page and frame.

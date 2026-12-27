@@ -1,6 +1,12 @@
 package js
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+	"weak"
+
+	"louis14/pkg/html"
+)
 
 func TestClassListAdd(t *testing.T) {
 	doc := parseHTML(t, `<div id="el" class="a"></div>`)
@@ -279,4 +285,34 @@ func TestDOMTokenListInterface(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An engine that goes on to another document does not keep the ones it has
+// left, though their scripts read classList: a token list and its wrapper are
+// the element's, and are collected with it.
+func TestClassListDoesNotKeepDocument(t *testing.T) {
+	const documents = 10
+	engine := New()
+	var left []weak.Pointer[html.Document]
+	for range documents {
+		doc := parseHTML(t, `<div id="el" class="a"></div>`)
+		doc.Scripts = append(doc.Scripts, `document.getElementById("el").classList.note = document`)
+		if err := engine.Execute(doc); err != nil {
+			t.Fatal(err)
+		}
+		left = append(left, weak.Make(doc))
+	}
+	runtime.GC()
+	runtime.GC() // what a finalizer or a cleanup held in the first
+	alive := 0
+	for _, doc := range left {
+		if doc.Value() != nil {
+			alive++
+		}
+	}
+	// The engine has the last one, and may still have the one before it.
+	if alive > 2 {
+		t.Errorf("%d of %d documents are alive, want at most 2", alive, documents)
+	}
+	runtime.KeepAlive(engine)
 }
