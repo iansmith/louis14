@@ -38,9 +38,9 @@ import (
 )
 
 // crossAxisOriginExtent reads a box's cross-axis (origin, extent) pair:
-// (X, Width) under a vertical writing mode, (Y, Height) otherwise. Shared by
-// selectionRectCrossAxis and caretBlockExtent; a plain function rather than
-// a closure over `vertical` so the per-segment paint path allocates nothing.
+// (X, Width) under a vertical writing mode, (Y, Height) otherwise. A plain
+// function rather than a closure over `vertical` so the per-segment paint path
+// allocates nothing.
 func crossAxisOriginExtent(b *layout.Box, vertical bool) (float64, float64) {
 	if vertical {
 		return b.X, b.Width
@@ -845,8 +845,9 @@ type highlightPainter struct {
 	layer  *PaintLayer // the whole fragment's
 	fontID int32
 	info   textFragmentPaintInfo // the whole fragment's
-	// crossOrigin and crossExtent are the highlight rects' side across the
-	// line (selectionRectCrossAxis).
+	// crossOrigin and crossExtent are the ::selection rect's side across the
+	// line (selectionRectCrossAxis). The other highlights' is the fragment's
+	// own (backgroundRect).
 	crossOrigin, crossExtent float64
 	// edgesInfo holds both cluster edges of every part edge, by offset
 	// (HighlightPainter::edges_info_, core/paint/highlight_painter.cc:516-548
@@ -1378,8 +1379,8 @@ func isCurrentColorKeyword(style *css.Style) bool {
 	return ok && strings.EqualFold(cv, "currentColor")
 }
 
-// selectionRectCrossAxis returns the ::selection / ::highlight background
-// rect's cross-axis (origin, extent) for a text fragment box: the fragment's
+// selectionRectCrossAxis returns the ::selection background rect's
+// cross-axis (origin, extent) for a text fragment box: the fragment's
 // rect united with its containing line box's in the block direction, min of
 // the tops and max of the bottoms (InlineCursor::
 // CurrentLocalSelectionRectForText → ExpandSelectionRectToLineHeight,
