@@ -73,6 +73,8 @@ func TestTextFitDecorations(t *testing.T) {
 		{"negative offset", textFitGrow + underline + thick2 + "text-underline-offset:-50%", "XXX", image.Rect(10, 32, 130, 34)},
 		{"offset of calc()", textFitGrow + underline + thick2 + "text-underline-offset:calc(50% + 0px)", "XXX", image.Rect(10, 62, 130, 64)},
 		{"offset of em", textFitGrow + underline + thick2 + "text-underline-offset:0.5em", "XXX", image.Rect(10, 62, 130, 64)},
+		{"thickness of auto", textFitGrow + underline + offset4, "XXX", image.Rect(10, 56, 130, 60)},
+		{"thickness of auto at 17px", "width:200px;font-size:17px;" + textFitGrow + underline + offset4, "XXXX", image.Rect(10, 65, 210, 70)},
 		{"thickness of a length", textFitGrow + underline + offset4 + "text-decoration-thickness:3px;", "XXX", image.Rect(10, 56, 130, 59)},
 		{"thickness of a percentage", textFitGrow + underline + offset4 + "text-decoration-thickness:20%;", "XXX", image.Rect(10, 56, 130, 64)},
 		{"thickness of calc()", textFitGrow + underline + offset4 + "text-decoration-thickness:calc(10% + 1px);", "XXX", image.Rect(10, 56, 130, 61)},

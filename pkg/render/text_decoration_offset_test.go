@@ -79,6 +79,17 @@ func TestTextDecorationLinePosition(t *testing.T) {
 		{"thickness 10%, inner block", "font: 48px/60px Far; text-decoration-thickness: 10%", "display: block; font: 20px/60px Close", "", 38, 2},
 		{"offset 25%, inner block", "font: 48px/60px Far; text-underline-offset: 25%", "display: block; font: 20px/60px Close", "", 42, 3},
 
+		// ComputeThickness: a thickness of auto is a tenth of the computed font
+		// size, at least 1px and painted in whole rows.
+		{"auto thickness at 8px", "font-size: 8px; text-decoration-thickness: auto", "", "", 33, 1},
+		{"auto thickness at 16px", "font-size: 16px; text-decoration-thickness: auto", "", "", 36, 1},
+		{"auto thickness at 24px", "font-size: 24px; text-decoration-thickness: auto", "", "", 40, 2},
+		{"auto thickness at 48px", "font-size: 48px; text-decoration-thickness: auto", "", "", 49, 4},
+		{"auto thickness, overline", "text-decoration-line: overline; text-decoration-thickness: auto", "", "", 2, 4},
+		{"auto thickness, line-through", "text-decoration-line: line-through; text-decoration-thickness: auto", "", "", 29, 4},
+		{"auto thickness, inner block", "font: 48px/60px Far; text-decoration-thickness: auto", "display: block; font: 20px/60px Close", "", 38, 2},
+		{"auto thickness, font-size-adjust 0.2", "font-family: Far; font-size-adjust: 0.2; text-decoration-thickness: auto", "", "", 37, 4},
+
 		// The used font is the first line's, and its ascent the face's
 		// ascent-override.
 		{"from-font, 60px first line", "font-family: Far; " + fromFont, "", "first-line", 59, 3},
