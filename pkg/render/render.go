@@ -6424,8 +6424,8 @@ func (r *Renderer) emHeightAscent(size float64, fontPath string, centralBaseline
 
 // emphasizedCharacter is a character of a text with emphasis marks: a cluster of
 // it, the first character of which decides whether it takes a mark
-// (canReceiveTextEmphasis), and its advance along the line with the spacing
-// after it.
+// (canReceiveTextEmphasis), and its advance along the line with the space
+// at its sides.
 type emphasizedCharacter struct {
 	first   rune
 	advance float64
@@ -6435,9 +6435,11 @@ type emphasizedCharacter struct {
 // long, the center of its mark is when the mark lies along the line as the text
 // does: at the center of the character without the letter-spacing, which Blink
 // takes off a character of a cursive script too, though it has none. An upright
-// mark in a vertical line is at the center of all of the advance
-// (ShapeResultBloberizer::AddEmphasisMark, platform/fonts/shaping/
-// shape_result_bloberizer.cc:274-296 @
+// mark in a vertical line is at the center of all of the advance. The space of
+// justification, before the character or after it, is part of the advance the
+// mark is centered in (ShapeResultBloberizer::AddEmphasisMark and
+// AddEmphasisMarkToBloberizer, platform/fonts/shaping/
+// shape_result_bloberizer.cc:274-296 and :391-425 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (layer *PaintLayer) markCenter(advance float64) float64 {
 	return (advance - layer.LetterSpacing) / 2
@@ -6473,7 +6475,7 @@ func (r *Renderer) emphasizedCharacters(layer *PaintLayer, info textFragmentPain
 		return characters
 	}
 	for _, c := range layer.spacedClusters(str) {
-		characters = append(characters, emphasizedCharacter{first: c.first, advance: r.measureTextStr(c.text, fontID, c.inputs) + c.spacing})
+		characters = append(characters, emphasizedCharacter{first: c.first, advance: c.before + r.measureTextStr(c.text, fontID, c.inputs) + c.spacing})
 	}
 	return characters
 }
