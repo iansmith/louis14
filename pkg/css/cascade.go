@@ -3811,18 +3811,12 @@ func tracksCascadePosition(property string) bool {
 	return logicalLonghandStorageKeys[property] != "" || directionAwareTargets[property]
 }
 
-// directionAwareTargets are the physical longhands a logical longhand maps
-// onto: the margin, padding, inset and border sides, and the sizes.
+// directionAwareTargets are the physical longhands the logical ones map onto.
+// Any one writing mode reaches all four sides and both sizes.
 var directionAwareTargets = func() map[string]bool {
 	m := make(map[string]bool)
-	for _, side := range physicalSides {
-		m["margin-"+side], m["padding-"+side], m[side] = true, true, true
-		for _, suffix := range []string{"-width", "-style", "-color"} {
-			m["border-"+side+suffix] = true
-		}
-	}
-	for _, p := range []string{"", "min-", "max-", "contain-intrinsic-"} {
-		m[p+"width"], m[p+"height"] = true, true
+	for _, p := range logicalLonghands {
+		m[physicalLonghandFor(p.name, "horizontal-tb", false)] = true
 	}
 	return m
 }()

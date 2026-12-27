@@ -55,6 +55,11 @@ type LayoutView struct {
 	// node and made on first use (RegisterVariableLengthTransformResult,
 	// layout_text.go).
 	textToVariableLengthTransformResult map[*html.Node]*VariableLengthTransformResult
+	// columnPseudoStyles holds the style of the ::column pseudo-elements of
+	// each multicol container laid out, nil for one without any. Made on
+	// first use (columnPseudoStyle). Blink keeps it on the element's
+	// ColumnPseudoElements.
+	columnPseudoStyles map[*LayoutInputNode]*css.Style
 	// hideScrollbars is the page's hide-scrollbars setting
 	// (LayoutContext.HideScrollbars).
 	hideScrollbars bool

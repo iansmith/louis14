@@ -110,77 +110,176 @@ func (a *PaintLayerScrollableArea) overflowClipRect() geometry.PhysicalRect {
 	}
 }
 
-// snapArea is a box with a scroll-snap-align below a scroll container.
-// Mirrors SnapArea (core/layout/snap_area.h @
+// snapArea is a box or a ::column pseudo-element with a scroll-snap-align
+// below a scroll container. Mirrors SnapArea (core/layout/snap_area.h @
 // feb46ee808abee961e9321277b70b55697d3f8ad); a scroll container takes both
 // axes of its areas, as with SingleAxisScrollContainersForScrollSnap off,
 // Chrome's default.
 type snapArea struct {
-	node  *LayoutInputNode
 	style *css.Style
-	// rect bounds the border boxes of the node's fragments, less those of 0 by
+	// elementID is the identity of the area's element, the same after another
+	// layout.
+	elementID      input.ElementID
+	hasFocusWithin bool
+	// domIndex is the place of the area's box in flat tree order, for a
+	// ::column that of its multicol container.
+	domIndex int
+	// rect bounds the border boxes of the area's fragments, less those of 0 by
 	// 0, in the scroll container's border box at its minimum scroll offset. It
 	// is the zero rect if there are none.
 	rect geometry.PhysicalRect
+	// lastFragment is the last fragment of the area's box, nil for a ::column.
+	lastFragment *PhysicalFragment
 	// parent is the nearest snap area around this one in the container.
 	parent *snapArea
 	// index is the area's place in the container's SnapAreaList.
 	index int
 }
 
-// collectSnapAreas returns the snap areas of the scroll container in flat
-// tree order: the boxes for which it is the nearest scroll container
-// among their containing blocks.
-//
-// Blink's fragments carry their areas up as they are built
-// (FragmentBuilder::PropagateSnapAreas, core/layout/fragment_builder.cc:243,
-// and ResolveSnapArea, :487 @ feb46ee808abee961e9321277b70b55697d3f8ad);
-// louis14 walks the container's fragments once they are complete. The boxes
-// are mapped as LayoutBox::QuadsInAncestor does with kIgnoreScrollOffset,
-// with the limits of transformForChildFragment. A sticky box is where it is
-// without sticking: louis14 moves it once fragments are boxes.
+// snapAreaCollector collects the snap areas of a scroll container: the boxes
+// and columns for which it is the nearest scroll container among their
+// containing blocks. Blink's fragments carry their areas up as they are built
+// and SnapCoordinator then maps each to the container; louis14 walks the
+// container's fragments once they are complete, first for the geometry, then
+// for the order of the areas.
+type snapAreaCollector struct {
+	// boxAreas maps each box that is a snap area to its area.
+	boxAreas map[*LayoutInputNode]*snapArea
+	// toContainer maps the border box of the first fragment of an element that
+	// can have columns to the container's.
+	toContainer map[*LayoutInputNode]geometry.AffineTransform
+}
+
+// collectSnapAreas returns the snap areas of the scroll container, in the
+// order Blink's fragments carry them.
 func (a *PaintLayerScrollableArea) collectSnapAreas() []*snapArea {
-	var areas []*snapArea
-	byNode := map[*LayoutInputNode]*snapArea{}
-	var walk func(f *PhysicalFragment, toContainer geometry.AffineTransform, parent *snapArea)
-	walk = func(f *PhysicalFragment, toContainer geometry.AffineTransform, parent *snapArea) {
-		contentOrigin := f.contentOrigin()
-		for _, link := range f.Children {
-			child := link.Fragment
-			// The document of a frame has its own scroll containers.
-			if child == nil || child.LayoutNode.IsDocumentElement() {
-				continue
-			}
-			offset := contentOrigin.Add(link.Offset)
-			childToContainer := toContainer.Compose(geometry.Translate(offset.LeftF64(), offset.TopF64()))
-			if child.IsCSSBox() {
-				if transform, ok := transformForChildFragment(child); ok {
-					childToContainer = childToContainer.Compose(transform)
-				}
-			}
-			childParent := parent
-			if child.isSnapArea() {
-				area := byNode[child.LayoutNode]
-				if area == nil {
-					area = &snapArea{node: child.LayoutNode, style: child.Style, parent: parent}
-					byNode[child.LayoutNode] = area
-					areas = append(areas, area)
-				}
-				// Not AffineTransform.MapRect, which unlike Blink's drops the
-				// other side of a box without a width or a height.
-				rect := childToContainer.ToTransform().MapRect(geometry.PhysicalRect{Size: child.Size}.ToRectF())
-				area.rect = area.rect.UniteIfNonZero(geometry.PhysicalRectEnclosingRect(rect))
-				childParent = area
-			}
-			if child.IsCSSBox() && isScrollContainerObject(child.Style, child.Node, child.LayoutNode) {
-				continue
-			}
-			walk(child, childToContainer, childParent)
+	c := snapAreaCollector{
+		boxAreas:    map[*LayoutInputNode]*snapArea{},
+		toContainer: map[*LayoutInputNode]geometry.AffineTransform{},
+	}
+	c.mapBoxes(a.fragment, geometry.Translate(a.scrollOriginX, a.scrollOriginY))
+	return c.propagateSnapAreas(a.fragment)
+}
+
+// mayHoldSnapAreas reports whether there can be snap areas of the document
+// below l: a frame's document has its own scroll containers.
+func (l ChildLink) mayHoldSnapAreas() bool {
+	return l.Fragment != nil && !l.Fragment.LayoutNode.IsDocumentElement()
+}
+
+// mapBoxes fills in c for the boxes in f, whose border box toContainer maps
+// to the container's. The boxes are mapped as LayoutBox::QuadsInAncestor does
+// with kIgnoreScrollOffset (:338-343), with the limits of
+// transformForChildFragment. A sticky box is where it is without sticking:
+// louis14 moves it once fragments are boxes.
+func (c *snapAreaCollector) mapBoxes(f *PhysicalFragment, toContainer geometry.AffineTransform) {
+	if f.IsMulticolContainer || f.IsFieldsetContainer {
+		box := layoutBoxOfElement(f.LayoutNode)
+		if _, ok := c.toContainer[box]; !ok {
+			c.toContainer[box] = toContainer
 		}
 	}
-	walk(a.fragment, geometry.Translate(a.scrollOriginX, a.scrollOriginY), nil)
-	slices.SortStableFunc(areas, func(a, b *snapArea) int { return a.node.DOMIndex - b.node.DOMIndex })
+	contentOrigin := f.contentOrigin()
+	for _, link := range f.Children {
+		if !link.mayHoldSnapAreas() {
+			continue
+		}
+		child := link.Fragment
+		offset := contentOrigin.Add(link.Offset)
+		childToContainer := toContainer.Compose(geometry.Translate(offset.LeftF64(), offset.TopF64()))
+		if child.IsCSSBox() {
+			if transform, ok := transformForChildFragment(child); ok {
+				childToContainer = childToContainer.Compose(transform)
+			}
+		}
+		if child.isSnapArea() {
+			area := c.boxAreas[child.LayoutNode]
+			if area == nil {
+				node := child.LayoutNode.DOMNode
+				area = &snapArea{
+					style:          child.Style,
+					elementID:      snapElementID(node),
+					hasFocusWithin: node.HasFocusWithin,
+					domIndex:       child.LayoutNode.DOMIndex,
+				}
+				c.boxAreas[child.LayoutNode] = area
+			}
+			area.uniteRect(geometry.PhysicalRect{Size: child.Size}, childToContainer)
+			area.lastFragment = child
+		}
+		if !child.IsScrollContainer() {
+			c.mapBoxes(child, childToContainer)
+		}
+	}
+}
+
+// uniteRect adds rect, which toContainer maps to the container's border box,
+// to the area's rect (:363-366).
+func (area *snapArea) uniteRect(rect geometry.PhysicalRect, toContainer geometry.AffineTransform) {
+	// Not AffineTransform.MapRect, which unlike Blink's drops the other side
+	// of a box without a width or a height.
+	mapped := toContainer.ToTransform().MapRect(rect.ToRectF())
+	area.rect = area.rect.UniteIfNonZero(geometry.PhysicalRectEnclosingRect(mapped))
+}
+
+// propagateSnapAreas returns the snap areas in f, each with its parent.
+// Mirrors FragmentBuilder::PropagateSnapAreas and AddSnapAreaForColumn
+// (core/layout/fragment_builder.cc:243-320 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) for the children of f.
+func (c *snapAreaCollector) propagateSnapAreas(f *PhysicalFragment) []*snapArea {
+	var areas []*snapArea
+	for _, link := range f.Children {
+		if !link.mayHoldSnapAreas() {
+			continue
+		}
+		child := link.Fragment
+		var childAreas []*snapArea
+		if !child.IsScrollContainer() {
+			childAreas = c.propagateSnapAreas(child)
+		}
+		// A box is an area once, with its last fragment.
+		if own := c.boxAreas[child.LayoutNode]; own != nil && own.lastFragment == child {
+			for _, area := range childAreas {
+				if area.parent == nil {
+					area.parent = own
+				}
+			}
+			childAreas = slices.Insert(childAreas, 0, own)
+		}
+		if len(childAreas) > 0 {
+			areas = slices.Insert(areas, snapAreaInsertionPosition(areas, childAreas[0]), childAreas...)
+		}
+		if column := child.columnPseudo; column != nil && column.style.GetScrollSnapAlign() != (input.ScrollSnapAlign{}) {
+			areas = append(areas, c.newColumnSnapArea(column))
+		}
+	}
 	return areas
+}
+
+// snapAreaInsertionPosition returns the place of area among areas in flat
+// tree order: the end for a ::column, which has no box (get_insertion_pos in
+// PropagateSnapAreas).
+func snapAreaInsertionPosition(areas []*snapArea, area *snapArea) int {
+	if area.lastFragment == nil {
+		return len(areas)
+	}
+	for i := len(areas); i >= 1; i-- {
+		if areas[i-1].domIndex < area.domIndex {
+			return i
+		}
+	}
+	return 0
+}
+
+// newColumnSnapArea returns the snap area of column (:344-361).
+func (c *snapAreaCollector) newColumnSnapArea(column *columnPseudoElement) *snapArea {
+	area := &snapArea{
+		style:     column.style,
+		elementID: pseudoElementID{parent: column.multicol.DOMNode, name: "::column", index: column.index},
+		domIndex:  column.multicol.DOMIndex,
+	}
+	area.uniteRect(column.rect, c.toContainer[column.multicol])
+	return area
 }
 
 // isSnapArea reports whether f is a box a scroll may snap to: one with a
@@ -198,13 +297,12 @@ func (f *PhysicalFragment) isSnapArea() bool {
 func (a *PaintLayerScrollableArea) calculateSnapAreaData(area *snapArea) input.SnapAreaData {
 	margin := area.style.ScrollMarginStrut()
 	rect := area.rect.ExpandEdges(margin.Top, margin.Right, margin.Bottom, margin.Left)
-	node := area.node.DOMNode
 	return input.SnapAreaData{
 		ScrollSnapAlign: physicalSnapAlign(area.style, a.fragment, rect.Size),
 		Rect:            clampedRectF(rect),
 		SnapStop:        area.style.ScrollSnapStop(),
-		HasFocusWithin:  node.HasFocusWithin,
-		ElementID:       snapElementID(node),
+		HasFocusWithin:  area.hasFocusWithin,
+		ElementID:       area.elementID,
 	}
 }
 
@@ -249,13 +347,15 @@ func physicalSnapAlign(areaStyle *css.Style, container *PhysicalFragment, areaSi
 type pseudoElementID struct {
 	parent *html.Node
 	name   string
+	// index tells the ::column pseudo-elements of an element apart.
+	index int
 }
 
 // snapElementID returns the identity of node as a snap area, the same after
 // another layout. Mirrors CompositorElementIdFromDOMNodeId.
 func snapElementID(node *html.Node) input.ElementID {
 	if strings.HasPrefix(node.TagName, "::") {
-		return pseudoElementID{node.Parent, node.TagName}
+		return pseudoElementID{parent: node.Parent, name: node.TagName}
 	}
 	return node
 }

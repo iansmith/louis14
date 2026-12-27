@@ -39,5 +39,14 @@ func TestScrollSnapValues(t *testing.T) {
 func TestScrollSnapColumns(t *testing.T) {
 	runChrome159Scenario(t, "scroll_snap_columns",
 		// getComputedStyle ignores its pseudo-element argument.
-		"computed style: center end 1px rgb(255, 0, 0) normal", "computed style: none 0px  normal")
+		"computed style: center end 1px rgb(255, 0, 0) normal", "computed style: none 0px  normal",
+		// Chrome does not lay out for a new style of a ::column that had one,
+		// and even keeps the old one when the change is of the class or sheet.
+		"custom property: 0,0 100,0 0,0", "custom property: 0,0 100,0 30,0",
+		"center and end: 0,0 40,0 40,0 80,0 80,0 80,0", "center and end: 0,0 40,0 40,0 80,0 80,0 40,0",
+		// A scroll container's overflow leaves out its end padding: louis14's
+		// ScrollableOverflowCalculator has no inflow bounds.
+		"padding and border: 17,0 17,0 117,0 117,0 300,0", "padding and border: 17,0 17,0 117,0 117,0 289,0",
+		"right to left with padding: -70,0 -70,0 -70,0 -70,0 -190,0 -190,0 -360,0", "right to left with padding: -70,0 -70,0 -70,0 -70,0 -190,0 -190,0 -350,0",
+		"vertical-rl with padding: 0,5 0,5 0,105 0,205 0,300", "vertical-rl with padding: 0,5 0,5 0,105 0,205 0,290")
 }

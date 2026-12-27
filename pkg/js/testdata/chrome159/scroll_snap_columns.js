@@ -70,6 +70,9 @@ test("gap", start + "#c{column-gap:20px}", multicol(4),
 test("narrow columns", start + "#c{columns:2;column-gap:10px}", multicol(6),
 	({ c }) => { scrolls(c, [20,30,80,90,170,1000]); });
 
+test("end", snaps + "#c{columns:3;column-gap:20px} #c::column{scroll-snap-align:none end}", multicol(9),
+	({ c }) => { scrolls(c, [10,30,50,77,100,130,170]); });
+
 test("center and end", snaps + "#c{columns:3;column-gap:20px} #c::column{scroll-snap-align:none center}", multicol(9),
 	({ c }) => {
 		scrolls(c, [10,30,50,77,100]);

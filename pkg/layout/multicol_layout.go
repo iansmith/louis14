@@ -2011,6 +2011,7 @@ func (mla *MulticolLayoutAlgorithm) LayoutLine(
 		// BlockSizeForFragmentation does not reach this multicol's (Blink
 		// column_layout_algorithm.cc:1275 @ a9f50e522efa).
 		mla.containerBuilder.AddChild(col.fragment, col.offset)
+		col.fragment.columnPseudo = mla.columnPseudoElement(sequenceNumberAfter(nextColumnToken)+columnIndexInRow, col.offset, colBlockSize)
 		// Callsite 1 (Track B): propagate baseline from each column child.
 		// Mirrors Blink cla.cc:1336 PropagateBaselineFromChild loop.
 		if col.result != nil {
