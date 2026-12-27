@@ -1,6 +1,7 @@
 package js
 
 import (
+	"errors"
 	"testing"
 
 	"louis14/pkg/html"
@@ -181,6 +182,26 @@ func TestCustomElementConstructorThrows(t *testing.T) {
 		t.Error("the exception was not reported")
 	}
 	if got := getTextContent(doc.Root.ElementByID("log")); got != "2,X-B,0" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// A constructor that calls itself without end is one that throws: it is
+// reported, and the script that made the element goes on, as in Chrome 159.
+func TestCustomElementConstructorOverflowsTheStack(t *testing.T) {
+	doc := parseHTML(t, `<div id="log"></div><x-a></x-a>`)
+	doc.Scripts = append(doc.Scripts, `
+		var log = document.getElementById("log");
+		Promise.resolve().then(function () { log.append(",job"); });
+		customElements.define("x-a", class extends HTMLElement { constructor() { super(); (function f() { return f() + 1; })(); } });
+		log.append(document.createElement("x-a").tagName);
+	`)
+	err := New().Execute(doc)
+	var overflow *goja.StackOverflowError
+	if !errors.As(err, &overflow) {
+		t.Errorf("Execute error = %v, want a stack overflow", err)
+	}
+	if got := getTextContent(doc.Root.ElementByID("log")); got != "X-A,job" {
 		t.Errorf("got %q", got)
 	}
 }

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"louis14/pkg/html"
+
+	"github.com/dop251/goja"
 )
 
 // LOU-1082: script runs in an event loop in virtual time. Timers are tasks
@@ -976,26 +978,54 @@ func TestReadyStateIdiomWaitsForDOMContentLoaded(t *testing.T) {
 }
 
 // An exception thrown in script that was entered through a goja call with no
-// error result (a timer handler's toString, the onload getter) is the task's
-// error, like the watchdog's interrupt there: reported, and the page goes on.
+// error result (a timer handler's toString, the onload getter), or the stack
+// overflow of calls without end there, is the task's error, like the
+// watchdog's interrupt there: reported, and the page goes on.
 func TestExceptionInAToStringOrAGetterIsTheTasksError(t *testing.T) {
-	for name, script := range map[string]string{
-		"timer handler's toString": `setTimeout({ toString: function () { throw new Error("thrown in there"); } }, 0);`,
-		"onload getter":            `Object.defineProperty(window, "onload", { get: function () { throw new Error("thrown in there"); }, configurable: true });`,
-		// Read when the parser is done, listener or not (review round 2).
-		"document.readyState getter": `Object.defineProperty(document, "readyState", { get: function () { throw new Error("thrown in there"); }, configurable: true });`,
+	for how, isReported := range map[string]func(err error) bool{
+		"thrower": func(err error) bool { return err != nil && strings.Contains(err.Error(), "thrown in there") },
+		"endless": func(err error) bool {
+			var overflow *goja.StackOverflowError
+			return errors.As(err, &overflow)
+		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			doc := parseHTML(t, `<html><body></body></html>`)
-			doc.Scripts = append(doc.Scripts, script, `setTimeout(function () { document.body.setAttribute("data-later", "ran"); }, 10);`)
-			err := executeWithin(t, New(), doc, 5*time.Second)
-			if err == nil || !strings.Contains(err.Error(), "thrown in there") || strings.Contains(err.Error(), "panicked") {
-				t.Errorf("Execute error = %v, want the thrown exception", err)
-			}
-			if got := bodyAttr(t, doc, "data-later"); got != "ran" {
-				t.Errorf("the page did not go on (data-later = %q)", got)
-			}
-		})
+		for name, script := range map[string]string{
+			"timer handler's toString": `setTimeout({ toString: fail }, 0);`,
+			"onload getter":            `Object.defineProperty(window, "onload", { get: fail, configurable: true });`,
+			// Read when the parser is done, listener or not (review round 2).
+			"document.readyState getter": `Object.defineProperty(document, "readyState", { get: fail, configurable: true });`,
+		} {
+			t.Run(how+", "+name, func(t *testing.T) {
+				doc := parseHTML(t, `<html><body></body></html>`)
+				doc.Scripts = append(doc.Scripts, `
+					function thrower() { throw new Error("thrown in there"); }
+					function endless() { return endless() + 1; }
+					var fail = `+how, script, `setTimeout(function () { document.body.setAttribute("data-later", "ran"); }, 10);`)
+				if err := executeWithin(t, New(), doc, 5*time.Second); !isReported(err) || strings.Contains(err.Error(), "panicked") {
+					t.Errorf("Execute error = %v, want that of the script", err)
+				}
+				if got := bodyAttr(t, doc, "data-later"); got != "ran" {
+					t.Errorf("the page did not go on (data-later = %q)", got)
+				}
+			})
+		}
+	}
+}
+
+// Script may call as deep as Chrome lets it: V8 stops f near 11,000 calls
+// before it has optimised it (Node 25.9), and Chrome 159 near 12,000.
+func TestCallsNestAsDeepAsInChrome(t *testing.T) {
+	doc := parseHTML(t, `<html><body></body></html>`)
+	doc.Scripts = append(doc.Scripts, `
+		function f(n) { return n ? f(n - 1) + 1 : 0; }
+		Promise.resolve().then(function () { document.body.setAttribute("data-job", "ran"); });
+		document.body.setAttribute("data-depth", f(15000));
+	`)
+	if err := New().Execute(doc); err != nil {
+		t.Error(err)
+	}
+	if depth, job := bodyAttr(t, doc, "data-depth"), bodyAttr(t, doc, "data-job"); depth != "15000" || job != "ran" {
+		t.Errorf("depth = %q, job = %q, want 15000 and ran", depth, job)
 	}
 }
 
