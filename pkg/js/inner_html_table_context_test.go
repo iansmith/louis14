@@ -10,7 +10,6 @@ func TestInnerHTMLTableTagsInContext(t *testing.T) {
 	runDatasetScript(t, `<body><div id="host"></div>`, checkAndThrowsScript+`
 		[
 			["div", "<tr><td>a</td></tr>", "a"],
-			["div", "a</br>b", "a<br>b"],
 			["table", "<tr><td>a", "<tbody><tr><td>a</td></tr></tbody>"],
 			["tbody", "<td>a", "<tr><td>a</td></tr>"],
 			["tr", "<td>a<tr><td>b", "<td>a</td><td>b</td>"],
