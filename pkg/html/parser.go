@@ -356,15 +356,13 @@ func (p *Parser) Parse() (*Document, error) {
 				}
 			}
 
-			// Check if this is a self-closing/void element
-			// In XHTML, any element can be self-closing with /> syntax.
-			// HTML has no such syntax: the flag is ignored on a non-void
-			// element (HTML §13.2.5.40, non-void-html-element-start-tag-
-			// with-trailing-solidus). louis14 honours it there too,
-			// except on the html, head and body, which the insertion
-			// modes need open.
-			// In XML the flag alone decides.
-			if (p.isXML || !isSelfClosing(node)) &&
+			// In XML the self-closing flag alone decides: both helpers
+			// are false there. HTML has no such syntax: the flag is
+			// ignored on a non-void element (HTML §13.2.5.40,
+			// non-void-html-element-start-tag-with-trailing-solidus).
+			// louis14 honours it there too, except on the html, head,
+			// body and frameset, which the insertion modes need open.
+			if !p.isSelfClosing(node) &&
 				(!token.SelfClosing || p.staysOpenWhenSelfClosing(node)) {
 				// Push onto stack to become new parent
 				p.push(node)
@@ -404,7 +402,7 @@ func (p *Parser) Parse() (*Document, error) {
 				// (html_tree_builder.cc:2868-2874, :3140 @
 				// feb46ee808abee961e9321277b70b55697d3f8ad).
 				if p.framesetOK && !isHTMLSpaceOnly(strings.ReplaceAll(text, "\uFFFD", "")) {
-					p.framesetOK = false
+					p.clearFramesetOK()
 				}
 			}
 			// An XML document has no text outside its document element.
@@ -494,20 +492,20 @@ func (p *Parser) repeatedTagIsAnElement() bool {
 	return false
 }
 
-// staysOpenWhenSelfClosing reports whether node is the html, head or body
-// of a document that is not XML: see the push in Parse.
+// staysOpenWhenSelfClosing reports whether node is the html, head or body of a
+// document, or a frameset, and is not XML: see the push in Parse.
 func (p *Parser) staysOpenWhenSelfClosing(node *Node) bool {
-	return !p.isXML &&
-		(node == p.htmlElement || node == p.headElement || node == p.bodyElement)
+	return p.usesHTMLTreeBuilder() &&
+		(node == p.htmlElement || node == p.headElement || node == p.bodyElement || node.HasHTMLTagName("frameset"))
 }
 
 // isTextOnlyElement reports whether node, just inserted, takes everything
 // up to its end tag as text: an HTML <title>, <noscript> or <noframes>
-// outside an XML document. selfClosing is the start tag's flag, which
+// that is not XML. selfClosing is the start tag's flag, which
 // louis14 honours in an HTML document too: see the push in Parse.
 func (p *Parser) isTextOnlyElement(node *Node, selfClosing bool) bool {
 	return (node.TagName == "title" || node.TagName == "noscript" || node.TagName == "noframes") &&
-		!selfClosing && !p.isXML && node.NamespaceURI() == XHTMLNamespaceURI
+		!selfClosing && p.usesHTMLTreeBuilder() && node.NamespaceURI() == XHTMLNamespaceURI
 }
 
 // isHTMLSpaceOnly reports whether s is HTML whitespace throughout (space,
@@ -937,18 +935,24 @@ func (p *Parser) pop() *Node {
 	return node
 }
 
-// isSelfClosing reports whether node is a void element, which takes no
-// children. Only an HTML element is one: in foreign content the elements of
-// those names are like any other. But the br, embed, hr, img and meta start tags
-// leave foreign content in Blink, and here only in some fragments (see
-// htmlStartTagsBreakOut), so elsewhere they stay void to keep what follows out
-// of them.
-func isSelfClosing(node *Node) bool {
-	switch node.TagName {
-	case "br", "embed", "hr", "img", "meta":
-		return true
-	case "area", "base", "col", "frame", "input", "link", "param", "source", "track", "wbr":
-		return node.NamespaceURI() == XHTMLNamespaceURI
+// isSelfClosing reports whether node, just inserted, is a void element, which
+// takes no children. Only an HTML element is one: in foreign content the
+// elements of those names are like any other, and XML has none. frame is not in
+// isVoidElement, which the serializers share: they write its end tag.
+func (p *Parser) isSelfClosing(node *Node) bool {
+	return p.usesHTMLTreeBuilder() && (isVoidElement(node.TagName) || node.TagName == "frame") &&
+		(node.NamespaceURI() == XHTMLNamespaceURI || shouldHaveLeftForeignContent(node))
+}
+
+// shouldHaveLeftForeignContent reports whether node is a foreign element only
+// because a whole document does not model the HTML start tags that leave
+// foreign content (LOU-437 decision L7): it, or a foreign element it is in, has
+// the name of one.
+func shouldHaveLeftForeignContent(node *Node) bool {
+	for n := node; n != nil && n.NamespaceURI() != XHTMLNamespaceURI; n = n.Parent {
+		if isForeignContentBreakoutStartTag(n) {
+			return true
+		}
 	}
 	return false
 }
@@ -1345,15 +1349,33 @@ func (p *Parser) processStartTagForInBody(node *Node) bool {
 		p.clearBodyForFrameset()
 	case "rb", "rp", "rt", "rtc":
 		p.processStartTagForRuby(tag)
+	case "template":
+		if p.bodyElement != nil { // else it goes into the head: see clearFramesetOK
+			p.clearFramesetOK()
+		}
+	case "image": // :1060-1064
+		node.TagName = "img"
+		fallthrough
 	case "body", "li", "dd", "dt", "button", "pre", "listing", "applet", "object", "marquee", "table",
-		"area", "br", "embed", "img", "keygen", "wbr", "hr", "textarea", "xmp", "iframe", "select", "template":
-		p.framesetOK = false
+		"area", "br", "embed", "img", "keygen", "wbr", "hr", "textarea", "xmp", "iframe", "select":
+		p.clearFramesetOK()
 	case "input":
 		if InputTypeName(node) != "hidden" {
-			p.framesetOK = false
+			p.clearFramesetOK()
 		}
 	}
 	return true
+}
+
+// clearFramesetOK clears framesetOK for a tag or characters that show in the
+// body or imply it. A template in the head, and what it holds, does not count:
+// Blink sets frameset_ok_ again when it implies the body
+// (DefaultForAfterHead, html_tree_builder.cc:2997-3001 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and a body tag clears it anyway.
+func (p *Parser) clearFramesetOK() {
+	if p.framesetOK && (p.bodyElement != nil || !p.parsingTemplateContents()) {
+		p.framesetOK = false
+	}
 }
 
 // clearBodyForFrameset empties the body, if there is one yet, for the outermost
