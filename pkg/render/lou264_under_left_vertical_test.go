@@ -26,7 +26,7 @@ import (
 func TestUnderlineZeroOffset_UnderInVerticalIsAuto(t *testing.T) {
 	box := &layout.Box{X: 100, Y: 0, Width: 20}
 	// Ahem-like metrics at font-size 20: ascent=16, descent=4.
-	vinfo := newVerticalTextDecorationInfo(box, 80, 20, 16, 4, nil, blockUnderLeft)
+	vinfo := newTextDecorationInfo(box, 80, 20, 16, 4, nil).vertical(blockUnderLeft)
 
 	autoOff := vinfo.computeUnderlineZeroOffset(css.TextUnderlinePositionAuto)
 	underOff := vinfo.computeUnderlineZeroOffset(css.TextUnderlinePositionUnder)

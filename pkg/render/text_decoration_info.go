@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"louis14/pkg/css"
+	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/layout"
 )
 
@@ -38,8 +39,7 @@ const (
 // `TextDecorationInfo` class — see core/paint/text_decoration_info.{h,cc} at
 // Chromium SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 //
-// Constructed once per text run by drawTextDecoration (horizontal) or
-// newVerticalTextDecorationInfo (upright vertical). Methods are pure and safe
+// Constructed once per text run by Renderer.textDecorationInfo. Methods are pure and safe
 // to call repeatedly for each AppliedTextDecoration on the run.
 //
 // Blink doesn't carry an axis field — its caller rotates the canvas via
@@ -53,6 +53,14 @@ type textDecorationInfo struct {
 	fontSize float64 // used font-size in pixels
 	ascent   float64 // font ascent in pixels (from baseline)
 	descent  float64 // font descent in pixels (from baseline; non-negative)
+
+	// baseline is where the run's own baseline is, from the top of box, and
+	// textHeight the ascent and descent of its own font together. They are
+	// ascent and ascent + descent, but for a decorating box that text-fit
+	// scales by another factor than the run (Renderer.resolveDecoration).
+	baseline, textHeight float64
+	// isTextFit is set for a run that text-fit scales.
+	isTextFit bool
 
 	// inkOver and inkUnder are the run's glyphInkOutsets, for skip-ink.
 	inkOver, inkUnder float64
@@ -88,28 +96,24 @@ func newTextDecorationInfo(box *layout.Box, width, fontSize, ascent, descent flo
 		fontSize:                   fontSize,
 		ascent:                     ascent,
 		descent:                    math.Abs(descent),
+		baseline:                   ascent,
+		textHeight:                 ascent + math.Abs(descent),
 		usedFontUnderlineThickness: usedFontUnderlineThickness,
 		// axis=decorationAxisHorizontal, underDir=blockUnderDown are zero values.
 	}
 }
 
-// newVerticalTextDecorationInfo constructs the geometry helper for an upright
-// vertical text run (writing-mode: vertical-rl or vertical-lr).
+// vertical is t for an upright vertical text run (writing-mode: vertical-rl or
+// vertical-lr), whose width is the physical height of the text column. dir is
+// the physical X direction that is "toward block-end".
 //
-// length is the text extent along the INLINE axis — for vertical modes this is
-// the physical height of the text column (number of characters × fontSize).
-// axis is set to decorationAxisVertical; underDir encodes which physical X
-// direction is "toward block-end" (left for vertical-rl, right for vertical-lr).
-//
-// No Blink analog for this constructor: Blink handles the axis swap by
+// No Blink analog: Blink handles the axis swap by
 // rotating the canvas (ConcatCTM at text_fragment_painter.cc:1002-1009 @
 // SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f). louis14's equivalent is
 // carrying the axis flag on the struct and using perpendicular compute methods.
-func newVerticalTextDecorationInfo(box *layout.Box, length, fontSize, ascent, descent float64, usedFontUnderlineThickness func(*css.Style) float64, dir blockUnderDir) textDecorationInfo {
-	info := newTextDecorationInfo(box, length, fontSize, ascent, descent, usedFontUnderlineThickness)
-	info.axis = decorationAxisVertical
-	info.underDir = dir
-	return info
+func (t textDecorationInfo) vertical(dir blockUnderDir) textDecorationInfo {
+	t.axis, t.underDir = decorationAxisVertical, dir
+	return t
 }
 
 // computeThickness resolves an AppliedTextDecoration's thickness to a pixel
@@ -123,8 +127,9 @@ func newVerticalTextDecorationInfo(box *layout.Box, length, fontSize, ascent, de
 //	             thickness when the font has no usable value
 //	length     → the pixels, rounded (roundf)
 //
-// Percentages are resolved at cascade time against the computed (pre-
-// `font-size-adjust`) font-size — see GetTextDecorationThicknessResolved.
+// Percentages are resolved against the computed (pre-`font-size-adjust`)
+// font-size: at cascade time (GetTextDecorationThicknessResolved), and for a
+// text that text-fit scales again at its scale (Renderer.resolveDecoration).
 // This matches Blink's call to FloatValueForLength against `used_font.UsedSize()`
 // = `ComputedSize() * text_fit_scaling_factor_`, where ComputedSize is the
 // specified size with min-font-size + zoom but NOT `font-size-adjust`.
@@ -232,10 +237,28 @@ func (t textDecorationInfo) computeUnderlineZeroOffset(pos css.TextUnderlinePosi
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Dispatches to
 // computeUnderlineZeroPosition to switch on TextUnderlinePosition (auto /
 // from-font / under), then adds the text-underline-offset.
-// `td.UnderlineOffset` is already resolved to pixels at cascade time by
-// Style.GetTextUnderlineOffset. The offset is the decorating box's, so
-// td.OffsetFromDecoratingBox converts it for this fragment.
+// `td.UnderlineOffset` is already resolved to pixels, by
+// Style.GetTextUnderlineOffset or, under text-fit, AtTextFitScale. The offset
+// is the decorating box's, so td.OffsetFromDecoratingBox converts it for this
+// fragment.
+//
+// Under text-fit the offset from the top of the decorating box is a whole number, and
+// under is one pixel more, as TextDecorationOffset::ComputeUnderlineOffsetAuto
+// and ComputeUnderlineOffsetForUnder have them (core/layout/
+// text_decoration_offset.cc:16-34, :52-89 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), but for the gap of an auto offset,
+// which louis14 leaves at no scale.
 func (t textDecorationInfo) computeUnderlineLineY(td css.AppliedTextDecoration) float64 {
+	if t.isTextFit {
+		var offset float64
+		if td.UnderlinePosition == css.TextUnderlinePositionUnder {
+			offset = math.Floor(t.baselineRelativeOffset(td.UnderlinePosition)+td.UnderlineOffset) + 1
+		} else {
+			offset = math.Trunc(t.baselineRelativeOffset(td.UnderlinePosition) + math.Round(td.UnderlineOffset))
+		}
+		decoratingBoxTop := t.box.Y + td.OffsetFromDecoratingBox + layoutunit.FromFloat64Trunc(t.baseline).Float64() - layoutunit.FromFloat64Trunc(t.ascent).Float64()
+		return decoratingBoxTop + offset
+	}
 	return t.computeUnderlineZeroPosition(td.UnderlinePosition) + td.UnderlineOffset + td.OffsetFromDecoratingBox
 }
 
@@ -263,8 +286,13 @@ func (t textDecorationInfo) computeOverlineLineY() float64 {
 // re-introduce a `- thickness/2` adjustment — that pulls the line above the
 // line box when thickness > box height (text-decoration-thickness-linethrough-001
 // uses 1.1em thickness on a 1em-tall box).
+//
+// No reference holds a scaled text to 0.65: under text-fit it is Blink's 2/3.
 func (t textDecorationInfo) computeLineThroughLineY(thickness float64) float64 {
 	_ = thickness
+	if t.isTextFit {
+		return t.box.Y + 2*t.ascent/3
+	}
 	return t.box.Y + t.ascent*0.65
 }
 
@@ -381,6 +409,18 @@ func (t textDecorationInfo) overlineRectTop(thickness float64) float64 {
 // mapped through the clockwise writing-mode rotation.
 func (t textDecorationInfo) computeLineThroughPerpX() float64 {
 	return t.box.X + t.box.Width - 2*t.ascent/3
+}
+
+// lineThroughRectLeft is the left X edge of that line-through. Under text-fit
+// it is at a whole pixel from the top of the text, which is a fraction where
+// the used font's ascent is (DecorationLinePainter::DrawLineAsRect).
+func (t textDecorationInfo) lineThroughRectLeft(thickness float64) float64 {
+	left := t.computeLineThroughPerpX() - thickness/2
+	if t.isTextFit {
+		over := t.box.X + t.box.Width
+		left = over - roundHalfUp(over-left-thickness) - thickness
+	}
+	return left
 }
 
 // doubleOffset returns the gap (in pixels) between the two strokes of a

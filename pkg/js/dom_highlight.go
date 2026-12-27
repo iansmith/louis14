@@ -1,6 +1,8 @@
 package js
 
 import (
+	"slices"
+
 	"louis14/pkg/html"
 
 	"github.com/dop251/goja"
@@ -45,6 +47,7 @@ import (
 // bindings.
 func registerHighlightAPI(ctx *domContext) {
 	vm := ctx.vm
+	staticRanges := registerStaticRange(ctx)
 
 	// `new Highlight(range, ...)` — Highlight is a constructible IDL
 	// interface (https://drafts.csswg.org/css-highlight-api-1/#dom-highlight-highlight)
@@ -56,7 +59,11 @@ func registerHighlightAPI(ctx *domContext) {
 	vm.Set("Highlight", func(call goja.ConstructorCall) *goja.Object {
 		var ranges []*html.Range
 		for _, arg := range call.Arguments {
-			if r := ctx.resolveRange(arg); r != nil {
+			r := ctx.resolveRange(arg)
+			if r == nil {
+				r = staticRanges.toImpl(arg)
+			}
+			if r != nil {
 				ranges = append(ranges, r)
 			}
 		}
@@ -86,7 +93,12 @@ func registerHighlightAPI(ctx *domContext) {
 		if _, exists := ctx.doc.CustomHighlights[name]; !exists {
 			ctx.doc.CustomHighlightOrder = append(ctx.doc.CustomHighlightOrder, name)
 		}
-		ctx.doc.CustomHighlights[name] = ranges
+		// A StaticRange that is not valid is not painted. In Blink that follows
+		// the tree (StaticRange::IsValid's dom_tree_version_for_is_valid_); here
+		// the tree at this call decides.
+		ctx.doc.CustomHighlights[name] = slices.DeleteFunc(slices.Clone(ranges), func(r *html.Range) bool {
+			return !slices.Contains(ctx.doc.LiveRanges, r) && !isValidStaticRange(r)
+		})
 		return highlightsObj
 	})
 

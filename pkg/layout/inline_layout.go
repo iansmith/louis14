@@ -3722,6 +3722,8 @@ func textFragmentMetrics(style *css.Style, fonts text.FontConfig, wdm WritingDir
 // inline box that is open from an earlier line, for its box fragment.
 type lineBaselineShifts struct {
 	results, entering []float64
+	// textFit is where the baselines are painted, on a line text-fit scales.
+	textFit *textFitBaselines
 }
 
 // result is the shift of line.Results[i].
@@ -3954,6 +3956,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	for i, item := range enteringPlaceholders {
 		shifts.entering[i] = blockShift(item)
 	}
+	shifts.textFit = newTextFitBaselines(line, &states, boxScales, resultItems, enteringPlaceholders)
 	return maxAscent, maxDescent, shifts
 }
 

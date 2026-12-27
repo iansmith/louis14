@@ -5186,6 +5186,14 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 				segLayer.AppliedTextDecorations, seg.decorations, originatingColor, segLayer.TextColor, box.Style)
 			segSkip.highlights = len(seg.decorations)
 		}
+		// The decorations of a scaled text have a place and a clip of their
+		// own.
+		decorate := func(onlyLineThrough bool) {}
+		if p.paintScale() != 1 && segLayer.hasTextDecoration() {
+			decorate = p.unscaledDecorations(segLayer, lineLeft, lineRight, segSkip)
+			segLayer.AppliedTextDecorations, segLayer.TextDecoration = nil, css.TextDecorationNone
+		}
+		decorate(false)
 		// Clip this part's glyph/decoration paint to its own ADVANCE-axis
 		// span (LOU-348) — see segmentClipRect's doc comment for the full
 		// Blink-mirroring rationale.
@@ -5195,6 +5203,63 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 		r.dc.Clip()
 		p.drawRange(segLayer, p.info.sliceWithPartialGlyphs(seg.start, seg.end), textProperOnly, segSkip)
 		r.dc.Pop()
+		decorate(true)
+	}
+}
+
+// unscaledDecorations returns what paints the under- and overlines, or the
+// line-throughs, of the part of a scaled text between two of its edges, whose
+// layer is part.
+//
+// Chrome does not scale the parts' edges here as it does the text: the lines of
+// a part are drawn from its unscaled line-left edge to its unscaled line-right
+// one, and clipped to a rect as high as the fragment's ink divided by the scale
+// (HighlightPainter::LocalRectInWritingModeSpace and ClipToPartRect,
+// core/paint/highlight_painter.cc:1079-1141 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). So a text that is painted larger
+// loses the end of its lines and most of what is under or over it, and the lines
+// of one that is painted smaller run past it.
+func (p *highlightPainter) unscaledDecorations(part PaintLayer, lineLeft, lineRight highlightEdgeInfo, skip spaceSkipWidths) func(onlyLineThrough bool) {
+	r, box, scale := p.r, p.layer.Box, p.paintScale()
+	left := layoutunit.FromFloat64Floor(lineLeft.unscaledX).Float64()
+	inlineSize := layoutunit.FromFloat64Ceil(lineRight.unscaledX).Float64() - left
+
+	unscaledLeft, unscaledRight := lineLeft, lineRight
+	unscaledLeft.x, unscaledRight.x = left, left+inlineSize
+	unscaled := p.rangeLayer(unscaledLeft, unscaledRight)
+	layer := part
+	layer.Box, layer.segmentInlineSize = unscaled.Box, unscaled.segmentInlineSize
+	layer.segmentTextOffset = lineLeft.x - left
+	// Each part has its lines to itself, where the decorating box, which is
+	// scaled, would cut them.
+	layer.AppliedTextDecorations = slices.Clone(part.AppliedTextDecorations)
+	for i := range layer.AppliedTextDecorations {
+		layer.AppliedTextDecorations[i].HasDecoratingBox = false
+		layer.AppliedTextDecorations[i].Inset = css.TextDecorationInset{}
+	}
+
+	// The ink overflow is the physical one, in vertical text too, and the ascent
+	// that of the alphabetic baseline.
+	ink := r.textInkOverflowRect(p.layer)
+	ascent, _ := r.fontAscentAndDescent(p.layer, p.layer.FontSize*box.TextFitScale.FontScale)
+	top := (ink.Offset.Top.Float64()-box.Y)/scale - ascent*(1-scale)
+	height := ink.Size.Height.Float64() / scale
+	crossOrigin := box.Y + top
+	switch {
+	case p.layer.IsVerticalText && p.layer.IsSidewaysLR:
+		crossOrigin = box.X + top
+	case p.layer.IsVerticalText:
+		crossOrigin = box.X + box.Width - top - height
+	}
+	x, y, w, h := localRect(p.layer, left, inlineSize, crossOrigin, height)
+	y += p.layer.textPaintShift()
+
+	fontID := r.fontIDForLayer(&layer)
+	return func(onlyLineThrough bool) {
+		r.dc.Push()
+		defer r.dc.Pop()
+		r.clip(x, y, w, h)
+		r.drawFragmentDecorations(&layer, layer.textPaintBox(layer.Box), layer.drawnText(), fontID, skip, onlyLineThrough)
 	}
 }
 
@@ -5240,7 +5305,7 @@ func fastSelectionSegment(layer *PaintLayer, segs []selectionSegment, selectionO
 //     then the text in the originating style outside the rect and in the
 //     selection's style inside it.
 //
-// The fragment's ink is textInkOverflowRect, which has no glyph bounds.
+// The fragment's ink is textInkOverflowRect.
 func (r *Renderer) drawFastSelection(p *highlightPainter, segs []selectionSegment, selected int) {
 	layer, seg := p.layer, &segs[selected]
 	// Slices of the fragment's text, each holding the clusters that start
@@ -5476,12 +5541,23 @@ func (r *Renderer) fillHighlightBackground(c css.Color, x, y, w, h float64) {
 // (ExpandedSelectionRectForSoftLineBreakIfNeeded,
 // core/layout/inline/inline_cursor.cc:38-54 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, which grows the logical inline
-// size before the rect is snapped; SpaceWidth is the space glyph's advance,
-// without letter- or word-spacing). origin and extent are along the line,
+// size before the rect is snapped). origin and extent are along the line,
 // from the fragment's line-left edge; the inline end is the line-right end
 // of LTR text and the line-left one of RTL text.
+//
+// Blink makes the width of a selected forced line break, an item of its own
+// there, of the scaled font and the text-fit scale
+// (CurrentLocalSelectionRectForText, :520-546, same SHA), with the
+// letter-spacing (Font::SpaceWidth, platform/fonts/font.h:122-126, same SHA),
+// that of a soft one of the font before scaling. Without text-fit the
+// letter-spacing is missing here.
 func (p *highlightPainter) widenForSoftLineBreak(origin, extent float64) (float64, float64) {
 	space := p.r.dc.MeasureText(" ", p.fontID)
+	if fit := p.layer.Box.TextFitScale; fit != nil {
+		if line := containingLineBox(p.layer.Box); line != nil && !line.HasSoftWrapToNextLine && !isLastLineInBlock(line) {
+			space = fit.ScalePosition(space + p.layer.LetterSpacing)
+		}
+	}
 	if p.layer.isRightToLeft() {
 		origin -= space
 	}
@@ -5554,7 +5630,8 @@ func (p *highlightPainter) widenForSoftLineBreak(origin, extent float64) (float6
 // cross-segment glyph-ink bleed happens and must stay clipped.
 //
 // Two differences from Blink, both because this one clip is around a part's
-// text and its decorations alike (drawTextSegment paints both), where Blink
+// text and, unless the text is scaled (unscaledDecorations), its decorations
+// alike (drawTextSegment paints both), where Blink
 // clips a part's decorations to the part's own rect and grows only the
 // text's clip (PaintDecorationsExceptLineThrough and
 // PaintDecorationsOnlyLineThrough's ClipToPartRect, highlight_painter.cc:
@@ -5607,7 +5684,53 @@ func (p *highlightPainter) segmentClipRect(lineLeft, lineRight highlightEdgeInfo
 	// core/paint/text_fragment_painter.cc:643-645 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	clipY += p.layer.textPaintShift()
-	return math.Floor(clipX), math.Floor(clipY), math.Ceil(clipX + clipW), math.Ceil(clipY + clipH)
+	minX, minY, maxX, maxY = math.Floor(clipX), math.Floor(clipY), math.Ceil(clipX+clipW), math.Ceil(clipY+clipH)
+	if max(lineLeft.offset, lineRight.offset) == len(p.layer.Box.Text) && p.paintScale() != 1 {
+		// A pixel is in the clip where its centre is.
+		x, y, _, _ := localRect(p.layer, p.scaledTextEnd(lineLeft, lineRight), 0, 0, 0)
+		switch {
+		case !p.layer.IsVerticalText:
+			maxX = min(maxX, math.Floor(x+0.5))
+		case p.layer.IsSidewaysLR:
+			minY = max(minY, math.Floor(y+0.5))
+		default:
+			maxY = min(maxY, math.Floor(y+0.5))
+		}
+	}
+	return minX, minY, maxX, maxY
+}
+
+// scaledTextEnd is where Chrome's clip of the part between two edges, the last
+// one of a scaled text, ends: a position from the fragment's line-left edge.
+//
+// AdjustLineEndToInkOverflow (core/paint/line_relative_rect.cc:130-154 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, called for the last part at
+// core/paint/highlight_painter.cc:991-993 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) makes the clip as long as the whole
+// fragment's ink, which is measured at the scale the text is painted at. The
+// clip itself is set in the space the scale is applied to (ApplyTextFitScale
+// before it, :968), as the part's line-left edge is. So the end of a text that
+// is painted much smaller is cut off.
+func (p *highlightPainter) scaledTextEnd(lineLeft, lineRight highlightEdgeInfo) float64 {
+	box, ink := p.layer.Box, p.r.textInkOverflowRect(p.layer)
+	var inkLeft, inkRight float64
+	switch {
+	case !p.layer.IsVerticalText:
+		inkLeft, inkRight = ink.Offset.Left.Float64()-box.X, ink.Right().Float64()-box.X
+	case p.layer.IsSidewaysLR:
+		bottom := box.Y + box.Height
+		inkLeft, inkRight = bottom-ink.Bottom().Float64(), bottom-ink.Offset.Top.Float64()
+	default:
+		inkLeft, inkRight = ink.Offset.Top.Float64()-box.Y, ink.Bottom().Float64()-box.Y
+	}
+	end := layoutunit.FromFloat64Floor(lineLeft.unscaledX).Float64() + inkRight
+	if min(lineLeft.offset, lineRight.offset) == 0 {
+		end += inkLeft // AdjustLineStartToInkOverflow
+	}
+	// EnclosingLineRelativeRect, of the rect from the box's place: its left is
+	// the line-left in every writing mode (LineRelativeOffset::
+	// CreateFromBoxOrigin).
+	return (math.Ceil(box.X+end) - box.X) * p.paintScale()
 }
 
 // fontIDForLayer opens (or reuses, via the font cache) the font this
@@ -5667,9 +5790,9 @@ func (r *Renderer) fontAscentAndDescent(layer *PaintLayer, fontSize float64) (as
 // ascent-override and descent-override alone. Upright glyphs are centred on
 // the box, off its central baseline.
 func (r *Renderer) glyphInkOutsets(layer *PaintLayer) (over, under float64) {
-	fontSize, scale := layer.FontSize, 1.0
+	fontSize, scale := layer.FontSize, layer.Box.TextFitScale.PaintScale()
 	if fit := layer.Box.TextFitScale; fit != nil {
-		fontSize, scale = fontSize*fit.FontScale, fit.Scale
+		fontSize *= fit.FontScale
 	}
 	ascent, descent := r.fontAscentAndDescent(layer, fontSize)
 	ownAscent, ownDescent := layout.FixedAscentAndDescent(fontSize, r.fontPathForLayer(layer), nil, false)
@@ -5977,16 +6100,41 @@ func (r *Renderer) paintTextFragment(layer *PaintLayer, info textFragmentPaintIn
 	}
 
 	// Under- and overlines paint beneath the text, line-through over it.
-	decorate := func(onlyLineThrough bool) {}
+	r.drawFragmentDecorations(layer, box, str, fontID, skip, false)
+	r.setColor(layer.TextColor)
+	r.drawFragmentText(r.dc, layer, glyphsBox, info, str, fontID, ascent, textshape.Point{})
+	r.drawFragmentDecorations(layer, box, str, fontID, skip, true)
+
+	if layer.TextEmphasisMark == "" {
+		return
+	}
+	characters := r.emphasizedCharacters(layer, info, str, fontID)
+	if fit := box.TextFitScale; fit != nil {
+		if fit.Factor() <= 0 {
+			return
+		}
+		r.dc.Push()
+		defer r.dc.Pop()
+		layer, box = r.scaleEmphasis(layer, characters, box)
+	}
+	if layer.IsVerticalText {
+		r.drawVerticalEmphasisMarks(layer, characters, box)
+	} else {
+		r.drawTextEmphasis(layer, characters, box)
+	}
+}
+
+// drawFragmentDecorations paints the under- and overlines, or the
+// line-throughs, of str, the text of a fragment or of a part of one, in box.
+func (r *Renderer) drawFragmentDecorations(layer *PaintLayer, box *layout.Box, str string, fontID int32, skip spaceSkipWidths, onlyLineThrough bool) {
+	sideways := layer.isSideways()
 	switch {
 	case !layer.hasTextDecoration():
 	case sideways && !layer.IsUprightVertical:
-		decorate = func(onlyLineThrough bool) {
-			r.dc.Push()
-			rotated := concatRelativeToPhysical(r.dc, box, layer.IsSidewaysLR)
-			r.drawTextDecoration(layer, str, rotated, fontID, skip, onlyLineThrough)
-			r.dc.Pop()
-		}
+		r.dc.Push()
+		defer r.dc.Pop()
+		rotated := concatRelativeToPhysical(r.dc, box, layer.IsSidewaysLR)
+		r.drawTextDecoration(layer, str, rotated, fontID, skip, onlyLineThrough)
 	case layer.IsVerticalText:
 		// A central-baseline run decorates line-relative. Its rotated
 		// glyphs skip ink, and its upright ones do not: Blink computes no
@@ -5997,28 +6145,9 @@ func (r *Renderer) paintTextFragment(layer *PaintLayer, info textFragmentPaintIn
 		if sideways {
 			glyphs = r.skipInkGlyphs(layer, str, fontID, box.Y)
 		}
-		decorate = func(onlyLineThrough bool) {
-			r.drawLineRelativeTextDecoration(layer, box, glyphs, skip, onlyLineThrough)
-		}
+		r.drawLineRelativeTextDecoration(layer, box, glyphs, skip, onlyLineThrough)
 	default:
-		decorate = func(onlyLineThrough bool) {
-			r.drawTextDecoration(layer, str, box, fontID, skip, onlyLineThrough)
-		}
-	}
-
-	decorate(false)
-	r.setColor(layer.TextColor)
-	r.drawFragmentText(r.dc, layer, glyphsBox, info, str, fontID, ascent, textshape.Point{})
-	decorate(true)
-
-	if layer.TextEmphasisMark == "" {
-		return
-	}
-	characters := r.emphasizedCharacters(layer, info, str, fontID)
-	if layer.IsVerticalText {
-		r.drawVerticalEmphasisMarks(layer, characters, box)
-	} else {
-		r.drawTextEmphasis(layer, characters, box)
+		r.drawTextDecoration(layer, str, box, fontID, skip, onlyLineThrough)
 	}
 }
 
@@ -6049,13 +6178,9 @@ func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer,
 		ascent = r.textFitAscent(layer, box.TextFitScale)
 	}
 	if scale != 1 {
-		// Without a scale the rasterizer rounds the x of a glyph to 1/64 pixel
-		// before it cuts it to a whole pixel, and under one it cuts it right
-		// away: half a 64th more does the rounding, so that a glyph a hair left
-		// of a pixel is not drawn a pixel to the left.
 		dc.Push()
 		defer dc.Pop()
-		dc.MultiplyMatrix(1, 0, 0, 1, 1.0/128, 0)
+		roundScaledGlyphs(dc)
 	}
 	x, y, lineStart := box.X, roundHalfUp(box.Y+ascent), lineStartX(box)
 	switch {
@@ -6071,13 +6196,9 @@ func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer,
 		x, y = box.X+box.Width-math.Round(ascent), box.Y
 	}
 	if scale != 1 {
-		// The canvas is scaled about the text's origin
-		// (TextPainter::ApplyTextFitScale and ComputeTextFitTransform,
-		// core/paint/text_painter.cc:801-816, :361-369 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		dc.Push()
 		defer dc.Pop()
-		dc.MultiplyMatrix(scale, 0, 0, scale, x*(1-scale), y*(1-scale))
+		applyTextFitScale(dc, scale, x, y)
 		lineStart = x + (lineStart-x)/scale
 	}
 	switch {
@@ -6095,6 +6216,23 @@ func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer,
 	}
 }
 
+// roundScaledGlyphs makes the rasterizer round the x of glyphs it paints at a
+// scale. Without a scale it rounds it to 1/64 pixel before it cuts it to a whole
+// pixel, and under one it cuts it right away: half a 64th more does the
+// rounding, so that a glyph a hair left of a pixel is not drawn a pixel to the
+// left.
+func roundScaledGlyphs(dc textshape.DrawContext) {
+	dc.MultiplyMatrix(1, 0, 0, 1, 1.0/128, 0)
+}
+
+// applyTextFitScale scales the canvas about (x, y), the origin of a text
+// (TextPainter::ApplyTextFitScale and ComputeTextFitTransform,
+// core/paint/text_painter.cc:801-816, :361-369 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func applyTextFitScale(dc textshape.DrawContext, scale, x, y float64) {
+	dc.MultiplyMatrix(scale, 0, 0, scale, x*(1-scale), y*(1-scale))
+}
+
 // textFitAscent is the distance from the top of the box of layer's text to its
 // baseline at a text-fit scale: the ascent of the font of the scaled size times
 // the scale the text is painted at (TextFragmentPainter::Paint,
@@ -6103,6 +6241,46 @@ func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer,
 func (r *Renderer) textFitAscent(layer *PaintLayer, scale *layout.TextFitScale) float64 {
 	ascent, _ := r.fontAscentAndDescent(layer, layer.FontSize*scale.FontScale)
 	return ascent * scale.Scale
+}
+
+// scaleEmphasis scales the canvas about the origin of layer's text, which
+// text-fit scales, for the text's emphasis marks: Blink places them by the font
+// of the scaled size and paints them with the text (TextPainter::SetEmphasisMark
+// and ApplyTextFitScale, core/paint/text_painter.cc:510-550, :801-816 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It returns the layer and the box
+// the text has on that canvas, and sets the advances of characters to those of
+// that font.
+func (r *Renderer) scaleEmphasis(layer *PaintLayer, characters []emphasizedCharacter, box *layout.Box) (*PaintLayer, *layout.Box) {
+	fit := box.TextFitScale
+	scaled := *layer
+	scaled.FontSize *= fit.FontScale
+	scaled.LetterSpacing *= fit.FontScale
+	scaled.WordSpacing *= fit.FontScale
+	for i := range characters {
+		characters[i].advance *= fit.Factor() / fit.Scale
+	}
+
+	ascent, descent := r.fontAscentAndDescent(layer, scaled.FontSize)
+	metricsAscent, metricsDescent := layout.FixedAscentAndDescent(scaled.FontSize, r.fontPathForLayer(layer), r.fonts.Registry, layer.IsVerticalText && sidewaysEmphasisCentralBaseline(box))
+	unscaled := *box
+	unscaled.AnnotationMetrics = fit.UnscaledAnnotationMetrics(box.AnnotationMetrics, metricsAscent, metricsDescent)
+
+	// The origin of the text on the page, as in drawFragmentText.
+	x, y := box.X, roundHalfUp(box.Y+ascent*fit.Scale)
+	switch {
+	case !layer.IsVerticalText:
+		unscaled.Y, unscaled.Width, unscaled.Height = y-ascent, box.Width/fit.Scale, ascent+descent
+	case layer.IsSidewaysLR:
+		x, y = box.X+math.Round(ascent*fit.Scale), box.Y+box.Height
+		unscaled.X, unscaled.Width, unscaled.Height = x-ascent, ascent+descent, box.Height/fit.Scale
+		unscaled.Y = y - unscaled.Height
+	default:
+		x, y = box.X+box.Width-math.Round(ascent*fit.Scale), box.Y
+		unscaled.X, unscaled.Width, unscaled.Height = x-descent, ascent+descent, box.Height/fit.Scale
+	}
+	roundScaledGlyphs(r.dc)
+	applyTextFitScale(r.dc, fit.Scale, x, y)
+	return &scaled, &unscaled
 }
 
 // textPaintBox returns the box that layer's text, its decorations and its
@@ -6746,7 +6924,7 @@ func (r *Renderer) spaceWidthsAtEnds(layer *PaintLayer) (start, end float64) {
 	}
 	if fromResult {
 		positions := box.TextShapeResult.CaretPositionsForOffsets([]int{0, leading, trailing, len(str)}, text.GraphemeClusterEnds(str))
-		return math.Abs(positions[1] - positions[0]), math.Abs(positions[3] - positions[2])
+		return box.TextFitScale.ScalePosition(math.Abs(positions[1] - positions[0])), box.TextFitScale.ScalePosition(math.Abs(positions[3] - positions[2]))
 	}
 
 	fontID := r.fontIDForLayer(layer)
@@ -6767,12 +6945,58 @@ func (r *Renderer) spaceWidthsAtEnds(layer *PaintLayer) (start, end float64) {
 	if trailing < len(str) {
 		end = max(advanceTo(len(str))-advanceTo(trailing), 0)
 	}
+	start, end = box.TextFitScale.ScalePosition(start), box.TextFitScale.ScalePosition(end)
 	// The logical leading spaces are at the visual end of a right-to-left
 	// fragment.
 	if layer.isRightToLeft() {
 		return end, start
 	}
 	return start, end
+}
+
+// textDecorationInfo is the geometry of the decorations of layer's text in
+// box, inlineSize long, at the size text-fit paints the text at.
+func (r *Renderer) textDecorationInfo(layer *PaintLayer, box *layout.Box, inlineSize float64) textDecorationInfo {
+	fit := layer.Box.TextFitScale
+	if fit == nil {
+		return r.textDecorationInfoAtScale(layer, box, inlineSize, 1, 1)
+	}
+	info := r.textDecorationInfoAtScale(layer, box, inlineSize, fit.FontScale, fit.Scale)
+	info.isTextFit = true
+	return info
+}
+
+// textDecorationInfoAtScale is textDecorationInfo in the text's font at
+// fontScale times its size, painted at paintScale times that: Blink's UsedFont
+// of a scaling factor (core/layout/inline/used_font.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *Renderer) textDecorationInfoAtScale(layer *PaintLayer, box *layout.Box, inlineSize, fontScale, paintScale float64) textDecorationInfo {
+	fontSize := layer.FontSize * fontScale
+	ascent, descent := r.fontAscentAndDescent(layer, fontSize)
+	underlineThickness := r.usedFontUnderlineThickness(layer)
+	return newTextDecorationInfo(box, inlineSize, fontSize*paintScale, ascent*paintScale, descent*paintScale, func(decoratingBox *css.Style) float64 {
+		return underlineThickness(decoratingBox) * fontScale * paintScale
+	})
+}
+
+// resolveDecoration is what the decoration td of layer's text is painted
+// with: info, that of the text, and td itself, but for a text that text-fit
+// scales. The font of the decorating box can have another scaling factor
+// there, and the percentages of td are of its scaled size. Mirrors
+// TextDecorationInfo::ResolveDecorationAt (core/paint/
+// text_decoration_info.cc:187-253 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *Renderer) resolveDecoration(layer *PaintLayer, info textDecorationInfo, td css.AppliedTextDecoration) (textDecorationInfo, css.AppliedTextDecoration) {
+	if td.DecoratingBoxScale == 0 {
+		if fit := layer.Box.TextFitScale; fit != nil {
+			td = td.AtTextFitScale(fit.FontScale, fit.Scale)
+		}
+		return info, td
+	}
+	resolved := r.textDecorationInfoAtScale(layer, info.box, info.width, 1, td.DecoratingBoxScale)
+	info.fontSize, info.ascent, info.descent = resolved.fontSize, resolved.ascent, resolved.descent
+	info.usedFontUnderlineThickness = resolved.usedFontUnderlineThickness
+	info.isTextFit = true
+	return info, td.AtTextFitScale(1, td.DecoratingBoxScale)
 }
 
 // drawTextDecoration renders underline, overline, or line-through decoration
@@ -6793,13 +7017,12 @@ func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layou
 		return
 	}
 
-	ascent, descent := r.fontAscentAndDescent(layer, layer.FontSize)
 	// The lines span the fragment's laid-out inline size
 	// (PaintLayer.decorationInlineSize).
 	inlineSize := layer.decorationInlineSize()
+	info := r.textDecorationInfo(layer, box, inlineSize)
 
 	if len(layer.AppliedTextDecorations) > 0 {
-		info := newTextDecorationInfo(box, inlineSize, layer.FontSize, ascent, descent, r.usedFontUnderlineThickness(layer))
 		info.inkOver, info.inkUnder = r.glyphInkOutsets(layer)
 		// CSS Text Decor 4 §1.1.5 text-decoration-skip-ink: when `auto`
 		// (default), the under/overline is interrupted where it crosses a
@@ -6819,6 +7042,7 @@ func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layou
 		// Blink references on those.
 		glyphs := r.skipInkGlyphs(layer, text, fontID, box.X)
 		for i, td := range layer.AppliedTextDecorations {
+			info, td := r.resolveDecoration(layer, info, td)
 			r.drawOneAppliedTextDecoration(td, info, box, inlineSize, skip.forDecoration(i, len(layer.AppliedTextDecorations)), glyphs, onlyLineThrough)
 		}
 		return
@@ -6851,7 +7075,7 @@ func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layou
 		// 1px-thick rect straddling a pixel boundary, which the
 		// antialiased rasterizer spreads across two rows instead of one —
 		// a 1px-too-tall underline.
-		centerY = math.Round(box.Y + ascent + layer.TextUnderlineOffset)
+		centerY = math.Round(box.Y + info.ascent + layer.TextUnderlineOffset)
 		rectTop = centerY // already Blink's paint_underline_offset (rect TOP)
 		wavyOffset = doubleOffsetFromThickness(thickness)
 	case css.TextDecorationOverline:
@@ -6865,7 +7089,7 @@ func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layou
 		if !onlyLineThrough {
 			return
 		}
-		centerY = box.Y + ascent*0.65
+		centerY = info.computeLineThroughLineY(thickness)
 		rectTop = centerY - thickness/2 // the solid line is centered on centerY
 	default:
 		return
@@ -7128,7 +7352,7 @@ func (r *Renderer) drawOneAppliedTextDecoration(td css.AppliedTextDecoration, in
 	// offset: .5em` puts the line BELOW the em-square, and skip-ink must
 	// NOT trigger).
 	glyphYTop := box.Y - info.inkOver
-	glyphYBottom := box.Y + info.ascent + info.descent + info.inkUnder
+	glyphYBottom := box.Y + info.textHeight + info.inkUnder
 
 	// rectTop = the y-coordinate of the rect's TOP edge for the SOLID path.
 	// centerY = the y-coordinate of the stroke's CENTER for non-solid styles.
@@ -7221,22 +7445,19 @@ func (r *Renderer) drawLineRelativeTextDecoration(layer *PaintLayer, box *layout
 	r.dc.Push() // the decorations' colours stay off the glyphs
 	defer r.dc.Pop()
 
-	ascent, descent := r.fontAscentAndDescent(layer, layer.FontSize)
-
 	// Upright text's line-under side is physical left in vertical-rl and
 	// vertical-lr alike: Blink rotates both clockwise (TextFragmentPainter::
 	// Paint, core/paint/text_fragment_painter.cc:369-379 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), as Chrome draws them. flip
 	// swaps the underline to the over side and the overline to the under
 	// side (shouldFlipUnderlineAndOverline).
-	dir := blockUnderLeft
-
-	info := newVerticalTextDecorationInfo(box, layer.decorationInlineSize(), layer.FontSize, ascent, descent, r.usedFontUnderlineThickness(layer), dir)
+	info := r.textDecorationInfo(layer, box, layer.decorationInlineSize()).vertical(blockUnderLeft)
 	info.flipUnderlineAndOverline = shouldFlipUnderlineAndOverline(layer)
 	info.inkOver, info.inkUnder = r.glyphInkOutsets(layer)
 
 	if len(layer.AppliedTextDecorations) > 0 {
 		for i, td := range layer.AppliedTextDecorations {
+			info, td := r.resolveDecoration(layer, info, td)
 			r.drawOneAppliedVerticalDecoration(td, info, glyphs, skip.forDecoration(i, len(layer.AppliedTextDecorations)), onlyLineThrough)
 		}
 		return
@@ -7256,8 +7477,7 @@ func (r *Renderer) drawLineRelativeTextDecoration(layer *PaintLayer, box *layout
 	case css.TextDecorationOverline:
 		rectLeft, _ = info.overlineRectLeft(thickness)
 	case css.TextDecorationLineThrough:
-		perpX := info.computeLineThroughPerpX()
-		rectLeft = perpX - thickness/2
+		rectLeft = info.lineThroughRectLeft(thickness)
 	default:
 		return
 	}
@@ -7357,7 +7577,7 @@ func (r *Renderer) drawOneAppliedVerticalDecoration(td css.AppliedTextDecoration
 		paintOnSide(info.overlineRectLeft(thickness))
 	}
 	if onlyLineThrough && td.Lines.Has(css.TextDecorationLineLineThrough) {
-		paintLine(info.computeLineThroughPerpX()-thickness/2, awayFromText(info.underDir)*math.Floor(doubleOffsetFromThickness(thickness)), 0, false)
+		paintLine(info.lineThroughRectLeft(thickness), awayFromText(info.underDir)*math.Floor(doubleOffsetFromThickness(thickness)), 0, false)
 	}
 }
 

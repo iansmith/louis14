@@ -829,8 +829,14 @@ type highlightEdgeInfo struct {
 	// x is the edge's distance from the fragment's line-left edge:
 	// ShapeResult::CaretPositionForOffset (platform/fonts/shaping/
 	// shape_result.cc:855-861 @ feb46ee808abee961e9321277b70b55697d3f8ad,
-	// :734 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// :734 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), at the scale text-fit
+	// paints the text at (FragmentItem::CaretInlinePositionForOffset).
 	x float64
+	// unscaledX is x without that scale, which HighlightPainter's own edges do
+	// not have (HighlightEdgeInfo::x, core/paint/highlight_painter.cc:516-548 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad). Only decorations are there
+	// (unscaledDecorations).
+	unscaledX float64
 }
 
 // highlightPainter says where the ranges of one text fragment's highlight
@@ -867,7 +873,7 @@ type highlightPainter struct {
 // only the leftmost can have another width than the tab stops are apart
 // (Box.TabStopInterval), so its edges are counted from the line-right one.
 func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []selectionSegment) *highlightPainter {
-	box := layer.Box
+	box, fit := layer.Box, layer.Box.TextFitScale
 	p := &highlightPainter{r: r, layer: layer, fontID: fontID, info: r.textFragmentPaintInfo(layer)}
 	p.crossOrigin, p.crossExtent = selectionRectCrossAxis(box, layer.IsVerticalText)
 
@@ -908,15 +914,25 @@ func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []s
 			tabsAfter := len(box.Text) - p.lineLeftLength(*edge)
 			edge.x = layer.decorationInlineSize() - float64(tabsAfter)*box.TabStopInterval
 		case positions != nil:
-			edge.x = positions[i]
+			edge.x = fit.ScalePosition(positions[i])
 		default:
-			edge.x = before.x + r.measureTextPart(p.partBetween(before, *edge), fontID)
+			edge.x = before.x + fit.ScalePosition(r.measureTextPart(p.partBetween(before, *edge), fontID))
+		}
+		edge.unscaledX = edge.x / fit.PaintScale()
+		if positions != nil {
+			edge.unscaledX = positions[i] * fit.Factor() / fit.PaintScale()
 		}
 	}
 	if layer.isRightToLeft() {
 		slices.Reverse(p.edgesInfo) // by offset, as edge searches them
 	}
 	return p
+}
+
+// paintScale is the scale text-fit paints the fragment's text at, in its font
+// of the scaled size.
+func (p *highlightPainter) paintScale() float64 {
+	return p.layer.Box.TextFitScale.PaintScale()
 }
 
 // edge returns the edge at offset, which is an edge of one of the

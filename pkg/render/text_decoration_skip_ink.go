@@ -144,6 +144,7 @@ func (r *Renderer) skipInkGlyphs(layer *PaintLayer, str string, fontID int32, in
 	if layer.TextDecorationSkipInk != css.TextDecorationSkipInkAuto || !layer.FontAhem {
 		return nil
 	}
+	inlineStart += layer.segmentTextOffset
 	var out []glyphExtent
 	x := inlineStart
 	for _, c := range layer.spacedClusters(str) {
@@ -152,6 +153,16 @@ func (r *Renderer) skipInkGlyphs(layer *PaintLayer, str string, fontID int32, in
 			out = append(out, glyphExtent{Start: x, End: x + cw})
 		}
 		x += cw + c.spacing
+	}
+	if fit := layer.Box.TextFitScale; fit != nil {
+		// The intercepts are of the text before it is scaled about its origin
+		// (TextPainter::ClipDecorationLine, core/paint/text_painter.cc:574-622
+		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		factor := fit.Factor()
+		for i := range out {
+			out[i].Start = inlineStart + (out[i].Start-inlineStart)*factor
+			out[i].End = inlineStart + (out[i].End-inlineStart)*factor
+		}
 	}
 	return out
 }
