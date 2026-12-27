@@ -53,6 +53,9 @@ var elementFromPointGaps = map[string]string{
 	// Nor for one around an inline with a vertical-align, which is not where the
 	// text of the outer one would be.
 	"inline of an inline with vertical-align": "a a a k k",
+	// Nor for one around a smaller text or a block.
+	"inline of a smaller text":                       "a k s k",
+	"inline of an inline with an offset and a block": "a d i k",
 	// The box of an inline is as high as its line, not as its text.
 	"inline with a background in a high line": "a a a",
 	"positioned inline with a line height":    "i i i i k",
@@ -166,6 +169,19 @@ var elementFromPointGaps = map[string]string{
 	"corners of a radio button": "i i i i i",
 	// The resizer of a box is not laid out.
 	"resizer of a textarea under a block": "d d d",
+	// Which boxes are stacking contexts (CreatesStackingContext,
+	// pkg/layout/types.go) leaves out sticky and fixed boxes and those with a
+	// perspective, and has those with backface-visibility: hidden.
+	"sticky box with a z-index in it":         "b b c",
+	"fixed box with a negative z-index in it": "a a",
+	"box with a perspective":                  "a a b",
+	"box with backface-visibility: hidden":    "a b b",
+	// Layout halves the collapsed borders of a table cell in its style too
+	// (pkg/layout/table_borders.go), and so the inset of the rounded corners.
+	"rounded table cell with collapsed borders": "d p p p",
+	// Layout clips a table cell that spans a collapsed row to its border box
+	// (ClipContentToBorderBox, pkg/layout/table_layout.go).
+	"block out of a table cell that spans a collapsed row": "p html html",
 }
 
 // elementsFromPoints returns the names of what document.elementFromPoint
