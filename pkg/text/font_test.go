@@ -229,9 +229,9 @@ func TestFontUprightVerticalAdvancesFallBackPerCharacter(t *testing.T) {
 	}
 	clusters := fc.NewFontForPath(fc.Ahem).ShapeUprightVertical("X"+alpha+"X", 20, nil).Clusters()
 	if wantClusters := []ShapeResultCluster{
-		{Start: 0, End: 1, Advance: want[0], OffsetY: ascentFallback(fc.Ahem, 20), FontPath: fc.Ahem, FontSize: 20},
-		{Start: 1, End: 3, Advance: want[1], OffsetY: ascentFallback(serif, 20), FontPath: serif, FontSize: 20},
-		{Start: 3, End: 4, Advance: want[2], OffsetY: ascentFallback(fc.Ahem, 20), FontPath: fc.Ahem, FontSize: 20},
+		{Start: 0, End: 1, Advance: want[0], OffsetY: ascentFallback(fc.Ahem, 20), FontPath: fc.Ahem},
+		{Start: 1, End: 3, Advance: want[1], OffsetY: ascentFallback(serif, 20), FontPath: serif},
+		{Start: 3, End: 4, Advance: want[2], OffsetY: ascentFallback(fc.Ahem, 20), FontPath: fc.Ahem},
 	}; !slices.Equal(clusters, wantClusters) {
 		t.Errorf("clusters = %v, want %v: one for each character, in its own font's run", clusters, wantClusters)
 	}

@@ -188,17 +188,22 @@ const kSmallCapsFontSizeMultiplier = 0.7
 // CreateScaledFontData, platform/fonts/simple_font_data.cc:293-300 and :311-319
 // @ feb46ee808abee961e9321277b70b55697d3f8ad). The size is the computed one, so
 // neither font-size-adjust nor the size-adjust descriptor of @font-face changes
-// it: the path returned is of the font without them.
+// it.
 func (f *Font) smallCapsFontData(fontPath string, description FontDescription) simpleFontData {
 	fc := &f.fontFallbackList.fc
 	computedSize := description.Size
 	if fc.hasSizeAdjust() {
 		computedSize = fc.sizeAdjust.computedSize
 	}
-	return simpleFontData{platformData: fontPlatformData{
-		fontPath: withoutSizeAdjust(UnsizedFontPath(fontPath)),
-		size:     math.Round(float64(float32(computedSize) * kSmallCapsFontSizeMultiplier)),
-	}}
+	return scaledFontData(fontPath, math.Round(float64(float32(computedSize)*kSmallCapsFontSizeMultiplier)))
+}
+
+// scaledFontData is the font at fontPath at size, whatever sizes its path has it
+// adjusted to: SimpleFontData::CreateScaledFontData, platform/fonts/
+// simple_font_data.cc:311-319 @ feb46ee808abee961e9321277b70b55697d3f8ad, which
+// works the size out itself.
+func scaledFontData(fontPath string, size float64) simpleFontData {
+	return simpleFontData{platformData: fontPlatformData{fontPath: withoutSizeAdjust(UnsizedFontPath(fontPath)), size: size}}
 }
 
 // HasXHeight reports that the font has a usable x-height. Mirrors

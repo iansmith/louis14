@@ -1,6 +1,7 @@
 package text
 
 import (
+	"fmt"
 	"os"
 	"reflect"
 	"slices"
@@ -515,5 +516,34 @@ func TestWithoutSizeAdjust(t *testing.T) {
 	latin := latinFont().PrimaryFontPath()
 	if got := withoutSizeAdjust(latin + position); got != latin+position {
 		t.Errorf("path = %q, want %q", got, latin+position)
+	}
+}
+
+// A synthesized small capital of an emphasis mark is as large as the mark
+// (ShapeResult::EmphasisMarkGlyphData, shape_result.cc:1081-1093 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and neither result is taken for the
+// other's: nothing that one Font shapes at one size as text and as a mark is
+// shared, whichever comes first.
+func TestSmallCapsOfEmphasisMark(t *testing.T) {
+	for _, subpixel := range []bool{true, false} {
+		for _, markFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("subpixel positioning %v, mark first %v", subpixel, markFirst), func(t *testing.T) {
+				t.Cleanup(SetSubpixelPositioning(subpixel))
+				font := DefaultFontConfig().NewFontForPath(bundled("LiberationSerif-Regular.ttf")).withVariantCaps(FontVariantCapsSmallCaps, false)
+				for _, mark := range []bool{markFirst, !markFirst, markFirst} {
+					for _, orientation := range []css.FontOrientation{css.FontOrientationHorizontal, css.FontOrientationVerticalUpright} {
+						size := 13.0 // lroundf(19 * 0.7)
+						if mark {
+							size = 19
+						}
+						checkCaps(t, font, FontDescription{Size: 19, Orientation: orientation, EmphasisMark: mark}, "Ab", []capsRun{{1, 19, "A", "", nil}, {2, size, "B", "", nil}})
+					}
+					// The cached width is that of text.
+					if got, want := font.MeasureText("b", 19, nil), font.withVariantCaps(FontVariantCapsNormal, false).MeasureText("B", 13, nil); got != want {
+						t.Errorf("b is %v wide as text, want %v", got, want)
+					}
+				}
+			})
+		}
 	}
 }

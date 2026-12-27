@@ -41,11 +41,13 @@ type Font struct {
 	// not in the shaper's FontDescription because the fonts text is shaped
 	// with depend on it, so it is part of cacheKeyID.
 	variantEmoji css.FontVariantEmoji
-	// variantCaps is FontDescription::VariantCaps, which the shaper applies font
-	// by font: with the font's features, or with capitals of a smaller size where
-	// it has none. noSynthesisSmallCaps is font-synthesis-small-caps: none
-	// (kNoneFontSynthesisSmallCaps), false where variantCaps is normal. They are
-	// on the Font, and in cacheKeyID, for the reason variantEmoji is.
+	// variantCaps is FontDescription::VariantCaps (platform/fonts/
+	// font_description.h:239 @ feb46ee808abee961e9321277b70b55697d3f8ad), which the
+	// shaper applies font by font: with the font's features, or with capitals of a
+	// smaller size where it has none. noSynthesisSmallCaps is
+	// font-synthesis-small-caps: none (kNoneFontSynthesisSmallCaps, :117-119 of
+	// that file), false where variantCaps is normal. They are on the Font, and in
+	// cacheKeyID, for the reason variantEmoji is.
 	variantCaps          FontVariantCaps
 	noSynthesisSmallCaps bool
 	// textSpacingTrim is FontDescription::text_spacing_trim_ (platform/fonts/

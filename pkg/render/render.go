@@ -498,7 +498,7 @@ func (r *Renderer) recordFont(fontID int32, key fontCacheKey) {
 // fontPath and fontSize are the font the text is set in, where they are not what
 // the font ID tells and the layer has: a font ID is that of a whole number of
 // pixels, and of every path of a face (openFont). "" is the path the font ID was
-// opened with, and 0 the layer's size, which an emphasis mark has not.
+// opened with, and 0 the layer's size, which all text has but an emphasis mark.
 type fontFeatureInputs struct {
 	features        []textshape.FontFeature
 	settings        []textshape.FontFeature
@@ -4910,8 +4910,11 @@ func (in fontFeatureInputs) sizeInFont(key fontCacheKey) float64 {
 	if text.SubpixelPositioning() || in.layer == nil {
 		return float64(key.size)
 	}
-	return cmp.Or(in.fontSize, in.layer.FontSize)
+	return in.size()
 }
+
+// size is the size of in's text.
+func (in fontFeatureInputs) size() float64 { return cmp.Or(in.fontSize, in.layer.FontSize) }
 
 // shapeResultCovers reports whether result is the shape result of a text of
 // n bytes. The box of a part of a fragment that is painted as strings
@@ -5004,7 +5007,7 @@ func (r *Renderer) shapeVariantCaps(str string, in fontFeatureInputs) *text.Shap
 		// The shaper mirrors the characters itself.
 		logical, start, direction = layer.visualText(str), in.start-len(str), geometry.DirectionRTL
 	}
-	description := text.FontDescription{Size: layer.FontSize, Features: slices.Concat(in.alternates, in.features)}
+	description := text.FontDescription{Size: in.size(), Features: slices.Concat(in.alternates, in.features), EmphasisMark: in.fontSize != 0}
 	if in.uprightVertical {
 		description.Orientation = css.FontOrientationVerticalUpright
 	}
@@ -5019,10 +5022,8 @@ func (r *Renderer) shapeVariantCaps(str string, in fontFeatureInputs) *text.Shap
 }
 
 // shapeVariantCapsMark is shapeVariantCaps of an emphasis mark of in's text, as
-// it is drawn: its first glyph alone, at in.fontSize. A small capital is as large
-// as any other mark. Mirrors ShapeResult::EmphasisMarkGlyphData, which is the
-// first glyph with the EmphasisMarkFontData of its run's font
-// (platform/fonts/shaping/shape_result.cc:1081-1093 @
+// it is drawn: its first glyph alone (ShapeResult::EmphasisMarkGlyphData,
+// platform/fonts/shaping/shape_result.cc:1081-1093 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *Renderer) shapeVariantCapsMark(mark string, in fontFeatureInputs) *text.ShapeResult {
 	result := r.shapeVariantCaps(mark, in)
@@ -5030,21 +5031,13 @@ func (r *Renderer) shapeVariantCapsMark(mark string, in fontFeatureInputs) *text
 		return nil
 	}
 	first := slices.IndexFunc(result.Runs, func(run text.ShapeResultRun) bool { return len(run.Glyphs) > 0 })
-	if first < 0 {
-		return result
+	if first >= 0 {
+		result.Runs = result.Runs[first : first+1]
+		run := &result.Runs[0]
+		run.Glyphs, run.Width = run.Glyphs[:1], run.Glyphs[0].Advance
+		result.Width = run.Width
 	}
-	run := result.Runs[first]
-	glyph, scale := run.Glyphs[0], in.fontSize/run.FontSize
-	for _, length := range []*float64{&glyph.Advance, &glyph.OffsetX, &glyph.OffsetY} {
-		*length *= scale
-		if !text.SubpixelPositioning() {
-			*length = math.Round(*length)
-		}
-	}
-	run.FontSize, run.Glyphs, run.Width = in.fontSize, []text.ShapeResultGlyph{glyph}, glyph.Advance
-	drawn := *result
-	drawn.Runs, drawn.Width = []text.ShapeResultRun{run}, run.Width
-	return &drawn
+	return result
 }
 
 // emphasisMark returns the advance of mark, an emphasis mark of in's text set
@@ -6762,7 +6755,7 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []emp
 	r.dc.Push()
 	defer r.dc.Pop()
 	r.setColor(layer.TextEmphasisColor)
-	var markAdvance float64
+	markAdvance, draw := r.emphasisMark(mark, emphFontID, markInputs)
 	markCenter := layer.markCenter
 	var drawMark func(inline float64)
 	if geometry.central && ((layer.IsVerticalText && !layer.isSideways()) || strings.ContainsFunc(mark, text.IsUprightInMixedVertical)) {
@@ -6780,6 +6773,7 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []emp
 		if !inCaps {
 			upright = r.fontOfLayer(layer).ShapeUprightVertical(mark, emphFontSize, layer.FontFeatures)
 		}
+		markAdvance = 0
 		for i, c := range upright.Clusters() {
 			markAdvance += c.Advance
 			if i == 0 {
@@ -6787,22 +6781,18 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []emp
 			}
 		}
 		markCenter = func(advance float64) float64 { return advance / 2 }
-		horizontalAdvance, draw := r.emphasisMark(mark, emphFontID, markInputs)
 		markX := screenX + float64(annotH) - markBaseline
 		if inCaps {
-			offsetX := -horizontalAdvance / 2
-			if !text.SubpixelPositioning() {
-				offsetX = math.Round(offsetX)
+			markX += verticalBaselineXOffset(markFontPath, emphFontSize, nil)
+			if upright.NumGlyphs() > 0 {
+				markX += upright.Runs[0].Glyphs[0].OffsetX
 			}
-			markX += verticalBaselineXOffset(markFontPath, emphFontSize, nil) + offsetX
 		} else {
 			markX += r.uprightClusterX(mark, markFontPath, nil, emphFontID, emphFontSize, markInputs)
 		}
 		drawMark = func(inline float64) { draw(markX, math.Round(box.Y+inline+markOffsetY)) }
 	} else {
 		// The mark is horizontal text on a canvas turned as the text's is.
-		var draw func(x, y float64)
-		markAdvance, draw = r.emphasisMark(mark, emphFontID, markInputs)
 		line := concatRelativeToPhysical(r.dc, &layout.Box{X: screenX, Y: box.Y, Width: float64(annotH), Height: box.Height}, layer.IsSidewaysLR)
 		drawMark = func(inline float64) { draw(line.X+inline, line.Y+markBaseline) }
 	}

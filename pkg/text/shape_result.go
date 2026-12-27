@@ -66,8 +66,8 @@ type ShapeResultRun struct {
 	// FontPath is the font the run's glyphs belong to (font_data_).
 	FontPath string
 	// FontSize is the size to open FontPath at (font_data_'s): the style's, or a
-	// smaller one for synthesized small capitals. 0 in a run that is not drawn,
-	// a tab's.
+	// smaller one for synthesized small capitals. 0 for tabs in a font without a
+	// glyph for the space (CreateForTabulationCharacters), which are not drawn.
 	FontSize float64
 	// StartIndex and NumCharacters are the run's text (start_index_,
 	// num_characters_).
@@ -432,8 +432,8 @@ var emphasisMarkFontPaths sync.Map
 // End are byte offsets of the shaped text, Advance the sum of the glyphs'
 // advances, Spacing and SpacingBefore how much of that is space on the right and
 // on the left of the glyphs (ShapeResult.ApplySpacing and ApplyExpansion),
-// OffsetY the first glyph's (ShapeResultGlyph.OffsetY), FontPath and FontSize the
-// font of the run the cluster is in.
+// OffsetY the first glyph's (ShapeResultGlyph.OffsetY), FontPath the run's the
+// cluster is in.
 type ShapeResultCluster struct {
 	Start, End    int
 	Advance       float64
@@ -441,7 +441,6 @@ type ShapeResultCluster struct {
 	SpacingBefore float64
 	OffsetY       float64
 	FontPath      string
-	FontSize      float64
 }
 
 // Clusters returns the result's clusters in the text's order, whatever the
@@ -476,7 +475,7 @@ func (r *ShapeResultRun) appendClusters(clusters []ShapeResultCluster) []ShapeRe
 			}
 			clusters[n-1].End = g.CharacterIndex
 		}
-		clusters = append(clusters, ShapeResultCluster{Start: g.CharacterIndex, End: r.EndIndex(), Advance: g.Advance, Spacing: g.spacing, SpacingBefore: g.spacingBefore, OffsetY: g.OffsetY, FontPath: r.FontPath, FontSize: r.FontSize})
+		clusters = append(clusters, ShapeResultCluster{Start: g.CharacterIndex, End: r.EndIndex(), Advance: g.Advance, Spacing: g.spacing, SpacingBefore: g.spacingBefore, OffsetY: g.OffsetY, FontPath: r.FontPath})
 	}
 	return clusters
 }
