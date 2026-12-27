@@ -480,3 +480,65 @@ test("multicol area fragments",
 		c.scrollLeft=10; at();
 		i.style.scrollSnapAlign='end'; at();
 	});
+
+// Focus decides between areas when the container snaps again, but does not make
+// it snap.
+test("focus alone does not snap",
+	"#c{scroll-snap-type:both mandatory}" + scattered,
+	"<div id=c><div id=w><div id=p tabindex=0 style='left:250px;top:50px;width:200px'></div><div id=q tabindex=0 style='left:250px;top:250px;width:150px;height:150px'></div></div></div>",
+	({ c, p, q }) => {
+		c.scrollTo(200,50); at();
+		q.focus({preventScroll:true}); at();
+		c.style.color='red'; at();
+		p.style.width='201px'; at();
+	});
+
+// A container that comes back has not snapped to anything yet.
+for (const [id, property, value] of [["c", "display", "none"], ["c", "display", "contents"], ["c", "overflow", "visible"],
+	["c", "scrollSnapType", "none"], ["o", "display", "none"]]) {
+	test("container with " + property + " " + value + " on " + id + " in between",
+		"#c{scroll-snap-type:y mandatory;overflow-anchor:none} #c>*{height:80px;scroll-snap-align:start}",
+		"<div id=o><div id=c><div id=p></div><div></div><div></div><div></div></div></div>",
+		ids => {
+			ids.c.scrollTop=80; at();
+			ids[id].style[property]=value; at();
+			ids.p.style.height='200px'; at();
+			ids[id].style[property]=''; at();
+		});
+}
+
+test("half a pixel right to left",
+	"#c{scroll-snap-type:x mandatory;direction:rtl} #w{display:flow-root;width:301px;height:50px} #i{width:51px;height:50px;margin-right:75px;scroll-snap-align:center}",
+	"<div id=c><div id=w><div id=i></div></div></div>",
+	({ c, i }) => {
+		c.scrollLeft=-60; at();
+		i.style.marginRight='76px'; at();
+	});
+
+// With or without snapping, an offset is whole pixels.
+for (const direction of ["ltr", "rtl"]) {
+	test("whole pixels " + direction,
+		"#c{direction:" + direction + "} #w{width:301px;height:301.5px}",
+		"<div id=c><div id=w></div></div>",
+		({ c }) => {
+			const s = direction == "rtl" ? -1 : 1;
+			for (let i=0;i<3;i++) { c.scrollBy(s*0.4,0.4); at(); }
+			for (let i=0;i<3;i++) { c.scrollBy(s*0.6,0.6); at(); }
+			for (const v of [50.4,50.5]) {
+				c.scrollLeft=s*v; c.scrollTop=v; at();
+				c.scrollTo(0,0); c.scrollTo(s*v,v); at();
+				c.scrollTo(0,0); c.scrollBy(s*v,v); at();
+			}
+			c.scrollTo(s*1000,1000); at();
+		});
+}
+
+test("scrollTo rounds before it snaps",
+	"#c{scroll-snap-type:x mandatory;display:flex} #c>*{flex:none;width:100px;height:50px;scroll-snap-align:start}",
+	"<div id=c><div></div><div></div><div></div></div>",
+	({ c }) => {
+		for (const v of [50,50.4]) {
+			c.scrollLeft=v; at();
+			c.scrollTo(v,0); at();
+		}
+	});

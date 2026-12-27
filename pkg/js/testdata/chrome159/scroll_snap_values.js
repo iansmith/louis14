@@ -29,6 +29,14 @@ values("scroll-padding-inline-start", "3px", "-3px");
 values("scroll-margin-inline", "1px 2px", "1px 1px", "1%");
 values("scroll-margin-block", "-1px");
 values("scroll-margin-block-end", "2em", "2%");
+// A value with an env() is kept as written, whatever is substituted for it; an
+// env() without a name is invalid.
+values("scroll-padding-top", "env(safe-area-inset-top)", "calc(env(safe-area-inset-top, 3px) + 5px)");
+values("scroll-padding", "env(safe-area-inset-top) 2px");
+values("scroll-margin", "1px ENV(nope, 2px)");
+values("scroll-margin-top", "env(nope)", "env(nope, red)", "env()");
+values("scroll-snap-type", "env(nope, x) mandatory");
+values("width", "env(nope, 3px)", "env(nope, red)", "env()");
 
 // The computed values under a style.
 function computed(cssText, ...properties) {
