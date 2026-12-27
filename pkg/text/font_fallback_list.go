@@ -215,9 +215,10 @@ func isFamilyFromSettings(entry string) bool {
 // primary font gave. So are an @font-face face
 // (getFaceFontData) and a font of the settings
 // (CSSFontSelector::GetFontData, core/css/css_font_selector.cc:247-266 @
-// both). A family listed by name is not found there, and
-// FontFallbackList::GetFontData asks the FontCache for it with the unchanged
-// description, the primary font's size (platform/fonts/
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :248-267 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A family listed by name is not
+// found there, and FontFallbackList::GetFontData asks the FontCache for it
+// with the unchanged description, the primary font's size (platform/fonts/
 // font_fallback_list.cc:168-174 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b);
 // so are the last resort font (:191-194) and the system's fallback for a
 // character (platform/fonts/font_fallback_iterator.cc:233 and :279 @ the
@@ -270,7 +271,9 @@ func (l *FontFallbackList) sizedAt(fontPath string, ownSize float64) string {
 
 // ownAspectSize is the size that font-size-adjust gives the font at fontPath
 // by its own aspect value, and false when it gives none
-// (FontSizeFunctions::MetricsMultiplierAdjustedFontSize).
+// (FontSizeFunctions::MetricsMultiplierAdjustedFontSize, core/css/
+// font_size_functions.cc:281-297 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b
+// and @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (l *FontFallbackList) ownAspectSize(fontPath string) (float64, bool) {
 	size := l.fc.sizeAdjust
 	if !l.fc.hasSizeAdjust() || !size.adjust.IsActive() {
