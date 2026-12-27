@@ -13,7 +13,7 @@ import (
 // toggleEvent is blink::ToggleEvent (events/toggle_event.h), reached through
 // the generated binding of bindings.ToggleEvent. Its source is domEvent's
 // relatedTarget too, which shapes its path (ToggleEvent::DispatchEvent,
-// events/toggle_event.cc:82-89).
+// events/toggle_event.cc:71-75).
 type toggleEvent struct {
 	domEvent
 	oldState, newState string
@@ -30,7 +30,7 @@ func (ev *toggleEvent) NewStateAttr() string { return ev.newState }
 
 // SourceAttr is the source for the listener that reads it, and for the
 // document's where there is none (ToggleEvent::source, events/toggle_event.cc:
-// 67-69, and Event::Retarget, dom/events/event.cc:296-307).
+// 63-65, and Event::Retarget, dom/events/event.cc:296-307).
 func (ev *toggleEvent) SourceAttr() bindings.Element {
 	if ev.source == nil {
 		return nil
@@ -42,7 +42,7 @@ func (ev *toggleEvent) SourceAttr() bindings.Element {
 	return ctx.elementProxy(retarget(current.TreeScope(), ev.source))
 }
 
-// constructToggleEvent is the constructor (events/toggle_event.cc:36-49). The
+// constructToggleEvent is the constructor (events/toggle_event.cc:38-51). The
 // binding has converted the members of the dictionary, but for the source,
 // for whose type it has no interface.
 func (ctx *domContext) constructToggleEvent(typ string, init bindings.ToggleEventInit) *toggleEvent {
@@ -50,7 +50,7 @@ func (ctx *domContext) constructToggleEvent(typ string, init bindings.ToggleEven
 	if source, ok := (*init.Source).(*goja.Object); ok {
 		ev.source = ctx.unwrapNode(source)
 		if ev.source == nil || ev.source.Type != html.ElementNode {
-			throwTypeError(ctx.vm, failedToConstruct("ToggleEvent")+"Failed to read the 'source' property from 'ToggleEventInit': Failed to convert value to 'Element'.")
+			ctx.throwInitMemberNotConverted("ToggleEvent", "source", "Element")
 		}
 		ev.relatedTarget = ev.source
 	}

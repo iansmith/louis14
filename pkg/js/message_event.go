@@ -66,9 +66,7 @@ func (ev *messageEvent) InitMessageEvent(typ string, bubbles, cancelable bool, d
 // the types it has no interface for.
 func (ctx *domContext) constructMessageEvent(typ string, init bindings.MessageEventInit) *messageEvent {
 	vm, context := ctx.vm, failedToConstruct("MessageEvent")
-	notConverted := func(member, iface string) {
-		throwTypeError(vm, context+"Failed to read the '"+member+"' property from 'MessageEventInit': Failed to convert value to '"+iface+"'.")
-	}
+	notConverted := func(member, iface string) { ctx.throwInitMemberNotConverted("MessageEvent", member, iface) }
 	if len(*init.Ports) > 0 {
 		notConverted("ports", "MessagePort")
 	}
