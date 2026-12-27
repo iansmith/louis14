@@ -4155,8 +4155,10 @@ func expandBorderSides(style *Style, value string, sides ...string) {
 // none | [ <flex-grow> <flex-shrink>? || <flex-basis> ]. CSS-wide keywords are
 // handled by expandShorthand before this runs. Mirrors Flex::ParseShorthand
 // (core/css/properties/shorthands/shorthands_custom.cc:2949-3035 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with which an omitted grow or
-// shrink is 1 and an omitted basis 0.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :3069-3155 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), with which an omitted grow or
+// shrink is 1 and an omitted basis 0%, which is content where the container's
+// main size is indefinite.
 func expandFlexProperty(style *Style, value string) {
 	var grow, shrink, basis string
 	parts := splitShorthandParts(value)
@@ -4184,7 +4186,7 @@ func expandFlexProperty(style *Style, value string) {
 	}
 	style.Set("flex-grow", cmp.Or(grow, "1"))
 	style.Set("flex-shrink", cmp.Or(shrink, "1"))
-	style.Set("flex-basis", cmp.Or(basis, "0"))
+	style.Set("flex-basis", cmp.Or(basis, "0%"))
 }
 
 // isFlexNumber returns true if the value is a unitless number (for flex-grow/flex-shrink),

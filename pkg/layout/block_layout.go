@@ -508,6 +508,15 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			total = previouslyConsumed + geom.BorderBoxSize.BlockSize
 		case hasExplicitBlock:
 			total = explicitBlockSize + fragmentsBorderPadding
+			if geom.hasAutomaticMinBlockSize {
+				// The box's lengths resolve against the edges of all
+				// fragments, whichever of them this one carries.
+				stitched := geom
+				stitched.Border.BlockStart += fragmentsBorderPadding - geom.BlockBorderPadding()
+				stitched.BorderBoxSize.BlockSize = total
+				total, _ = ComputeBlockSizeForFragment(bla.style, wdm, bla.space, stitched,
+					previouslyConsumed+intrinsic-fragmentsBorderPadding)
+			}
 		default:
 			total = previouslyConsumed + intrinsic
 			if maxBlock, ok := ResolveMaxBlockSizeWithIntrinsic(bla.style, wdm, bla.space, geom, contentBlockSize); ok {
@@ -2084,9 +2093,19 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// the box has no bottom border and no bottom padding. When block-size
 	// is explicit (not auto), OR there is border/padding at block-end,
 	// the trailing margin does NOT propagate out as EndMarginStrut.
-	canPropagateBottom := !bla.space.IsNewFormattingContext &&
-		!hasExplicitBlock && !selfCollapsingChildHadClearance &&
-		geom.Border.BlockEnd == 0 && geom.Padding.BlockEnd == 0
+	// trapsEndMargin is whether something other than the block-size keeps
+	// the margin inside the box.
+	trapsEndMargin := bla.space.IsNewFormattingContext || selfCollapsingChildHadClearance ||
+		geom.Border.BlockEnd != 0 || geom.Padding.BlockEnd != 0
+	canPropagateBottom := !hasExplicitBlock && !trapsEndMargin
+	// contentSizesBox is whether the content block-size reaches the box's:
+	// always when that is auto, and as its automatic minimum when it comes
+	// from the aspect-ratio. Under any other explicit block-size blockCursor
+	// lacks the trapped end margin and the floats, which Blink's
+	// intrinsic_block_size_ always takes in (FinishLayout,
+	// block_layout_algorithm.cc:1287-1357 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	contentSizesBox := !hasExplicitBlock || geom.hasAutomaticMinBlockSize
 
 	// Gate A: a fragment that breaks inside adds no trailing margin.
 	// A fragment interrupted by a spanner keeps its trailing margins and
@@ -2110,32 +2129,24 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 		// The strut is reset even when it resolves to nothing: a
 		// discarding strut (DiscardMargins) must not leak out as the end
 		// margin strut, or it would discard the next sibling's margin.
-		if bla.space.IsNewFormattingContext {
-			// BFC roots: trailing margins don't propagate out, and they
-			// extend the auto height (CSS 2.1 §10.6.7).
-			blockCursor += endMargin
-			prevMarginStrut = MarginStrut{} // consumed
-		} else if !canPropagateBottom {
-			if !hasExplicitBlock {
-				// Auto block-size with block-end border/padding: the last child's
-				// margin is trapped inside the parent and extends the auto height
-				// (CSS 2.1 §10.6.3). The margin does not propagate out.
+		if !canPropagateBottom {
+			// A trapped margin extends the content height (CSS 2.1 §10.6.3,
+			// §10.6.7).
+			if bla.space.IsNewFormattingContext || trapsEndMargin && contentSizesBox {
 				blockCursor += endMargin
 			}
-			// Explicit block-size: margin doesn't propagate and doesn't extend
-			// height (the height is already fixed).
-			prevMarginStrut = MarginStrut{}
+			prevMarginStrut = MarginStrut{} // consumed
 		}
 	}
 
 	// Gate B (option-b step 6.4.a, plan §3.3.3): float-clearance
-	// extension for auto block-size is suppressed on the broken path.
+	// extension of the content block-size is suppressed on the broken path.
 	// Same rationale as Gate A. Currently dormant.
 	// CSS 2.1 §10.6.7: For elements that own floats (BFC roots or elements
-	// that contain their own floats), auto block-size extends to clear them.
+	// that contain their own floats), the content block-size extends to clear them.
 	// Elements that only inherit floats from a parent BFC do not extend.
 	// clearedBlock (the content block offset past those floats) is also
-	// computed under an explicit block-size: the table-cell vertical-align
+	// computed when the content does not size the box: the table-cell vertical-align
 	// below measures content extent including floats, as Blink's
 	// intrinsic_block_size_ does for every new formatting context
 	// (block_layout_algorithm.cc:1255-1261 @
@@ -2145,7 +2156,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 		bfcCursor := bfcBlockOrigin + blockCursor
 		clearedBlockBfc := bla.containerBuilder.GetExclusionSpace().ClearanceOffset(css.ClearBoth, layoutunit.FromFloat64Round(bfcCursor), wdm).Float64()
 		clearedBlock = max(blockCursor, clearedBlockBfc-bfcBlockOrigin)
-		if !hasExplicitBlock {
+		if contentSizesBox {
 			blockCursor = clearedBlock
 		}
 	}
@@ -3157,7 +3168,11 @@ func createsFormattingContext(style *css.Style, nodes ...*LayoutInputNode) bool 
 		return true
 	}
 
-	// overflow != visible on either axis creates a BFC.
+	// A scroll container creates a BFC; overflow: clip alone does not
+	// (LayoutBlockFlow::CreatesNewFormattingContext,
+	// layout_block_flow_hot.cc:18-31 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	// CSS Overflow 3 §3.1: The <body> element's overflow value is propagated
 	// to the viewport (when <html> has overflow:visible), so the body element
 	// itself does NOT establish a BFC from its overflow property.
@@ -3165,7 +3180,7 @@ func createsFormattingContext(style *css.Style, nodes ...*LayoutInputNode) bool 
 	if len(nodes) > 0 && nodes[0] != nil && nodes[0].DOMNode != nil {
 		isBody = nodes[0].DOMNode.TagName == "body"
 	}
-	if !isBody && (style.GetOverflowX() != css.OverflowVisible || style.GetOverflowY() != css.OverflowVisible) {
+	if !isBody && style.IsScrollContainer() {
 		return true
 	}
 

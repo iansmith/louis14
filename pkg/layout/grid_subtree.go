@@ -1273,13 +1273,13 @@ func (gla *GridLayoutAlgorithm) computeGridGeometryWithSubgrids(tree *gridSizing
 
 	// The additional passes (grid_layout_algorithm.cc:443-506 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
-	wasIndefinite := gla.gridAvailableSize.BlockSize == Indefinite
+	hasNewBlockSize := gla.resolvesToNewBlockSize(geom, resolvedBlockSize)
 	gla.gridAvailableSize.BlockSize = resolvedBlockSize
-	if needsAdditionalPass || wasIndefinite && gla.rowsDependOnAvailableSize(root.rowTracks) {
+	if needsAdditionalPass || hasNewBlockSize && gla.rowsDependOnAvailableSize(root.rowTracks) {
 		tree.resizeTracks(true, gridSizingLayout)
 		tree.resizeTracks(false, gridSizingLayout)
 	} else {
-		if wasIndefinite {
+		if hasNewBlockSize {
 			root.finalizeTracks(false)
 		}
 		if tree.columnSubtreeNeedsAdditionalPass() {
