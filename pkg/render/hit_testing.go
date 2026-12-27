@@ -3,6 +3,7 @@ package render
 import (
 	"math"
 	"slices"
+	"strings"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
@@ -288,29 +289,32 @@ func (h *hitTester) insideOwnClip(layer *PaintLayer, kind clipNodeKind) bool {
 	return location.intersectsRounded(PixelSnappedContouredInnerBorder(layer.BorderRadius, fragmentRect(box), toLayoutStrut(box.Border)))
 }
 
-// insideClipPath reports whether the point is inside layer's clip-path
-// (ClipPathClipper::HitTest, core/paint/clip_path_clipper.cc:489-530 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose reference box is not pixel
-// snapped here. The shapes are those applyClipPath clips to.
+// insideClipPath reports whether the point is inside layer's clip-path, whose
+// reference box is not pixel snapped here.
 func (h *hitTester) insideClipPath(layer *PaintLayer) bool {
+	// The user space of a CSS box starts at the top left of its reference box
+	// (UserSpaceToClipPathTransform, core/paint/clip_path_clipper.cc:459-473 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	ref := layer.clipPathReferenceBox()
 	point := h.boxState(layer.Box).location.point
-	if layer.ClipPath.Type == css.ClipPathReference {
-		clipper, _ := h.r.lookupSVGResources().LookupClipper(layer.ClipPath.ReferenceID)
+	return h.clipPathContains(layer.ClipPath, geometry.NewRectF(0, 0, ref.Width(), ref.Height()), geometry.PointF{X: point.X - ref.X(), Y: point.Y - ref.Y()})
+}
+
+// clipPathContains reports whether p, in the user space of an element with the
+// reference box ref, is inside clipPath (ClipPathClipper::HitTest,
+// core/paint/clip_path_clipper.cc:489-530 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (h *hitTester) clipPathContains(clipPath *css.ClipPath, ref geometry.RectF, p geometry.PointF) bool {
+	if clipPath.Type == css.ClipPathReference {
+		clipper, _ := h.r.lookupSVGResources().LookupClipper(clipPath.ReferenceID)
 		if clipper == nil || clipper.CycleState() == svg.SVGCycleHasCycle {
 			return true
 		}
-		if !clipper.HasContent() {
-			return false
-		}
-		// Content that is not one path is not tested: it clips to the
-		// bounding box of what it draws (applySVGClipPathContent).
-		path, ok := clipper.AsPath(ref)
-		return !ok || svgPathContains(&path, point)
+		return h.clipContentContains(clipper, ref, p)
 	}
 
-	x, y := point.X-ref.X(), point.Y-ref.Y()
-	cp := layer.ClipPath.ResolveClipPath(ref.Width(), ref.Height())
+	x, y := p.X-ref.X(), p.Y-ref.Y()
+	cp := clipPath.ResolveClipPath(ref.Width(), ref.Height())
 	switch cp.Type {
 	case css.ClipPathCircle:
 		return math.Hypot(x-cp.Cx, y-cp.Cy) <= cp.Radius
@@ -328,7 +332,7 @@ func (h *hitTester) insideClipPath(layer *PaintLayer) bool {
 			}
 			polygon.Segments = append(polygon.Segments, svg.PathSegment{Kind: kind, End: geometry.PointF{X: cp.Points[i], Y: cp.Points[i+1]}})
 		}
-		return svgPathContains(&polygon, geometry.PointF{X: x, Y: y})
+		return svgPathWinding(&polygon, geometry.PointF{X: x, Y: y}) != 0
 	case css.ClipPathInset:
 		top, right, bottom, left := cp.Insets[0], cp.Insets[1], cp.Insets[2], cp.Insets[3]
 		inset := FloatRoundedRect{
@@ -341,9 +345,90 @@ func (h *hitTester) insideClipPath(layer *PaintLayer) bool {
 	return true
 }
 
-// svgPathContains reports whether p is inside path under the nonzero winding
-// rule (Path::Contains).
-func svgPathContains(path *svg.Path, p geometry.PointF) bool {
+// clipContentContains reports whether p, in the user space clipper is referenced
+// from, is inside what the <clipPath> contains (LayoutSVGResourceClipper::
+// HitTestClipContent, core/layout/svg/layout_svg_resource_clipper.cc:250-281 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (h *hitTester) clipContentContains(clipper *svg.SVGResourceClipper, ref geometry.RectF, p geometry.PointF) bool {
+	if !h.insideStyleClipPath(clipper.Style(), ref, ref, p) {
+		return false
+	}
+	// CalculateClipTransform (:238-248).
+	units := resolveGradientPaintTransform(clipper.ClipPathUnits, ref, geometry.Identity())
+	inverse, ok := clipper.Transform.Compose(units).Invert()
+	if !ok {
+		return false
+	}
+	p = inverse.MapPoint(p)
+	return slices.ContainsFunc(clipper.Children, func(child svg.SVGNode) bool { return h.clipChildContains(child, p) })
+}
+
+// clipChildContains reports whether p, in the space of the <clipPath> node is
+// in, is inside node: a shape, or the <use> of one, that is visible
+// (DetermineClipStrategy, layout_svg_resource_clipper.cc:53-105, and
+// LayoutSVGShape::NodeAtPoint, core/layout/svg/layout_svg_shape.cc:535-573, both
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Text has no size before it is
+// painted, so all points are inside it.
+func (h *hitTester) clipChildContains(node svg.SVGNode, p geometry.PointF) bool {
+	// local maps p into the space of node, and reports whether it is in node's
+	// own clip-path.
+	local := func(style *css.Style, viewport geometry.SizeF) (geometry.PointF, bool) {
+		inverse, ok := svg.ElementTransform(node, style, viewport).Invert()
+		if !ok {
+			return p, false
+		}
+		p := inverse.MapPoint(p)
+		return p, h.insideStyleClipPath(style, node.ObjectBoundingBox(), node.StrokeBoundingBox(), p)
+	}
+	switch n := node.(type) {
+	case *svg.SVGShape:
+		if !styleIsVisible(n.Style) {
+			return false
+		}
+		p, inside := local(n.Style, n.Viewport)
+		if !inside {
+			return false
+		}
+		winding := svgPathWinding(&n.Path, p)
+		if n.Style != nil {
+			if rule, _ := n.Style.Get("clip-rule"); strings.EqualFold(rule, "evenodd") {
+				return winding%2 != 0
+			}
+		}
+		return winding != 0
+	case *svg.SVGContainer:
+		if n.TagName != "use" {
+			return false
+		}
+		p, inside := local(n.Style, n.Viewport)
+		return inside && slices.ContainsFunc(n.Children, func(child svg.SVGNode) bool { return h.clipChildContains(child, p) })
+	case *svg.SVGText:
+		return styleIsVisible(n.Style)
+	}
+	return false
+}
+
+// insideStyleClipPath reports whether p is inside the clip-path of style, if it
+// has one: that of an SVG element, whose reference box is fillBox for a url()
+// and strokeBox for a shape (ClipPathClipper::CalcLocalReferenceBox,
+// clip_path_clipper.cc:364-387 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (h *hitTester) insideStyleClipPath(style *css.Style, fillBox, strokeBox geometry.RectF, p geometry.PointF) bool {
+	if style == nil {
+		return true
+	}
+	clipPath := style.GetClipPath()
+	if clipPath == nil {
+		return true
+	}
+	ref := strokeBox
+	if clipPath.Type == css.ClipPathReference {
+		ref = fillBox
+	}
+	return h.clipPathContains(clipPath, ref, p)
+}
+
+// svgPathWinding returns how many times path winds around p (Path::Contains).
+func svgPathWinding(path *svg.Path, p geometry.PointF) int {
 	winding := 0
 	var start, current geometry.PointF
 	lineTo := func(to geometry.PointF) {
@@ -392,7 +477,7 @@ func svgPathContains(path *svg.Path, p geometry.PointF) bool {
 		}
 	}
 	lineTo(start)
-	return winding != 0
+	return winding
 }
 
 // hitTestLayer hit tests layer and everything it paints, front to back
@@ -446,14 +531,14 @@ func (h *hitTester) hitTestLayer(layer *PaintLayer, zOffset *float64) *html.Node
 	if consider(h.hitTestOverflowControls(layer), false) {
 		return candidate
 	}
-	positive, negative, flow := stackingChildren(layer)
+	positive, negative := stackingChildren(layer)
 	for _, c := range slices.Backward(positive) {
 		if consider(h.hitTestLayer(c, zOffsetForDescendants), depthSort) {
 			return candidate
 		}
 	}
 	for phase := hitTestForeground; phase <= hitTestDescendantBlockBackgrounds; phase++ {
-		if hit := h.hitTestContents(layer, flow, phase); hit != nil {
+		if hit := h.hitTestContents(layer, phase); hit != nil {
 			if consider(hit, false) {
 				return candidate
 			}
@@ -465,36 +550,49 @@ func (h *hitTester) hitTestLayer(layer *PaintLayer, zOffset *float64) *html.Node
 			return candidate
 		}
 	}
-	consider(h.hitTestContents(layer, flow, hitTestSelfBlockBackground), false)
+	consider(h.hitTestContents(layer, hitTestSelfBlockBackground), false)
 	return candidate
 }
 
 // stackingChildren returns the layers in layer's stacking context that are
-// tested before and after its own content, in paint order, and its other flow
-// children. The paint tree keeps the stacking contexts among the children of a
-// box that preserves 3D with its flow children (collectContextUnits).
-func stackingChildren(layer *PaintLayer) (positive, negative, flow []*PaintLayer) {
-	if !layer.Box.Preserves3D() || !slices.ContainsFunc(layer.FlowChildren, isStackedFlowChild) {
-		return slices.Concat(layer.AutoZero, layer.PositiveZ), layer.NegativeZ, layer.FlowChildren
+// tested before and after its own content, in paint order. The paint tree keeps
+// the stacking contexts among the children of a box that preserves 3D with its
+// flow children and floats (collectContextUnits).
+func stackingChildren(layer *PaintLayer) (positive, negative []*PaintLayer) {
+	if !hasStackedChild(layer, layer.FlowChildren) && !hasStackedChild(layer, layer.FloatChildren) {
+		return slices.Concat(layer.AutoZero, layer.PositiveZ), layer.NegativeZ
 	}
 	stacked := &PaintLayer{
 		NegativeZ: slices.Clone(layer.NegativeZ),
 		AutoZero:  slices.Clone(layer.AutoZero),
 		PositiveZ: slices.Clone(layer.PositiveZ),
 	}
-	for _, c := range layer.FlowChildren {
-		if isStackedFlowChild(c) {
+	for _, c := range slices.Concat(layer.FlowChildren, layer.FloatChildren) {
+		if isStackedChild(c) {
 			stacked.addToZOrderList(c)
-		} else {
-			flow = append(flow, c)
 		}
 	}
 	stacked.sortZLists()
-	return slices.Concat(stacked.AutoZero, stacked.PositiveZ), stacked.NegativeZ, flow
+	return slices.Concat(stacked.AutoZero, stacked.PositiveZ), stacked.NegativeZ
 }
 
-// isStackedFlowChild reports whether the flow child c is a stacking context.
-func isStackedFlowChild(c *PaintLayer) bool {
+// unstacked returns those of children, the flow children or the floats of layer,
+// that stackingChildren does not have.
+func unstacked(layer *PaintLayer, children []*PaintLayer) []*PaintLayer {
+	if !hasStackedChild(layer, children) {
+		return children
+	}
+	return slices.DeleteFunc(slices.Clone(children), isStackedChild)
+}
+
+// hasStackedChild reports whether stackingChildren has one of children, the flow
+// children or the floats of layer.
+func hasStackedChild(layer *PaintLayer, children []*PaintLayer) bool {
+	return len(children) > 0 && layer.Box.Preserves3D() && slices.ContainsFunc(children, isStackedChild)
+}
+
+// isStackedChild reports whether the child c of a layer is a stacking context.
+func isStackedChild(c *PaintLayer) bool {
 	return paintsAsLayer(c) && createsStackingContext(c.Box)
 }
 
@@ -509,9 +607,9 @@ func (h *hitTester) isHitTestCulled(layer *PaintLayer) bool {
 // children, its line boxes, its floats and its own box
 // (HitTestFragmentsWithPhase and BoxFragmentPainter::NodeAtPoint,
 // box_fragment_painter.cc:2433).
-func (h *hitTester) hitTestContents(layer *PaintLayer, flow []*PaintLayer, phase hitTestPhase) *html.Node {
+func (h *hitTester) hitTestContents(layer *PaintLayer, phase hitTestPhase) *html.Node {
 	if !isReplacedForHitTest(layer) {
-		if hit := h.hitTestChildren(layer, flow, phase); hit != nil {
+		if hit := h.hitTestChildren(layer, phase); hit != nil {
 			return hit
 		}
 	}
@@ -541,9 +639,9 @@ func isHitInForeground(layer *PaintLayer) bool {
 }
 
 // hitTestChildren hit tests layer's flow children, line boxes and floats.
-func (h *hitTester) hitTestChildren(layer *PaintLayer, flow []*PaintLayer, phase hitTestPhase) *html.Node {
+func (h *hitTester) hitTestChildren(layer *PaintLayer, phase hitTestPhase) *html.Node {
 	if phase == hitTestFloat {
-		for _, c := range slices.Backward(layer.FloatChildren) {
+		for _, c := range slices.Backward(unstacked(layer, layer.FloatChildren)) {
 			if hit := h.hitTestFloatChild(c); hit != nil {
 				return hit
 			}
@@ -571,7 +669,7 @@ func (h *hitTester) hitTestChildren(layer *PaintLayer, flow []*PaintLayer, phase
 		}
 		return h.hitTestLineBox(layer, line)
 	}
-	for _, c := range slices.Backward(flow) {
+	for _, c := range slices.Backward(unstacked(layer, layer.FlowChildren)) {
 		if line := lineBoxOf(c.Box, layer.Box); line != nil && len(lines) > 0 && lines[len(lines)-1] != line {
 			if at := slices.Index(lines, line); at >= 0 {
 				for _, later := range slices.Backward(lines[at+1:]) {
@@ -627,9 +725,9 @@ func (h *hitTester) hitTestFlowChild(c *PaintLayer, phase hitTestPhase) *html.No
 			return hit
 		}
 	}
-	hit := h.hitTestContents(c, c.FlowChildren, phase)
+	hit := h.hitTestContents(c, phase)
 	if hit == nil && phase == hitTestDescendantBlockBackgrounds {
-		hit = h.hitTestContents(c, c.FlowChildren, hitTestSelfBlockBackground)
+		hit = h.hitTestContents(c, hitTestSelfBlockBackground)
 	}
 	return hit
 }
@@ -749,10 +847,13 @@ func (h *hitTester) takesPointerEvents(node *html.Node) bool {
 		if style == nil {
 			continue
 		}
-		switch value, _ := style.Get("pointer-events"); value {
+		value, _ := style.Get("pointer-events")
+		switch strings.ToLower(value) {
 		case "", "inherit", "unset":
+		case "none":
+			return false
 		default:
-			return value != "none"
+			return true
 		}
 	}
 	return true
@@ -866,7 +967,7 @@ func (h *hitTester) hitTestLineBox(layer *PaintLayer, line *layout.Box) *html.No
 // the float is tested in a later phase than the line
 // (box_fragment_painter.cc:2749-2763).
 func (h *hitTester) hitsFloatOfLine(layer *PaintLayer, line *layout.Box) bool {
-	for _, c := range layer.FloatChildren {
+	for _, c := range unstacked(layer, layer.FloatChildren) {
 		if containingLineBox(c.Box) == line && h.hitTestFloatChild(c) != nil {
 			return true
 		}

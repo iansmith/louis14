@@ -61,10 +61,16 @@ func pointInFrameContentIfVisible(root *layout.Box, x, y float64) bool {
 // found (TreeScope::ElementForHitTest, core/dom/tree_scope.cc:289 @
 // feb46ee808abee961e9321277b70b55697d3f8ad): for a pseudo-element the element
 // it originates from. The node of a generated box is an element named after its
-// pseudo-element ("::before").
+// pseudo-element ("::before"). The alternative text of a broken image is in its
+// user agent shadow tree, whose nodes only layout has.
 func elementForHitTest(node *html.Node) *html.Node {
 	for node != nil && (node.IsPseudoElement() || strings.HasPrefix(node.TagName, "::")) {
 		node = node.Parent
+	}
+	for n := node; n != nil; n = n.Parent {
+		if n.LayoutDisposition == html.LayoutDispositionFallbackContent {
+			return n
+		}
 	}
 	return node
 }
