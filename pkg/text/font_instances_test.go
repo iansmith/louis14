@@ -89,7 +89,7 @@ func registerVariedFace(t *testing.T, fr *FontRegistry, family, file string) (pa
 func closeFontInstances() {
 	openFontInstancesMu.Lock()
 	defer openFontInstancesMu.Unlock()
-	for closeOldestFontInstance(getLayout()) {
+	for closeOldestFontInstance() {
 	}
 }
 

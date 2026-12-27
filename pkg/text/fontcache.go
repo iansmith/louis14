@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -113,7 +114,9 @@ func (e *bufferEntry) registeredFamilies() []string {
 // the name must stand for one font data: under the bare family, a rule that
 // gave the family another file (a script replacing the rule, or a later
 // document in the process) kept opening and measuring the first file, and
-// two rules naming one file shared one set of overrides.
+// two rules naming one file shared one set of overrides. The family is
+// escaped, as it may have any character, also one that means something else in
+// a path: "/" or a separator of a varied or a sized path.
 //
 // No Blink analog: a Blink FontFace owns its font data and
 // CSSFontFace::GetFontData applies its descriptors to it
@@ -133,7 +136,7 @@ func registeredFontFamily(family string, data []byte, face css.FontFaceRule) str
 		}
 	}
 	fmt.Fprintf(h, "|%s", face.FeatureSettings)
-	return fmt.Sprintf("%s.%x", family, h.Sum(nil)[:8])
+	return fmt.Sprintf("%s.%x", url.PathEscape(family), h.Sum(nil)[:8])
 }
 
 // FontRegistry holds fetched @font-face font buffers and applies them to a

@@ -21,8 +21,7 @@ type fontInstance struct {
 }
 
 // openFontInstances holds the instances open in CurrentProvider, by the
-// unsized path and size. Only the provider has the buffers of the @font-face
-// fonts, so every layout that can open one is on it.
+// unsized path and size.
 var (
 	openFontInstances   lruCache[fontIDKey, *fontInstance]
 	openFontInstancesMu sync.Mutex
@@ -34,10 +33,20 @@ var (
 // be asked for each time a text is measured or painted and not kept. A layout
 // learns which font an ID stands for when it opens it itself; that is what
 // is kept here. The zero value is ready for use.
+//
+// A host's layout may be on a provider of its own, of which openFontInstances
+// knows nothing. An instance is opened there for each text, and the renderer
+// closes it after its render, as it does with the other fonts
+// (LayoutIsOnOtherProvider).
 type FontInstances struct {
-	layout textshape.TextLayout
-	opened map[fontIDKey]*fontInstance
+	layout          textshape.TextLayout
+	opened          map[fontIDKey]*fontInstance
+	isOtherProvider bool
 }
+
+// LayoutIsOnOtherProvider reports whether the font of the last Open is in a
+// provider other than CurrentProvider, where the caller is to close it.
+func (f *FontInstances) LayoutIsOnOtherProvider() bool { return f.isOtherProvider }
 
 // Open returns the metrics, with the font ID, of the font of a varied path at
 // size in tl, opening it there if needed. It returns false for the path of
@@ -50,72 +59,110 @@ func (f *FontInstances) Open(tl textshape.TextLayout, fontPath string, size int3
 	openFontInstancesMu.Lock()
 	defer openFontInstancesMu.Unlock()
 	if f.layout != tl {
-		f.layout, f.opened = tl, nil
+		*f = FontInstances{layout: tl}
 	}
 	instance, isOpen := openFontInstances.Get(key)
 	if isOpen && f.opened[key] == instance {
 		return instance.metrics, true
 	}
-	if !isOpen && openFontInstances.Len() >= maxOpenFontInstances {
-		closeOldestFontInstance(tl)
+	family, variant := FontPathToFamilyVariant(key.path)
+	request := textshape.OpenFontRequest{
+		Family: family, Variant: variant, Size: size, Variations: fontVariationsOfPath(key.path),
 	}
-	metrics, err := openFontInstance(tl, key)
+	metrics, err := openInFreeSlot(tl.OpenTemporaryFont, request)
 	if err != nil {
 		return textshape.FontMetrics{}, false
 	}
-	if !isOpen {
-		instance = &fontInstance{metrics: metrics}
-		openFontInstances.Put(key, instance)
+	if !f.isOtherProvider {
+		if !isOpen {
+			instance = openInCurrentProvider(key, request)
+		}
+		if instance == nil || instance.metrics.FontID != metrics.FontID {
+			*f = FontInstances{layout: tl, isOtherProvider: true}
+		}
+	}
+	if f.isOtherProvider {
+		return metrics, true
 	}
 	if f.opened == nil || len(f.opened) >= 2*maxOpenFontInstances {
 		// Most of them are closed. One that is not is opened again.
 		f.opened = make(map[fontIDKey]*fontInstance)
 	}
 	f.opened[key] = instance
-	return instance.metrics, true
+	return metrics, true
 }
 
-// openFontInstance opens the font of key in tl.
-func openFontInstance(tl textshape.TextLayout, key fontIDKey) (textshape.FontMetrics, error) {
-	family, variant := FontPathToFamilyVariant(key.path)
-	request := textshape.OpenFontRequest{
-		Family: family, Variant: variant, Size: key.size, Variations: fontVariationsOfPath(key.path),
+// openInCurrentProvider adds the instance of key to openFontInstances, in
+// place of the oldest one when they are maxOpenFontInstances, and returns nil
+// when it does not open. It takes no slot when a layout on the provider has
+// just opened the font, as the provider gives an open font its ID again.
+func openInCurrentProvider(key fontIDKey, request textshape.OpenFontRequest) *fontInstance {
+	metrics, err := CurrentProvider().OpenTemporaryFont(request, nil)
+	if err != nil {
+		return nil
 	}
-	return openInFreeSlot(tl, tl.OpenTemporaryFont, request)
+	instance := &fontInstance{metrics: metrics}
+	openFontInstances.Put(key, instance)
+	if openFontInstances.Len() > maxOpenFontInstances {
+		closeOldestFontInstance()
+	}
+	return instance
 }
 
 // OpenInFreeSlot opens the font of request, which is no instance of a variable
-// font, with open, a method of tl. While every slot of the provider is taken,
-// the oldest instance gives its own up.
-func OpenInFreeSlot(tl textshape.TextLayout, open func(textshape.OpenFontRequest) (textshape.FontMetrics, error), request textshape.OpenFontRequest) (textshape.FontMetrics, error) {
+// font, with open, a method of a text layout. While every slot of
+// CurrentProvider is taken, the oldest instance gives its own up.
+func OpenInFreeSlot(open func(textshape.OpenFontRequest) (textshape.FontMetrics, error), request textshape.OpenFontRequest) (textshape.FontMetrics, error) {
 	openFontInstancesMu.Lock()
 	defer openFontInstancesMu.Unlock()
-	return openInFreeSlot(tl, open, request)
+	return openInFreeSlot(open, request)
 }
 
 // openInFreeSlot is OpenInFreeSlot for a caller that holds
 // openFontInstancesMu.
-func openInFreeSlot(tl textshape.TextLayout, open func(textshape.OpenFontRequest) (textshape.FontMetrics, error), request textshape.OpenFontRequest) (textshape.FontMetrics, error) {
+func openInFreeSlot(open func(textshape.OpenFontRequest) (textshape.FontMetrics, error), request textshape.OpenFontRequest) (textshape.FontMetrics, error) {
 	metrics, err := open(request)
-	for err != nil && isFontSlotsExhausted(err) && closeOldestFontInstance(tl) {
-		metrics, err = open(request)
+	if err != nil && isFontSlotsExhausted(err) && isCurrentProviderFull() && closeOldestFontInstance() {
+		return open(request)
 	}
 	return metrics, err
 }
 
-// closeOldestFontInstance closes the instance that was not used for the
-// longest time, false when none is open. Two paths may have one font ID, for
-// values that an axis maps to the same place; the last of them closes it.
-func closeOldestFontInstance(tl textshape.TextLayout) bool {
-	oldest, ok := openFontInstances.RemoveOldest()
-	if !ok {
-		return false
+// isCurrentProviderFull reports whether every slot of CurrentProvider is
+// taken. If not, a layout that has no free slot is on another provider.
+func isCurrentProviderFull() bool {
+	provider := CurrentProvider()
+	for fontID := range int32(textshape.MaxFonts) {
+		if provider.Face(fontID) == nil {
+			return false
+		}
 	}
-	for instance := range openFontInstances.Values() {
-		if instance.metrics.FontID == oldest.metrics.FontID {
+	return true
+}
+
+// closeOldestFontInstance closes the instance that was not used for the
+// longest time and frees its slot, false when none is open. Two paths may have
+// one font ID, for values that an axis maps to the same place; the last of
+// them closes it.
+func closeOldestFontInstance() bool {
+	for {
+		oldest, ok := openFontInstances.RemoveOldest()
+		if !ok {
+			return false
+		}
+		if !hasOpenFontInstance(oldest.metrics.FontID) {
+			_ = CurrentProvider().CloseTemporaryFont(oldest.metrics.FontID)
 			return true
 		}
 	}
-	_ = tl.CloseTemporaryFont(oldest.metrics.FontID)
-	return true
+}
+
+// hasOpenFontInstance reports whether an open instance has the font ID.
+func hasOpenFontInstance(fontID int32) bool {
+	for instance := range openFontInstances.Values() {
+		if instance.metrics.FontID == fontID {
+			return true
+		}
+	}
+	return false
 }

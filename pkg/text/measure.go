@@ -241,8 +241,7 @@ func openFontAtSize(fontPath string, fontSize float64) textshape.FontMetrics {
 		return m
 	}
 	family, variant := FontPathToFamilyVariant(fontPath)
-	tl := getLayout()
-	metrics, err := OpenInFreeSlot(tl, tl.OpenFont, textshape.OpenFontRequest{Family: family, Variant: variant, Size: size})
+	metrics, err := OpenInFreeSlot(getLayout().OpenFont, textshape.OpenFontRequest{Family: family, Variant: variant, Size: size})
 	if err != nil {
 		if isFontSlotsExhausted(err) {
 			fontSlotsExhaustedOnce.Do(func() {

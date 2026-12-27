@@ -28,8 +28,9 @@ func (a variationAxis) clampToRange(value float32) float32 {
 // (platform/fonts/opentype/variable_axes_names.cc:19-65 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). HarfBuzz, which reads them there,
 // widens a range that lacks its own default to it
-// (AxisRecord::get_coordinates, src/hb-ot-var-fvar-table.hh:208-214, HarfBuzz
-// main).
+// (AxisRecord::get_coordinates, src/hb-ot-var-fvar-table.hh:208-214 @
+// 316e8022228475d7cf35c2b08f6acd5ebf93da57, the commit Chrome 159 builds with,
+// DEPS:369 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func getVariationAxes(ld *opentype.Loader) []variationAxis {
 	fvar, _, err := tables.ParseFvar(copyOpenTypeTable(ld, tagFvar))
 	if err != nil {

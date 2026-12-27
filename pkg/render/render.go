@@ -88,7 +88,8 @@ type Renderer struct {
 	shapeFeaturesMemo atomic.Pointer[[]shapeFeaturesMemoEntry]
 
 	// tempFontIDs collects the fontIDs that openFont opened during the
-	// current Render call, those of fontInstances aside. Each public Render entry point resets this
+	// current Render call, without those the text package closes
+	// (fontInstances). Each public Render entry point resets this
 	// to empty on entry and defers a closeTempFonts that releases each
 	// ID via dc.CloseTemporaryFont. Permanent-pool fontIDs (returned
 	// by the OpenTemporaryFont permanent-first dedupe) close to a no-op,
@@ -406,8 +407,9 @@ func (r *Renderer) SetCounterStyles(rules []css.CounterStyleRule) {
 // text set in the font, which may not be opened again.
 //
 // An instance of a variable font is asked for each time
-// (text.FontInstances.Open) and is in neither fontCache nor tempFontIDs: its
-// fontID can be another font's later in the same render.
+// (text.FontInstances.Open) and is not in fontCache: its fontID can be another
+// font's later in the same render. The text package closes it, unless it is in
+// a host's own provider.
 func (r *Renderer) openFont(fontPath string, fontSize float64) int32 {
 	// The face is drawn at the size layout measured it at: fontSize with
 	// the face's @font-face size-adjust applied (text.EffectiveFontSize).
@@ -417,6 +419,9 @@ func (r *Renderer) openFont(fontPath string, fontSize float64) int32 {
 	defer r.fontCacheMu.Unlock()
 	tl := r.dc.TextLayout()
 	if metrics, ok := r.fontInstances.Open(tl, fontPath, size); ok {
+		if r.fontInstances.LayoutIsOnOtherProvider() {
+			r.tempFontIDs = append(r.tempFontIDs, metrics.FontID)
+		}
 		r.recordFont(metrics.FontID, key)
 		return metrics.FontID
 	}
@@ -424,7 +429,7 @@ func (r *Renderer) openFont(fontPath string, fontSize float64) int32 {
 		return id
 	}
 	family, variant := text.FontPathToFamilyVariant(fontPath)
-	metrics, err := text.OpenInFreeSlot(tl, tl.OpenTemporaryFont, textshape.OpenFontRequest{Family: family, Variant: variant, Size: size})
+	metrics, err := text.OpenInFreeSlot(tl.OpenTemporaryFont, textshape.OpenFontRequest{Family: family, Variant: variant, Size: size})
 	if err != nil {
 		return -1
 	}
