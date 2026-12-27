@@ -252,10 +252,7 @@ func TestRunSegmenterCombinesIterators(t *testing.T) {
 	for _, text := range segmentationTexts() {
 		scripts := consumeRuns(t, text, NewScriptRunIterator(text).Consume)
 		symbols := consumeRuns(t, text, NewSymbolsIterator(text).Consume)
-		for _, orientation := range []css.FontOrientation{
-			css.FontOrientationHorizontal, css.FontOrientationVerticalRotated,
-			css.FontOrientationVerticalMixed, css.FontOrientationVerticalUpright,
-		} {
+		for _, orientation := range allOrientations {
 			orientations := []orientationRunCase{{text, OrientationKeep}}
 			if orientation == css.FontOrientationVerticalMixed {
 				orientations = consumeRuns(t, text, NewOrientationIterator(text).Consume)

@@ -51,7 +51,7 @@ func TestShapeRangeKeepsKerningOffsets(t *testing.T) {
 	const text = "AVAVA"
 	segments := []RunSegmenterRange{{End: len(text), Script: language.Han}}
 	for _, direction := range bothDirections {
-		result := NewHarfBuzzShaper(text).ShapeSegments(latinFont(), FontDescription{Size: testFontSize}, direction, 0, len(text), segments)
+		result := NewHarfBuzzShaper(text).ShapeSegments(latinFont(), FontDescription{Size: testFontSize}, direction, 0, len(text), segments, ShapeOptions{})
 		if glyphs := visualGlyphs(result); !slices.ContainsFunc(glyphs, func(g testGlyph) bool { return g.offsetX != 0 }) {
 			t.Errorf("direction %v: %q has no x offset: %+v", direction, text, glyphs)
 		}

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 )
 
@@ -17,6 +18,11 @@ import (
 // the byte offsets of louis14.
 
 var bothDirections = []geometry.Direction{geometry.DirectionLTR, geometry.DirectionRTL}
+
+var allOrientations = []css.FontOrientation{
+	css.FontOrientationHorizontal, css.FontOrientationVerticalRotated,
+	css.FontOrientationVerticalMixed, css.FontOrientationVerticalUpright,
+}
 
 const testFontSize = 16
 

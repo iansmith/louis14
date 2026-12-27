@@ -51,13 +51,13 @@ func fontFrom(t *testing.T, font, pattern []byte) []byte {
 	return font[bytes.Index(font, pattern):]
 }
 
-// contextualSpacingData is the font "halt" with its feature palt renamed to
-// feature, chws or vchw. What the feature does is wrong then: it only counts
-// that the font has it.
-func contextualSpacingData(t *testing.T, feature string) simpleFontData {
+// contextualSpacingData is the font "halt" with its feature from, palt or vpal,
+// renamed to chws or vchw. As that it halves every full-width punctuation mark,
+// whatever is beside it.
+func contextualSpacingData(t *testing.T, from, feature string) simpleFontData {
 	t.Helper()
-	return fontDataAt(patchedHaltFontPath(t, "Noto Sans CJK "+feature, func(font []byte) {
-		copy(fontFrom(t, font, []byte("palt")), feature)
+	return fontDataAt(patchedHaltFontPath(t, "Noto Sans CJK "+from+" as "+feature, func(font []byte) {
+		copy(fontFrom(t, font, []byte(from)), feature)
 	}), testFontSize)
 }
 
@@ -398,7 +398,7 @@ func TestHanKerningFontData_KernedDots(t *testing.T) {
 func TestHanKerningFontData_Fonts(t *testing.T) {
 	for _, horizontal := range []bool{true, false} {
 		for feature, want := range map[string]bool{"chws": horizontal, "vchw": !horizontal} {
-			if data := contextualSpacingData(t, feature).HanKerningData("ja", horizontal); !data.hasAlternateSpacing || data.hasContextualSpacing != want {
+			if data := contextualSpacingData(t, "palt", feature).HanKerningData("ja", horizontal); !data.hasAlternateSpacing || data.hasContextualSpacing != want {
 				t.Errorf("the font with %s, horizontal %v: %+v", feature, horizontal, data)
 			}
 		}
@@ -532,6 +532,20 @@ func (l *layoutReplacedAtBounds) GlyphBounds(int32, uint32) textshape.RectF {
 	return textshape.RectF{}
 }
 
+// SetTextLayout forgets what was read from the fonts, as they are opened again
+// in the new layout.
+func TestSetTextLayout_HanKerningData(t *testing.T) {
+	font := notoCJKData(t, "halt", testFontSize)
+	before := font.HanKerningData("ja", true)
+	if font.HanKerningData("ja", true) != before {
+		t.Fatal("test premise: the data is kept")
+	}
+	SetTextLayout(SharedTextLayout())
+	if font.HanKerningData("ja", true) == before {
+		t.Error("the data of the layout before is still there")
+	}
+}
+
 // A font at a size of 0 has empty boxes (SimpleFontData::BoundsForGlyphs,
 // platform/fonts/simple_font_data.cc:542), which end at the half of an advance
 // of 0. So has one below half a pixel here, as it is opened at 0 pixels.
@@ -600,7 +614,7 @@ func TestHanKerningAppendFontFeatures(t *testing.T) {
 	lineStart, applyStart, applyEnd := horizontal, horizontal, horizontal
 	lineStart.IsLineStart, applyStart.ApplyStart, applyEnd.ApplyEnd = true, true, true
 	halt := notoCJKData(t, "halt", testFontSize)
-	chws, vchw := contextualSpacingData(t, "chws"), contextualSpacingData(t, "vchw")
+	chws, vchw := contextualSpacingData(t, "palt", "chws"), contextualSpacingData(t, "palt", "vchw")
 	for _, tc := range []struct {
 		name    string
 		text    string

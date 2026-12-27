@@ -195,6 +195,8 @@ type FontDescription struct {
 	// name other characters.
 	Features    []textshape.FontFeature
 	Orientation css.FontOrientation
+	// TextSpacingTrim is the initial value, normal, when it is empty.
+	TextSpacingTrim css.TextSpacingTrim
 }
 
 // HarfBuzzShaper shapes a text, or ranges of it. The characters around a
@@ -223,14 +225,14 @@ func NewHarfBuzzShaper(text string) *HarfBuzzShaper {
 // Shape shapes text[start:end] with font (HarfBuzzShaper::Shape, :1091 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (s *HarfBuzzShaper) Shape(font *Font, description FontDescription, direction geometry.Direction, start, end int) *ShapeResult {
-	return s.ShapeSegments(font, description, direction, start, end, s.segments(description.Orientation, start, end))
+	return s.ShapeSegments(font, description, direction, start, end, s.segments(description.Orientation, start, end), ShapeOptions{})
 }
 
 // ShapeSegments shapes text[start:end], which is that of segments or, when
 // there is only one, may be a part of it (HarfBuzzShaper::Shape with one or
 // more RunSegmenterRanges, :1138 and :1168 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func (s *HarfBuzzShaper) ShapeSegments(font *Font, description FontDescription, direction geometry.Direction, start, end int, segments []RunSegmenterRange) *ShapeResult {
+func (s *HarfBuzzShaper) ShapeSegments(font *Font, description FontDescription, direction geometry.Direction, start, end int, segments []RunSegmenterRange, options ShapeOptions) *ShapeResult {
 	result := newShapeResult(start, end-start, direction)
 	rc := s.newRangeContext(font, description)
 	rc.textDirection, rc.start, rc.end = direction, start, end

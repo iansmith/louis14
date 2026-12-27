@@ -335,7 +335,7 @@ func (s *itemShaper) shapeUnspaced(item *InlineItem, itemIndex, start, end int) 
 		}
 	}
 	f := s.fontOf(item.Style)
-	result := s.shaper.ShapeSegments(f.font, f.description, geometry.Direction(item.Direction()), shapeStart, shapeEnd, segments)
+	result := s.shaper.ShapeSegments(f.font, f.description, geometry.Direction(item.Direction()), shapeStart, shapeEnd, segments, text.ShapeOptions{})
 	switch {
 	case shapeStart == start && shapeEnd == end:
 		return result
