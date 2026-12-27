@@ -59,7 +59,7 @@ func runWPTFile(t *testing.T, path, shimJS string) {
 	vm := goja.New()
 	c := &consoleAPI{}
 	c.register(vm)
-	ctx := registerDocument(vm, doc)
+	ctx := registerDocument(vm, doc, registerBindings(vm))
 	_ = ctx
 
 	// Run the testharness shim first

@@ -410,7 +410,7 @@ func TestDocumentWithoutEngine(t *testing.T) {
 	doc := parseHTML(t, `<html><body><iframe id="frame"></iframe></body></html>`)
 	doc.Root.ElementByID("frame").NestedDocument = parseHTML(t, `<p>nested</p>`)
 	vm := goja.New()
-	registerDocument(vm, doc)
+	registerDocument(vm, doc, registerBindings(vm))
 	defer func() {
 		if r := recover(); r != nil {
 			t.Fatalf("the script panicked: %v", r)

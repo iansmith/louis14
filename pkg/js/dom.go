@@ -16,6 +16,7 @@ import (
 	urlpkg "louis14/pkg/url"
 
 	"github.com/dop251/goja"
+	"github.com/iansmith/catherine/jsbinding"
 )
 
 // domContext holds shared state for DOM bindings within a single execution.
@@ -26,6 +27,9 @@ type domContext struct {
 	doc    *html.Document
 	cache  map[*html.Node]goja.Value
 	engine *Engine // back-reference to register onload callbacks; may be nil
+	// bindings makes the objects of the generated interfaces
+	// (registerBindings).
+	bindings *jsbinding.Ctx
 
 	// window is the Window as an event target: the key of the window's
 	// listeners in eventListeners. It is a node of no tree; Blink's
@@ -233,8 +237,9 @@ func (e *elementAccessor) urlAttribute(name string) string {
 }
 
 // registerDocument sets up the global `document` object on the goja runtime.
-func registerDocument(vm *goja.Runtime, doc *html.Document) *domContext {
+func registerDocument(vm *goja.Runtime, doc *html.Document, bindings *jsbinding.Ctx) *domContext {
 	ctx := newDOMContext(vm, doc)
+	ctx.bindings = bindings
 	ctx.registerPopoverOperations()
 
 	docObj := vm.NewObject()
@@ -491,15 +496,8 @@ func getElementsByTagName(node *html.Node, tag string) []*html.Node {
 // getElementsByClassName collects all element nodes that have the given class.
 func getElementsByClassName(node *html.Node, cls string) []*html.Node {
 	var result []*html.Node
-	if node.Type == html.ElementNode {
-		if classes, ok := node.Attributes["class"]; ok {
-			for _, c := range strings.Fields(classes) {
-				if c == cls {
-					result = append(result, node)
-					break
-				}
-			}
-		}
+	if node.Type == html.ElementNode && slices.Contains(node.ClassNames(), cls) {
+		result = append(result, node)
 	}
 	for _, child := range node.Children {
 		result = append(result, getElementsByClassName(child, cls)...)
@@ -600,6 +598,9 @@ type elementAccessor struct {
 	// transform is the element's SVGAnimatedTransformList once script has
 	// asked for it (transformList).
 	transform goja.Value
+	// classList is the element's blink::DOMTokenList once script has asked
+	// for it (classListWrapper).
+	classList *domTokenList
 	// expandos are the properties script has added to the wrapper.
 	expandos map[string]goja.Value
 	// expandoKeys are the keys of expandos in the order they were added.
@@ -995,7 +996,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 
 	// classList (Phase 3)
 	case "classList":
-		return newClassListProxy(e.ctx, e.node)
+		return e.classListWrapper()
 
 	// Convenience methods (Phase 3)
 	case "remove":
@@ -1417,13 +1418,10 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 	case "classList":
 		// DOMTokenList is `[SameObject, PutForwards=value]` (DOM §7.1):
 		// `element.classList = "x y"` forwards to
-		// `element.classList.value = "x y"`. We update the class attribute
-		// directly with the string form rather than walking through the
-		// proxy, matching the spec contract for PutForwards.
-		if e.node.Attributes == nil {
-			e.node.Attributes = make(map[string]string)
+		// `element.classList.value = "x y"`.
+		if err := e.classListWrapper().(*goja.Object).Set("value", val); err != nil {
+			panic(err)
 		}
-		e.node.Attributes["class"] = val.String()
 		return true
 	case "id":
 		if e.node.Attributes == nil {

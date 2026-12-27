@@ -563,7 +563,7 @@ func (l *eventLoop) waitPaints() {
 // taken.
 func (l *eventLoop) screenshotIfReady() {
 	root := documentElement(l.page.doc.Root)
-	if root != nil && slices.Contains(nodeClasses(root), reftestWaitClass) {
+	if root != nil && slices.Contains(root.ClassNames(), reftestWaitClass) {
 		if !l.screenshot.observing {
 			l.screenshot.observing = true
 			l.screenshot.rootAttributes = maps.Clone(root.Attributes)

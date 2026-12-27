@@ -8,6 +8,7 @@ import (
 	"louis14/pkg/html"
 
 	"github.com/dop251/goja"
+	"github.com/iansmith/catherine/jsbinding"
 )
 
 // This file is the structured clone of a message: what
@@ -267,6 +268,11 @@ func (c *structuredCloner) cloneObject(object *goja.Object) *goja.Object {
 	if isProxyIn(c.ctx.documentProxies, object) {
 		c.throwNotCloneable("HTMLDocument object")
 	}
+	// None of the generated interfaces is serializable. What implements one
+	// says which it is.
+	if impl := c.ctx.bindings.Unwrap(object); impl != nil {
+		c.throwNotCloneable(impl.(jsbinding.ScriptWrappable).InterfaceName() + " object")
+	}
 	kind := object.ExportType()
 	switch {
 	case kind.Implements(dynamicObjectType):
@@ -501,8 +507,6 @@ func platformInterfaceName(impl any) string {
 		return "HTMLElement"
 	case *styleAccessor, *ruleStyleAccessor, *computedStyleAccessor:
 		return "CSSStyleDeclaration"
-	case *classListAccessor:
-		return "DOMTokenList"
 	case *datasetDOMStringMap:
 		return "DOMStringMap"
 	case *rangeAccessor:

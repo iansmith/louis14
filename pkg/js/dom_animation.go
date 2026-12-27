@@ -11,6 +11,7 @@ import (
 	"louis14/pkg/layout"
 
 	"github.com/dop251/goja"
+	"github.com/iansmith/catherine/jsbinding"
 )
 
 // Web Animations bindings for the animations style resolution creates: the
@@ -358,15 +359,10 @@ func (w *animationWrapper) effect() goja.Value {
 	return obj
 }
 
-// namedError builds an Error object with the given name, the shape of a
-// DOMException. goja makes a built-in error of the TypeError class alone,
-// whatever script did to the global Error and TypeError; the prototype of
-// that class's is Error's.
+// namedError makes a DOMException, whatever script did to the global of that
+// name.
 func (ctx *domContext) namedError(name, message string) goja.Value {
-	ex := ctx.vm.NewTypeError("%s", message)
-	_ = ex.SetPrototype(ex.Prototype().Prototype())
-	_ = ex.Set("name", name)
-	return ex
+	return jsbinding.NewDOMException(ctx.vm, name, message)
 }
 
 // throwNamedError throws namedError(name, message).

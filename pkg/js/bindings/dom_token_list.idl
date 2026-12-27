@@ -1,0 +1,19 @@
+// https://dom.spec.whatwg.org/#interface-domtokenlist (Blink:
+// core/dom/dom_token_list.idl @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b and
+// @ feb46ee808abee961e9321277b70b55697d3f8ad).
+[Exposed=Window]
+interface DOMTokenList {
+  readonly attribute unsigned long length;
+  getter DOMString? item(unsigned long index);
+  boolean contains(DOMString token);
+  [CEReactions] undefined add(DOMString... tokens);
+  [CEReactions] undefined remove(DOMString... tokens);
+  // The IDL has `optional boolean force`. The generator gives the engine an
+  // optional boolean that is not given as false; this spelling accepts the
+  // same calls, and gives it as nil.
+  [CEReactions] boolean toggle(DOMString token, optional (boolean or undefined) force);
+  [CEReactions] boolean replace(DOMString token, DOMString newToken);
+  boolean supports(DOMString token);
+  [CEReactions] stringifier attribute DOMString value;
+  iterable<DOMString>;
+};

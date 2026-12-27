@@ -32,6 +32,12 @@ func (m *NamesMap) Get(key string) []string {
 	return m.data[key]
 }
 
+// ClassNames returns the names in n's class attribute, repeated ones too
+// (Element::ClassNames has them once).
+func (n *Node) ClassNames() []string {
+	return htmlSpaceSeparated(n.Attributes["class"])
+}
+
 // PartNames returns the names in n's part attribute (Element::GetPart).
 func (n *Node) PartNames() []string {
 	return htmlSpaceSeparated(n.Attributes["part"])

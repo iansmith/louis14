@@ -16,8 +16,8 @@ import (
 // document.activeElement) needed to drive ::selection highlight painting
 // (LOU-344). No single Blink analog — Range/Selection are auto-generated
 // from .idl in Blink; this file mirrors louis14's OWN existing goja-closure
-// registration pattern (see dom_classlist.go, dom_mutation.go) rather than
-// any one Blink source file. The underlying state model (Range as a pair of
+// registration pattern (see dom_mutation.go) rather than any one Blink source
+// file. The underlying state model (Range as a pair of
 // boundary points) mirrors Blink's core/dom/range.h; the persisted
 // current-selection mirrors FrameSelection
 // (third_party/blink/renderer/core/editing/frame_selection.h @ blob
