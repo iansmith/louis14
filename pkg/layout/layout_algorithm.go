@@ -117,6 +117,11 @@ type LayoutContext struct {
 	// layout.
 	orthogonalContributions map[*LayoutInputNode]orthogonalContribution
 
+	// orthogonalCells caches the measured inline sizes of table cells that
+	// are orthogonal flow roots, one for each space they are measured in
+	// (orthogonalCellInlineSize).
+	orthogonalCells map[textFitMeasureKey]orthogonalCellSize
+
 	// textFitMeasures caches what the measuring layouts of the blocks with
 	// text-fit: consistent found, so that nested ones do not double the
 	// layouts at every level (measurePerBlockScale).

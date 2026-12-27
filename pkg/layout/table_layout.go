@@ -59,55 +59,63 @@ type tableRow struct {
 	cells      []tableCell
 }
 
-// tableColWidth is the width a column or column group sets on the columns it
-// covers.
-type tableColWidth struct {
-	colIndex int
-	span     int     // number of columns covered
-	width    float64 // resolved width in pixels, when hasWidth
-	// hasWidth: the width is a fixed length, 0 included (a zero-width
-	// column is constrained, InlineSizesFromStyle).
-	hasWidth bool
-	minWidth float64 // resolved min-width in pixels; hasMin false means the value was absent, auto, or a percentage/calc-% (which GetLength rejects)
-	hasMin   bool    // true if min-width is a concrete px length
-	maxWidth float64 // resolved max-width in pixels; hasMax false means the value was absent, auto, or a percentage/calc-% (which GetLength rejects)
-	hasMax   bool    // true if max-width is a concrete px length
-	// percent is the percentage width (InlineSizesFromStyle's
-	// percentage_inline_size); hasPercent false when there is none or it
-	// is 0, which CreateColumn drops.
-	percent    float64
-	hasPercent bool
+// tableInlineSizes are the inline sizes a column or cell sets, in the
+// table's writing mode: lengths as border-box sizes and the percentage.
+type tableInlineSizes struct {
+	size, minSize, maxSize, percent float64
+	hasSize, hasMaxSize, hasPercent bool
 }
 
-// extractColWidthSpec reads the width, min-width and max-width a column or
-// column group sets, in the table's writing mode tableWD: Blink reads them in
-// the column's, which StyleAdjuster makes the table's
-// (TableTypes::CreateColumn and InlineSizesFromStyle, core/layout/table/
-// table_layout_algorithm_types.cc:24-75, :86-115;
-// StyleAdjuster::AdjustStyleForDisplay, core/css/resolver/style_adjuster.cc:
-// 829-840, all @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func extractColWidthSpec(style *css.Style, tableWD WritingDirectionMode) tableColWidth {
+// inlineSizesFromStyle reads the inline sizes style sets. Only lengths and
+// the percentage count: a min-width or max-width of another kind has no
+// effect, except that a percentage max-width caps the percentage. Mirrors
+// InlineSizesFromStyle (core/layout/table/
+// table_layout_algorithm_types.cc:24-78 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func inlineSizesFromStyle(style *css.Style, tableWD WritingDirectionMode, inlineBorderPadding float64) tableInlineSizes {
 	prop := logicalInlineSizeProperty(tableWD)
-	var spec tableColWidth
-	spec.width, spec.hasWidth = cellFixedLength(style, prop)
-	spec.minWidth, spec.hasMin = cellFixedLength(style, "min-"+prop)
-	spec.maxWidth, spec.hasMax = cellFixedLength(style, "max-"+prop)
-	// A 0% width is dropped (:102-103).
-	spec.percent, spec.hasPercent = cellPercentageInlineSize(style, tableWD)
-	spec.hasPercent = spec.hasPercent && spec.percent != 0
-	return spec
+	var sizes tableInlineSizes
+	sizes.size, sizes.hasSize = cellBorderBoxLength(style, prop, inlineBorderPadding)
+	sizes.minSize, _ = cellBorderBoxLength(style, "min-"+prop, inlineBorderPadding)
+	sizes.maxSize, sizes.hasMaxSize = cellBorderBoxLength(style, "max-"+prop, inlineBorderPadding)
+	if sizes.hasMaxSize {
+		sizes.maxSize = max(sizes.minSize, sizes.maxSize)
+	}
+	sizes.percent, sizes.hasPercent = cellPercentageInlineSize(style, tableWD)
+	return sizes
 }
 
-// constrainedWidth is the width clamped by the maximum, then the minimum.
-func (cws tableColWidth) constrainedWidth() float64 {
-	width := cws.width
-	if cws.hasMax {
-		width = min(width, cws.maxWidth)
+// createColumn returns the constraint a column or column group puts on each
+// column it covers, its sizes read in the table's writing mode tableWD: Blink
+// reads them in the column's, which StyleAdjuster makes the table's. Its
+// min-width is the column's minimum and its width, raised by the min-width,
+// the maximum; a max-width in pixels has no effect. defaultInlineSize is the
+// width of a column that sets none, nil for none. Mirrors
+// TableTypes::CreateColumn (core/layout/table/
+// table_layout_algorithm_types.cc:84-116 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) and
+// StyleAdjuster::AdjustStyleForDisplay (core/css/resolver/style_adjuster.cc:
+// 829-840 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func createColumn(style *css.Style, tableWD WritingDirectionMode, defaultInlineSize *float64, isTableFixed bool) TableTypesColumn {
+	sizes := inlineSizesFromStyle(style, tableWD, 0)
+	if !sizes.hasSize && defaultInlineSize != nil {
+		sizes.size, sizes.hasSize = *defaultInlineSize, true
 	}
-	if cws.hasMin {
-		width = max(width, cws.minWidth)
+	if sizes.hasSize {
+		sizes.size = max(sizes.size, sizes.minSize)
 	}
-	return width
+	column := TableTypesColumn{
+		MinInlineSize: sizes.minSize, HasMin: true,
+		MaxInlineSize: sizes.size, HasMax: sizes.hasSize,
+		IsConstrained: sizes.hasSize,
+		IsTableFixed:  isTableFixed,
+	}
+	// A 0% width is dropped (:102-103).
+	if sizes.hasPercent && sizes.percent != 0 {
+		column.Percent, column.HasPercent = sizes.percent, true
+	}
+	column.IsMergeable = !isTableFixed && sizes.size == 0 && !column.HasPercent
+	return column
 }
 
 // tableColStyle carries a column's or column group's computed style for use in
@@ -116,9 +124,6 @@ type tableColStyle struct {
 	colIndex int
 	span     int
 	style    *css.Style
-	// isNonMergeable: the columns are there without a cell too. It is not
-	// set for a group with columns of its own.
-	isNonMergeable bool
 }
 
 // isGroup reports whether it is a column group, of lower priority than a
@@ -134,10 +139,10 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 	builder := NewBoxFragmentBuilder(wdm)
 	builder.SetLayoutNode(tla.node)
 
-	// Collect rows, captions, col/colgroup widths, and col/colgroup border styles.
-	rows, captions, colWidthSpecs, colStyleSpecs := tla.collectRowsAndCaptions()
+	// Collect rows, captions, col/colgroup constraints, and col/colgroup border styles.
+	rows, captions, colConstraints, colStyleSpecs := tla.collectRowsAndCaptions()
 
-	numCols := max(computeColumnCount(rows, colStyleSpecs), 1)
+	numCols := max(computeColumnCount(rows, colConstraints), 1)
 
 	borderCollapse := tla.style.GetBorderCollapse() == css.BorderCollapseCollapse
 
@@ -249,21 +254,7 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 		tableBorders = resolveCollapsedCellBorders(rows, colStyleSpecs, tla.style, wdm, numCols)
 	}
 
-	colWidths := tla.computeColumnWidths(rows, numCols, availableForCols, borderCollapse, hasExplicitTableWidth, geom, captions, colWidthSpecs)
-
-	// Track which columns have explicit col/colgroup widths (used for orthogonal cell row height).
-	colHasExplicit := make([]bool, numCols)
-	for _, cws := range colWidthSpecs {
-		if !(cws.hasWidth || cws.hasMin || cws.hasMax) {
-			continue // a percentage alone gives no length
-		}
-		for s := 0; s < cws.span; s++ {
-			ci := cws.colIndex + s
-			if ci < numCols {
-				colHasExplicit[ci] = true
-			}
-		}
-	}
+	colWidths := tla.computeColumnWidths(rows, numCols, availableForCols, borderCollapse, hasExplicitTableWidth, geom, captions, colConstraints)
 
 	// Compute table size.
 	contentInlineSize := 0.0
@@ -444,14 +435,6 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 			cellResult := layoutElement(tla.ctx, cell.node, cellSpace)
 			cellLogical := NewLogicalFragment(wdm, cellResult.Fragment)
 
-			// For orthogonal cells (e.g. vertical-rl in horizontal table):
-			// The cell's physical height (table block direction) comes from the cell's
-			// logical INLINE size in the cell's own WDM. However, for orthogonal cells
-			// where a col/colgroup provides an explicit column width, the row height is
-			// constrained to the column width (making the cell square). This matches
-			// browser behavior where the col's block-size (= table inline) also
-			// determines the row height for orthogonal cells.
-			isOrthogonalCell := wdm.IsVertical() != cellWDM.IsVertical()
 			// The measured cell is its intrinsic size, border-box
 			// (block_layout.go's table-cell branch); the row also takes the
 			// cell's fixed block size (cell_css_block_size), ignoring its
@@ -461,11 +444,6 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 			cellBlockForRow := cellLogical.BlockSize() // table's block direction = physical height
 			if size, ok := cellCSSBlockSize(cell.style, wdm, cellResult.Fragment); ok {
 				cellBlockForRow = max(cellBlockForRow, size)
-			}
-			if isOrthogonalCell && colHasExplicit[colIdx] {
-				// Use the cell's physical WIDTH (= column width) as the row height.
-				// This produces square cells when col width is explicitly specified.
-				cellBlockForRow = cellResult.Fragment.Size.WidthF64()
 			}
 			// Rowspan cells contribute to MULTIPLE rows' intrinsic
 			// block-sizes via DistributeRowspanCellToRows after Phase 1
@@ -1146,12 +1124,12 @@ func resolveCollapsedCellBorders(rows []tableRow, colStyleSpecs []tableColStyle,
 // ComputeUndistributableTableSpace (:173-189), all @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b. Blink's sizes include the
 // table's border and padding; louis14's callers add those. The spacing
-// counts every column, as Layout does; Blink's skips the mergeable ones (see
-// tableColStyle.isNonMergeable) in which no cell starts.
+// counts every column, as Layout does; Blink's skips the mergeable ones
+// (TableTypesColumn.IsMergeable) in which no cell starts.
 func (tla *TableLayoutAlgorithm) ComputeMinMaxSizes() MinMaxSizes {
 	wdm := tla.space.WritingDirection
-	rows, captions, colWidthSpecs, colStyleSpecs := tla.collectRowsAndCaptions()
-	numCols := computeColumnCount(rows, colStyleSpecs)
+	rows, captions, colConstraints, colStyleSpecs := tla.collectRowsAndCaptions()
+	numCols := computeColumnCount(rows, colConstraints)
 	borderCollapse := tla.style.GetBorderCollapse() == css.BorderCollapseCollapse
 	if borderCollapse {
 		resolveCollapsedCellBorders(rows, colStyleSpecs, tla.style, wdm, numCols)
@@ -1164,7 +1142,7 @@ func (tla *TableLayoutAlgorithm) ComputeMinMaxSizes() MinMaxSizes {
 		}
 	}
 	isFixedLayout := tla.isFixedTableLayout()
-	columns := tla.computeColumnConstraints(rows, numCols, Indefinite, inlineSpacing, colWidthSpecs, isFixedLayout)
+	columns := tla.computeColumnConstraints(rows, numCols, inlineSpacing, colConstraints, isFixedLayout)
 	minMax := ComputeGridInlineMinMax(tla.node, columns, undistributableSpace, isFixedLayout, false)
 
 	// The captions' min-content contributions, against the table's content
@@ -1202,12 +1180,13 @@ func (tla *TableLayoutAlgorithm) computeCaptionConstraint(captions []tableCaptio
 }
 
 // isFixedTableLayout reports whether the table uses the fixed table layout
-// algorithm: table-layout: fixed with a non-auto inline size. Mirrors
-// ComputedStyle::IsFixedTableLayout (computed_style.h @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// algorithm: table-layout: fixed with an inline size other than auto and
+// max-content. Mirrors ComputedStyle::IsFixedTableLayout (core/style/
+// computed_style.h:2110-2118 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (tla *TableLayoutAlgorithm) isFixedTableLayout() bool {
 	return tla.style.GetTableLayout() == css.TableLayoutFixed &&
-		!isAutoSizeInDirection(tla.style, tla.space.WritingDirection, true)
+		!isAutoSizeValue(tla.style, logicalInlineSizeProperty(tla.space.WritingDirection)) &&
+		!hasMaxContentInlineSize(tla.style)
 }
 
 // hasSections reports whether the table has a header, a body or a footer,
@@ -1234,9 +1213,9 @@ func (tla *TableLayoutAlgorithm) hasSections() bool {
 // footer. The header is the first table-header-group and the footer the
 // first table-footer-group; later ones are bodies (TableGroupedChildren,
 // table/table_layout_algorithm_types.cc:296-330 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Also returns column width
-// specifications and border styles (collectColumns).
-func (tla *TableLayoutAlgorithm) collectRowsAndCaptions() ([]tableRow, []tableCaption, []tableColWidth, []tableColStyle) {
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Also returns the
+// constraints and border styles of the column elements (collectColumns).
+func (tla *TableLayoutAlgorithm) collectRowsAndCaptions() ([]tableRow, []tableCaption, []TableTypesColumn, []tableColStyle) {
 	var headerRows, bodyRows, footerRows []tableRow
 	hasHeader, hasFooter := false, false // an empty group still takes the slot
 	var captions []tableCaption
@@ -1372,78 +1351,64 @@ func (tla *TableLayoutAlgorithm) collectRowsAndCaptions() ([]tableRow, []tableCa
 	rows = append(rows, headerRows...)
 	rows = append(rows, bodyRows...)
 	rows = append(rows, footerRows...)
-	colWidths, colStyleSpecs := tla.collectColumns(columns)
-	return rows, captions, colWidths, colStyleSpecs
+	colConstraints, colStyleSpecs := tla.collectColumns(columns)
+	return rows, captions, colConstraints, colStyleSpecs
 }
 
-// collectColumns returns the width specs and the border styles of a table's
-// columns, given its column and column group children: a group covers the
-// columns it has, or else as many as its own span. Mirrors
-// VisitLayoutTableColumn (core/layout/table/layout_table_column_visitor.h:
-// 34-79) with ColumnConstraintsBuilder (core/layout/table/
-// table_layout_utils.cc:336-393), both @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. Columns past the table's last
+// collectColumns returns the constraints, one for each column covered, and the
+// border styles of a table's columns, given its column and column group
+// children: a group covers the columns it has, or else as many as its own
+// span. Mirrors VisitLayoutTableColumn (core/layout/table/
+// layout_table_column_visitor.h:34-79 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) with ColumnConstraintsBuilder
+// (core/layout/table/table_layout_utils.cc:337-396 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Columns past the table's last
 // one (computeColumnCount) are left to the callers to trim.
-func (tla *TableLayoutAlgorithm) collectColumns(columns []*LayoutInputNode) (widths []tableColWidth, styles []tableColStyle) {
+func (tla *TableLayoutAlgorithm) collectColumns(columns []*LayoutInputNode) (constraints []TableTypesColumn, styles []tableColStyle) {
 	wdm := tla.space.WritingDirection
 	isFixedLayout := tla.isFixedTableLayout()
-	columnIndex := 0
-	// visitColumn adds a column or a childless group; group is the spec of the
-	// group the column is in, if any.
-	visitColumn := func(column *LayoutInputNode, group tableColWidth) {
+	// visitColumn adds a column or a childless group; defaultInlineSize is the
+	// width of the group the column is in, nil for none.
+	visitColumn := func(column *LayoutInputNode, defaultInlineSize *float64) {
 		span := tableColumnSpan(column)
-		spec := extractColWidthSpec(column.Style(), wdm)
-		spec.colIndex, spec.span = columnIndex, span
-		if group.hasWidth {
-			// Blink reads a column's max-width but never applies it
-			// (CreateColumn, core/layout/table/
-			// table_layout_algorithm_types.cc:86-115 @ same SHA). Here that
-			// holds for the columns of a group with a width; the group
-			// itself and other columns are still clamped.
-			spec.hasMax = false
-			// In auto layout a column with no width takes the group's
-			// (VisitCol, table_layout_utils.cc:343-348 @ same SHA).
-			if !spec.hasWidth && !isFixedLayout {
-				spec.width, spec.hasWidth = group.constrainedWidth(), true
-			}
+		styles = append(styles, tableColStyle{colIndex: len(constraints), span: span, style: column.Style()})
+		constraint := createColumn(column.Style(), wdm, defaultInlineSize, isFixedLayout)
+		for range span {
+			constraints = append(constraints, constraint)
 		}
-		if spec.hasWidth || spec.hasMin || spec.hasMax || spec.hasPercent {
-			widths = append(widths, spec)
-		}
-		styles = append(styles, tableColStyle{
-			colIndex: columnIndex, span: span, style: column.Style(),
-			// !Column::is_mergeable (TableTypes::CreateColumn, core/layout/
-			// table/table_layout_algorithm_types.cc:105-111 @ same SHA).
-			isNonMergeable: isFixedLayout || spec.hasPercent || spec.hasWidth && spec.constrainedWidth() != 0,
-		})
-		columnIndex += span
 	}
 	for _, column := range columns {
 		if len(column.Children()) == 0 {
-			visitColumn(column, tableColWidth{})
+			visitColumn(column, nil)
 			continue
 		}
-		group := extractColWidthSpec(column.Style(), wdm)
-		start := columnIndex
-		for _, child := range column.Children() {
-			visitColumn(child, group)
+		// In auto layout a column with no width takes the group's (VisitCol).
+		var groupInlineSize *float64
+		if !isFixedLayout {
+			if group := createColumn(column.Style(), wdm, nil, isFixedLayout); group.HasMax {
+				groupInlineSize = &group.MaxInlineSize
+			}
 		}
-		styles = append(styles, tableColStyle{colIndex: start, span: columnIndex - start, style: column.Style()})
+		start := len(constraints)
+		for _, child := range column.Children() {
+			visitColumn(child, groupInlineSize)
+		}
+		styles = append(styles, tableColStyle{colIndex: start, span: len(constraints) - start, style: column.Style()})
 	}
-	return widths, styles
+	return constraints, styles
 }
 
 // computeColumnCount assigns the cells their column indices and returns the
 // table's number of columns: those the cells take, or more when a later
 // column element is not mergeable. Mirrors
 // ApplyCellConstraintsToColumnConstraints (core/layout/table/
-// table_layout_utils.cc:90-118) and ComputeMaximumNonMergeableColumnCount
-// (:1428-1448), both @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
-func computeColumnCount(rows []tableRow, colStyles []tableColStyle) int {
+// table_layout_utils.cc:88-119) and ComputeMaximumNonMergeableColumnCount
+// (:1431-1451), both @ feb46ee808abee961e9321277b70b55697d3f8ad.
+func computeColumnCount(rows []tableRow, colConstraints []TableTypesColumn) int {
 	count := assignColumnIndices(rows)
-	for _, column := range colStyles {
-		if column.isNonMergeable {
-			count = max(count, column.colIndex+column.span)
+	for i := len(colConstraints); i > count; i-- {
+		if !colConstraints[i-1].IsMergeable {
+			return i
 		}
 	}
 	return count
@@ -1741,15 +1706,7 @@ func cellCSSBlockSize(style *css.Style, wdm WritingDirectionMode, frag *Physical
 	if style == nil || frag == nil {
 		return 0, false
 	}
-	size, ok := cellFixedLength(style, logicalBlockSizeProperty(wdm))
-	if !ok {
-		return 0, false
-	}
-	borderPadding := fragmentBorderPadding(frag, wdm).BlockSum()
-	if style.GetBoxSizing() == "border-box" {
-		return max(borderPadding, size), true
-	}
-	return borderPadding + size, true
+	return cellBorderBoxLength(style, logicalBlockSizeProperty(wdm), fragmentBorderPadding(frag, wdm).BlockSum())
 }
 
 // fragmentBorderPadding returns a laid-out fragment's border plus padding
@@ -1783,23 +1740,6 @@ func relativeCellOffset(cell tableCell, rowStyle *css.Style, wdm WritingDirectio
 	})
 }
 
-// cellExplicitInlineSize returns the cell's specified inline-size measured along
-// the TABLE's inline axis (CSS "width" for a horizontal table, "height" for a
-// vertical one), and whether one is specified. For an orthogonal cell the cell's
-// physical width still equals the table's inline extent, so the same property
-// applies. Mirrors Blink CellInlineConstraint.is_constrained — "true if this cell
-// has a specified inline-size" (ng_table_layout_algorithm_types.h @ Chromium SHA
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
-func cellExplicitInlineSize(cell tableCell, tableWD WritingDirectionMode) (float64, bool) {
-	if cell.style == nil {
-		return 0, false
-	}
-	// A width of 0 is a specified width too (InlineSizesFromStyle,
-	// table/table_layout_algorithm_types.cc:24-75 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	return cellFixedLength(cell.style, logicalInlineSizeProperty(tableWD))
-}
-
 // cellFixedLength returns a cell's prop when it is a fixed length (Blink's
 // Length::IsFixed), the only sizes the table reads as lengths
 // (InlineSizesFromStyle, table/table_layout_algorithm_types.cc:24-75;
@@ -1820,253 +1760,192 @@ func cellFixedLength(style *css.Style, prop string) (float64, bool) {
 	return truncateLength(length), ok
 }
 
+// cellBorderBoxLength is cellFixedLength as a border-box size: borderPadding,
+// the border and padding on prop's axis, is added to a content-box length and
+// is the least a border-box one can be.
+func cellBorderBoxLength(style *css.Style, prop string, borderPadding float64) (float64, bool) {
+	length, ok := cellFixedLength(style, prop)
+	if !ok {
+		return 0, false
+	}
+	if style.GetBoxSizing() == "border-box" {
+		return max(length, borderPadding), true
+	}
+	return length + borderPadding, true
+}
+
+// createCellInlineConstraint returns the border-box inline-size constraint a
+// cell puts on its column, in the table's writing mode. The minimum is the
+// cell's content minimum or its min-width, 0 in a fixed-layout table; the
+// maximum is its width, or its content maximum when it has none, and at
+// least the minimum; a max-width limits both. Mirrors
+// TableTypes::CreateCellInlineConstraint (table/
+// table_layout_algorithm_types.cc:118-213 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), without the quirks-mode rule
+// that a cell with a nowrap attribute is at least as wide as its width
+// (:181-190).
+func (tla *TableLayoutAlgorithm) createCellInlineConstraint(cell tableCell, isFixedLayout bool) TableTypesCellInlineConstraint {
+	tableWD := tla.space.WritingDirection
+	borderPadding := ComputeFragmentGeometry(cell.style, tableWD).InlineBorderPadding()
+	sizes := inlineSizesFromStyle(cell.style, tableWD, borderPadding)
+	constraint := TableTypesCellInlineConstraint{
+		IsConstrained: sizes.hasSize,
+		Percent:       sizes.percent,
+		HasPercent:    sizes.hasPercent,
+	}
+	// Only fixed tables add the border and padding to a percentage.
+	if isFixedLayout && sizes.hasPercent && cell.style.GetBoxSizing() != "border-box" {
+		constraint.PercentBorderPadding = borderPadding
+	}
+
+	// The cell's content is measured only where it counts.
+	var content MinMaxSizes
+	if !isFixedLayout || !sizes.hasSize {
+		content = tla.cellContentMinMaxSizes(cell)
+	}
+	if !isFixedLayout {
+		constraint.MinInlineSize = max(content.MinContent, sizes.minSize)
+	}
+	contentMax := content.MaxContent
+	if sizes.hasSize {
+		contentMax = sizes.size
+	}
+	if sizes.hasMaxSize {
+		contentMax = min(contentMax, sizes.maxSize)
+		constraint.MinInlineSize = min(constraint.MinInlineSize, sizes.maxSize)
+	}
+	constraint.MaxInlineSize = max(constraint.MinInlineSize, contentMax)
+	return constraint
+}
+
+// tableCellMeasureData marks the space a cell is measured in as a table
+// cell's. It is shared and never written to.
+var tableCellMeasureData = &TableConstraintSpaceData{}
+
+// cellContentMinMaxSizes returns the border-box min and max inline sizes of a
+// cell's content in the table's writing mode, its own inline sizes left out.
+// The table's sizes are not known to it, and percentages count as 0:
+// MinMaxSizesFunc in TableTypes::CreateCellInlineConstraint (table/
+// table_layout_algorithm_types.cc:136-168 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (tla *TableLayoutAlgorithm) cellContentMinMaxSizes(cell tableCell) MinMaxSizes {
+	tableWD, cellWD := tla.space.WritingDirection, NewWritingDirectionMode(cell.style)
+	space := NewConstraintSpaceBuilder(tableWD, cellWD, true).
+		SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
+		SetOrthogonalFallbackInlineSize(orthogonalFallbackSize(cellWD, tla.ctx)).
+		SetOrthogonalFallbackBlockSize(tla.space.OrthogonalFallbackBlockSize).
+		SetAvailableSize(LogicalSize{InlineSize: Indefinite, BlockSize: Indefinite}).
+		SetPercentageResolutionSize(LogicalSize{InlineSize: Indefinite, BlockSize: Indefinite}).
+		SetTableSectionData(tableCellMeasureData).
+		Build()
+	if tableWD.IsOrthogonalTo(cellWD) {
+		return singleMinMaxSize(orthogonalCellInlineSize(tla.ctx, cell.node, tableWD, space))
+	}
+	var content MinMaxSizes
+	if cell.node.IsReplaced() {
+		content = computeContentMinMaxSizes(tla.ctx, cell.node, space)
+	} else {
+		content = measureNodeContentMinMax(cell.node, tla.ctx, cell.style, cellWD, space, minMaxSizesInput{})
+	}
+	borderPadding := NodeFragmentGeometry(cell.node, cell.style, cellWD).InlineBorderPadding()
+	content.MinContent += borderPadding
+	content.MaxContent += borderPadding
+	return content
+}
+
+// orthogonalCellSize is a measured orthogonalCellInlineSize, with the auto
+// scrollbars that the boxes in the cell had then.
+type orthogonalCellSize struct {
+	inlineSize float64
+	textFitMeasured
+}
+
+// orthogonalCellInlineSize is the border-box inline size, in the table's
+// writing mode, of an orthogonal cell laid out in space: BlockNode::
+// ComputeMinMaxSizes runs layout for an orthogonal flow root and returns
+// min = max = that size (core/layout/block_node.cc:978-1003 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The layout stores nothing on the
+// box.
+//
+// The size is kept for the next measure in the same space, or the layouts of
+// nested tables would multiply. In Blink the layout cache of the cell answers,
+// which holds results for several spaces (BlockNode::Layout, block_node.cc:
+// 435-436, and MeasureCache::Find, core/layout/measure_cache.cc:13-37 @
+// feb46ee808abee961e9321277b70b55697d3f8ad); louis14 has no such cache, and
+// keeps the sizes on the context, which lives as long as the layout tree. The
+// cell's collapsed borders are resolved anew before each measure, but always
+// from the same styles (resolveCollapsedCellBorders).
+func orthogonalCellInlineSize(ctx *LayoutContext, cell *LayoutInputNode, tableWD WritingDirectionMode, space ConstraintSpace) float64 {
+	key, isCacheable := newTextFitMeasureKey(cell, BoxTypeNormal, space)
+	if size, ok := ctx.orthogonalCells[key]; ok && isCacheable && size.isCurrent() {
+		return size.inlineSize
+	}
+	enableSideEffects := ctx.DisableLayoutSideEffects()
+	fragment := layoutElement(ctx, cell, space).Fragment
+	enableSideEffects()
+	size := orthogonalCellSize{inlineSize: NewLogicalFragment(tableWD, fragment).InlineSize()}
+	if isCacheable {
+		size.scrollbars = appendAutoScrollbars(nil, cell)
+		if ctx.orthogonalCells == nil {
+			ctx.orthogonalCells = map[textFitMeasureKey]orthogonalCellSize{}
+		}
+		ctx.orthogonalCells[key] = size
+	}
+	return size.inlineSize
+}
+
 // computeColumnConstraints returns the table's column constraints: each
 // column's border-box min/max inline-size, percentage and whether it is
-// constrained, from the <col>/<colgroup> widths and the single-column
-// cells. Mirrors Blink's ComputeColumnConstraints
-// (table/table_layout_utils.cc:1450-1485), with
-// ApplyCellConstraintsToColumnConstraints's total-percentage clamp
-// (:144-160) and Column::Encompass's percentage rule
-// (table/table_layout_algorithm_types.cc:290-293), all @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. Not ported: mergeable columns,
-// but for those past the last cell (computeColumnCount).
-// availableInline is the cells' available
-// inline-size (Indefinite while sizing the table intrinsically);
-// inlineSpacing is the table's inline border spacing (0 when collapsed).
+// constrained. colConstraints are those of the column elements, one for each
+// column they cover (collectColumns); the cells of a single column raise
+// them (TableTypesColumn.Encompass), then the colspan cells do. Mirrors
+// Blink's ComputeColumnConstraints (table/table_layout_utils.cc:1453-1488)
+// and ApplyCellConstraintsToColumnConstraints (:88-170), both @
+// feb46ee808abee961e9321277b70b55697d3f8ad, except that mergeable columns
+// count in the distribution as any other. inlineSpacing is the table's inline
+// border spacing (0 when collapsed).
 //
 // In a fixed-layout table (isFixedLayout) only the first row's cells count
-// (ComputeSectionInlineConstraints, table/table_layout_utils.cc:418-419), a
-// cell has no content minimum (CreateCellInlineConstraint,
-// table/table_layout_algorithm_types.cc:172-185), a column a <col> width
-// constrains ignores its cells (Column::Encompass, :264-266), colspan cells
-// fill only the columns no cell sized (DistributeColspanCellToColumnsFixed,
-// table_layout_utils.cc:924-1005), and percentages over 100% scale down
-// (:162-167).
-func (tla *TableLayoutAlgorithm) computeColumnConstraints(rows []tableRow, numCols int, availableInline, inlineSpacing float64, colWidthSpecs []tableColWidth, isFixedLayout bool) *TableTypesColumns {
-	// Each column's min/max content width.
-	colMin := make([]float64, numCols)
-	colMax := make([]float64, numCols)
-	colPercent := make([]float64, numCols)
-	colHasPercent := make([]bool, numCols)
-	colPercentBorderPadding := make([]float64, numCols)
-	// colHasSize: a <col> or a single-column cell sized the column (Blink's
-	// Column min/max_inline_size have a value).
-	colHasSize := make([]bool, numCols)
-	// colConstrainedByCol: a <col> width constrains the column, which in a
-	// fixed-layout table its cells then do not change.
-	colConstrainedByCol := make([]bool, numCols)
-	var colspanCells []TableTypesColspanCell
+// (ComputeSectionInlineConstraints, table/table_layout_utils.cc:418-419 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (tla *TableLayoutAlgorithm) computeColumnConstraints(rows []tableRow, numCols int, inlineSpacing float64, colConstraints []TableTypesColumn, isFixedLayout bool) *TableTypesColumns {
+	// The columns no column element covers, then those that one does.
+	columns := &TableTypesColumns{Data: make([]TableTypesColumn, numCols)}
+	for i := range columns.Data {
+		columns.Data[i] = TableTypesColumn{IsTableFixed: isFixedLayout, IsMergeable: !isFixedLayout}
+	}
+	copy(columns.Data, colConstraints)
+
 	if isFixedLayout && len(rows) > 1 {
 		rows = rows[:1]
 	}
-
-	// colConstrained is the order-independent "this column has a specified width"
-	// set — Blink's Column.is_constrained ("true if any cell for this column is
-	// constrained"; ng_table_layout_algorithm_types.h @ Chromium SHA
-	// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f). When a column is constrained, that
-	// width is authoritative: space above every column's max goes to the auto
-	// columns first (DistributeInlineSizeToComputedInlineSizeAuto's above-max
-	// case), and an orthogonal cell's unreliable intrinsic sizing is skipped. The
-	// set is populated in FULL before the intrinsic-sizing loop — col/colgroup widths
-	// just below, cell widths in the pre-pass — so both readers are independent of
-	// the order cells/rows are visited.
-	colConstrained := make([]bool, numCols)
-
-	// Apply col/colgroup explicit widths first (CSS Tables §9.1).
-	// These establish the column widths from the column model.
-	for _, cws := range colWidthSpecs {
-		for s := 0; s < cws.span; s++ {
-			ci := cws.colIndex + s
-			if ci >= numCols {
-				break
-			}
-			eff := cws.constrainedWidth()
-			// Fold eff into colMin/colMax (only raise).
-			if eff > colMin[ci] {
-				colMin[ci] = eff
-			}
-			if eff > colMax[ci] {
-				colMax[ci] = eff
-			}
-			// Only a width (0 included) constrains the column: CreateColumn
-			// sets is_constrained from inline_size alone; min-width only
-			// clamps the width, when there is one (table/
-			// table_layout_algorithm_types.cc:86-115 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			if cws.hasWidth {
-				colConstrained[ci] = true
-				colConstrainedByCol[ci] = true
-			}
-			// A <col> percentage makes a percentage column; the cells'
-			// larger percentages win (Column::Encompass, table/
-			// table_layout_algorithm_types.cc:290-293).
-			if cws.hasPercent && (!colHasPercent[ci] || cws.percent > colPercent[ci]) {
-				colPercent[ci], colHasPercent[ci] = cws.percent, true
-			}
-			colHasSize[ci] = true
-		}
-	}
-
-	// Pre-pass: fold cell-level specified widths into colConstrained before the
-	// intrinsic-sizing loop below reads it. A colSpan==1 cell with a specified
-	// inline-size constrains its column (Blink CellInlineConstraint.is_constrained →
-	// Column.is_constrained). Computing this up-front is what makes the orthogonal-
-	// cell skipIntrinsic decision independent of cell/row visitation order.
+	cellConstraints := make([]TableTypesCellInlineConstraint, numCols)
+	hasCellConstraint := make([]bool, numCols)
+	var colspanCells []TableTypesColspanCell
 	for _, row := range rows {
 		for _, cell := range row.cells {
-			if cell.colIndex >= numCols || cell.colSpan != 1 {
+			if cell.colIndex >= numCols {
 				continue
 			}
-			if _, ok := cellExplicitInlineSize(cell, tla.space.WritingDirection); ok {
-				colConstrained[cell.colIndex] = true
-			}
-		}
-	}
-
-	for _, row := range rows {
-		for _, cell := range row.cells {
-			colIdx := cell.colIndex
-			if colIdx >= numCols {
+			// Nothing is measured for a column that would not take it.
+			if cell.colSpan == 1 && columns.Data[cell.colIndex].takesNothingFromCells() {
 				continue
 			}
-
-			if isFixedLayout && cell.colSpan == 1 && colConstrainedByCol[colIdx] {
-				continue
-			}
-
-			// Explicit inline-size on the cell, from the table's axis. Shared with the
-			// colConstrained pre-pass above via cellExplicitInlineSize.
-			explicitW, hasExplicit := cellExplicitInlineSize(cell, tla.space.WritingDirection)
-
-			// The cell's own constraint (CreateCellInlineConstraint):
-			// hasCellSize is false when an orthogonal cell's intrinsic
-			// sizing is skipped.
-			cellMin, cellMax, hasCellSize := 0.0, 0.0, true
-			pct, hasPct := cellPercentageInlineSize(cell.style, tla.space.WritingDirection)
-			childWDM := tla.space.WritingDirection
-			if cell.style != nil {
-				childWDM = NewWritingDirectionMode(cell.style)
-			}
-			isOrthogonal := tla.space.WritingDirection.IsVertical() != childWDM.IsVertical()
-			childSpace := NewConstraintSpaceBuilder(tla.space.WritingDirection, childWDM, true).
-				SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
-				SetOrthogonalFallbackInlineSize(
-					orthogonalFallbackSize(childWDM, tla.ctx)).
-				SetOrthogonalFallbackBlockSize(tla.space.OrthogonalFallbackBlockSize).
-				SetAvailableSize(LogicalSize{InlineSize: availableInline, BlockSize: Indefinite}).
-				SetPercentageResolutionInlineSize(tla.space.PercentageResolutionInlineSize).
-				Build()
-			if hasExplicit {
-				// explicitW is a content-box width; column sizing uses border-box.
-				// If the cell has box-sizing:border-box the value already includes BP;
-				// otherwise add the cell's inline border+padding (from the table's axis).
-				explicitBB := explicitW
-				if cell.style == nil || cell.style.GetBoxSizing() != "border-box" {
-					cellGeom := ComputeFragmentGeometry(cell.style, tla.space.WritingDirection)
-					explicitBB += cellGeom.InlineBorderPadding()
-				}
-				// The specified width is only the max guess: the minimum
-				// stays the cell's content minimum, raised by its
-				// min-width, and the max never goes below it
-				// (CreateCellInlineConstraint, table/
-				// table_layout_algorithm_types.cc:172-199 @
-				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The content
-				// sizes skip the width, which ComputeMinMaxSizes would
-				// return as the cell's contribution. An orthogonal cell
-				// keeps min = max = its width. A fixed-layout cell
-				// measures no content, so its max is its width (its min is
-				// zeroed below).
-				if isOrthogonal || isFixedLayout {
-					cellMin, cellMax = explicitBB, explicitBB
-				} else {
-					content := computeContentMinMaxSizes(tla.ctx, cell.node, childSpace)
-					cellMin = content.MinContent + NodeFragmentGeometry(cell.node, cell.style, childWDM).InlineBorderPadding()
-					cellMax = max(cellMin, explicitBB)
-				}
-				// (colConstrained for this column was set in the pre-pass above.)
-			} else {
-				// Compute intrinsic size.
-				// For an orthogonal cell (e.g. vertical-rl cell in a
-				// horizontal table) the contribution is the inline size,
-				// in the table's writing mode, of the cell laid out: Blink
-				// BlockNode::ComputeMinMaxSizes runs layout for an
-				// orthogonal flow root and returns min = max = that size
-				// (core/layout/block_node.cc:968-998 @
-				// d4ecdfed88f962439247c2ad36b8fe47805b1520), which
-				// TableTypes::CreateCellInlineConstraint calls
-				// (table/table_layout_algorithm_types.cc:138-163). The
-				// laid-out fragment is border-box, so no border+padding is
-				// added.
-				//
-				// When the column is constrained by a specified width (col/colgroup
-				// OR any cell — Blink Column.is_constrained), that width is
-				// authoritative, so we skip the orthogonal cell's intrinsic
-				// sizing rather than let it override the constraint. colConstrained is
-				// fully populated before this loop, so the decision does not depend on
-				// the order cells/rows are visited.
-				skipIntrinsic := isOrthogonal && cell.colSpan == 1 && colConstrained[colIdx]
-				hasCellSize = !skipIntrinsic
-				if !skipIntrinsic {
-					if isOrthogonal {
-						res := layoutElement(tla.ctx, cell.node, childSpace)
-						cellMin = NewLogicalFragment(tla.space.WritingDirection, res.Fragment).InlineSize()
-						cellMax = cellMin
-					} else {
-						mm := ComputeMinMaxSizes(tla.ctx, cell.node, childSpace)
-						// Convert content-box to border-box for column sizing.
-						cellBP := NodeFragmentGeometry(cell.node, cell.style, childWDM).InlineBorderPadding()
-						cellMin = mm.MinContent + cellBP
-						cellMax = mm.MaxContent + cellBP
-					}
-				}
-			}
-			// A fixed-layout cell has no content minimum
-			// (CreateCellInlineConstraint, table/
-			// table_layout_algorithm_types.cc:172-185).
-			if isFixedLayout {
-				cellMin = 0
-			}
+			constraint := tla.createCellInlineConstraint(cell, isFixedLayout)
 			if cell.colSpan > 1 {
 				colspanCells = append(colspanCells, TableTypesColspanCell{
-					CellInlineConstraint: TableTypesCellInlineConstraint{
-						MinInlineSize: cellMin,
-						MaxInlineSize: max(cellMin, cellMax),
-						Percent:       pct,
-						HasPercent:    hasPct,
-						IsConstrained: hasExplicit,
-					},
-					StartColumn: colIdx,
-					Span:        cell.colSpan,
+					CellInlineConstraint: constraint, StartColumn: cell.colIndex, Span: cell.colSpan,
 				})
-				continue
-			}
-			// Column::Encompass keeps the largest cell percentage. A
-			// fixed-layout content-box percentage cell adds its border and
-			// padding (CreateCellInlineConstraint, table/
-			// table_layout_algorithm_types.cc:202-206).
-			if hasPct && (!colHasPercent[colIdx] || pct > colPercent[colIdx]) {
-				colPercent[colIdx], colHasPercent[colIdx] = pct, true
-				if isFixedLayout && (cell.style == nil || cell.style.GetBoxSizing() != "border-box") {
-					colPercentBorderPadding[colIdx] = ComputeFragmentGeometry(cell.style, tla.space.WritingDirection).InlineBorderPadding()
-				}
-			}
-			if hasCellSize {
-				colMin[colIdx] = max(colMin[colIdx], cellMin)
-				colMax[colIdx] = max(colMax[colIdx], cellMax)
-				colHasSize[colIdx] = true
+			} else if hasCellConstraint[cell.colIndex] {
+				cellConstraints[cell.colIndex].Encompass(constraint)
+			} else {
+				cellConstraints[cell.colIndex], hasCellConstraint[cell.colIndex] = constraint, true
 			}
 		}
 	}
-
-	columns := &TableTypesColumns{Data: make([]TableTypesColumn, numCols)}
-	for i := range columns.Data {
-		columns.Data[i] = TableTypesColumn{
-			MinInlineSize:        colMin[i],
-			MaxInlineSize:        colMax[i],
-			Percent:              colPercent[i],
-			HasPercent:           colHasPercent[i],
-			PercentBorderPadding: colPercentBorderPadding[i],
-			IsConstrained:        colConstrained[i],
+	for i, constraint := range cellConstraints {
+		if hasCellConstraint[i] {
+			columns.Data[i].Encompass(constraint)
 		}
 	}
 
@@ -2081,7 +1960,7 @@ func (tla *TableLayoutAlgorithm) computeColumnConstraints(rows []tableRow, numCo
 	})
 	for _, colspanCell := range colspanCells {
 		if isFixedLayout {
-			DistributeColspanCellToColumnsFixed(colspanCell, inlineSpacing, columns, colHasSize)
+			DistributeColspanCellToColumnsFixed(colspanCell, inlineSpacing, columns)
 		} else {
 			DistributeColspanCellToColumnsAuto(colspanCell, inlineSpacing, columns)
 		}
@@ -2089,7 +1968,7 @@ func (tla *TableLayoutAlgorithm) computeColumnConstraints(rows []tableRow, numCo
 
 	// Column total percentage is clamped to 100%: in an auto table to
 	// max(0, 100% minus the percentages of the prior columns); in a fixed
-	// table all percentages scale so they total 100% (:144-167).
+	// table all percentages scale so they total 100% (:144-169).
 	totalPercentage := 0.0
 	for i := range columns.Data {
 		if columns.Data[i].HasPercent {
@@ -2114,14 +1993,14 @@ func (tla *TableLayoutAlgorithm) computeColumnConstraints(rows []tableRow, numCo
 // auto layout algorithm.
 func (tla *TableLayoutAlgorithm) computeColumnWidths(
 	rows []tableRow, numCols int, availableInline float64, borderCollapse bool, hasExplicitWidth bool,
-	geom FragmentGeometry, captions []tableCaption, colWidthSpecs []tableColWidth,
+	geom FragmentGeometry, captions []tableCaption, colConstraints []TableTypesColumn,
 ) []float64 {
 	inlineSpacing := 0.0
 	if !borderCollapse {
 		inlineSpacing, _ = tla.logicalBorderSpacing()
 	}
 	isFixedLayout := tla.isFixedTableLayout()
-	columns := tla.computeColumnConstraints(rows, numCols, availableInline, inlineSpacing, colWidthSpecs, isFixedLayout)
+	columns := tla.computeColumnConstraints(rows, numCols, inlineSpacing, colConstraints, isFixedLayout)
 
 	// The assignable table inline size (ComputeAssignableTableInlineSize,
 	// table/table_layout_algorithm.cc:223-258 @

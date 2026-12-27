@@ -678,8 +678,8 @@ func collapsedTableBorder(node *LayoutInputNode, style *css.Style) (PhysicalEdge
 	if node.collapsedTableBorder == nil {
 		wdm := NewWritingDirectionMode(style)
 		tla := &TableLayoutAlgorithm{node: node, style: style, space: ConstraintSpace{WritingDirection: wdm}}
-		rows, _, _, colStyleSpecs := tla.collectRowsAndCaptions()
-		numCols := max(computeColumnCount(rows, colStyleSpecs), 1)
+		rows, _, colConstraints, colStyleSpecs := tla.collectRowsAndCaptions()
+		numCols := max(computeColumnCount(rows, colConstraints), 1)
 		restoreCollapsedCellSourceStyles(rows)
 		border := ToPhysicalEdges(ComputeTableBorders(rows, colStyleSpecs, style, wdm, numCols).TableBorder(), wdm)
 		node.collapsedTableBorder = &border

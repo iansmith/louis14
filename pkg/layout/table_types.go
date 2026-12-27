@@ -136,11 +136,13 @@ const TableTypesRowAbsentPercent float64 = -1
 // (table/table_layout_algorithm_types.h:58-113 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a column's inline-size
 // constraints, accumulated from <col>/<colgroup> widths and its cells.
-// Sizes are border-box. HasPercent stands for Blink's optional percent
-// (100% is stored as 100).
+// Sizes are border-box. HasMin, HasMax and HasPercent stand for Blink's
+// optionals, whose value is 0 when absent (100% is stored as 100).
 type TableTypesColumn struct {
 	MinInlineSize float64
+	HasMin        bool
 	MaxInlineSize float64
+	HasMax        bool
 	Percent       float64
 	HasPercent    bool
 	// PercentBorderPadding is the border+padding a fixed-layout content-box
@@ -150,6 +152,44 @@ type TableTypesColumn struct {
 	// IsConstrained is true if a <col> or any single-column cell gives the
 	// column a specified inline-size.
 	IsConstrained bool
+	IsTableFixed  bool
+	// IsMergeable is true for a column of an auto-layout table that no cell
+	// and no column element's width or percentage makes one of its own. So far
+	// only the number of columns depends on it (computeColumnCount).
+	IsMergeable bool
+}
+
+// takesNothingFromCells reports whether the column's own width stands: a
+// constrained column of a fixed table takes precedence over its cells
+// (TableTypes::Column::Encompass, table/table_layout_algorithm_types.cc:
+// 260-296 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c TableTypesColumn) takesNothingFromCells() bool {
+	return c.IsConstrained && c.IsTableFixed
+}
+
+// Encompass adds a cell's constraint to its column's. Mirrors
+// TableTypes::Column::Encompass (table/table_layout_algorithm_types.cc:
+// 260-296 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *TableTypesColumn) Encompass(cell TableTypesCellInlineConstraint) {
+	if c.takesNothingFromCells() {
+		return
+	}
+	if !c.IsTableFixed {
+		c.IsMergeable = false
+	}
+	c.MinInlineSize = max(c.MinInlineSize, cell.MinInlineSize)
+	cellMax := cell.MaxInlineSize
+	if c.IsConstrained && !cell.IsConstrained {
+		// The column's width stands; only the cell's minimum raises it.
+		cellMax = cell.MinInlineSize
+	}
+	c.MaxInlineSize = max(c.MinInlineSize, c.MaxInlineSize, cellMax)
+	c.HasMin, c.HasMax = true, true
+	if cell.HasPercent && (!c.HasPercent || cell.Percent > c.Percent) {
+		c.Percent, c.HasPercent = cell.Percent, true
+		c.PercentBorderPadding = cell.PercentBorderPadding
+	}
+	c.IsConstrained = c.IsConstrained || cell.IsConstrained
 }
 
 // IsFixed mirrors TableTypes::Column::IsFixed: a constrained column with
@@ -165,9 +205,12 @@ type TableTypesColumns struct {
 
 // ResolvePercentInlineSize mirrors TableTypes::Column::
 // ResolvePercentInlineSize: the column's percentage of the resolution size
-// plus its percent border+padding, at least its min inline-size.
+// plus its percent border+padding, at least its min inline-size. The
+// percentage is a 32-bit float product cut to a LayoutUnit
+// (table/table_layout_algorithm_types.h:103-109 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (c TableTypesColumn) ResolvePercentInlineSize(percentageResolutionInlineSize float64) float64 {
-	return max(c.MinInlineSize, c.Percent*percentageResolutionInlineSize/100+c.PercentBorderPadding)
+	return max(c.MinInlineSize, layoutUnitFromFloat(float32(c.Percent)*float32(percentageResolutionInlineSize)/100)+c.PercentBorderPadding)
 }
 
 // TableTypesCellInlineConstraint mirrors Blink's
@@ -183,6 +226,28 @@ type TableTypesCellInlineConstraint struct {
 	IsConstrained        bool
 }
 
+// Encompass adds the constraint of another cell of the same column. A cell
+// with a width sets the maximum; one without only raises it to its minimum.
+// Mirrors TableTypes::CellInlineConstraint::Encompass (table/
+// table_layout_algorithm_types.cc:236-258 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *TableTypesCellInlineConstraint) Encompass(other TableTypesCellInlineConstraint) {
+	c.MinInlineSize = max(c.MinInlineSize, other.MinInlineSize)
+	switch {
+	case c.IsConstrained == other.IsConstrained:
+		c.MaxInlineSize = max(c.MaxInlineSize, other.MaxInlineSize)
+	case c.IsConstrained:
+		c.MaxInlineSize = max(c.MaxInlineSize, other.MinInlineSize)
+	default:
+		c.MaxInlineSize = max(c.MinInlineSize, other.MaxInlineSize)
+	}
+	c.IsConstrained = c.IsConstrained || other.IsConstrained
+	if other.HasPercent && (!c.HasPercent || other.Percent > c.Percent) {
+		c.Percent, c.HasPercent = other.Percent, true
+		c.PercentBorderPadding = other.PercentBorderPadding
+	}
+}
+
 // TableTypesColspanCell mirrors Blink's TableTypes::ColspanCell
 // (table_layout_algorithm_types.h:44-55): a cell spanning several
 // columns.
@@ -190,4 +255,11 @@ type TableTypesColspanCell struct {
 	CellInlineConstraint TableTypesCellInlineConstraint
 	StartColumn          int
 	Span                 int
+}
+
+// layoutUnitFromFloat is Blink's LayoutUnit(float): the 32-bit result of a
+// percentage or a scale, cut to a LayoutUnit (truncateLength). The parameter
+// keeps the caller's arithmetic 32-bit.
+func layoutUnitFromFloat(v float32) float64 {
+	return truncateLength(float64(v))
 }
