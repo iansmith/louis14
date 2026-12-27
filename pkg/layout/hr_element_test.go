@@ -78,6 +78,7 @@ func TestHRElement_Geometry(t *testing.T) {
 		{"empty size", `<hr id=t size="">`, fragRect{0, 8, 400, 1}, 17},
 		{"size with a space and a unit", `<hr id=t size=" 7px">`, fragRect{0, 8, 400, 7}, 23},
 		{"size with a fraction", `<hr id=t size="4.9">`, fragRect{0, 8, 400, 4}, 20},
+		{"size after a vertical tab", `<hr id=t size="&#11;7">`, fragRect{0, 8, 400, 7}, 23},
 		{"noshade keeps the size rule", `<hr id=t noshade size=5>`, fragRect{0, 8, 400, 5}, 21},
 		{"color keeps the size and width rules", `<hr id=t color=red size=10 width=80>`, fragRect{159, 8, 82, 10}, 26},
 

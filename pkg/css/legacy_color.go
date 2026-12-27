@@ -21,8 +21,11 @@ func parseColorWithLegacyRules(value string) (Color, bool) {
 	}
 	// A 3- or 6-digit hex colour or a named one.
 	if (len(value) == 4 || len(value) == 7) && value[0] == '#' {
-		if c, ok := ParseColor(value); ok {
-			return c, true
+		// ParseColor takes some that are not hex, so that is checked here.
+		if _, err := strconv.ParseUint(value[1:], 16, 32); err == nil {
+			if c, ok := ParseColor(value); ok {
+				return c, true
+			}
 		}
 	}
 	if c, ok := namedColors[name]; ok {

@@ -2,6 +2,7 @@ package css
 
 import (
 	"strconv"
+	"strings"
 
 	"louis14/pkg/html"
 )
@@ -56,7 +57,8 @@ func applyHRPresentationalAttributes(node *html.Node, style *Style) {
 		setHRColor(style, "#808080") // Color::kDarkGray
 	}
 	if value, ok := node.GetAttribute("size"); ok {
-		size, parsed := html.ParseHTMLInteger(value)
+		// Blink's StringToIntLoose also skips a vertical tab.
+		size, parsed := html.ParseHTMLInteger(strings.TrimLeft(value, cssWhitespace+"\v"))
 		if !parsed || size <= 1 {
 			style.Set("border-bottom-width", "0px")
 		} else {

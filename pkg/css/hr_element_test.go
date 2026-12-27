@@ -73,6 +73,8 @@ func TestHRElement_ColorAndNoShade(t *testing.T) {
 		{"spaces and case", `color="  GreEn "`, rgb(0, 128, 0), rgb(0, 128, 0)},
 		{"legacy word", `color="chucknorris"`, rgb(192, 0, 0), rgb(192, 0, 0)},
 		{"legacy short", `color="#12"`, rgb(1, 2, 0), rgb(1, 2, 0)},
+		{"seven characters that are no hex colour", `color="#12345z"`, rgb(18, 52, 80), rgb(18, 52, 80)},
+		{"four characters that are no hex colour", `color="#12z"`, rgb(1, 2, 0), rgb(1, 2, 0)},
 		{"function syntax is not parsed", `color="rgb(1,2,3)"`, rgb(0, 16, 48), rgb(0, 16, 48)},
 		{"keyword that is no named colour", `color="currentcolor"`, rgb(192, 224, 0), rgb(192, 224, 0)},
 		{"empty", `color=""`, nil, nil},

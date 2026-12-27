@@ -5573,6 +5573,10 @@ func validateDeclaredLonghand(prop, value string) (string, bool) {
 			return value, true
 		}
 		return parseDeclaredLonghand(longhand, value)
+	case longhand == "column-rule-style" && strings.ContainsAny(value, ",(") && !isDeferredOrCSSWideValue(value):
+		// Chrome 159 also takes a list and repeat() here (gap decorations).
+		// louis14 has not ported that, so such a value is not checked.
+		return asciiToLower(value), true
 	case keywordPropertyValues[longhand] != nil:
 		if isDeferredOrCSSWideValue(value) {
 			return value, true

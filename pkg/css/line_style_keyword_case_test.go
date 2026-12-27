@@ -55,6 +55,10 @@ func TestLineStyleKeywords_ColumnRuleAndOutline(t *testing.T) {
 		{`column-rule-style:NONE`, "column-rule-style", "none"},
 		{`column-rule-style:SOLID`, "column-rule-style", "solid"},
 		{`column-rule-style:solid;column-rule-style:wavy`, "column-rule-style", "solid"},
+		{`column-rule-style:solid;column-rule-style:dashed solid`, "column-rule-style", "solid"},
+		// The list and repeat() syntax of gap decorations is not dropped.
+		{`column-rule-style:solid;column-rule-style:dashed, SOLID`, "column-rule-style", "dashed, solid"},
+		{`column-rule-style:solid;column-rule-style:REPEAT(2, DaShEd)`, "column-rule-style", "repeat(2, dashed)"},
 		{`outline-style:NONE`, "outline-style", "none"},
 		{`outline-style:DaShEd`, "outline-style", "dashed"},
 		{`outline-style:AUTO`, "outline-style", "auto"},
