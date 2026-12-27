@@ -1,0 +1,1 @@
+page load;script 1;script 1;script 2;load;owner load child;after its load;script 1;script 2;load;owner load child;end;

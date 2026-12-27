@@ -97,12 +97,24 @@ func compareWithChrome159(t *testing.T, engine *Engine, doc *html.Document, name
 // missing is runChrome159Scenario's.
 func runChrome159Page(t *testing.T, name string, missing ...string) error {
 	t.Helper()
+	return runChrome159PageAt(t, name, scenarioDocumentURL, missing...)
+}
+
+// runChrome159PageAt is runChrome159Page with baseURL for the page's base URL.
+// "" is what the WPT runner gives a page, which has a URL all the same: the src
+// of a frame is then fetched as the relative URL it is.
+func runChrome159PageAt(t *testing.T, name, baseURL string, missing ...string) error {
+	t.Helper()
 	doc := parseHTMLAt(t, scenarioDocumentURL, readChrome159File(t, name+".html"))
+	doc.BaseDir = baseURL
 	frames := make(map[string]string)
 	files := os.DirFS(filepath.Join("testdata", "chrome159"))
 	if err := fs.WalkDir(files, name, func(path string, entry fs.DirEntry, err error) error {
 		if err == nil && !entry.IsDir() {
 			frames[scenarioBaseURL+path] = readChrome159File(t, path)
+			if baseURL == "" {
+				frames[path] = frames[scenarioBaseURL+path]
+			}
 		}
 		return err
 	}); err != nil && !errors.Is(err, fs.ErrNotExist) {

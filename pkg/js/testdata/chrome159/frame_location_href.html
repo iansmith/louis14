@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe id="frame" src="frame_location_href/child.html"></iframe>
+<script>
+// A frame's Location has the URL of its document, and a script that sets that
+// URL loads the document again. A <base> in it is relative to that URL, and a
+// URL its own script sets to the <base>.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+var frame = document.getElementById("frame"), loads = 0;
+frame.onload = function () {
+  const w = frame.contentWindow;
+  log("owner load " + w.location.href.replace(/^.*\/frame_location_href\//, ""));
+  switch (++loads) {
+    case 1:
+      w.location = w.location.href;
+      log("set");
+      break;
+    case 2:
+      frame.src = "frame_location_href/base.html";
+      break;
+    case 4:
+      document.documentElement.classList.remove("reftest-wait");
+  }
+};
+onload = () => log("page load");
+</script>

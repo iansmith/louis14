@@ -65,6 +65,40 @@ func TestFrameNavigationReplaced(t *testing.T) {
 	}
 }
 
+// The owner's src that takes the place of a navigation loads though the frame
+// shows it: that document's load may have ended with the navigation.
+func TestFrameSourceSetAgain(t *testing.T) {
+	if err := runChrome159Page(t, "frame_source_set_again"); err != nil {
+		t.Error(err)
+	}
+}
+
+// An about:blank document that script navigated a frame to has for its
+// fallback base URL the base URL its initiator had then
+// (Document::FallbackBaseURL, core/dom/document.cc:5196-5203, and
+// FrameLoadRequest::FrameLoadRequest, core/loader/frame_load_request.cc:111-115,
+// @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestFrameBlankBaseURL(t *testing.T) {
+	if err := runChrome159Page(t, "frame_blank_base_url"); err != nil {
+		t.Error(err)
+	}
+}
+
+// The URL of a frame's document, and the base URL a relative <base> gives it,
+// are absolute, also when the frame's src was fetched as the relative URL it
+// is.
+func TestFrameLocationHref(t *testing.T) {
+	const name = "frame_location_href"
+	if err := runChrome159Page(t, name); err != nil {
+		t.Error(err)
+	}
+	t.Run("page without base URL", func(t *testing.T) {
+		if err := runChrome159PageAt(t, name, ""); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
 // What the URL set on a frame's Location is completed against, and which URLs
 // lead to another document.
 func TestFrameLocation(t *testing.T) {

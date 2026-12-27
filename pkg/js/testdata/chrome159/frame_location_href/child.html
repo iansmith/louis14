@@ -1,0 +1,7 @@
+<!DOCTYPE html>
+<script>
+function log(s) { parent.document.getElementById("log").textContent += s + ";"; }
+log("child script");
+document.addEventListener("DOMContentLoaded", () => log("child DOMContentLoaded"));
+onload = () => log("child load");
+</script>

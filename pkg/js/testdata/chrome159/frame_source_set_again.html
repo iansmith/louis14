@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe id="frame"></iframe>
+<script>
+// The src that takes the place of a navigation script started loads, though it
+// is the one the frame shows: while that document loads, which its script does
+// here, and after.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+var frame = document.getElementById("frame");
+onload = function () {
+  log("page load");
+  frame.onload = () => log("owner load " + frame.contentDocument.querySelector("p").textContent);
+  frame.src = "frame_source_set_again/child.html";
+  setTimeout(function () {
+    log("after its load");
+    frame.contentWindow.location = "frame_source_set_again/plain.html";
+    frame.src = "frame_source_set_again/child.html";
+    setTimeout(function () {
+      log("end");
+      document.documentElement.classList.remove("reftest-wait");
+    }, 200);
+  }, 200);
+};
+</script>

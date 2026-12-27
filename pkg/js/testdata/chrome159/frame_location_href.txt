@@ -1,0 +1,1 @@
+child script;child DOMContentLoaded;child load;owner load child.html;set;child script;child DOMContentLoaded;child load;owner load child.html;base script;base load;owner load base.html;next script;next load;owner load other/next.html;page load;
