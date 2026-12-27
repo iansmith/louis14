@@ -231,7 +231,7 @@ func (ctx *domContext) constructEvent(arguments []any) event {
 func (ctx *domContext) createEvent(call goja.FunctionCall) goja.Value {
 	context := failedToExecute("createEvent", "Document")
 	requireArgumentCount(ctx.vm, context, call.Arguments, 1)
-	name := toUSVString(ctx.vm, context, call.Arguments[0])
+	name := jsbinding.ToDOMString[string](ctx.bindings, toDOMString(ctx.vm, context, call.Arguments[0]))
 	base := ctx.makeDOMEvent("", false, false, false)
 	base.uninitialized = true
 	var ev event
