@@ -910,8 +910,8 @@ func (ctx *domContext) isInHiddenContents(boxes map[*html.Node]*layout.Box, node
 // core/layout/layout_replaced.h:70), of a text control and of a drop-down
 // <select>. An <object> shows its own when its image is broken
 // (HTMLObjectElement::RenderFallbackContent, core/html/html_object_element.cc:
-// 298). Layout here makes nodes for them all, and boxes for some (those in a
-// <canvas>).
+// 298). Layout here makes none either for an <iframe> or a media element, but
+// makes boxes for those in a <canvas>.
 func (ctx *domContext) hidesContents(boxes map[*html.Node]*layout.Box, element *html.Node) bool {
 	switch {
 	case !html.IsReplacedElement(element) || element.TagName == "svg":

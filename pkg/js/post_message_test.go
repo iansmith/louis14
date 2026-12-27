@@ -27,6 +27,9 @@ func TestPostMessageDOMException(t *testing.T) {
 	runChrome159Scenario(t, "post_message_dom_exception")
 }
 
+// The strings of a clone are UTF-16, those of a DOMException too (LOU-1623).
+func TestPostMessageSurrogates(t *testing.T) { runChrome159Scenario(t, "post_message_surrogates") }
+
 // The array buffers a message takes along, and those it cannot.
 func TestPostMessageTransfer(t *testing.T) { runChrome159Scenario(t, "post_message_transfer") }
 

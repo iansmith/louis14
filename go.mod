@@ -30,4 +30,4 @@ require (
 // regular expressions match surrogates and have no groups but ECMAScript's; and
 // a WeakMap, which each object of a binding is in, is cheap (LOU-1613). To go
 // once upstream has them.
-replace github.com/dop251/goja => github.com/iansmith/goja v0.0.0-20261227180300-699f51bb651f
+replace github.com/dop251/goja => github.com/iansmith/goja v0.0.0-20261227183720-b76d516f847f
