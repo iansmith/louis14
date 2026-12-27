@@ -2,6 +2,7 @@ package layout
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -37,9 +38,12 @@ type TextFitScale struct {
 	// (TextFitScale::font), on a line with a letter-spacing or word-spacing
 	// that keeps its length. The metrics are that font's. louis14 paints the
 	// font of the text's own size at both scales all the same, with a spacing
-	// of the length divided by FontScale (LineFitter.fitLine), which has the
+	// of the length divided by FontScale (fitLineWithFixedSpacing), which has the
 	// same advances: they are linear in the font size here.
 	FontScale float64
+	// keepsFont is set for a text that is shaped in its own font on a line that
+	// has a FontScale: a hyphen, whose metrics alone are the scaled font's.
+	keepsFont bool
 }
 
 // minimumFontScale stands for a FontScale of zero or less, which the spacing
@@ -57,8 +61,29 @@ func (s *TextFitScale) Factor() float64 {
 	if s == nil {
 		return 1
 	}
-	return s.Scale * s.FontScale
+	return s.Scale * s.advanceScale()
 }
+
+// advanceScale is the size of the font the advances of the text are from, for
+// the size of its own font.
+func (s *TextFitScale) advanceScale() float64 {
+	if s.keepsFont {
+		return 1
+	}
+	return s.FontScale
+}
+
+// ofHyphen is the scale of the hyphen after a text at s: LineFitter::FitLine
+// shapes the text again in the scaled font, and not the hyphen (:496-522).
+func (s *TextFitScale) ofHyphen() *TextFitScale {
+	if s == nil || s.FontScale == 1 {
+		return s
+	}
+	return &TextFitScale{Scale: s.Scale, FontScale: s.FontScale, keepsFont: true}
+}
+
+// IsHyphen reports that s is of a hyphen that keeps its font (ofHyphen).
+func (s *TextFitScale) IsHyphen() bool { return s != nil && s.keepsFont }
 
 // scaleLength is length times scale: Blink's LayoutUnit times float, made a
 // LayoutUnit again by truncation. A length that is not scaled is not touched.
@@ -75,8 +100,8 @@ func (s *TextFitScale) apply(length float64) float64 {
 	if s == nil {
 		return length
 	}
-	if s.FontScale != 1 {
-		length = layoutunit.FromFloat64Round(length * s.FontScale).Float64()
+	if fontScale := s.advanceScale(); fontScale != 1 {
+		length = layoutunit.FromFloat64Round(length * fontScale).Float64()
 	}
 	return scaleLength(length, s.Scale)
 }
@@ -98,7 +123,7 @@ func (s *TextFitScale) withoutPaintTimeScale() *TextFitScale {
 	if s == nil || s.FontScale == 1 {
 		return nil
 	}
-	return &TextFitScale{Scale: 1, FontScale: s.FontScale}
+	return &TextFitScale{Scale: 1, FontScale: s.FontScale, keepsFont: s.keepsFont}
 }
 
 // applyToFont is height, that of the font of the scaled size, at the scale the
@@ -160,6 +185,16 @@ func fixedSpacing(style *css.Style) []string {
 	return properties
 }
 
+// StyleLetterSpacing is the letter-spacing of the style of a text at s before
+// fitLineWithFixedSpacing divided it: style is what it left.
+func (s *TextFitScale) StyleLetterSpacing(style *css.Style) float64 {
+	spacing := style.GetLetterSpacing()
+	if s == nil || s.FontScale == minimumFontScale || !slices.Contains(fixedSpacing(style), "letter-spacing") {
+		return spacing
+	}
+	return spacing * s.FontScale
+}
+
 // withFixedSpacingDividedBy is style with the lengths of its fixed spacing
 // divided by divisor: by infinity, only the spacing that scales with the text
 // is left (PercentageSpacingDescription, :141).
@@ -190,24 +225,25 @@ func (data *InlineItemsData) shapeInStyle(r *InlineItemResult, style *css.Style)
 	return shapedText{result: result.View(), size: result.SnappedWidth().Float64()}
 }
 
-// flexibleInlineSize is the part of the inline size of a text that text-fit
-// scales: all of it but its fixed spacing.
+// flexibleInlineSize is the part of the inline size of a text, without its
+// hyphen, that text-fit scales: all of it but its fixed spacing.
 func (data *InlineItemsData) flexibleInlineSize(r *InlineItemResult) float64 {
 	if !r.hasFixedSpacing() {
-		return r.InlineSize
+		_, size := r.textSpan()
+		return size
 	}
 	scalable := withFixedSpacingDividedBy(r.EffectiveStyle(), math.Inf(1))
-	return max(data.shapeInStyle(r, scalable).size, 0) + r.hyphen.inlineSize
+	return max(data.shapeInStyle(r, scalable).size, 0)
 }
 
 // restrictScale keeps scale within the limit of the property divided by divisor,
 // the scale that the text has already (RestrictScale, :154).
-func restrictScale(scale float32, fit css.TextFit, divisor float32) float32 {
+func restrictScale(scale float32, grow bool, fit css.TextFit, divisor float32) float32 {
 	limit, ok := fit.ScaleFactorLimit()
 	switch {
 	case !ok:
 		return scale
-	case fit.Type() == css.TextFitGrow:
+	case grow:
 		return min(scale, max(float32(limit)/divisor, 1))
 	default:
 		return max(scale, min(float32(limit)/divisor, 1))
@@ -265,10 +301,14 @@ func (m *textFitMeasure) addLine(itemsData *InlineItemsData, line *LineInfo, lin
 		if r.Item.fragmentItemType() != InlineItemText {
 			continue
 		}
-		totalSize += r.InlineSize
+		// The cursor over the texts of the fragment skips the generated ones
+		// (InlineCursorPosition::IsInlineLeaf, inline_cursor.cc:303-314 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a hyphen is not scaled.
+		_, size := r.textSpan()
+		totalSize += size
 		switch {
 		case len(fixedSpacing(r.EffectiveStyle())) == 0:
-			flexibleTotalSize += r.InlineSize
+			flexibleTotalSize += size
 		case r.Item.isTab():
 			hasFixedSpacing = true
 			flexibleTotalSize += itemsData.tabSizeAsText(r).flexible
@@ -317,8 +357,9 @@ func (data *InlineItemsData) additionalPaintTimeScale(line *LineInfo, scale, sta
 		if r.Item.isTab() {
 			size = data.tabSizeAsText(r)
 		} else {
+			_, textSize := r.textSpan()
 			size.flexible = data.flexibleInlineSize(r)
-			size.spacing = r.InlineSize - size.flexible
+			size.spacing = textSize - size.flexible
 		}
 		flexibleTotalSize += max(size.flexible*scale+size.spacing, 0)
 	}
@@ -329,13 +370,89 @@ func (data *InlineItemsData) additionalPaintTimeScale(line *LineInfo, scale, sta
 	return float32(flexibleTotalSize+remainingSpace) / float32(flexibleTotalSize)
 }
 
+// textFitMeasureKey is all that the scale of a block under text-fit: consistent
+// depends on: the block (whose styles, that of the first line included, do not
+// change during a layout), the type of its fragment, and its constraint space.
+// Two parts of that are not in space:
+//   - the exclusion space, which cannot be compared: only one without exclusions
+//     has a key, and what else is in it is in the last fields;
+//   - BfcBlockOffset, which differs between the two layouts, as it includes the
+//     block's lines so far, at their scale. Without exclusions it moves the
+//     floats of the block and its lines by the same length, and nothing breaks
+//     at a fragmentainer's edge. Blink too uses a layout at another offset
+//     again where no floats are in the way
+//     (MaySkipLayoutWithinBlockFormattingContext, core/layout/
+//     layout_utils.cc:591-638 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type textFitMeasureKey struct {
+	node           *LayoutInputNode
+	boxType        BoxType
+	space          ConstraintSpace
+	isOffsetForced bool
+	forcedShift    float64
+	isEstimate     bool
+}
+
+// newTextFitMeasureKey is the key of a measuring layout, and false for a layout
+// that is not cached: one whose space has exclusions, or points to other data
+// that would have to be compared.
+func newTextFitMeasureKey(node *LayoutInputNode, boxType BoxType, space ConstraintSpace) (textFitMeasureKey, bool) {
+	if space.BreakToken != nil || space.EarlyBreak != nil || space.ColumnSpannerPath != nil ||
+		space.TableSectionData != nil || space.GridLayoutSubtree != nil {
+		return textFitMeasureKey{}, false
+	}
+	key := textFitMeasureKey{node: node, boxType: boxType, space: space}
+	if es := space.ExclusionSpace; es != nil {
+		if !es.IsEmpty() || es.numAdjoining != 0 || es.needsRelayout || es.HasFragmentainerBreak() {
+			return textFitMeasureKey{}, false
+		}
+		key.isOffsetForced, key.forcedShift, key.isEstimate = es.isOffsetForced, es.forcedShift, es.isEstimate
+		key.space.ExclusionSpace = nil
+	}
+	key.space.BfcBlockOffset = layoutunit.LayoutUnit{}
+	return key, true
+}
+
+// measureTextFit is the scale that fits the longest line of the block to its
+// width, its Scale 0 without one. It lays out a copy of the block with no
+// scaling, and without block fragmentation, so that the lines of all its
+// fragments count.
+//
+// The scale is kept for the next layout of the block in the same space: a block
+// in one that is measured is laid out in the measuring layout and in the real
+// one, and would double the layouts of the blocks in it each time. In Blink the
+// layout cache of the block answers for the second of the two (BlockNode::
+// Layout, core/layout/block_node.cc:433-435, LayoutBox::CachedLayoutResult, and
+// MeasureCache::Find, core/layout/measure_cache.cc:13-37 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 has no such cache: it keeps
+// the scale and not the layout, for a space that is the same and not for one
+// that gives the same sizes, and lays the block itself out again.
+func (bla *BlockLayoutAlgorithm) measureTextFit() ParagraphScale {
+	space := bla.space.CloneWithoutFragmentation()
+	space.BreakToken, space.EarlyBreak = nil, nil
+	key, isCacheable := newTextFitMeasureKey(bla.node, bla.boxType, space)
+	if scale, ok := bla.ctx.textFitMeasures[key]; ok && isCacheable {
+		return scale
+	}
+	measuring := NewBlockLayoutAlgorithm(bla.ctx, bla.node, space)
+	measuring.SetBoxType(bla.boxType)
+	measuring.isMeasuringTextFit = true
+	measuring.textFitMeasure = &textFitMeasure{ParagraphScale{AdditionalPaintTimeScale: 1}}
+	measuring.Layout()
+	scale := measuring.textFitMeasure.scale
+	if isCacheable {
+		if bla.ctx.textFitMeasures == nil {
+			bla.ctx.textFitMeasures = map[textFitMeasureKey]ParagraphScale{}
+		}
+		bla.ctx.textFitMeasures[key] = scale
+	}
+	return scale
+}
+
 // measurePerBlockScale is the one scale that text-fit: consistent gives all
-// lines of the block, and 1 for the other targets. It lays out a copy of the
-// block with no scaling, and without block fragmentation, so that the lines of
-// all its fragments count. Mirrors Blink's BlockLayoutAlgorithm::
-// LayoutInlineChild (core/layout/block_layout_algorithm.cc:664-749 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :648-734 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
+// lines of the block, and 1 for the other targets. Mirrors Blink's
+// BlockLayoutAlgorithm::LayoutInlineChild (core/layout/
+// block_layout_algorithm.cc:664-749 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :648-734 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (bla *BlockLayoutAlgorithm) measurePerBlockScale() ParagraphScale {
 	none := ParagraphScale{1, 1}
 	fit := bla.style.GetTextFit()
@@ -343,20 +460,13 @@ func (bla *BlockLayoutAlgorithm) measurePerBlockScale() ParagraphScale {
 		return none
 	}
 	if bla.textFitMeasure == nil {
-		space := bla.space.CloneWithoutFragmentation()
-		space.BreakToken, space.EarlyBreak = nil, nil
-		measuring := NewBlockLayoutAlgorithm(bla.ctx, bla.node, space)
-		measuring.SetBoxType(bla.boxType)
-		measuring.isMeasuringTextFit = true
-		measuring.textFitMeasure = &textFitMeasure{ParagraphScale{AdditionalPaintTimeScale: 1}}
-		measuring.Layout()
-		bla.textFitMeasure = measuring.textFitMeasure
+		bla.textFitMeasure = &textFitMeasure{bla.measureTextFit()}
 	}
 	scale := bla.textFitMeasure.scale
 	if scale.Scale == 0 {
 		return none
 	}
-	scale.Scale = restrictScale(scale.Scale, fit, 1)
+	scale.Scale = restrictScale(scale.Scale, fit.Type() == css.TextFitGrow, fit, 1)
 	if (scale.Scale < 1) != (fit.Type() == css.TextFitShrink) {
 		return none
 	}
@@ -366,10 +476,26 @@ func (bla *BlockLayoutAlgorithm) measurePerBlockScale() ParagraphScale {
 // LineFitter scales the text of a line to the width of its container. Mirrors
 // blink::LineFitter (:383).
 type LineFitter struct {
-	fit                 css.TextFit
-	itemsData           *InlineItemsData
-	line                *LineInfo
-	availableInlineSize float64
+	fit       css.TextFit
+	itemsData *InlineItemsData
+	line      *LineInfo
+	// availableInlineSize is the width of the container, textIndent the part
+	// of it before the line. Blink has the indent in the width of the line
+	// (LineInfo::ComputeWidth), and in neither of the sizes it takes the scale
+	// from.
+	availableInlineSize, textIndent float64
+}
+
+// remainingSpace is how much narrower the line is than its container.
+func (f LineFitter) remainingSpace() float64 {
+	return f.availableInlineSize - f.textIndent - f.line.Width
+}
+
+// scaleToFit is the scale of the part of the line that scales,
+// flexibleTotalSize wide, that makes the line as wide as its container.
+func (f LineFitter) scaleToFit(flexibleTotalSize float64) float32 {
+	staticTotalSize := f.line.Width - flexibleTotalSize
+	return float32(f.availableInlineSize-staticTotalSize) / float32(flexibleTotalSize)
 }
 
 // Fit scales the line by perBlockScale, the scale of all lines of the block,
@@ -391,7 +517,7 @@ func (f LineFitter) Fit(perBlockScale ParagraphScale) {
 // measureScale is the scale that fits the line to its container under the
 // per-line targets (LineFitter::MeasureScale, :397).
 func (f LineFitter) measureScale() float32 {
-	diff := f.availableInlineSize - f.line.Width
+	diff := f.remainingSpace()
 	if f.fit.Target() == css.TextFitConsistent || math.Abs(diff) < textFitEpsilon ||
 		(diff > 0) != (f.fit.Type() == css.TextFitGrow) {
 		return 1
@@ -404,60 +530,99 @@ func (f LineFitter) measureScale() float32 {
 	for i := range f.line.Results {
 		if r := &f.line.Results[i]; r.Item.Type == InlineItemText {
 			flexibleTotalSize += f.itemsData.flexibleInlineSize(r)
+			if !r.hasFixedSpacing() {
+				flexibleTotalSize += r.hyphen.inlineSize
+			}
 		}
 	}
 	if flexibleTotalSize <= 0 {
 		return 1
 	}
-	staticTotalSize := f.line.Width - flexibleTotalSize
-	return restrictScale(float32(f.availableInlineSize-staticTotalSize)/float32(flexibleTotalSize), f.fit, 1)
+	return restrictScale(f.scaleToFit(flexibleTotalSize), f.fit.Type() == css.TextFitGrow, f.fit, 1)
 }
 
-// fitLine scales the text of the line (LineFitter::FitLine, :457, and
-// ScaleLine, :31). Under a fixed spacing Blink shapes the line again in fonts
-// of the scaled size. For the per-line targets it scales the painting too when
-// the line does not fit then (:541-552); the advances of louis14's fonts are
-// linear in the font size, so it always does.
+// fitLine scales the text of the line (LineFitter::FitLine, :457).
 func (f LineFitter) fitLine(perBlockScale ParagraphScale) {
-	line := f.line
-	hasFixedSpacing := false
-	for i := range line.Results {
-		hasFixedSpacing = hasFixedSpacing || line.Results[i].hasFixedSpacing()
-	}
-	lineScale := float64(perBlockScale.Scale)
-	textScale := paintTimeScale(lineScale)
-	if hasFixedSpacing {
-		textScale = &TextFitScale{Scale: 1, FontScale: max(lineScale, minimumFontScale)}
-		if additional := perBlockScale.AdditionalPaintTimeScale; additional != 1 {
-			textScale.Scale = float64(restrictScale(additional, f.fit, perBlockScale.Scale))
-			// The line gets the last scale, not the product (:533-539).
-			lineScale = textScale.Scale
+	for i := range f.line.Results {
+		if f.line.Results[i].hasFixedSpacing() {
+			f.fitLineWithFixedSpacing(perBlockScale)
+			return
 		}
 	}
-	line.textFitScale = paintTimeScale(lineScale)
-	for i := range line.Results {
-		r := &line.Results[i]
+	f.scaleLine(paintTimeScale(float64(perBlockScale.Scale)))
+}
+
+// scaleLine gives the text of the line the scale (ScaleLine, :31).
+func (f LineFitter) scaleLine(scale *TextFitScale) {
+	f.line.textFitScale = scale
+	for i := range f.line.Results {
+		r := &f.line.Results[i]
+		if !r.isScaledByTextFit() {
+			continue
+		}
+		unscaled := r.scaledAdvance()
+		r.textFitScale = scale
+		f.line.Width += r.scaledAdvance() - unscaled
+	}
+}
+
+// fitLineWithFixedSpacing sets the text of a line that has a fixed spacing in
+// fonts of the scaled size (:475-556), and scales the painting too when the line
+// does not fit then: the advances of louis14's fonts are linear in the font
+// size, but the text that is shaped again takes the place of its hyphen too, and
+// the scale is of a line without its text-indent.
+func (f LineFitter) fitLineWithFixedSpacing(perBlockScale ParagraphScale) {
+	grow := perBlockScale.Scale > 1
+	fontScale := max(float64(perBlockScale.Scale), minimumFontScale)
+	scale := &TextFitScale{Scale: 1, FontScale: fontScale}
+	var flexibleTotalSize float64
+	for i := range f.line.Results {
+		r := &f.line.Results[i]
 		if !r.isScaledByTextFit() {
 			continue
 		}
 		unscaled := r.InlineSize
+		r.textFitScale = scale
+		if r.Item.Type != InlineItemText {
+			continue
+		}
+		flexible := f.itemsData.flexibleInlineSize(r)
+		_, size := r.textSpan()
 		switch {
 		case !r.hasFixedSpacing():
-		case textScale.FontScale == minimumFontScale:
-			spacing := r.InlineSize - f.itemsData.flexibleInlineSize(r)
-			r.InlineSize = max(spacing, 0) / minimumFontScale
+			r.InlineSize = size
+		case fontScale == minimumFontScale:
+			r.InlineSize = max(size-flexible, 0) / fontScale
 		default:
-			r.Style = withFixedSpacingDividedBy(r.EffectiveStyle(), textScale.FontScale)
-			hyphen := r.hyphen.inlineSize
+			r.Style = withFixedSpacingDividedBy(r.EffectiveStyle(), fontScale)
 			shaped := f.itemsData.shapeInStyle(r, r.Style)
 			// apply scales the size: rounded here, its error would be too.
 			shaped.size = shaped.result.Width()
 			r.setText(shaped)
-			r.InlineSize += hyphen
 		}
-		r.textFitScale = textScale
-		line.Width += r.scaledAdvance() - unscaled
+		// The hyphen keeps its size, in the font of the scaled size.
+		r.hyphen.inlineSize /= fontScale
+		flexibleTotalSize += scale.apply(flexible)
+		f.line.Width += r.scaledAdvance() - unscaled
 	}
+
+	lineScale := perBlockScale.Scale
+	paintScale := perBlockScale.AdditionalPaintTimeScale
+	isPerLine := f.fit.Target() != css.TextFitConsistent
+	if isPerLine && fontScale > minimumFontScale && math.Abs(f.remainingSpace()) >= textFitEpsilon {
+		paintScale = f.scaleToFit(flexibleTotalSize)
+	}
+	if paintScale != 1 {
+		paintScale = restrictScale(paintScale, grow, f.fit, perBlockScale.Scale)
+		if isPerLine {
+			lineScale *= paintScale
+		} else {
+			// The line gets the last scale, not the product (:533-539).
+			lineScale = paintScale
+		}
+		f.scaleLine(&TextFitScale{Scale: float64(paintScale), FontScale: fontScale})
+	}
+	f.line.textFitScale = paintTimeScale(float64(lineScale))
 }
 
 // boxTextFitScales is the scale of the metrics of the inline box that each of

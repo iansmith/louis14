@@ -117,6 +117,11 @@ type LayoutContext struct {
 	// layout.
 	orthogonalContributions map[*LayoutInputNode]orthogonalContribution
 
+	// textFitMeasures caches what the measuring layouts of the blocks with
+	// text-fit: consistent found, so that nested ones do not double the
+	// layouts at every level (measurePerBlockScale).
+	textFitMeasures map[textFitMeasureKey]ParagraphScale
+
 	// subgrids is what is kept of the subgrids measured so far.
 	subgrids subgridCaches
 

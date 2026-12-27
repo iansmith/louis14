@@ -5932,8 +5932,10 @@ func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer,
 	if scale <= 0 {
 		return
 	}
-	if scale != 1 {
+	if scale != 1 || box.TextFitScale.IsHyphen() {
 		ascent = r.textFitAscent(layer, box.TextFitScale)
+	}
+	if scale != 1 {
 		// Without a scale the rasterizer rounds the x of a glyph to 1/64 pixel
 		// before it cuts it to a whole pixel, and under one it cuts it right
 		// away: half a 64th more does the rounding, so that a glyph a hair left

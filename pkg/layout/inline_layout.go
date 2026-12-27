@@ -1276,7 +1276,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 				// that case."
 			}
 			if applyTextFit && !bla.isMeasuringTextFit {
-				LineFitter{bla.style.GetTextFit(), itemsData, &line, lineAvailableInline}.Fit(perBlockScale)
+				LineFitter{bla.style.GetTextFit(), itemsData, &line, alignOpportunity.inlineSize(), lb.appliedTextIndent}.Fit(perBlockScale)
 			}
 			if !math.IsInf(current.blockEnd, 1) {
 				lineStyle := bla.style
@@ -3263,6 +3263,7 @@ func createLineBoxEx(
 				for _, segment := range segmentFontOrientation(r.hyphen.text, size, hyphenStyle, shapeResult, level, fonts) {
 					frag := emitSegment(segment, level, tds, size, inlinePos+scale.apply(offset))
 					frag.TextNode, frag.HyphenOf, frag.HyphenIsLineLeft = nil, r.Item.Node, r.hyphenLeft()
+					frag.TextFitScale = scale.ofHyphen()
 				}
 			}
 			// A line's fragments are in visual order.
