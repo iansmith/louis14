@@ -1,6 +1,7 @@
 package text
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -197,9 +198,75 @@ type FontDescription struct {
 	Orientation css.FontOrientation
 }
 
-// getLanguageFromFontDescription is the language text is shaped in with f.
+// getLanguageFromFontDescription is the language text is shaped in with f:
+// that of the OpenType language system font-language-override names, or else
+// the locale's (GetLanguageFromFontDescription, :864-882 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func getLanguageFromFontDescription(f *Font) string {
+	if f.languageOverride != "" {
+		if lang := languageOfOpenTypeTag(f.languageOverride); lang != "" {
+			return lang
+		}
+	}
 	return f.locale()
+}
+
+// languageOfOpenTypeTag is HarfBuzz's hb_ot_tag_to_language of
+// hb_tag_from_string(tag), "" for dflt (src/hb-ot-tag.cc:575-627 and
+// src/hb-common.cc:59-76 @ 316e8022228475d7cf35c2b08f6acd5ebf93da57, Chrome
+// 159's HarfBuzz): the language that selects the language system tag in a
+// font. The shaper (go-text) takes a language, not a tag.
+//
+// Ported as far as selection needs: of HarfBuzz's table, only the languages
+// that select more than the tag's own system are here. A tag with a language
+// of that one system ("tr" for TRK) gets HarfBuzz's form for a tag without a
+// language, whose private use subtag names the same system.
+func languageOfOpenTypeTag(tag string) string {
+	t := (tag + "   ")[:4]
+	if t == "dflt" {
+		return ""
+	}
+	if lang, ok := languagesOfMoreSystems[t]; ok {
+		return lang
+	}
+	lang := fmt.Sprintf("x-hbot-%x", t)
+	// Three letters are taken for an ISO 639-3 code too.
+	if t[3] == ' ' && !strings.ContainsFunc(t[:3], func(r rune) bool { return r|0x20 < 'a' || r|0x20 > 'z' }) {
+		lang = strings.ToLower(t[:3]) + "-" + lang
+	}
+	return lang
+}
+
+// languagesOfMoreSystems maps the tags whose hb_ot_tag_to_language language
+// selects more than the tag's own language system, or others before it, to
+// that language: a font is looked through for each system in turn (HarfBuzz's
+// src/hb-ot-tag-table.hh @ 316e8022228475d7cf35c2b08f6acd5ebf93da57).
+var languagesOfMoreSystems = map[string]string{
+	"ACR ": "acr", "ACY ": "acy", "AKB ": "akb", "AZB ": "azb", "BAL ": "krc",
+	"BBC ": "bbc", "BGQ ": "bgq", "BIS ": "bi", "BLK ": "blk", "BTD ": "btd",
+	"BTM ": "btm", "BTS ": "bts", "BTX ": "btx", "BTZ ": "btz", "BYV ": "byv",
+	"CAK ": "cak", "CBK ": "cbk", "CHP ": "chp", "CRR ": "crx", "DCR ": "cwd",
+	"DGO ": "dgo", "DHV ": "dv", "DIQ ": "diq", "DIV ": "dv", "DRI ": "prs",
+	"ECR ": "crj", "EMK ": "emk", "FAN ": "acf", "FAN0": "fan", "FAT ": "fat",
+	"FMP ": "fmp", "FTA ": "fuf", "FUV ": "fuv", "GKP ": "gkp", "HAI ": "ht",
+	"HAL ": "cfm", "HAR ": "hoj", "HMD ": "hmd", "HMO ": "ho", "HMZ ": "hmz",
+	"HYE0": "hy", "IND ": "id", "INU ": "iu", "INUK": "iu", "IRI ": "ga",
+	"JAM ": "jam", "KAB0": "kab", "KAR ": "krc", "KEA ": "kea", "KEK ": "kek",
+	"KHK ": "kca", "KHN ": "kht", "KHS ": "kca", "KHT ": "kht", "KHV ": "kca",
+	"KIU ": "kiu", "KJP ": "kjp", "KLM ": "xal", "KOP ": "koi", "KOR ": "ko",
+	"KOZ ": "kpv", "KRI ": "kri", "KSW ": "ksw", "KVQ ": "kvq", "KYU ": "kyu",
+	"LCR ": "crm", "MAL ": "ml", "MAM ": "mam", "MCR ": "crm", "MFA ": "mfa",
+	"MFE ": "mfe", "MIN ": "min", "MIZ ": "lus", "MLN ": "mlq", "MLR ": "ml",
+	"MND ": "mnk", "MOL ": "ro-MD", "MON ": "mnw", "MOR ": "ary",
+	"MWW ": "mww", "NAG ": "nag", "NAV ": "nv", "NCR ": "csw", "NHC ": "csw",
+	"OCR ": "ojs", "PAP0": "pap", "PIH ": "pih", "POH ": "poh", "PWO ": "pwo",
+	"QUC ": "quc", "QUH ": "quh", "QVI ": "qvi", "QWH ": "qwh", "RIF ": "rif",
+	"RMY ": "rmy", "SAY ": "chp", "SCS ": "scs", "SFM ": "sfm", "SHI ": "shi",
+	"SLA ": "den", "SSL ": "xsl", "SWA ": "aii", "TAQ ": "taq", "TCR ": "cwd",
+	"THV ": "thv", "THZ ": "thz", "TMH ": "tmh", "TPI ": "tpi", "TTQ ": "ttq",
+	"TUA ": "tru", "TWI ": "tw", "TZM ": "tzm", "TZO ": "tzo", "VRO ": "vro",
+	"WAG ": "wbr", "WCR ": "crk", "XPE ": "xpe", "YCR ": "crj", "ZGH ": "zgh",
+	"ZHTM": "zh-MO",
 }
 
 // HarfBuzzShaper shapes a text, or ranges of it. The characters around a
@@ -275,7 +342,7 @@ func (s *HarfBuzzShaper) newRangeContext(font *Font, description FontDescription
 	horizontal := horizontalGlyphShaper(description.Size, features)
 	return &rangeContext{
 		font: font, description: description,
-		shapeRange: shapeRangeWith(s.text, font.locale(), font.fontFallbackList.fc.Registry, horizontal, upright, ranges),
+		shapeRange: shapeRangeWith(s.text, getLanguageFromFontDescription(font), font.fontFallbackList.fc.Registry, horizontal, upright, ranges),
 	}
 }
 
@@ -657,7 +724,7 @@ func withContext(text string, start, end int) (params textshape.ShapingParams, t
 }
 
 // shapeRangeWith returns the shapeRangeFunc of text, which is in the language
-// of locale. It shapes with upright in a vertical direction, else with
+// lang. It shapes with upright in a vertical direction, else with
 // horizontal, and with ranges, ascending, besides the features of those two.
 //
 // A character outside the font's unicode-range gets glyph 0 with the font's
@@ -674,7 +741,7 @@ func withContext(text string, start, end int) (params textshape.ShapingParams, t
 // advancing by the shaper's estimate when it is the last font's: the
 // unopenedAdvanceRatio estimate, which measureWidth rounds over the whole
 // text and this leaves unrounded per character.
-func shapeRangeWith(text, locale string, registry *FontRegistry, horizontal, upright glyphShaper, ranges []FontFeatureRange) shapeRangeFunc {
+func shapeRangeWith(text, lang string, registry *FontRegistry, horizontal, upright glyphShaper, ranges []FontFeatureRange) shapeRangeFunc {
 	return func(font FontDataForRangeSet, start, end int, direction textshape.Direction, script language.Script, mode variationSelectorMode, hanKerning []FontFeatureRange) []ShapeResultGlyph {
 		shaper := horizontal
 		if direction == textshape.TTB || direction == textshape.BTT {
@@ -689,7 +756,7 @@ func shapeRangeWith(text, locale string, registry *FontRegistry, horizontal, upr
 			if inRange {
 				params, textStart := withContext(text, spanStart, spanEnd)
 				params.Direction, params.ExplicitDirection = direction, true
-				params.Script, params.Language = textshape.Script(script), locale
+				params.Script, params.Language = textshape.Script(script), lang
 				params.Features = append(itemFeatures(hanKerning, text, spanStart, spanEnd, params.ItemOffset),
 					itemFeatures(ranges, text, spanStart, spanEnd, params.ItemOffset)...)
 				if glyphs, shaped = shaper.shapeItem(font.fontPath, params); shaped {

@@ -24,3 +24,17 @@ func TestResolveFontFontLanguageOverride(t *testing.T) {
 		t.Errorf(`font-language-override: "TRK" shapes fi to %d glyphs, want 2`, got)
 	}
 }
+
+// Text with another font-language-override is shaped apart, as the override is
+// part of the FontDescription (equalFont).
+func TestShapeText_FontLanguageOverride(t *testing.T) {
+	fonts := notoSerifFonts(t)
+	for _, c := range []struct{ name, content, want string }{
+		{"the same override", `<span style="font-language-override:'DEU'">ff<span>i</span></span>`, "1 0"},
+		{"another override", `ff<span style="font-language-override:'DEU'">i</span>`, "1 1"},
+	} {
+		if got := glyphCounts(collectShapedItems(t, fonts, "", c.content)); got != c.want {
+			t.Errorf("%s: glyphs per item %q, want %q", c.name, got, c.want)
+		}
+	}
+}
