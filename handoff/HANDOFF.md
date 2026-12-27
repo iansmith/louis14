@@ -2,7 +2,7 @@
 
 Paused on Ian's instruction, 2026-12-27 about 22:50 UTC. Nothing of the run is building, testing or reviewing. Start again only when Ian says so.
 
-The project rules are in `CLAUDE.md`; this note adds only what is particular to the run. `docs/`, `scratch/` and `~/lane-scratch` paths below exist only on the cloud box, under `~/louis14` (main tree) or the home directory, not in git.
+The project rules are in `CLAUDE.md`; this note adds only what is particular to the run. `docs/`, `scratch/`, `~/.claude` and `~/lane-scratch` paths below are on the cloud box; they are not in this repository (see "Private notes" at the end).
 
 ## Where things stand
 
@@ -73,7 +73,7 @@ Lanes need not wait for the decisions: the #874 fixes can start at once, LOU-122
 - The orchestrator reads each PR's diff against Blink, runs the merge check, merges, keeps the run log, and posts a status report every 30 minutes (schedule "Parity run status", now switched off).
 - After three review rounds with real findings the lane stops and the item is re-planned; after two failed re-plans, ask Ian. Also ask before a merge that would break a test Chrome passes, or an exported API change outside the listed files.
 
-## Tools and notes (on the cloud box, not in git)
+## Tools and notes
 
 - Merge check, one PR at a time, about 3 to 8 minutes. It sweeps every section and judges with `scripts/wpt-gate.py`'s rules; in this run it comes on top of the lane's section gate. Give the background command a 2-hour timeout:
   `JOBS=8 bash ~/lane-scratch/plan-2026-12-22/check_pr.sh <PR> <branch> > ~/lane-scratch/plan-2026-12-22/merge-<PR>.out 2>&1`
@@ -81,5 +81,20 @@ Lanes need not wait for the decisions: the #874 fixes can start at once, LOU-122
 - Chrome 159: `~/lane-scratch/plan-2026-12-22/chrome159.sh`.
 - Run log and plan: `docs/plan-2026-12-22/{STATE.md,PLAN.md,briefs/}` (gitignored).
 - Lane handovers: `~/.claude/ticket-LOU-{1313,1351,1520,1628,1608,662}/RESUME.md`.
+- `handoff/zz_probe_test.go.txt` is a scratch probe that was left uncommitted in an old worktree; it is kept here as text and can be deleted.
 
-`handoff/zz_probe_test.go.txt` is a scratch probe that was left uncommitted in an old worktree; it is kept here as text and can be deleted.
+## Private notes
+
+A copy of the plans, run log, ticket notes, project memory, tools and test pages is on branch `handoff/cloud-box-2026-12-27` of the private repository `iansmith/louis14-fonts` (its README maps each folder to the path above). To read it on another machine:
+
+```
+git clone --single-branch -b handoff/cloud-box-2026-12-27 https://github.com/iansmith/louis14-fonts.git louis14-handoff-private
+```
+
+The copy was taken 2026-12-27 about 23:00 UTC and is not kept up to date. Scripts in it contain paths under `/home/ubuntu`.
+
+To run the tools on a new machine:
+
+- Put the folders back at the "Was at" paths in that README. The scripts expect the main tree at `~/louis14` under `/home/ubuntu`, with `mazzy` beside it.
+- Fonts and WPT support files: check out `main` of `louis14-fonts` and run `./install.sh ~/louis14`.
+- Chrome 159 was not copied. `chrome159.sh` needs a `chrome-headless-shell` 159 binary and, if the system lacks them, its shared libraries; set both paths in the script.
