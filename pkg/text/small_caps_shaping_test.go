@@ -2,6 +2,7 @@ package text
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -118,34 +119,50 @@ func fetchCSSFontsFont(url string) ([]byte, error) {
 	return os.ReadFile("../visualtest/testdata/wpt-css3/css-fonts/support/fonts/" + url)
 }
 
-// exoFontWithout is Exo without the tables of tags. It has c2sc and smcp in
-// GSUB for Latin and not for Greek, and in morx and feat small capitals for
-// the small letters only.
-func exoFontWithout(t *testing.T, tags ...string) *Font {
+// exoWithout is the file of Exo without the tables of tags. Exo has c2sc and
+// smcp in GSUB for Latin and not for Greek, and in morx and feat small capitals
+// for the small letters only.
+func exoWithout(t *testing.T, tags ...string) []byte {
 	t.Helper()
-	return registeredFont(t, "LOU1313-Exo-without-"+strings.Join(tags, "-"), "Exo-DemiBold.otf", func(url string) ([]byte, error) {
-		data, err := fetchCSSFontsFont(url)
-		if err != nil {
-			return nil, err
-		}
-		for _, tag := range tags {
-			fontFrom(t, data, []byte(tag))[0] = 'X' // no reader knows the table by that name
-		}
-		return data, nil
-	})
+	data, err := fetchCSSFontsFont("Exo-DemiBold.otf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tag := range tags {
+		fontFrom(t, data, []byte(tag))[0] = 'X' // no reader knows the table by that name
+	}
+	return data
+}
+
+// exoWebFont is exoWithout as a font of @font-face.
+func exoWebFont(t *testing.T, tags ...string) *Font {
+	t.Helper()
+	data := exoWithout(t, tags...)
+	return registeredFont(t, "LOU1313-Exo-without-"+strings.Join(tags, "-"), "Exo-DemiBold.otf", func(string) ([]byte, error) { return data, nil })
 }
 
 // exoOpenTypeFont is Exo as a web font of Chrome's, which leaves out Apple's
 // tables: with them the letters are shaped by morx.
 func exoOpenTypeFont(t *testing.T) *Font {
 	t.Helper()
-	return exoFontWithout(t, "morx", "feat")
+	return exoWebFont(t, "morx", "feat")
 }
 
-// exoAATFont is Exo with Apple's tables alone.
+// exoAATFont is Exo with Apple's tables alone, as a font of the system:
+// typefaceForPath reads the file, and the provider shapes with the buffer of its
+// family. registerFontBuffer would make a web font of it.
 func exoAATFont(t *testing.T) *Font {
 	t.Helper()
-	return exoFontWithout(t, "GSUB")
+	const family = "LOU1313ExoAAT"
+	data := exoWithout(t, "GSUB")
+	path := filepath.Join(t.TempDir(), family+"-Regular.otf")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := getLayout().RegisterBuffer(family, textshape.VariantRegular, data); err != nil {
+		t.Fatal(err)
+	}
+	return DefaultFontConfig().NewFontForPath(path)
 }
 
 // A font without the feature of the property: the letters are split by their
@@ -273,7 +290,7 @@ func TestSmallCapsPerScript(t *testing.T) {
 		[]capsRun{{2, 16, "Ab", "c2scsmcp", nil}, {3, 11, "Ω", "", nil}})
 }
 
-// A font with morx and without GSUB has the small capitals its feat table
+// A system font with morx and without GSUB has the small capitals its feat table
 // names, in every script, and no other feature of the property
 // (OpenTypeCapsSupport::GetFontFormat and SupportsAatFeature,
 // platform/fonts/opentype/open_type_caps_support.cc:135-155 and :164-221 @
@@ -294,6 +311,15 @@ func TestSmallCapsOfAATFont(t *testing.T) {
 			checkCaps(t, font, FontDescription{Size: 16, VariantCaps: tc.caps}, "Ab", tc.want)
 		})
 	}
+}
+
+// A web font has no feature of morx: Chrome's decoder leaves the table out
+// (BlinkOTSContext::GetTableAction, platform/fonts/web_font_decoder.cc:125-179
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, and GetTableAction,
+// src/ots.cc:553-571, OTS @ 46bea9879127d0ff1c6601b078e2ce98e83fcd33).
+func TestSmallCapsOfWebFontWithMorx(t *testing.T) {
+	checkCaps(t, exoWebFont(t, "GSUB"), FontDescription{Size: 16, VariantCaps: FontVariantCapsSmallCaps}, "Ab",
+		[]capsRun{{1, 16, "A", "", nil}, {2, 11, "B", "", nil}})
 }
 
 // The features of the property go before the style's
