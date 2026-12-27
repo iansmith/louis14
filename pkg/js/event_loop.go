@@ -90,8 +90,9 @@ type eventLoop struct {
 	// document replaced it (currentDocument). A removed owner embeds it still.
 	frameOwners map[*html.Document]*html.Node
 	// failedFrameOwners are the frame owners whose frame the last layout pass
-	// did not give the document they name (noteDocuments).
-	failedFrameOwners map[*html.Node]bool
+	// did not give the document they name (noteDocuments), each with where it
+	// was then (frameAwaitsLayout).
+	failedFrameOwners map[*html.Node]frameContainer
 
 	// documentURLs has the URL of each document that was asked for its own
 	// (domContext.documentURL).
@@ -130,7 +131,7 @@ func newEventLoop(page *Engine, documentTime time.Duration, timeOrigin int64) *e
 		deadline:          documentTime + eventLoopTimeout,
 		timeOrigin:        timeOrigin,
 		frameOwners:       make(map[*html.Document]*html.Node),
-		failedFrameOwners: make(map[*html.Node]bool),
+		failedFrameOwners: make(map[*html.Node]frameContainer),
 		documentURLs:      make(map[*html.Document]urlpkg.KURL),
 		frameLoaders:      make(map[*html.Node]*frameLoader),
 		loadProgress:      make(map[*html.Document]loadProgress),
@@ -256,9 +257,11 @@ func (l *eventLoop) unschedule(task *delayedTask) {
 }
 
 // nextDelayedTask returns the task that is due first, or nil when there is
-// none. The timers of a frame that is back in the page are due again.
+// none. The timers of a frame that is back in the page are due again, and so is
+// the load of its document if that has not begun.
 func (l *eventLoop) nextDelayedTask() *delayedTask {
 	l.forEachEngine((*Engine).resume)
+	l.scheduleFrameLoads()
 	for len(l.delayedTasks) > 0 {
 		task := l.delayedTasks[0]
 		if task.engine == nil || !task.engine.isContextDestroyed() && !task.executionContext.IsContextDestroyed() {

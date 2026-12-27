@@ -49,7 +49,10 @@ const (
 // passes that wptrunner gives the page (eventLoopTimeout), while no time
 // passes here. In ten seconds Chrome 159 loads some 1000 documents one after
 // the other into one frame, but 100 frames in each other take it 2 s and 300
-// more than 40 s; here they are some 450 documents, and 120 frames.
+// more than 40 s; here they are some 450 documents, and 120 frames. Frames added
+// beside each other, each when the one before it has loaded, end at some 120
+// too, where Chrome loads 400 in 2 s: a layout pass lays out every frame of the
+// page here, so that 400 take 24 s.
 const (
 	maxFrameLoadCost  = 10000
 	frameLoadPassCost = 20
@@ -204,7 +207,7 @@ func (l *eventLoop) beginNavigation(owner *html.Node, navigation *frameNavigatio
 func (l *eventLoop) commitNavigation(owner *html.Node, navigation *frameNavigation) {
 	l.cancelNavigation(owner)
 	// A frame that was removed and inserted again is another in Blink.
-	insertedAgain := owner.NestedDocument == navigation.doc && navigation.executionContext.IsContextDestroyed()
+	insertedAgain := navigation.executionContext.IsContextDestroyed()
 	if !l.isInCurrentDocument(owner) || insertedAgain ||
 		!l.page.navigateFrame(owner, navigation.request) {
 		// The document it has may have waited for this.
@@ -233,7 +236,8 @@ func (l *eventLoop) frameOwnerLocationSet(owner *html.Node) {
 // into its frame after the frames of the document around it had loaded: it
 // loads the document (loadFrame). One that came earlier is loaded with the
 // others (loadChildFrames), and one whose frame, or the frame around it, waits
-// for another document is not.
+// for another document is not. A frame that is out of the page when its task
+// runs gets another once it is back (nextDelayedTask).
 func (l *eventLoop) scheduleFrameLoads() {
 	for _, doc := range l.documents {
 		if l.loadProgress[doc] != loadNotStarted {

@@ -221,7 +221,9 @@ func (ctx *domContext) completeAgainstPage(url string) urlpkg.KURL {
 // has a <base>, relative to the page's directory for a frame in a page that
 // has none (completeAgainstPage); a document loaded from a directory of the
 // file system has none there, and then the document's URL is the fallback base
-// URL (Document::FallbackBaseURL, :5157, :5035).
+// URL (Document::FallbackBaseURL, :5157, :5035). For an about: document in a
+// frame, which has the base URL of the document that asked for it, that is the
+// page's URL.
 func (ctx *domContext) baseURL() urlpkg.KURL { return ctx.documentBaseURL(ctx.doc) }
 
 // documentBaseURL is baseURL for doc, another document the script reaches
@@ -238,6 +240,9 @@ func (ctx *domContext) documentBaseURL(doc *html.Document) urlpkg.KURL {
 		}
 		if url := ctx.completeAgainstPage(base); url.IsValid() {
 			return url
+		}
+		if urlpkg.ProtocolIs(doc.Source.URL, "about") && ctx.engine != nil {
+			return ctx.documentURL(ctx.engine.page.doc)
 		}
 	}
 	return ctx.documentURL(doc)

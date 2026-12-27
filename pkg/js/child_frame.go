@@ -98,9 +98,14 @@ func (l *eventLoop) noteDocuments(doc *html.Document) {
 		l.documents = append(l.documents, doc)
 		findFrameOwner(doc, func(owner *html.Node) bool {
 			if layout.AwaitsContentDocument(owner, doc.BaseDir) {
-				l.failedFrameOwners[owner] = true
+				l.failedFrameOwners[owner] = newFrameContainer(doc)
 			}
-			if child := owner.NestedDocument; child != nil {
+			child := owner.NestedDocument
+			if navigation := l.pendingNavigation(owner); navigation != nil && navigation.doc != child {
+				// The frame went elsewhere, into another document say.
+				l.cancelNavigation(owner)
+			}
+			if child != nil {
 				if child.HasListenerType == nil {
 					l.startDocument(child)
 					loaded = true
@@ -265,11 +270,27 @@ func (l *eventLoop) currentDocument(doc *html.Document) *html.Document {
 func (l *eventLoop) frameAwaitsLayout() bool {
 	return slices.ContainsFunc(l.documents, func(doc *html.Document) bool {
 		return l.isCurrent(doc) && findFrameOwner(doc, func(owner *html.Node) bool {
-			return !l.failedFrameOwners[owner] && layout.AwaitsContentDocument(owner, doc.BaseDir) ||
+			if l.failedFrameOwners[owner] == newFrameContainer(doc) {
+				return false
+			}
+			return layout.AwaitsContentDocument(owner, doc.BaseDir) ||
 				owner.NestedDocument != nil && !slices.Contains(l.documents, owner.NestedDocument)
 		})
 	})
 }
+
+// frameContainer is what the load of a frame depends on besides its owner's
+// attributes: the base URL completes what they name, and the documents around
+// the owner decide whether it may load (layout). A frame whose source did not
+// load is tried again when this changes, which stands in for an insertion: Blink
+// tries again whenever the owner is inserted, also in the same place, and not
+// for a <base> alone.
+type frameContainer struct {
+	doc     *html.Document
+	baseDir string
+}
+
+func newFrameContainer(doc *html.Document) frameContainer { return frameContainer{doc, doc.BaseDir} }
 
 // frameState is what has become of the frame a document is in. From
 // frameNavigated on the document is shown (isAttached).
