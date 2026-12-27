@@ -657,6 +657,7 @@ func TestTaskThatDoesNotReturnIsStoppedAndReported(t *testing.T) {
 		{"a frame callback", []string{`requestAnimationFrame(function () { ` + spin + ` });`}},
 		{"a load listener", []string{`addEventListener("load", function () { ` + spin + ` });`}},
 		{"microtasks", []string{`(function again() { Promise.resolve().then(again); })();`}},
+		{"microtasks that run no script", []string{`var p = {}; p.then = Promise.resolve.bind(Promise, p); Promise.resolve(p);`}},
 		{"a regular expression", []string{fmt.Sprintf(backtrack, `/(a+)+$/`)}},
 		{"a regular expression with a back reference", []string{fmt.Sprintf(backtrack, `/(a+)+\1$/`)}},
 	} {

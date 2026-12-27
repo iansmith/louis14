@@ -15,8 +15,8 @@ func isStackOverflow(err error) bool {
 
 // Script that calls too deep gets a RangeError it can catch, as in Chrome 159:
 // its finally blocks and its promise jobs run and it goes on (LOU-1588).
-// A forEach calls through Go, which once took 12 s to stop, and a built-in
-// that calls itself ended the process.
+// A forEach calls through Go, which once took 12 s to stop, and the last three
+// ended the process.
 func TestScriptCatchesAStackOverflow(t *testing.T) {
 	for name, endless := range map[string]string{
 		"function": `(function f() { f(); })()`,
@@ -24,6 +24,8 @@ func TestScriptCatchesAStackOverflow(t *testing.T) {
 		"yield*":   `(function () { function* g() { yield* g(); } g().next(); })()`,
 		"toString": `(function () { var o = { toString: function () { return String(o); } }; return String(o); })()`,
 		"built-in": `(function () { var a = []; a.join = Array.prototype.toString; a.toString(); })()`,
+		"proxy":    `(function () { var t = {}, p = new Proxy(t, {}); Object.setPrototypeOf(t, p); p.x; })()`,
+		"flat":     `(function () { var a = []; a[0] = a; a.flat(Infinity); })()`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := runImageScript(t, New(), `
