@@ -102,6 +102,12 @@ func TestAttributeNSHref(t *testing.T) {
 	}
 }
 
+// An SVG <image> starts a load for its href, else its XLink href whatever
+// the prefix, and for no other attribute called href.
+func TestAttributeNSImageLoad(t *testing.T) {
+	runChrome159Scenario(t, "attribute_image_href")
+}
+
 // parseXHTML parses markup as an XML document.
 func parseXHTML(t *testing.T, markup string) *html.Document {
 	t.Helper()
