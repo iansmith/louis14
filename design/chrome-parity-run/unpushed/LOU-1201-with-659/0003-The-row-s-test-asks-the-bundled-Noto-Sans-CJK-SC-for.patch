@@ -1,0 +1,38 @@
+From b9ad12855a94b0281efd7d854509b381d47d3011 Mon Sep 17 00:00:00 2001
+From: Ian Smith <author@example.invalid>
+Date: Sun, 20 Dec 2026 19:14:30 +0000
+Subject: [PATCH 3/3] The row's test asks the bundled Noto Sans CJK SC for the
+ glyphs (review round 2, LOU-1157)
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ pkg/text/font_fallback_iterator_test.go | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/pkg/text/font_fallback_iterator_test.go b/pkg/text/font_fallback_iterator_test.go
+index 2fa98033..85b55b98 100644
+--- a/pkg/text/font_fallback_iterator_test.go
++++ b/pkg/text/font_fallback_iterator_test.go
+@@ -174,7 +174,8 @@ func TestFallbackFontForCharacter(t *testing.T) {
+ }
+ 
+ // A Han, Kana or Hangul character has the row of its script, Noto Sans CJK
+-// SC, in its one face whatever the weight and for a monospace font too.
++// SC, in its one face whatever the weight and for a monospace font too,
++// and the bundled file has the glyph.
+ func TestFallbackFontForCharacterHanKanaHangul(t *testing.T) {
+ 	standard, fixed := standardAndFixedLists()
+ 	want := bundled("NotoSansCJKsc-Regular.otf")
+@@ -185,6 +186,9 @@ func TestFallbackFontForCharacterHanKanaHangul(t *testing.T) {
+ 		if got := fixed.fallbackFontForCharacter(c); got != want {
+ 			t.Errorf("monospace bold fallback for %U = %q, want Noto Sans CJK SC", c, got)
+ 		}
++		if GlyphForCharacter(want, 16, c) == 0 {
++			t.Errorf("the bundled Noto Sans CJK SC has no glyph for %U", c)
++		}
+ 	}
+ }
+ 
+-- 
+2.43.0
+

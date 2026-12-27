@@ -1,0 +1,517 @@
+From f699c4e791070c2949e1c76d2ac7f3ffbeafc0bc Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Tue, 22 Dec 2026 11:24:11 -0500
+Subject: [PATCH 1/9] bs
+
+---
+ pkg/layout/line_breaker.go | 15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/pkg/layout/line_breaker.go b/pkg/layout/line_breaker.go
+index 6f67c855..fa9b07e6 100644
+--- a/pkg/layout/line_breaker.go
++++ b/pkg/layout/line_breaker.go
+@@ -1158,7 +1158,7 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
+ 	// the collapsible ones (CSS 2.1 §16.6.1) and U+3000 hangs. If the text
+ 	// with them doesn't fit but the text without does, treat it as fitting.
+ 	if lb.mode == LineBreakerContent {
+-		stripped := strings.TrimRightFunc(content, isBreakableSpaceOrOtherSeparator)
++		stripped := trimHangingX(item.Style, content)
+ 		if len(stripped) < len(content) {
+ 			var strippedWidth float64
+ 			if hasSoftHyphen {
+@@ -1535,7 +1535,7 @@ func (lb *LineBreaker) breakTextAtWord(
+ 			// §16.6.1: collapsible ones are removed; U+3000 hangs). If the
+ 			// word fits without its trailing spaces, include it — it would
+ 			// be the last word on the line.
+-			trimmed := strings.TrimRightFunc(word, isBreakableSpaceOrOtherSeparator)
++			trimmed := trimHangingX(item.Style, word)
+ 			if trimmed != word && trimmed != "" {
+ 				trimmedWidth := measureWord(trimmed)
+ 				if letterSpacing != 0 && i > 0 {
+@@ -1648,7 +1648,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
+ 		// The spaces that end the line hang: the text before them is what
+ 		// has to fit.
+ 		totalWidth := segWidth
+-		if trimmed := strings.TrimRightFunc(segment, isBreakableSpaceOrOtherSeparator); len(trimmed) < len(segment) {
++		if trimmed := trimHangingX(item.Style, segment); len(trimmed) < len(segment) {
+ 			totalWidth = measureTextContent(trimmed, fontSize, font, features, letterSpacing, wordSpacing, orientation)
+ 		}
+ 		if bp.isSoftHyph {
+@@ -1989,7 +1989,7 @@ func (lb *LineBreaker) breakTextAtCharacter(
+ 		// has to fit.
+ 		fits := usedWidth+width <= remaining
+ 		if !fits {
+-			if trimmed := strings.TrimRightFunc(segment, isBreakableSpaceOrOtherSeparator); trimmed != segment && trimmed != "" {
++			if trimmed := trimHangingX(item.Style, segment); trimmed != segment && trimmed != "" {
+ 				fits = usedWidth+measureSegment(trimmed) <= remaining
+ 			}
+ 		}
+@@ -3404,3 +3404,10 @@ func (lb *LineBreaker) orthogonalAtomicInlineContribution(item *InlineItem, chil
+ 	return orthogonalFlowRootContribution(lb.ctx, item.LayoutNode, childWDM, lb.space,
+ 		lb.atomicAvailableBlock(true), lb.space.PercentageResolutionSize.BlockSize.Float64(), lb.orthogonalFallbackBlockSize())
+ }
++
++func trimHangingX(st *css.Style, s string) string {
++	if st != nil && st.GetWhiteSpace() == css.WhiteSpaceBreakSpaces {
++		return s
++	}
++	return strings.TrimRightFunc(s, isBreakableSpaceOrOtherSeparator)
++}
+-- 
+2.50.1 (Apple Git-155)
+
+
+From 3a4474a3306ab40bb3615c818d9608c1a51bbac1 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Tue, 22 Dec 2026 11:24:27 -0500
+Subject: [PATCH 2/9] hang
+
+---
+ pkg/layout/inline_layout.go | 15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/pkg/layout/inline_layout.go b/pkg/layout/inline_layout.go
+index a6a64b4f..4ac0b3ad 100644
+--- a/pkg/layout/inline_layout.go
++++ b/pkg/layout/inline_layout.go
+@@ -2472,6 +2472,9 @@ func createLineBoxEx(
+ 
+ 	// Step 2: Compute text-align offset.
+ 	alignOffset := computeTextAlignOffset(line, availableInline, wdm)
++	if line.BaseDirection == DirectionRTL {
++		alignOffset -= line.HangWidth
++	}
+ 
+ 	// Step 2a: text-align: justify — compute per-gap expansion to distribute
+ 	// the slack between content end and the line's inline-end edge across
+@@ -2492,10 +2495,9 @@ func createLineBoxEx(
+ 	// which falls back to start) and for text-align-last: justify (which DOES
+ 	// expand the last line — CSS Text 3 §9.7 distinguishes the two cases).
+ 	justifyActive := line.TextAlign == "justify" &&
+-		(!line.IsLastLine || line.TextAlignLastJustify) &&
+-		!line.HasForcedBreak
++		(!(line.IsLastLine || line.HasForcedBreak) || line.TextAlignLastJustify)
+ 	if justifyActive {
+-		slack := availableInline - line.Width
++		slack := availableInline - (line.Width - line.HangWidth)
+ 		if slack > 0 {
+ 			gaps := countJustifyOpportunities(line, itemsData.TextContent)
+ 			if gaps > 0 {
+@@ -3782,6 +3784,11 @@ func countJustifyOpportunities(line *LineInfo, textContent string) int {
+ 		}
+ 		n += strings.Count(textContent[r.TextStart:r.TextEnd], " ")
+ 	}
++	if line.HangWidth > 0 {
++		last := -1
++		for i := range line.Results { if line.Results[i].Item != nil && line.Results[i].Item.Type == InlineItemText && line.Results[i].TextEnd > last { last = line.Results[i].TextEnd } }
++		for last > 0 && textContent[last-1] == ' ' && n > 0 { n--; last-- }
++	}
+ 	return n
+ }
+ 
+@@ -3796,7 +3803,7 @@ func countJustifyOpportunities(line *LineInfo, textContent string) int {
+ // is what makes a `direction:rtl; width:0` inline-block (the WPT outside-
+ // marker idiom) hang its content to the left.
+ func computeTextAlignOffset(line *LineInfo, availableInline float64, wdm WritingDirectionMode) float64 {
+-	space := availableInline - line.Width
++	space := availableInline - (line.Width - line.HangWidth)
+ 	isLTR := !wdm.IsRTL()
+ 
+ 	align := line.TextAlign
+-- 
+2.50.1 (Apple Git-155)
+
+
+From fa821bc216e1b12e534ddc7b8f070081873f3cbc Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Tue, 22 Dec 2026 11:24:59 -0500
+Subject: [PATCH 3/9] font
+
+---
+ pkg/css/style.go | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/pkg/css/style.go b/pkg/css/style.go
+index 4e745a2d..4021c851 100644
+--- a/pkg/css/style.go
++++ b/pkg/css/style.go
+@@ -4502,6 +4502,7 @@ func setLonghandsToCSSWideKeyword(style *Style, value string, longhands []string
+ // expandFontProperty expands the font shorthand.
+ // Format: [style] [variant] [weight] size[/line-height] family[, family...]
+ func expandFontProperty(style *Style, value string) {
++	value = strings.ReplaceAll(strings.ReplaceAll(value, " /", "/"), "/ ", "/")
+ 	parts := strings.Fields(value)
+ 	// font resets every font-variant longhand to normal; its value can set
+ 	// font-variant-caps alone, to small-caps (ConsumeFont, core/css/
+-- 
+2.50.1 (Apple Git-155)
+
+
+From a6be98a26ca50a47bcfe70783550a60983f41dfb Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Tue, 22 Dec 2026 11:25:44 -0500
+Subject: [PATCH 4/9] bidi
+
+---
+ pkg/layout/inline_layout.go |  1 +
+ pkg/layout/line_breaker.go  | 39 +++++++++++++++++++++++++++++++++++++
+ 2 files changed, 40 insertions(+)
+
+diff --git a/pkg/layout/inline_layout.go b/pkg/layout/inline_layout.go
+index 4ac0b3ad..33fceb98 100644
+--- a/pkg/layout/inline_layout.go
++++ b/pkg/layout/inline_layout.go
+@@ -1029,6 +1029,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
+ 		// Reorder line results from logical to visual order (UAX#9 L2)
+ 		// before positioning. Mirrors Blink's BidiReorder step in
+ 		// InlineLayoutAlgorithm::CreateLine.
++		lb.splitTrailingBidiPreservedSpaceX(&line, lineParagraphLevel)
+ 		ReorderLineVisual(line.Results, lineParagraphLevel)
+ 		lineDir := DirectionFromLevel(lineParagraphLevel)
+ 		hasInflowOnLine := false
+diff --git a/pkg/layout/line_breaker.go b/pkg/layout/line_breaker.go
+index fa9b07e6..9292526e 100644
+--- a/pkg/layout/line_breaker.go
++++ b/pkg/layout/line_breaker.go
+@@ -3411,3 +3411,42 @@ func trimHangingX(st *css.Style, s string) string {
+ 	}
+ 	return strings.TrimRightFunc(s, isBreakableSpaceOrOtherSeparator)
+ }
++
++func (lb *LineBreaker) splitTrailingBidiPreservedSpaceX(line *LineInfo, level int) {
++	for i := len(line.Results) - 1; i >= 0; i-- {
++		r := &line.Results[i]
++		switch r.Item.Type {
++		case InlineItemOpenTag, InlineItemCloseTag, InlineItemFloat, InlineItemOutOfFlow:
++			continue
++		case InlineItemControl:
++			c := *r.Item
++			c.BidiLevel = level
++			continue
++		case InlineItemText:
++			if r.TextEnd <= r.TextStart { continue }
++			content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
++			trimmed := strings.TrimRightFunc(content, func(c rune) bool { return c == ' ' || c == '\t' || c == 0x3000 || (c != 0xA0 && unicode.Is(unicode.Zs, c)) })
++			if len(trimmed) == len(content) { return }
++			if r.Item.BidiLevel != level {
++				it := *r.Item
++				it.BidiLevel = level
++				if trimmed == "" {
++					r.Item = &it
++					continue
++				}
++				w := lb.measureResultText(r, trimmed)
++				sp := *r
++				sp.Item = &it
++				sp.TextStart = r.TextStart + len(trimmed)
++				sp.InlineSize = r.InlineSize - w
++				r.TextEnd = sp.TextStart
++				r.InlineSize = w
++				line.Results = slices.Insert(line.Results, i+1, sp)
++				return
++			}
++			if trimmed != "" { return }
++		default:
++			return
++		}
++	}
++}
+-- 
+2.50.1 (Apple Git-155)
+
+
+From 8b9c7b05aa00abcd2133b60a5da8a0dc69f42556 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Tue, 22 Dec 2026 11:26:49 -0500
+Subject: [PATCH 5/9] zero
+
+---
+ pkg/layout/exclusion_space.go | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/pkg/layout/exclusion_space.go b/pkg/layout/exclusion_space.go
+index 7ae44d4b..836523a7 100644
+--- a/pkg/layout/exclusion_space.go
++++ b/pkg/layout/exclusion_space.go
+@@ -267,7 +267,7 @@ func (es *ExclusionSpace) FindLocalFloatOffsets(blockOffset, blockExtent, bfcInl
+ // space is queried in BFC-absolute coordinates and the available-space check
+ // is clamped to the content area at [bfcInlineOrigin, bfcInlineOrigin+contentInlineSize].
+ func (es *ExclusionSpace) FindFloatPositionLocal(side css.FloatType, floatInlineSize, floatBlockSize, contentInlineSize, startBlockOffset, bfcInlineOrigin, bfcContainerInlineSize float64) float64 {
+-	if es == nil || contentInlineSize <= 0 {
++	if es == nil {
+ 		return startBlockOffset
+ 	}
+ 
+-- 
+2.50.1 (Apple Git-155)
+
+
+From 73e55e77d4f976283eca6afc81675139a8e9f91a Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Tue, 22 Dec 2026 11:27:44 -0500
+Subject: [PATCH 6/9] trail
+
+---
+ pkg/layout/inline_layout.go |  4 ++--
+ pkg/layout/line_breaker.go  | 22 +++++++++++++++++++++-
+ 2 files changed, 23 insertions(+), 3 deletions(-)
+
+diff --git a/pkg/layout/inline_layout.go b/pkg/layout/inline_layout.go
+index 33fceb98..9cbbbbbd 100644
+--- a/pkg/layout/inline_layout.go
++++ b/pkg/layout/inline_layout.go
+@@ -846,7 +846,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
+ 					shortenedAvail = 0
+ 				}
+ 
+-				if hasContentAfterFloat && contentAfterFloatWidth > shortenedAvail {
++				if hasContentAfterFloat && contentAfterFloatWidth-line.HangWidth > shortenedAvail {
+ 					// The content after the leading floats goes back to
+ 					// the item stream, undoing any float placed among it.
+ 					lb.rewind(&line, lastLeadingFloatIdx+1)
+@@ -920,7 +920,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
+ 
+ 		// CSS 2.1 §9.5: if the line content doesn't fit beside the float,
+ 		// shift the block offset below the float and use the full width.
+-		if containerWraps && (floatStart > 0 || floatEnd > 0) && line.Width > lineAvailableInline && exclusionSpace != nil {
++		if containerWraps && (floatStart > 0 || floatEnd > 0) && line.Width-line.HangWidth > lineAvailableInline && exclusionSpace != nil {
+ 			clearedBfc := exclusionSpace.ClearanceOffset(css.ClearBoth, layoutunit.FromFloat64Round(bfcBlockOrigin+blockOffset), wdm).Float64()
+ 			blockOffset = clearedBfc - bfcBlockOrigin
+ 			lineInlineOffset = 0
+diff --git a/pkg/layout/line_breaker.go b/pkg/layout/line_breaker.go
+index 9292526e..d67ca045 100644
+--- a/pkg/layout/line_breaker.go
++++ b/pkg/layout/line_breaker.go
+@@ -1190,6 +1190,17 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
+ 		return lb.addWholeText(item, line, textStart, textEnd, fullWidth)
+ 	}
+ 
++	if lb.mode != LineBreakerMaxContent && line.HasContent && !cssBreakSpacesX(item.Style) {
++		c := lb.itemsData.TextContent[textStart:textEnd]
++		rest := strings.TrimLeftFunc(c, isBreakableSpaceOrOtherSeparator)
++		if n := len(c) - len(rest); n > 0 {
++			w := lb.measureItemText(item, c[:n])
++			if lb.availableWidth-lb.position < w {
++				lb.addWholeText(item, line, textStart, textStart+n, w)
++				return rest != ""
++			}
++		}
++	}
+ 	// The break type of the text's style (SetCurrentStyleForce,
+ 	// line_breaker.cc:4547-4633 @ a9f50e52): line-break: anywhere breaks at
+ 	// every character (kBreakCharacter), as do overflow-wrap: anywhere and
+@@ -1499,7 +1510,7 @@ func (lb *LineBreaker) breakTextAtWord(
+ 		// not the results vector: a preceding zero-width open tag (the inside
+ 		// ::marker box's, or any wrapper span's) must not suppress the break
+ 		// (LOU-358).
+-		if fitted == 0 && !line.HasContent && usedWidth+wordWidth > remaining && breakAnywhereIfOverflow {
++		if fitted == 0 && !line.HasContent && usedWidth+measureWord(trimHangingX(item.Style, word)) > remaining && breakAnywhereIfOverflow {
+ 			return lb.breakTextAtCharacter(item, textStart, textEnd, fontSize, font, features, line, remaining, breakAnywhere)
+ 		}
+ 
+@@ -2597,6 +2608,13 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
+ 	// intrinsic size passes build no line boxes.
+ 	if lb.mode == LineBreakerContent {
+ 		line.HangWidth = lb.computeTrailingSpaceWidth(line)
++	} else if lb.mode == LineBreakerMinContent {
++		il := line.IsLastLine
++		line.IsLastLine = false
++		fb := line.HasForcedBreak
++		line.HasForcedBreak = false
++		line.Width -= lb.computeTrailingSpaceWidth(line)
++		line.IsLastLine, line.HasForcedBreak = il, fb
+ 	}
+ }
+ 
+@@ -3450,3 +3468,5 @@ func (lb *LineBreaker) splitTrailingBidiPreservedSpaceX(line *LineInfo, level in
+ 		}
+ 	}
+ }
++
++func cssBreakSpacesX(st *css.Style) bool { return st != nil && st.GetWhiteSpace() == css.WhiteSpaceBreakSpaces }
+-- 
+2.50.1 (Apple Git-155)
+
+
+From 716f9a10cdda94d5544f1f3cc07532b832b7654f Mon Sep 17 00:00:00 2001
+From: Ian Smith <author@example.invalid>
+Date: Tue, 22 Dec 2026 11:31:17 -0500
+Subject: [PATCH 7/9] loose
+
+---
+ pkg/text/text_break_iterator.go | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/pkg/text/text_break_iterator.go b/pkg/text/text_break_iterator.go
+index 56063cde..fc2cdd9b 100644
+--- a/pkg/text/text_break_iterator.go
++++ b/pkg/text/text_break_iterator.go
+@@ -793,6 +793,25 @@ func uax14LineBreaks(text string, rules lineBreakRules) []bool {
+ 		}
+ 	}
+ 
++	// PROTOTYPE of the line_loose*.txt rules not applied.
++	if rules&lineBreakBeforeIterationMarks != 0 {
++		for i := 1; i < len(runes); i++ {
++			p, c := lineBreakClassOf(runes[i-1]), lineBreakClassOf(runes[i])
++			if p == lineBreakIN && c == lineBreakIN {
++				breakBefore[i] = true
++			}
++			if rules&lineBreakBeforeCenteredPunctuation != 0 {
++				id := func(k lineBreakClass) bool { return k == lineBreakID || k == lineBreakCJ }
++				if id(p) && (runes[i] == 0xFF01 || runes[i] == 0xFF1F || (c == lineBreakPO && runes[i] > 0x7F)) {
++					breakBefore[i] = true
++				}
++				if id(c) && p == lineBreakPR && runes[i-1] > 0x7F {
++					breakBefore[i] = true
++				}
++			}
++		}
++	}
++
+ 	breaks := make([]bool, len(text)+1)
+ 	i := 0
+ 	for offset := range text {
+-- 
+2.50.1 (Apple Git-155)
+
+
+From caa8680726ac3ac6a2f1d514894ada5efcda854b Mon Sep 17 00:00:00 2001
+From: Ian Smith <author@example.invalid>
+Date: Tue, 22 Dec 2026 11:31:53 -0500
+Subject: [PATCH 8/9] grad
+
+---
+ pkg/render/gradient.go | 22 +++++++++++++++++-----
+ 1 file changed, 17 insertions(+), 5 deletions(-)
+
+diff --git a/pkg/render/gradient.go b/pkg/render/gradient.go
+index 4a4caa18..b67ec73c 100644
+--- a/pkg/render/gradient.go
++++ b/pkg/render/gradient.go
+@@ -170,14 +170,14 @@ func parseColorStops(s string, style *css.Style) []gradientStop {
+ 	// treating the whole token as a single position (existing behavior).
+ 	posTokens := splitStopPositionTokens(posStr)
+ 	if len(posTokens) == 2 {
+-		s1, ok1 := singleStopFromToken(base, posTokens[0])
+-		s2, ok2 := singleStopFromToken(base, posTokens[1])
++		s1, ok1 := singleStopFromToken(base, posTokens[0], style)
++		s2, ok2 := singleStopFromToken(base, posTokens[1], style)
+ 		if ok1 && ok2 {
+ 			return []gradientStop{s1, s2}
+ 		}
+ 	}
+ 
+-	if pos, ok, isPct := parseStopPosition(posStr); ok {
++	if pos, ok, isPct := parseStopPositionStyled(posStr, style); ok {
+ 		base.pos = pos
+ 		base.posIsSet = true
+ 		base.isPercent = isPct
+@@ -217,7 +217,7 @@ func splitStopPositionTokens(s string) []string {
+ 
+ // singleStopFromToken builds a gradientStop from a base color and a single
+ // position token (which may be a calc/min/max/clamp call or a plain value).
+-func singleStopFromToken(base gradientStop, tok string) (gradientStop, bool) {
++func singleStopFromToken(base gradientStop, tok string, style *css.Style) (gradientStop, bool) {
+ 	tok = strings.TrimSpace(tok)
+ 	if css.IsMathFunction(tok) {
+ 		s := base
+@@ -225,7 +225,7 @@ func singleStopFromToken(base gradientStop, tok string) (gradientStop, bool) {
+ 		s.posIsSet = true
+ 		return s, true
+ 	}
+-	if pos, ok, isPct := parseStopPosition(tok); ok {
++	if pos, ok, isPct := parseStopPositionStyled(tok, style); ok {
+ 		s := base
+ 		s.pos = pos
+ 		s.posIsSet = true
+@@ -1676,3 +1676,15 @@ func (r *Renderer) drawConicGradient(gradVal string, x, y, w, h float64, style *
+ 		}
+ 	}
+ }
++
++func parseStopPositionStyled(s string, style *css.Style) (float64, bool, bool) {
++	if p, ok, pct := parseStopPosition(s); ok {
++		return p, ok, pct
++	}
++	if style != nil {
++		if v, ok := style.EvalMathWithBase("calc("+strings.TrimSpace(s)+")", 0); ok {
++			return v, true, false
++		}
++	}
++	return 0, false, false
++}
+-- 
+2.50.1 (Apple Git-155)
+
+
+From 826b3c887e1a7f2007ea7e7dde8e66bfc202e1bc Mon Sep 17 00:00:00 2001
+From: Ian Smith <author@example.invalid>
+Date: Tue, 22 Dec 2026 11:32:14 -0500
+Subject: [PATCH 9/9] segmp
+
+---
+ pkg/css/cascade.go        | 11 +++++++++++
+ pkg/layout/inline_item.go | 23 +++++++++++++++++++++++
+ 2 files changed, 34 insertions(+)
+
+diff --git a/pkg/css/cascade.go b/pkg/css/cascade.go
+index 2001245d..efb6139c 100644
+--- a/pkg/css/cascade.go
++++ b/pkg/css/cascade.go
+@@ -3326,6 +3326,17 @@ func ApplyInheritedProperties(node *html.Node, style *Style, styles map[*html.No
+ 	// than being overridden by the UA default. Mirrors Blink's html.css rule
+ 	// `th { text-align: -internal-center; }` and its post-cascade resolution
+ 	// at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
++	if val, ok := style.Get("text-align"); ok && val == "match-parent" {
++		ta, _ := parentStyle.Get("text-align")
++		rtl := parentStyle.GetDirection() == DirectionRTL
++		switch ta {
++		case "", "start":
++			ta = map[bool]string{false: "left", true: "right"}[rtl]
++		case "end":
++			ta = map[bool]string{false: "right", true: "left"}[rtl]
++		}
++		style.Set("text-align", ta)
++	}
+ 	if val, ok := style.Get("text-align"); ok && val == "-internal-center" {
+ 		parentTA, _ := parentStyle.Get("text-align")
+ 		// Treat unset / explicit `start` / `-internal-center` (from a
+diff --git a/pkg/layout/inline_item.go b/pkg/layout/inline_item.go
+index f6fb6244..b99a640a 100644
+--- a/pkg/layout/inline_item.go
++++ b/pkg/layout/inline_item.go
+@@ -893,6 +893,29 @@ func collectTextNode(
+ 			prevSpace = prevSpace || lastNonEmptyItemIsBlockInInline(data)
+ 		}
+ 
++		if !preserveNewlines && node.RawText != "" && strings.Contains(node.RawText, "\n") &&
++			(strings.Contains(node.RawText, "\u200b") || strings.HasSuffix(text.String(), "\u200b")) {
++			src := node.RawText
++			rs, out := []rune(applyCollectionTextTransform(src, parentStyle)), []rune{}
++			for i := 0; i < len(rs); {
++				j, nl := i, false
++				for j < len(rs) && textpkg.IsCollapsibleSpace(rs[j]) {
++					nl = nl || rs[j] == '\n'
++					j++
++				}
++				if j == i {
++					out = append(out, rs[i])
++					i++
++					continue
++				}
++				zw := (i > 0 && rs[i-1] == 0x200b) || (i == 0 && strings.HasSuffix(text.String(), "\u200b")) || (j < len(rs) && rs[j] == 0x200b)
++				if !(nl && zw) {
++					out = append(out, ' ')
++				}
++				i = j
++			}
++			content = string(out)
++		}
+ 		for _, r := range content {
+ 			if r == '\n' && preserveNewlines {
+ 				// Forced line break.
+-- 
+2.50.1 (Apple Git-155)
+

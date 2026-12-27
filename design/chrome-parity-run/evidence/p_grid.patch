@@ -1,0 +1,13 @@
+diff --git a/pkg/layout/grid_track_sizing_algorithm.go b/pkg/layout/grid_track_sizing_algorithm.go
+index a811a6de..4445846d 100644
+--- a/pkg/layout/grid_track_sizing_algorithm.go
++++ b/pkg/layout/grid_track_sizing_algorithm.go
+@@ -876,7 +876,7 @@ func (gla *GridLayoutAlgorithm) layoutRowContribution(colSizes []float64, colGap
+ 	blockProp := logicalBlockSizeProperty(wdm)
+ 	remeasured := map[*gridItem]float64{}
+ 	return func(item *gridItem) (float64, LogicalEdges) {
+-		if !hasExplicitBlock || !gridItemHasPercentageSize(item.style, blockProp) {
++		_ = blockProp; if !hasExplicitBlock {
+ 			return NewLogicalFragment(wdm, item.result.Fragment).BlockSize(), item.margins
+ 		}
+ 		if b, ok := remeasured[item]; ok {

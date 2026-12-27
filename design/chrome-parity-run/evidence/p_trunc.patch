@@ -1,0 +1,129 @@
+diff --git a/pkg/layout/fragment_geometry.go b/pkg/layout/fragment_geometry.go
+index 514ceed2..d24043ac 100644
+--- a/pkg/layout/fragment_geometry.go
++++ b/pkg/layout/fragment_geometry.go
+@@ -463,20 +463,20 @@ func ResolveInlineSize(style *css.Style, wdm WritingDirectionMode, space Constra
+ 		if result, calcOK := style.EvalMathWithBase(val,
+ 			space.PercentageResolutionSize.InlineSize.Float64(),
+ 		); calcOK {
+-			return layoutunit.FromFloat64Round(applyBoxSizingInline(style, geom, result)), true
++			return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingInline(style, geom, result)))), true
+ 		}
+ 	}
+ 
+ 	// Check for explicit length (handles calc without percentages, px, em, etc.).
+ 	if v, ok := style.GetLength(prop); ok {
+-		return layoutunit.FromFloat64Round(applyBoxSizingInline(style, geom, v)), true
++		return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingInline(style, geom, v)))), true
+ 	}
+ 
+ 	// Check for percentage.
+ 	if pct, ok := style.GetPercentage(prop); ok {
+ 		result := layoutunit.ResolvePercent(
+ 			space.PercentageResolutionSize.InlineSize, pct).Float64()
+-		return layoutunit.FromFloat64Round(applyBoxSizingInline(style, geom, result)), true
++		return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingInline(style, geom, result)))), true
+ 	}
+ 
+ 	return layoutunit.LayoutUnit{}, false
+@@ -505,15 +505,15 @@ func ResolveMinInlineSize(style *css.Style, wdm WritingDirectionMode, space Cons
+ 	if val, ok := style.Get(prop); ok && css.IsMathFunctionWithPercent(val) &&
+ 		!space.IsInsideFlexibleBox {
+ 		if result, calcOK := style.ResolveLengthPercentage(prop, base.Float64()); calcOK {
+-			return layoutunit.FromFloat64Round(applyBoxSizingInline(style, geom, result))
++			return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingInline(style, geom, result))))
+ 		}
+ 	}
+ 	if v, ok := style.GetLength(prop); ok {
+-		return layoutunit.FromFloat64Round(applyBoxSizingInline(style, geom, v))
++		return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingInline(style, geom, v))))
+ 	}
+ 	if pct, ok := style.GetPercentage(prop); ok {
+ 		result := layoutunit.ResolvePercent(base, pct).Float64()
+-		return layoutunit.FromFloat64Round(applyBoxSizingInline(style, geom, result))
++		return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingInline(style, geom, result))))
+ 	}
+ 	return layoutunit.LayoutUnit{}
+ }
+@@ -553,16 +553,16 @@ func ResolveMaxInlineSize(style *css.Style, wdm WritingDirectionMode, space Cons
+ 		if result, calcOK := style.EvalMathWithBase(val,
+ 			space.PercentageResolutionSize.InlineSize.Float64(),
+ 		); calcOK {
+-			return layoutunit.FromFloat64Round(applyBoxSizingInline(style, geom, result)), true
++			return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingInline(style, geom, result)))), true
+ 		}
+ 	}
+ 	if v, ok := style.GetLength(prop); ok {
+-		return layoutunit.FromFloat64Round(applyBoxSizingInline(style, geom, v)), true
++		return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingInline(style, geom, v)))), true
+ 	}
+ 	if pct, ok := style.GetPercentage(prop); ok {
+ 		result := layoutunit.ResolvePercent(
+ 			space.PercentageResolutionSize.InlineSize, pct).Float64()
+-		return layoutunit.FromFloat64Round(applyBoxSizingInline(style, geom, result)), true
++		return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingInline(style, geom, result)))), true
+ 	}
+ 	return layoutunit.LayoutUnit{}, false
+ }
+@@ -587,15 +587,15 @@ func ResolveMinBlockSize(style *css.Style, wdm WritingDirectionMode, space Const
+ 	if val, ok := style.Get(prop); ok && css.IsMathFunctionWithPercent(val) &&
+ 		!space.IsInsideFlexibleBox {
+ 		if result, calcOK := style.ResolveLengthPercentage(prop, base.Float64()); calcOK {
+-			return layoutunit.FromFloat64Round(applyBoxSizingBlock(style, geom, result))
++			return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingBlock(style, geom, result))))
+ 		}
+ 	}
+ 	if v, ok := style.GetLength(prop); ok {
+-		return layoutunit.FromFloat64Round(applyBoxSizingBlock(style, geom, v))
++		return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingBlock(style, geom, v))))
+ 	}
+ 	if pct, ok := style.GetPercentage(prop); ok {
+ 		result := layoutunit.ResolvePercent(base, pct).Float64()
+-		return layoutunit.FromFloat64Round(applyBoxSizingBlock(style, geom, result))
++		return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingBlock(style, geom, result))))
+ 	}
+ 	return layoutunit.LayoutUnit{}
+ }
+@@ -626,16 +626,16 @@ func ResolveMaxBlockSize(style *css.Style, wdm WritingDirectionMode, space Const
+ 		if result, calcOK := style.EvalMathWithBase(val,
+ 			space.PercentageResolutionSize.BlockSize.Float64(),
+ 		); calcOK {
+-			return layoutunit.FromFloat64Round(applyBoxSizingBlock(style, geom, result)), true
++			return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingBlock(style, geom, result)))), true
+ 		}
+ 	}
+ 	if v, ok := style.GetLength(prop); ok {
+-		return layoutunit.FromFloat64Round(applyBoxSizingBlock(style, geom, v)), true
++		return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingBlock(style, geom, v)))), true
+ 	}
+ 	if pct, ok := style.GetPercentage(prop); ok && !space.IsBlockSizeIndefinite() {
+ 		result := layoutunit.ResolvePercent(
+ 			space.PercentageResolutionSize.BlockSize, pct).Float64()
+-		return layoutunit.FromFloat64Round(applyBoxSizingBlock(style, geom, result)), true
++		return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingBlock(style, geom, result)))), true
+ 	}
+ 	return layoutunit.LayoutUnit{}, false
+ }
+@@ -662,19 +662,19 @@ func ResolveBlockSize(style *css.Style, wdm WritingDirectionMode, space Constrai
+ 		if result, calcOK := style.EvalMathWithBase(val,
+ 			space.PercentageResolutionSize.BlockSize.Float64(),
+ 		); calcOK {
+-			return layoutunit.FromFloat64Round(applyBoxSizingBlock(style, geom, result)), true
++			return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingBlock(style, geom, result)))), true
+ 		}
+ 	}
+ 
+ 	if v, ok := style.GetLength(prop); ok {
+-		return layoutunit.FromFloat64Round(applyBoxSizingBlock(style, geom, v)), true
++		return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingBlock(style, geom, v)))), true
+ 	}
+ 
+ 	if pct, ok := style.GetPercentage(prop); ok {
+ 		if !space.IsBlockSizeIndefinite() {
+ 			result := layoutunit.ResolvePercent(
+ 				space.PercentageResolutionSize.BlockSize, pct).Float64()
+-			return layoutunit.FromFloat64Round(applyBoxSizingBlock(style, geom, result)), true
++			return layoutunit.FromFloat64Trunc(float64(float32(applyBoxSizingBlock(style, geom, result)))), true
+ 		}
+ 		// Percentage against indefinite → auto.
+ 		return layoutunit.LayoutUnit{}, false
