@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe id="other" srcdoc="<p>other"></iframe>
+<iframe id="moved" src="frame_put_back_or_moved/child.html"></iframe>
+<script>
+// A frame that is taken out of the page before its document has loaded loads
+// when it is put back, and one that is moved into another document does not go
+// where script sent it before. Each offsetTop is a layout pass, which is what
+// gives a frame its document in louis14.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+onload = function () {
+  log("page load");
+  const late = document.createElement("iframe");
+  late.srcdoc = "<script>parent.document.getElementById('log').textContent += 'late script;'<\/script>";
+  late.onload = () => log("late load");
+  document.body.append(late);
+  late.offsetTop;
+  late.remove();
+  setTimeout(function () {
+    log("put back");
+    document.body.append(late);
+    setTimeout(move, 100);
+  }, 100);
+};
+function move() {
+  const moved = document.getElementById("moved");
+  moved.onload = () => log("moved load " + moved.contentDocument.querySelector("p").textContent);
+  moved.contentWindow.location = "frame_put_back_or_moved/plain.html";
+  setTimeout(function () {
+    log("moving");
+    moved.contentWindow.location = "frame_put_back_or_moved/another.html";
+    document.getElementById("other").contentDocument.body.append(moved);
+    moved.offsetTop;
+    setTimeout(function () {
+      log("end " + moved.contentDocument.querySelector("p").textContent);
+      document.documentElement.classList.remove("reftest-wait");
+    }, 100);
+  }, 100);
+}
+</script>

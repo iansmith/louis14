@@ -1,6 +1,7 @@
 package js
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -17,7 +18,11 @@ func firstLayout(doc *html.Document, frames map[string]string) (first *layout.La
 		le := layout.NewLayoutEngine(800, 600)
 		le.SetDocumentFetcher(func(uri string) (string, string, error) {
 			uri, _, _ = strings.Cut(uri, "?")
-			return frames[uri], "", nil
+			content, ok := frames[uri]
+			if !ok {
+				return "", "", fmt.Errorf("no document %q", uri)
+			}
+			return content, "", nil
 		})
 		return le
 	}

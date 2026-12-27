@@ -17,8 +17,18 @@ import (
 // its base URL are pageURL, and its origin that URL's.
 func parseHTMLAt(t *testing.T, pageURL, markup string) *html.Document {
 	t.Helper()
-	doc := parseHTML(t, markup)
-	doc.Source, doc.BaseDir = html.FrameSource{URL: pageURL}, pageURL
+	return parseHTMLWithBaseURL(t, pageURL, pageURL, markup)
+}
+
+// parseHTMLWithBaseURL is parseHTMLAt for a document whose fallback base URL
+// is baseURL: "" is that of a page whose loader gives it only a URL.
+func parseHTMLWithBaseURL(t *testing.T, pageURL, baseURL, markup string) *html.Document {
+	t.Helper()
+	doc, err := html.ParseDocumentWithBaseURL(markup, "", baseURL, nil, nil)
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+	doc.Source = html.FrameSource{URL: pageURL}
 	doc.CommitSecurityOrigin(weborigin.SecurityOrigin{})
 	return doc
 }
@@ -105,8 +115,7 @@ func runChrome159Page(t *testing.T, name string, missing ...string) error {
 // of a frame is then fetched as the relative URL it is.
 func runChrome159PageAt(t *testing.T, name, baseURL string, missing ...string) error {
 	t.Helper()
-	doc := parseHTMLAt(t, scenarioDocumentURL, readChrome159File(t, name+".html"))
-	doc.BaseDir = baseURL
+	doc := parseHTMLWithBaseURL(t, scenarioDocumentURL, baseURL, readChrome159File(t, name+".html"))
 	frames := make(map[string]string)
 	files := os.DirFS(filepath.Join("testdata", "chrome159"))
 	if err := fs.WalkDir(files, name, func(path string, entry fs.DirEntry, err error) error {

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<iframe id="srcdoc" srcdoc="<p>srcdoc"></iframe>
+<iframe id="navigated" srcdoc="<p>navigated"></iframe>
+<script>
+// The fallback base URL of a srcdoc document, and of an about:blank one that
+// the page navigated a frame to, is the page's base URL, not its URL.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+function src(doc, value) {
+  const img = doc.createElement("img");
+  img.setAttribute("src", value);
+  return img.src;
+}
+function check(id) {
+  const doc = document.getElementById(id).contentDocument, base = doc.createElement("base");
+  const same = (value, expected) => src(doc, value) === src(document, expected);
+  let result = id + " " + same("x.png", "x.png") + " " + same("sub/../y.png", "y.png");
+  base.setAttribute("href", "other/");
+  doc.head.append(base);
+  result += " " + same("x.png", "other/x.png");
+  base.remove();
+  log(result + " " + same("x.png", "x.png"));
+}
+onload = function () {
+  check("srcdoc");
+  const navigated = document.getElementById("navigated");
+  navigated.onload = function () {
+    check("navigated");
+    navigated.onload = function () {
+      check("navigated");
+      document.documentElement.classList.remove("reftest-wait");
+    };
+    const base = document.createElement("base");
+    base.href = "some/dir/";
+    document.head.append(base);
+    navigated.contentWindow.location = "about:blank";
+  };
+  navigated.contentWindow.location = "about:blank";
+};
+</script>

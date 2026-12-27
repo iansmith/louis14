@@ -2,6 +2,8 @@ package js
 
 import (
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -88,15 +90,61 @@ func TestFrameBlankBaseURL(t *testing.T) {
 // are absolute, also when the frame's src was fetched as the relative URL it
 // is.
 func TestFrameLocationHref(t *testing.T) {
-	const name = "frame_location_href"
-	if err := runChrome159Page(t, name); err != nil {
+	runChrome159PageWithAndWithoutBaseURL(t, "frame_location_href")
+}
+
+// The base URL of a document that the page itself gave a frame.
+func TestFrameBaseURLFromPage(t *testing.T) {
+	runChrome159PageWithAndWithoutBaseURL(t, "frame_base_url_from_page")
+}
+
+func runChrome159PageWithAndWithoutBaseURL(t *testing.T, name string) {
+	t.Helper()
+	for title, baseURL := range map[string]string{"page with base URL": scenarioDocumentURL, "page without": ""} {
+		t.Run(title, func(t *testing.T) {
+			if err := runChrome159PageAt(t, name, baseURL); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// A frame that is taken out and put back while its document waits to load, and
+// one that is moved into another document while a navigation does.
+func TestFramePutBackOrMoved(t *testing.T) {
+	if err := runChrome159Page(t, "frame_put_back_or_moved"); err != nil {
 		t.Error(err)
 	}
-	t.Run("page without base URL", func(t *testing.T) {
-		if err := runChrome159PageAt(t, name, ""); err != nil {
-			t.Error(err)
-		}
-	})
+}
+
+// A frame whose source did not load, inserted again where it names another.
+func TestFrameFailedSource(t *testing.T) {
+	if err := runChrome159Page(t, "frame_failed_source"); err != nil {
+		t.Error(err)
+	}
+}
+
+// A page that adds a hundred frames one after the other, each when the one
+// before it has loaded, is not taken for one that loads without end
+// (maxFrameLoadCost).
+func TestFrameNavigation_ManySiblingsLoad(t *testing.T) {
+	const frames = 100
+	doc := parseHTML(t, fmt.Sprintf(`<!DOCTYPE html><html class="reftest-wait"><body><script>
+function add(n) {
+	if (n > %d) {
+		document.documentElement.classList.remove("reftest-wait");
+		return;
+	}
+	const frame = document.createElement("iframe");
+	frame.srcdoc = "<script>parent.document.body.setAttribute('data-ran', " + n + ")<\/script>";
+	frame.onload = () => add(n + 1);
+	document.body.append(frame);
+}
+onload = () => add(1);</script>`, frames))
+	if err := executeWithFrames(New(), doc, nil); err != nil {
+		t.Fatal(err)
+	}
+	expectBodyAttr(t, doc, "data-ran", strconv.Itoa(frames))
 }
 
 // What the URL set on a frame's Location is completed against, and which URLs
