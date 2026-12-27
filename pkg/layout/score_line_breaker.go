@@ -71,7 +71,7 @@ func (s scoreLineBreaker) balanceBreakPoints() (points []lineBreakPoint, areGree
 	for {
 		width = s.lineWidths.at(len(lines)).Float64()
 		// A line after one of only floats is past the first line for the breaker
-		// that broke both (PrepareNextLine, inline/line_breaker.cc:836-839).
+		// that broke both (PrepareNextLine, inline/line_breaker.cc:836-839 @ feb46ee8).
 		lb.setLineOpportunity(width, len(lines) == 0)
 		line := brokenLine{textIndent: lb.appliedTextIndent}
 		if !lb.NextLine(&line.LineInfo) {
@@ -143,8 +143,8 @@ func (s scoreLineBreaker) optimize(lb *LineBreaker, lines []brokenLine) []lineBr
 		}
 	}
 	candidates := context.candidates
-	// "Don't apply score line breaking if there are not enough candidates": one
-	// fewer than kMinCandidates of them, less the sentinels (:193-198).
+	// "Optimization not needed if one or no break opportunities in the
+	// paragraph", besides the sentinels and the end of the paragraph (:189-198).
 	const minCandidates = 3
 	if len(candidates) < minCandidates+2 {
 		return nil
@@ -155,11 +155,12 @@ func (s scoreLineBreaker) optimize(lb *LineBreaker, lines []brokenLine) []lineBr
 		return nil // "Fallback to greedy", :225-233.
 	}
 	// The greedy lines up to the first other one are kept (:158-166).
+	data := lb.itemsData
 	for i := range points {
-		if points[i].offset != lines[i].next {
+		if data.placeInBlinkItems(points[i].offset) != data.placeInBlinkItems(lines[i].next) {
 			break
 		}
-		points[i].isGreedy = true
+		points[i].offset, points[i].isGreedy = lines[i].next, true
 	}
 	return points
 }

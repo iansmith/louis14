@@ -186,7 +186,9 @@ type LineBreaker struct {
 
 	// isScoring is whether scoreLineBreaker breaks these lines, which needs
 	// disableScoreLineBreak of them, and counts a line of only floats that its
-	// text-indent leaves no room beside as Blink does (endsAfterIndent).
+	// text-indent leaves no room beside as Blink does (endsAfterIndent). A text
+	// that collapses at the start of such a line has an empty result, for its
+	// candidates.
 	isScoring bool
 	// textIndent is the text-indent of the first formatted line, and
 	// hasFirstLineStyle whether it has a ::first-line style
@@ -448,10 +450,12 @@ func (lb *LineBreaker) probe() *LineBreaker {
 // A point at the start of the text, after floats, does not end the line, which
 // is of infinite width all the same: BreakLine and BreakText see no point in one
 // of text offset 0 (LineBreakPoint::operator bool, core/layout/inline/
-// line_break_point.h:32 @ a9f50e52). A greedy line is not broken again in Blink,
-// and ends there.
+// line_break_point.h:32 @ a9f50e52). Blink's text does not have the spaces that
+// start the paragraph, but it has a <wbr> before them, and preserved spaces. A
+// greedy line is not broken again in Blink, and ends there.
 func (lb *LineBreaker) setBreakAt(point *lineBreakPoint) {
-	if point.isGreedy || point.offset.TextOffset > 0 {
+	offset := point.offset.TextOffset
+	if point.isGreedy || offset > lb.itemsData.startOfText() || !isCSSWhitespaceOnly(lb.itemsData.TextContent[:offset]) {
 		lb.breakAt = point
 	}
 	lb.overrideAvailableWidth = layoutunit.MaxValue.Float64()
@@ -1324,6 +1328,11 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) {
 		start = end - len(strings.TrimLeftFunc(content[start:end], text.IsCollapsibleSpace))
 	}
 	if start == end {
+		if lb.isScoring && lb.itemsData.isInBlinkItems(lb.currentItemIndex) {
+			// HandleEmptyText, core/layout/inline/line_breaker.cc:2075-2083 @
+			// feb46ee8, :2034-2042 @ a9f50e52.
+			lb.addEmptyText(item, line, end)
+		}
 		lb.moveTo(lb.currentItemIndex+1, end)
 		return
 	}
@@ -1495,7 +1504,8 @@ func (lb *LineBreaker) breakTextAt(line *LineInfo, i int, position float64) bool
 	lb.known.cut(i)
 	breaksHere := r.ItemIndex >= lb.breakAt.end.ItemIndex
 	if breaksHere {
-		r.TextEnd = lb.breakAt.end.TextOffset
+		// The end can be before the spaces that the line starts with.
+		r.TextEnd = max(r.TextStart, lb.breakAt.end.TextOffset)
 	}
 	if r.TextStart < r.TextEnd {
 		r.setText(lb.shapeTextAt(r.Item, position, r.TextStart, r.TextEnd))
@@ -1999,19 +2009,24 @@ func (lb *LineBreaker) handleTrailingSpaces(item *InlineItem, line *LineInfo) {
 		return
 	}
 	if n := len(line.Results); n == 0 || line.Results[n-1].Item != item {
-		// The line does not break before an empty result, but after it where
-		// it could after the one before (AddEmptyItem, core/layout/inline/
-		// line_breaker.cc:600-616 @ a9f50e52, :604-620 @ feb46ee8).
-		breaks := lb.canBreakAfterLast(line)
-		r := lb.addText(item, line, offset, offset, shapedText{})
-		if breaks {
-			last := &line.Results[n-1]
-			last.CanBreakAfter, last.breakAfterKnown = false, true
-			r.CanBreakAfter, r.breakAfterKnown = true, true
-		}
+		lb.addEmptyText(item, line, offset)
 	}
 	lb.currentItemIndex++
 	lb.state = lineBreakTrailing
+}
+
+// addEmptyText puts text item on the line without any of its text, which ends
+// at offset. The line does not break before it, but after it where it could
+// after the result before (LineBreaker::AddEmptyItem, core/layout/inline/
+// line_breaker.cc:600-616 @ a9f50e52, :604-620 @ feb46ee8).
+func (lb *LineBreaker) addEmptyText(item *InlineItem, line *LineInfo, offset int) {
+	breaks := lb.canBreakAfterLast(line)
+	r := lb.addText(item, line, offset, offset, shapedText{})
+	if breaks {
+		last := &line.Results[len(line.Results)-2]
+		last.CanBreakAfter, last.breakAfterKnown = false, true
+		r.CanBreakAfter, r.breakAfterKnown = true, true
+	}
 }
 
 // isTrailableItemType reports whether items of a type can follow the end of a
@@ -3739,14 +3754,14 @@ func (lb *LineBreaker) itemAfterResults(line *LineInfo, i int) int {
 // collapsed away. Blink's line has an empty result for it (HandleEmptyText and
 // HandleTrailingSpaces, core/layout/inline/line_breaker.cc:2034-2042 and
 // :2525-2530 @ a9f50e52, :2075-2084 and :2560-2565 @ feb46ee8); here it has
-// none.
+// none, but for the text that starts a line that isScoring.
 func (lb *LineBreaker) followsCollapsedText(line *LineInfo, i int) bool {
 	next := lb.itemAfterResults(line, i)
 	if i == 0 || next == 0 {
 		return false
 	}
 	before := lb.itemsData.Items[next-1]
-	return before.collapsedTextAfter || line.Results[i-1].ItemIndex < next-1 && before.Type == InlineItemText
+	return before.collapsedTextAfter || line.Results[i-1].ItemIndex < next-1 && before.Type == InlineItemText && lb.itemsData.isInBlinkItems(next-1)
 }
 
 // trailingOpenTagsStart returns the number of results before the open tags

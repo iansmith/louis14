@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"louis14/pkg/css"
@@ -41,6 +42,10 @@ type lineBreakCandidate struct {
 // line_break_candidate.{h,cc}; the citations below are of line_break_candidate.cc
 // @ feb46ee808abee961e9321277b70b55697d3f8ad, and of line_breaker.cc for
 // LineBreaker::AppendCandidates).
+//
+// Not mirrored: the candidate at a bidi control (AppendLine's default case,
+// :138-162), which is no item here, so lines around an element with dir can
+// differ.
 type lineBreakCandidateContext struct {
 	candidates []lineBreakCandidate
 	// midWord is State::kMidWord: the line can not break at position, and what
@@ -50,6 +55,8 @@ type lineBreakCandidateContext struct {
 	// lastItem and lastEndOffset are the last item seen and where its text ends.
 	lastItem      *InlineItem
 	lastEndOffset int
+	// startOfText is InlineItemsData.startOfText.
+	startOfText   int
 	hyphenPenalty float32
 	// autoWrap is whether the style of the last text seen wraps, and before the
 	// first one that of the place lb has come to: LineBreaker's auto_wrap_, which
@@ -64,6 +71,7 @@ func newLineBreakCandidateContext(lb *LineBreaker, firstLine *LineInfo, hyphenPe
 	start := InlineItemTextIndex{first.ItemIndex, first.TextStart}
 	return &lineBreakCandidateContext{
 		candidates:    []lineBreakCandidate{{lineBreakPoint: lineBreakPoint{offset: start, end: start}}},
+		startOfText:   lb.itemsData.startOfText(),
 		hyphenPenalty: hyphenPenalty,
 		autoWrap:      lb.autoWrapAfterItem(lb.currentItemIndex - 1),
 	}
@@ -144,8 +152,8 @@ func (c *lineBreakCandidateContext) appendLine(lb *LineBreaker, line *LineInfo, 
 // at lineEnd in the text (LineBreaker::AppendCandidates, line_breaker.cc:
 // 2107-2360 @ feb46ee8, :2066-2319 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
-// Not mirrored: a fully collapsed space (:2117-2125 @ feb46ee8), which has no
-// item here.
+// A fully collapsed space (:2117-2125 @ feb46ee8) has an item here only where it
+// starts the paragraph.
 func (c *lineBreakCandidateContext) appendText(lb *LineBreaker, r *InlineItemResult, canBreakAfter bool, lineEnd int) {
 	item, content := r.Item, lb.itemsData.TextContent
 	at := func(offset int) InlineItemTextIndex { return InlineItemTextIndex{r.ItemIndex, offset} }
@@ -153,11 +161,16 @@ func (c *lineBreakCandidateContext) appendText(lb *LineBreaker, r *InlineItemRes
 	// whichever earlier", for the spaces that the line breaker took off, and the
 	// start to the last end.
 	start, end := r.TextStart, max(r.TextEnd, min(item.EndOffset, lineEnd))
+	if end <= c.startOfText {
+		c.appendTrailingSpaces(c.midWord && !canBreakAfter, at(end), c.position)
+		c.setLast(item, end)
+		return
+	}
 	if c.lastItem != nil {
 		if c.lastEndOffset >= end {
 			return
 		}
-		start = c.lastEndOffset
+		start = max(c.lastEndOffset, c.startOfText)
 	}
 	positions := newTextPositions(lb, item, start, c.position)
 	if textStart := end - len(strings.TrimLeftFunc(content[start:end], text.IsBreakableSpace)); c.lastItem != nil && textStart > start {
@@ -176,9 +189,10 @@ func (c *lineBreakCandidateContext) appendText(lb *LineBreaker, r *InlineItemRes
 	it := lb.breakIterator(settings)
 	// One character more than there is tells an opportunity at the end from none.
 	_, nextRuneLen := utf8.DecodeRuneInString(content[end:])
-	hyphenAdvance := func() float32 {
+	// The size of a hyphen does not depend on where in the text it is.
+	hyphenAdvance := sync.OnceValue(func() float32 {
 		return float32(lb.shapeHyphen(item, start, end).inlineSize)
-	}
+	})
 	for start < end {
 		next := end + 1
 		if c.autoWrap {
