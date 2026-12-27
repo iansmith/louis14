@@ -692,9 +692,8 @@ var longhandGrammars = func() map[string]longhandGrammar {
 		{"z-index", longhandGrammar{keywords("auto"), integer}},
 		{strings.Join(borderRadiusLonghands[:], " ") + " border-radius", longhandGrammar{keywords(""), radii}},
 		{"border-top-style border-right-style border-bottom-style border-left-style",
-			longhandGrammar{keywords("none hidden inset groove outset ridge dotted dashed solid double"), nil}},
-		{"outline-style",
-			longhandGrammar{keywords("auto none inset groove outset ridge dotted dashed solid double"), nil}},
+			longhandGrammar{lineStyleKeywords, nil}},
+		{"outline-style", longhandGrammar{outlineStyleKeywords, nil}},
 		{"overflow-x overflow-y", longhandGrammar{keywords("visible hidden clip scroll auto overlay"), nil}},
 	} {
 		for _, property := range strings.Fields(group.properties) {

@@ -147,10 +147,12 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 	// Default margin for block elements: logical margin-block, which
 	// resolveDirectionAwareProperties maps to the physical side for the
 	// writing-mode (HTML spec §15.3.3).
-	if node.TagName == "p" || node.TagName == "dl" ||
-		node.TagName == "hr" {
+	if node.TagName == "p" || node.TagName == "dl" {
 		style.Set("_margin-block-start", "1em")
 		style.Set("_margin-block-end", "1em")
+	}
+	if node.TagName == "hr" {
+		applyHRUserAgentStyles(node, style)
 	}
 
 	// Headings: a size relative to the parent's (h4 keeps it) and logical
@@ -3850,7 +3852,8 @@ func (s *Style) InheritAppliedTextDecorationsFrom(parent *Style) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). 0 is below them all (the UA
 // and presentational attributes).
 const (
-	cascadeRankAuthorNormal int8 = iota + 1
+	cascadeRankPresentationalHint int8 = iota
+	cascadeRankAuthorNormal
 	cascadeRankInlineNormal
 	cascadeRankAnimation
 	cascadeRankAuthorImportant
@@ -4752,9 +4755,9 @@ func applyPresentationalAttributes(node *html.Node, style *Style) {
 	// through the aspect ratio correctly.
 	if val, ok := node.GetAttribute("width"); ok && respectsHeightAndWidthAttributes(node) {
 		switch node.TagName {
-		case "img", "iframe", "embed", "object":
+		case "img", "iframe", "embed", "object", "hr":
 			addHTMLLengthToStyle(style, "width", val)
-		case "table", "td", "th", "col", "colgroup", "input", "hr":
+		case "table", "td", "th", "col", "colgroup", "input":
 			if strings.HasSuffix(val, "%") {
 				style.Set("width", val)
 			} else {
@@ -4918,9 +4921,13 @@ func applyPresentationalAttributes(node *html.Node, style *Style) {
 		}
 	}
 
-	// color attribute → color (on font, hr, etc.)
-	if val, ok := node.GetAttribute("color"); ok {
+	// color attribute → color (on font etc.; an hr's colours its line)
+	if val, ok := node.GetAttribute("color"); ok && node.TagName != "hr" {
 		style.Set("color", val)
+	}
+
+	if node.TagName == "hr" {
+		applyHRPresentationalAttributes(node, style)
 	}
 
 	// <font size="N"> → font-size
