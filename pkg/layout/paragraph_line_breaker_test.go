@@ -146,6 +146,14 @@ func TestLinesNotBalancedByBisection(t *testing.T) {
 		{"80px", clampBox + "7", longText, "80x20 |0:@0aaaa@50bb |10:@0cc"},
 		{"80px", clampBox + "6", longText, "80x20 |0:@0aaaa |10:@0bb@30cc"},
 	})
+	// The space of the estimate is the font's, not the small capital that the
+	// spaces of these are: 85 characters are more than 12 lines of 6.
+	capsText := "AAAA BB CC" + strings.Repeat(rightToLeftMark, 75)
+	checkBisectedLines(t, []linePositionCase{
+		{"60px", "font-variant-caps:all-small-caps", capsText, "60x20 |0:@0AAAA@35BB |10:@0CC"},
+		{"60px", "font-variant-caps:all-petite-caps", capsText, "60x20 |0:@0AAAA@35BB |10:@0CC"},
+		{"60px", "font-variant-caps:unicase", capsText, "60x20 |0:@0AAAA@35BB |10:@0CC"},
+	})
 	// More than one layout opportunity (inline_layout_algorithm.cc:175), and one
 	// only, below a float of another block.
 	checkLinePositions(t, []linePositionCase{

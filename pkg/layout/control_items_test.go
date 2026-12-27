@@ -7,6 +7,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
+	"louis14/pkg/text"
 )
 
 // controlText writes the text of a control item: ~ for U+200B, and a line feed
@@ -242,6 +243,45 @@ func TestTabItemPositions(t *testing.T) {
 		{"min-content", "text-indent:15px", `X XXX X`, "30x30 |0:@15X |10:@0XXX |20:@0X"},
 		{"max-content", "text-indent:15px", `X<br>XXX`, "30x20 |0:@15X |10:@0XXX"},
 	})
+}
+
+// TestTabStopsOfPrimaryFontSpace checks that the stops of tabs are apart by the
+// width of the space glyph of the block's font (SimpleFontData::SpaceWidth, read
+// by Font::TabWidthInternal, platform/fonts/font.cc:365-379 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), whatever a space of the text is:
+// not a small capital, and not as high as the line in upright vertical text. The
+// wants are the lengths of two tabs along the line in Chrome 159, with
+// fractional letter widths and with whole-pixel ones.
+func TestTabStopsOfPrimaryFontSpace(t *testing.T) {
+	for _, tt := range []struct {
+		style             string
+		fractional, whole float64
+	}{
+		{"font-size:24px", 96, 96},
+		{"font-size:17px", 68, 64},
+		{"font-size:24px;tab-size:3;letter-spacing:2px", 48, 48},
+		{"font-size:24px;tab-size:3;word-spacing:5px", 66, 66},
+	} {
+		for _, caps := range []string{"normal", "small-caps", "all-small-caps", "petite-caps", "all-petite-caps", "unicase", "titling-caps"} {
+			for _, mode := range []string{"", "writing-mode:vertical-rl", "writing-mode:vertical-rl;text-orientation:upright"} {
+				page := ahemBlockPage("font-family:'Liberation Serif';white-space:pre;inline-size:max-content;font-variant-caps:"+caps+";"+tt.style+";"+mode, "&#9;&#9;")
+				for subpixel, want := range map[bool]float64{true: tt.fractional, false: tt.whole} {
+					restore := text.SetSubpixelPositioning(subpixel)
+					got := describeLayout(t, page, func(m *Box) string {
+						length := m.Width
+						if mode != "" {
+							length = m.Height
+						}
+						return fmt.Sprint(length)
+					})
+					restore()
+					if got != fmt.Sprint(want) {
+						t.Errorf("%s, %s, %q, subpixel positioning %v: the tabs are %s long, want %v", tt.style, caps, mode, subpixel, got, want)
+					}
+				}
+			}
+		}
+	}
 }
 
 // TestTabAndRubyOverhang checks that an annotation does not overhang a tab

@@ -574,3 +574,29 @@ func TestFontRuns_FontVariantEmoji(t *testing.T) {
 		}
 	}
 }
+
+// The tab of a text drawn as a string goes to the stop it goes to without small
+// caps: the X is as far from the start of the line as Chrome 159 has the one of
+// TestSmallCaps_TabStops, in a fragment 8px from the left.
+func TestDrawTextSegment_SmallCapsTab(t *testing.T) {
+	for _, caps := range []string{"normal", "small-caps", "all-small-caps", "all-petite-caps", "unicase"} {
+		t.Run(caps, func(t *testing.T) {
+			inBothSettings(t, func(t *testing.T, on bool) {
+				want := 8 + 34.0
+				if !on {
+					want = 8 + 32
+				}
+				r, rec, _ := recordingRenderer(t)
+				style := map[string]string{"font-family": "Liberation Serif", "font-size": "17px", "white-space": "pre", "font-variant-caps": caps}
+				r.drawTextSegment(shapedTextLayer(r, style, "\tX"), bothShadowsAndTextProper, spaceSkipWidths{})
+				origins := rec.origins
+				for _, glyph := range rec.placed {
+					origins = append(origins, glyph.at)
+				}
+				if len(origins) != 1 || origins[0].X != want {
+					t.Errorf("the X is drawn at %v, want x %v", origins, want)
+				}
+			})
+		})
+	}
+}

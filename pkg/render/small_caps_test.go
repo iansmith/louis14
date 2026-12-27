@@ -199,3 +199,35 @@ func TestSmallCaps_EmphasisMarkOfOddSize(t *testing.T) {
 		})
 	}
 }
+
+// A tab goes to the stop that it goes to without small caps: the stops are apart
+// by the space of the block's font (Font::TabWidthInternal, platform/fonts/
+// font.cc:365-379 @ feb46ee808abee961e9321277b70b55697d3f8ad), also where a space
+// of the text is a small capital. The X after the tab is painted from its shape
+// result, and as a string where ::first-line changes it. want is where along the
+// line Chrome 159 paints it, with fractional letter widths and with whole ones.
+func TestSmallCaps_TabStops(t *testing.T) {
+	const vertical, upright = "writing-mode: vertical-rl; ", "text-orientation: upright; "
+	for _, caps := range []string{"normal", "small-caps", "all-small-caps", "all-petite-caps", "unicase"} {
+		for _, mode := range []string{"", vertical, vertical + upright} {
+			for _, class := range []string{"", "firstUpper"} {
+				page := `<!DOCTYPE html><style>
+	body { margin: 0 }
+	div { position: absolute; top: 0; left: 0; font: 17px/20px "Liberation Serif"; white-space: pre; color: transparent;
+		font-variant-caps: ` + caps + "; " + mode + `}
+	.firstUpper::first-line { text-transform: uppercase }
+	span { font: 20px/20px Ahem; color: blue }
+</style><div class="` + class + `">a&#9;<span>X</span></div>`
+				for subpixel, start := range map[bool]int{true: 34, false: 32} {
+					restore := text.SetSubpixelPositioning(subpixel)
+					img := render.RenderPage(t, page, 100, 100)
+					restore()
+					want := [][2]int{{start, start + 20}}
+					if got := colorSpans(img, color.RGBA{B: 255, A: 255}, mode != "", 0, 100); !slices.Equal(got, want) {
+						t.Errorf("%s, %q, class %q, subpixel positioning %v: the X is at %v along the line, want %v", caps, mode, class, subpixel, got, want)
+					}
+				}
+			}
+		}
+	}
+}
