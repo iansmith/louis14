@@ -682,34 +682,26 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 		lin.children = b.maybeWrapAnonymousBlocks(rawChildren, style)
 	}
 
-	// CSS Pseudo 4 §3.2: a ::first-line pseudo-element on an ancestor block
-	// applies to the first formatted line of that block, even when the actual
-	// inline content lives inside descendant in-flow blocks. Propagate the
-	// stored FirstLineStyle DOWN the first-in-flow-block chain so the
-	// innermost block that does inline layout sees it on its own
-	// LayoutInputNode. Mirrors Blink's FirstLineStyleIterator
-	// (`core/css/first_line_style_iterator.cc` @ 4883d11fef) which walks the
-	// ancestor chain at paint time; louis14 pushes the equivalent state down
-	// at build time so inline_layout.applyFirstLineStyles can keep operating
-	// on the bla.node it already has.
+	// Also style the descendant blocks that start with this block's first line.
 	if lin.FirstLineStyle != nil {
-		b.propagateFirstLineToFirstInFlowBlock(lin)
+		b.propagateFirstLineToFirstInFlowBlock(lin, node)
 	}
 
 	return lin
 }
 
-// propagateFirstLineToFirstInFlowBlock copies parent.FirstLineStyle to the
-// first in-flow block-level descendant on the chain, recursively, until we
-// reach a block that itself contains inline content. Out-of-flow / floated
-// children are skipped (they don't host the first formatted line of the
-// ancestor). Stops descending if a descendant already has its own
-// FirstLineStyle (more specific match wins via the cascade).
-func (b *LayoutTreeBuilder) propagateFirstLineToFirstInFlowBlock(parent *LayoutInputNode) {
-	if parent == nil || parent.FirstLineStyle == nil {
-		return
-	}
-	for _, child := range parent.children {
+// propagateFirstLineToFirstInFlowBlock resolves the ::first-line rules of
+// origin for the blocks that start with its first formatted line, each with its
+// own style as the inheritance parent; block is origin's box or one of those. A
+// block with rules of its own keeps them and ends the walk, so the nearest
+// rules win, and only a block container takes them or hands them on. Blink
+// walks the other way, from a block up LayoutBlock::FirstLineStyleParentBlock
+// to the first with rules (LayoutObject::FirstLineStyleWithoutFallback,
+// core/layout/layout_object.cc:4894-4920 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; core/layout/layout_block.cc:454-484
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (b *LayoutTreeBuilder) propagateFirstLineToFirstInFlowBlock(block *LayoutInputNode, origin *html.Node) {
+	for _, child := range block.children {
 		if child == nil {
 			continue
 		}
@@ -740,17 +732,24 @@ func (b *LayoutTreeBuilder) propagateFirstLineToFirstInFlowBlock(parent *LayoutI
 			// in this block container's own inline-layout pass.
 			return
 		}
-		// First in-flow block-level descendant. Propagate if it has no
-		// FirstLineStyle of its own (cascade specificity: a descendant's
-		// own ::first-line rules win and we never overwrite them).
-		if child.FirstLineStyle == nil {
-			child.FirstLineStyle = parent.FirstLineStyle
-			b.propagateFirstLineToFirstInFlowBlock(child)
-		}
 		// Only the FIRST in-flow block child can carry the ancestor's
 		// first formatted line.
+		if child.FirstLineStyle == nil && isBlockContainerStyle(s) {
+			child.FirstLineStyle = b.resolveFirstLineStyle(origin, s)
+			b.propagateFirstLineToFirstInFlowBlock(child, origin)
+		}
 		return
 	}
+}
+
+// resolveFirstLineStyle computes node's ::first-line rules with parentStyle as
+// the inheritance parent: node's own style, or that of a block which takes the
+// rules from it.
+func (b *LayoutTreeBuilder) resolveFirstLineStyle(node *html.Node, parentStyle *css.Style) *css.Style {
+	return css.ComputePseudoElementStyle(
+		node, "first-line", b.stylesheets,
+		b.viewportWidth, b.viewportHeight, parentStyle,
+	)
 }
 
 // unboxPseudoIfContents implements CSS Display 3 §3 for pseudo-elements:
@@ -3094,14 +3093,7 @@ func (b *LayoutTreeBuilder) computeFirstLineStyle(lin *LayoutInputNode, node *ht
 		return
 	}
 
-	// Compute the ::first-line style.
-	flStyle := css.ComputePseudoElementStyle(
-		node, "first-line", b.stylesheets,
-		b.viewportWidth, b.viewportHeight, parentStyle,
-	)
-	if flStyle != nil {
-		lin.FirstLineStyle = flStyle
-	}
+	lin.FirstLineStyle = b.resolveFirstLineStyle(node, parentStyle)
 }
 
 // isFirstLetterContainer returns true for display types whose first

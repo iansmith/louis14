@@ -2157,10 +2157,11 @@ func isFirstLineComputedProperty(property string) bool {
 }
 
 // firstLineDeclaredProps returns the ::first-line-allowed properties the
-// element declares itself, also ones the ::first-line style does not set: a
-// font-weight declared here must not take the parent's. Primary source is Style.CascadedProps — the cascade's record of
-// the element's own declarations — which distinguishes a declared value from
-// an inherited one even when the two are textually identical
+// element declares itself, including ones the ::first-line style does not set
+// (a font-weight declared here must not take the parent's). Primary source is
+// Style.CascadedProps, the cascade's record of the element's own declarations,
+// which distinguishes a declared value from an inherited one even when the two
+// are textually identical
 // (first-line-change-inline-color.html: span declares the same green it
 // would inherit). Mirrors Blink re-resolving each first-line inline with
 // kPseudoIdFirstLineInherited so its own matched declarations re-apply over
@@ -2171,7 +2172,7 @@ func isFirstLineComputedProperty(property string) bool {
 // Styles built outside the element cascade (anonymous boxes, pseudo-element
 // styles, hand-assembled styles) have nil CascadedProps; for those the
 // LOU-179 value-comparison fallback below (firstLineDirectlySpecified)
-// still applies.
+// still applies, which reports only properties the ::first-line style sets.
 func firstLineDeclaredProps(elem, parent, firstLine *css.Style) map[string]bool {
 	if elem == nil || firstLine == nil {
 		return nil
