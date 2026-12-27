@@ -48,6 +48,44 @@ func TestFontShorthandResetsTheLonghandsItCannotSet(t *testing.T) {
 	}
 }
 
+// The style, weight, stretch and line-height a font value does not name are
+// their initial values, inherited or cascaded before it, and a system font is
+// all of those at the default size (ConsumeFont, core/css/properties/
+// shorthands/shorthands_custom.cc:3157-3235 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3277-3355 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; the pending system font value in
+// core/css/resolver/style_builder_converter.cc:947-949, :1119-1120 and
+// :1168-1169 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestFontShorthandResetsWhatItDoesNotName(t *testing.T) {
+	for _, tc := range []struct {
+		name, child string
+		size        float64
+	}{
+		{"literal", "font: 20px serif", 20},
+		{"var()", "--f: 20px serif; font: var(--f)", 20},
+		{"over declarations before it", "font-style: italic; font-weight: bold; font: 20px serif", 20},
+		{"system font", "font: caption", 16},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := `<style>#p { font: italic bold condensed 30px/3 serif } #c { ` + tc.child + ` }</style>
+				<div id="p"><div id="c"></div></div>`
+			style := styleByID(t, cascadeHTML(t, src, nil), "c")
+			wantFontSize(t, "#c", style, tc.size)
+			if got := style.GetFontStyle(); got != FontStyleNormal {
+				t.Errorf("font-style = %q, want normal", got)
+			}
+			if got := style.GetFontWeight(); got != FontWeightNormal {
+				t.Errorf("font-weight = %q, want normal", got)
+			}
+			for _, property := range []string{"font-stretch", "line-height"} {
+				if got, _ := style.Get(property); got != "normal" {
+					t.Errorf("%s = %q, want normal", property, got)
+				}
+			}
+		})
+	}
+}
+
 // An animation leaves no CSS-wide keyword in the computed style where the
 // element has no underlying value: a keyframe's `font` holds `initial` for
 // the longhands its value cannot set.

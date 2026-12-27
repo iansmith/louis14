@@ -13,7 +13,7 @@ import (
 // (core/html/resources/html.css @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
 // WPT css-ui/appearance-auto-non-html-namespace-001).
 func TestUserAgentStylesApplyOnlyToHTMLElements(t *testing.T) {
-	for _, tag := range []string{"button", "input", "select", "textarea", "meter", "progress", "p", "ul"} {
+	for _, tag := range []string{"button", "input", "select", "textarea", "meter", "progress", "p", "ul", "h1", "h4", "big", "small", "sub", "sup"} {
 		htmlStyle := ComputeStyle(&html.Node{Type: html.ElementNode, TagName: tag}, nil, 800, 600, nil)
 		foreign := &html.Node{Type: html.ElementNode, TagName: tag}
 		foreign.SetNamespaceURI("not-html")
