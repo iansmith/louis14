@@ -344,7 +344,8 @@ func TestDrawTextSegment_SidewaysEmphasisMarkWithoutAdvance(t *testing.T) {
 // GetOrCreateEmphasisMarkShape, font_fallback_list.cc:286-300, and
 // ShapeResult::EmphasisMarkGlyphData, shape_result.cc:1081-1093 @
 // feb46ee808abee961e9321277b70b55697d3f8ad): they are painted as the capital is
-// without small caps, by Chrome 159 too.
+// without small caps, by Chrome 159 too. In whole pixels too, where a mark's
+// advance is rounded at the size of the mark and not at that of the text.
 func TestDrawTextSegment_SmallCapsEmphasisMark(t *testing.T) {
 	const upright, sideways = "upright", "mixed"
 	for _, tt := range []struct{ orientation, mark, capital string }{
@@ -353,8 +354,8 @@ func TestDrawTextSegment_SmallCapsEmphasisMark(t *testing.T) {
 		{upright, "a", "A"},
 		{sideways, "a", "A"},
 	} {
-		paint := func(caps, mark string) *image.RGBA {
-			style := map[string]string{"font-family": "serif", "font-size": "80px", "font-variant-caps": caps, "color": "transparent"}
+		paint := func(caps, mark, size string) *image.RGBA {
+			style := map[string]string{"font-family": "serif", "font-size": size, "font-variant-caps": caps, "color": "transparent"}
 			r, _, target := recordingRenderer(t)
 			var layer *PaintLayer
 			if tt.orientation == "" {
@@ -368,12 +369,18 @@ func TestDrawTextSegment_SmallCapsEmphasisMark(t *testing.T) {
 			r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
 			return target
 		}
-		got, want := paint("small-caps", tt.mark), paint("normal", tt.capital)
-		if !bytes.Equal(got.Pix, want.Pix) {
-			t.Errorf("%s: the mark %q in small caps is not painted as %q is", tt.orientation, tt.mark, tt.capital)
-		}
-		if other := paint("normal", strings.ToLower(tt.capital)); bytes.Equal(want.Pix, other.Pix) {
+		if small, capital := paint("normal", strings.ToLower(tt.capital), "80px"), paint("normal", tt.capital, "80px"); bytes.Equal(small.Pix, capital.Pix) {
 			t.Errorf("%s: %q is painted as its small letter is", tt.orientation, tt.capital)
+		}
+		for _, subpixel := range []bool{true, false} {
+			for _, size := range []string{"80px", "35px", "32px", "27px", "22px", "20px", "17px"} {
+				restore := text.SetSubpixelPositioning(subpixel)
+				got, want := paint("small-caps", tt.mark, size), paint("normal", tt.capital, size)
+				restore()
+				if !bytes.Equal(got.Pix, want.Pix) {
+					t.Errorf("%s, subpixel positioning %v, %s: the mark %q in small caps is not painted as %q is", tt.orientation, subpixel, size, tt.mark, tt.capital)
+				}
+			}
 		}
 	}
 }

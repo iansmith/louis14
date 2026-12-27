@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"louis14/pkg/render"
+	"louis14/pkg/text"
 )
 
 // Tests of font-variant-caps on pages: the capitals a font has none of are
@@ -130,13 +131,25 @@ func TestSmallCaps_PaintedAsStrings(t *testing.T) {
 	}
 }
 
+// emphasisMarkPage is a page with mark over the 1 and the 2 of a text of small
+// caps, with font and the declarations after it.
+func emphasisMarkPage(font, mark string) string {
+	return `<!DOCTYPE html><meta charset="utf-8"><style>
+	@font-face { font-family: half; src: url("Ahem.ttf"); size-adjust: 50% }
+	body { margin: 0 }
+	div { position: absolute; top: 0; left: 0; font: ` + font + `; color: transparent;
+		font-variant-caps: small-caps; text-emphasis: '` + mark + `' black }
+</style><div>1 2</div>`
+}
+
 // The marks of emphasized text are shaped with the font of the text, small caps
 // included, and are as large as all marks (FontFallbackList::
 // GetOrCreateEmphasisMarkShape, font_fallback_list.cc:286-300, and
 // ShapeResult::EmphasisMarkGlyphData, shape_result.cc:1081-1093 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). want is the size of what Chrome 159
 // paints, from the mark at 40px over the 1 to the one over the 2. The É of Ahem is
-// a square without its lowest fifth, the other letters are whole squares.
+// a square without its lowest fifth, the other characters are whole squares. The
+// face's size-adjust makes the text smaller and not its marks.
 func TestSmallCaps_EmphasisMark(t *testing.T) {
 	for _, tt := range []struct {
 		name, style, mark string
@@ -146,15 +159,42 @@ func TestSmallCaps_EmphasisMark(t *testing.T) {
 		{"a letter of two capitals", "", "ß", image.Pt(200, 40)},
 		{"upright", "writing-mode: vertical-rl; text-orientation: upright; ", "é", image.Pt(40, 192)},
 		{"sideways", "writing-mode: vertical-rl; ", "é", image.Pt(32, 200)},
+		{"size-adjust, a small capital", "font-family: half; ", "a", image.Pt(120, 40)},
+		{"size-adjust, no small capital", "font-family: half; ", "1", image.Pt(120, 40)},
+		{"size-adjust, upright", "font-family: half; writing-mode: vertical-rl; text-orientation: upright; ", "1", image.Pt(40, 120)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			img := render.RenderPage(t, `<!DOCTYPE html><meta charset="utf-8"><style>
-	body { margin: 0 }
-	div { position: absolute; top: 0; left: 0; font: 80px/200px Ahem; color: transparent; `+tt.style+`
-		font-variant-caps: small-caps; text-emphasis: '`+tt.mark+`' black }
-</style><div>1 2</div>`, 400, 300)
+			img := render.RenderPage(t, emphasisMarkPage("80px/200px Ahem; "+tt.style, tt.mark), 400, 300)
 			if got := pixelBounds(img, func(c color.RGBA) bool { return c.R < 128 }); got.Size() != tt.want {
 				t.Errorf("the marks are %v large, want %v", got.Size(), tt.want)
+			}
+		})
+	}
+}
+
+// The marks of text of an odd size are half of it, rounded up (lroundf in
+// SimpleFontData::CreateScaledFontData, simple_font_data.cc:311-319 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and centered on their characters.
+// want is where along the line Chrome 159 paints them. With fractional widths it
+// has the upright ones at 5 and 39, louis14 a pixel before: it does not center the
+// ink of an upright mark, in small caps or not, on its character yet (LOU-1270).
+func TestSmallCaps_EmphasisMarkOfOddSize(t *testing.T) {
+	for _, tt := range []struct {
+		name, style string
+		subpixel    bool
+		want        [][2]int
+	}{
+		{"horizontal", "", true, [][2]int{{4, 13}, {38, 47}}},
+		{"horizontal, whole pixels", "", false, [][2]int{{4, 13}, {38, 47}}},
+		{"sideways", "writing-mode: vertical-rl; ", true, [][2]int{{4, 13}, {38, 47}}},
+		{"sideways, whole pixels", "writing-mode: vertical-rl; ", false, [][2]int{{4, 13}, {38, 47}}},
+		{"upright, whole pixels", "writing-mode: vertical-rl; text-orientation: upright; ", false, [][2]int{{4, 13}, {38, 47}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Cleanup(text.SetSubpixelPositioning(tt.subpixel))
+			img := render.RenderPage(t, emphasisMarkPage("17px/60px Ahem; "+tt.style, "a"), 100, 100)
+			if got := colorSpans(img, color.RGBA{A: 255}, tt.style != "", 0, 100); !slices.Equal(got, tt.want) {
+				t.Errorf("the marks are at %v along the line, want %v", got, tt.want)
 			}
 		})
 	}
