@@ -109,6 +109,14 @@ func TestChildFrame_RemovedInAnimationListener(t *testing.T) {
 	}
 }
 
+// A frame moved into its own document, or two moved into each other's, are out
+// of the page: the frames around them go round in a circle.
+func TestChildFrame_MovedIntoItself(t *testing.T) {
+	if err := runChrome159Page(t, "frame_moved_into_itself"); err != nil {
+		t.Error(err)
+	}
+}
+
 // The document of a frame that is out of the page keeps nothing going: no
 // animation frame runs for its animations or frame callbacks, and no layout
 // pass.
