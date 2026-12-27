@@ -599,7 +599,7 @@ func TestComputeSelectionSegments_PartialNonCoextensiveOverlap(t *testing.T) {
 	p.Children = []*html.Node{tn}
 	tn.Parent = p
 
-	box := &layout.Box{Node: p, Text: tn.Text}
+	box := &layout.Box{Node: p, Text: tn.Text, TextNode: tn, TextOffset: layout.TextOffsetRange{End: len(tn.Text)}}
 
 	r := &Renderer{
 		selectionStylesheets: stylesheets,
@@ -801,7 +801,7 @@ func TestComputeSelectionSegments_SelectionOnly(t *testing.T) {
 			tn := textNode(text)
 			p.Children = []*html.Node{tn}
 			tn.Parent = p
-			box := &layout.Box{Node: p, Text: text[:10]}
+			box := &layout.Box{Node: p, Text: text[:10], TextNode: tn, TextOffset: layout.TextOffsetRange{End: 10}}
 			r := &Renderer{
 				nodeBoxIndex:   map[*html.Node]*layout.Box{p: box},
 				selectionRange: rng(tn, tc.selection[0], tc.selection[1]),
