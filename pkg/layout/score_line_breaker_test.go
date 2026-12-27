@@ -397,6 +397,22 @@ func TestScoredLinesKeptWithTrailingItems(t *testing.T) {
 	})
 }
 
+// The spaces that end a greedy line that is kept hang as on any other line.
+func TestScoredLinesKeptWithHangingSpaces(t *testing.T) {
+	checkBalancedLines(t, []linePositionCase{
+		{"60px", "text-align:right", "XX\u3000", "60x10 |0:@40XX"},
+		{"80px", "text-align:right", "XX\u3000 ", "80x10 |0:@60XX"},
+		{"60px", "text-align:right;direction:rtl", "YYY\u3000\u3000", "60x10 |0:@30YYY"},
+		{"80px", "text-align:right;text-indent:10px", "XX\u3000 X", "80x10 |0:@30XX@70X"},
+		{"50px", "text-align:center", `<span style="white-space:pre-wrap">X XXX </span>YXXXYYY`, "50x20 |0:@0X@20XXX |10:@0YXXXYYY"},
+		{"50px", "text-align:center;white-space:pre-wrap", "ZZ  X", "50x10 |0:@0ZZ@40X"},
+		// In the room that the line was scored in, not in that beside the float.
+		{"60px", "text-align:right;white-space:pre-wrap", rightFloat(30, 5) + "XXXX ", "60x10 |0:@10XXXX"},
+		{"50px", "text-align:center;white-space:pre-wrap", rightFloat(55, 10) + "X  ", "50x10 |0:@10X"},
+		{"60px", "text-align:right", "XX\u3000<br>Y Z", "60x20 |0:@40XX |10:@30Y@50Z"},
+	})
+}
+
 // A line that overflows is the last greedy one that is kept, and is as greedy.
 func TestScoredLinesKeptUpToOverflow(t *testing.T) {
 	checkBalancedLines(t, []linePositionCase{
