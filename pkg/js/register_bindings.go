@@ -8,8 +8,8 @@ import (
 )
 
 // maxCallStackSize is how deep script's calls may nest. At the limit a call
-// throws a RangeError, as in Chrome, which takes the goja that go.mod puts in
-// goja's place (LOU-1588). The limit is well above what V8 allows, near 11,000
+// throws a RangeError, as in Chrome 159, which takes the goja that go.mod puts
+// in goja's place (LOU-1588). The limit is well above what V8 allows, near 11,000
 // calls of a small function, so what a page does in Chrome it does here.
 const maxCallStackSize = 20_000
 
