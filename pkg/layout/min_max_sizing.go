@@ -76,15 +76,16 @@ func computeMinMaxSizesOfGeometry(ctx *LayoutContext, node *LayoutInputNode, spa
 		}
 		withScrollbar := contentSizes
 		contentSizes = func() MinMaxSizes { return withoutScrollbar(withScrollbar()) }
-		// A percentage min or max inline-size beside it does not resolve: a
-		// child's contribution has no percentage resolution inline-size
-		// (MinMaxConstraintSpaceBuilder::SetPercentageResolutionBlockSize,
-		// constraint_space_builder.h:743-745 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :764-766, used at
-		// block_layout_algorithm.cc:443-447, @
-		// feb46ee808abee961e9321277b70b55697d3f8ad).
-		space.PercentageResolutionSize.InlineSize = layoutunit.IndefiniteSize
 	}
+
+	// A percentage min or max inline-size does not resolve: a child's
+	// contribution has no percentage resolution inline-size
+	// (MinMaxConstraintSpaceBuilder::SetPercentageResolutionBlockSize,
+	// constraint_space_builder.h:743-745 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :764-766, used at
+	// block_layout_algorithm.cc:443-447, @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	space.PercentageResolutionSize.InlineSize = layoutunit.IndefiniteSize
 
 	// A resolvable main length is the contribution, clamped by the min and
 	// max lengths; content sizes are measured only when a min or max length
@@ -119,8 +120,7 @@ func computeMinMaxSizesOfGeometry(ctx *LayoutContext, node *LayoutInputNode, spa
 	inlineVal, _ := style.Get(logicalInlineSizeProperty(wdm))
 	if css.IsFitContentFunction(inlineVal) && !css.FitContentArgHasPercent(inlineVal) {
 		// Non-cyclic fixed-length argument: apply formula to both min and max contributions.
-		cbInline := space.PercentageResolutionSize.InlineSize.Float64()
-		clamped := ResolveFitContentInlineSize(inlineVal, style, result, cbInline)
+		clamped := ResolveFitContentInlineSize(inlineVal, style, result, Indefinite)
 		result.MinContent = clamped
 		result.MaxContent = clamped
 	}
@@ -581,12 +581,29 @@ func handlesSizeContainmentItself(node *LayoutInputNode, style *css.Style) bool 
 
 // measureNodeContentMinMax measures the content-based min/max intrinsic sizes
 // of a node (ignoring its own declared inline-size, min-width, and max-width).
-// Single dispatch point for the per-display-type measurement, shared by
-// computeMinMaxSizesImpl, computeContentMinMaxSizes, and the fit-content()
-// evaluation. Mirrors Blink's BlockNode::ComputeMinMaxSizes dispatch to the
-// display type's layout algorithm (flex, grid, multicol, block/inline).
+// A range input under a percentage inline-size takes its min-content from
+// contentMinimumInlineSize, whatever the measure, size containment included
+// (BlockNode::ComputeMinMaxSizes, block_node.cc:1070-1081 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // isInColumnBfc: see computeMinMaxSizesImpl.
 func measureNodeContentMinMax(node *LayoutInputNode, ctx *LayoutContext, style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, isInColumnBfc bool) MinMaxSizes {
+	sizes := computeMinMaxSizesWithAlgorithm(node, ctx, style, wdm, space, isInColumnBfc)
+	if node.IsSlider() {
+		if minSize, ok := contentMinimumInlineSize(node, wdm, NodeFragmentGeometry(node, style, wdm)); ok {
+			sizes.MinContent = minSize
+		}
+	}
+	return sizes
+}
+
+// computeMinMaxSizesWithAlgorithm measures node with the algorithm it is laid
+// out with, or ignoring its children where its style says so.
+// Single dispatch point for the per-display-type measurement, shared by
+// computeMinMaxSizesImpl, computeContentMinMaxSizes, and the fit-content()
+// evaluation. Mirrors Blink's ComputeMinMaxSizesWithAlgorithm dispatch to the
+// display type's layout algorithm (flex, grid, multicol, block/inline).
+// isInColumnBfc: see computeMinMaxSizesImpl.
+func computeMinMaxSizesWithAlgorithm(node *LayoutInputNode, ctx *LayoutContext, style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, isInColumnBfc bool) MinMaxSizes {
 	// Size containment: a contain-intrinsic inline length is the intrinsic
 	// size whatever the algorithm (CalculateMinMaxSizesIgnoringChildren,
 	// length_utils.cc:1904-1915; GridLayoutAlgorithm::ComputeMinMaxSizes,
@@ -601,6 +618,11 @@ func measureNodeContentMinMax(node *LayoutInputNode, ctx *LayoutContext, style *
 	override, hasLength, contained := overrideIntrinsicContentInlineSize(style, wdm)
 	if hasLength && !space.GridLayoutSubtree.isBeingSized() {
 		return MinMaxSizes{MinContent: override, MaxContent: override}
+	}
+	// A default size does not come from the children either (length_utils.cc:
+	// 1917-1926 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if size, ok := defaultIntrinsicContentInlineSize(node); ok {
+		return singleMinMaxSize(size)
 	}
 	if contained && !handlesSizeContainmentItself(node, style) {
 		return MinMaxSizes{}

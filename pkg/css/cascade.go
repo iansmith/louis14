@@ -463,6 +463,8 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 			}
 		case "button", "submit", "reset":
 			applyInputButtonUserAgentStyles(node, style)
+		case "range":
+			applyRangeInputUserAgentStyles(node, style)
 		default:
 			// text, password, email, number, search, etc.
 			// UA uses border-box sizing (matches real browser UA stylesheets)
@@ -606,6 +608,7 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		expandShorthand(style, "border", "2px inset")
 	}
 
+	applySliderUserAgentStyles(node, style)
 	applyPopoverUserAgentStyles(node, style)
 }
 
@@ -629,8 +632,8 @@ var popoverDeclarations = [...]struct{ property, value string }{
 // UA sheet for node win over: by an attribute or a pseudo-class besides the
 // tag name, or by !important (core/html/resources/html.css @
 // feb46ee808abee961e9321277b70b55697d3f8ad; every <input> type but checkbox,
-// radio and range has overflow: clip !important, :1062). The ones for
-// :disabled are not here, as louis14 has none of them.
+// radio and range has overflow: clip !important, :1062). Of the ones for
+// :disabled only a range input's is here, as louis14 has no other.
 func propertiesKeptFromPopover(node *html.Node) []string {
 	switch node.TagName {
 	case "a": // a:-webkit-any-link, :1849
@@ -647,7 +650,11 @@ func propertiesKeptFromPopover(node *html.Node) []string {
 		case "checkbox", "radio": // :798-835
 			return []string{"margin", "border", "padding", "background-color"}
 		case "range": // :942
-			return []string{"margin", "border", "padding", "color"}
+			kept := []string{"margin", "border", "padding", "color"}
+			if html.IsDisabledFormControl(node) { // :843-850 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b
+				kept = append(kept, "background-color")
+			}
+			return kept
 		case "hidden", "image": // :778
 			return []string{"border", "padding", "overflow", "background-color"}
 		case "file", "button", "submit", "reset": // :778, :786; :896
@@ -4336,9 +4343,10 @@ func (r *styleResolver) finishStyle(declarations *collectedDeclarations, styles 
 	// AdjustComputedStyle order (style_adjuster.cc:1196-1199 vs :1278 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	AdjustComputedStyle(node, style, LayoutParentStyle(parent, styles))
-	if html.IsTextButton(node) {
-		adjustTextButtonStyle(style, declarations.authorLook.hasBackgroundOrBorder())
+	if html.IsTextButton(node) || html.IsRangeInput(node) {
+		adjustInputStyle(node, style, declarations.authorLook.hasBackgroundOrBorder())
 	}
+	adjustSliderStyle(node, style, styles)
 	// CSS Text Decor 3 §2: accumulate AppliedTextDecorations from parent.
 	// Must run AFTER longhand resolution so this element's contribution sees
 	// final text-decoration-line/style/color/thickness values. Mirrors

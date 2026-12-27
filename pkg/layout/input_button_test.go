@@ -169,23 +169,30 @@ func TestInputButtonBox(t *testing.T) {
 			kind = "button"
 		}
 		button := `<input type=` + kind + ` id=b ` + tc.attributes + ` style="` + tc.style + `">`
-		t.Run(tc.container+"/"+button, func(t *testing.T) {
-			content := tc.before + button
-			if tc.after != "" {
-				content += `<span id=after>y</span>`
-			}
-			fl := layoutFallbackHTML(t, inputButtonPage(tc.container, content), nil)
-			if got := boxRect(findBox(fl.root, byID("b"))); got != tc.want {
-				t.Errorf("the button is at %s, Chrome 159 has %s", got, tc.want)
-			}
-			if tc.after == "" {
-				return
-			}
-			if got := boxRect(findBox(fl.root, byID("after"))); got != tc.after {
-				t.Errorf("the text after it is at %s, Chrome 159 has %s", got, tc.after)
-			}
-		})
+		checkInputBox(t, inputButtonPage, tc.container, tc.before+button, tc.want, tc.after)
 	}
+}
+
+// checkInputBox lays out page(container, content) and compares the border box
+// of the input in content, whose id is b, with want and, unless after is
+// empty, that of a text put behind it with after, both from Chrome 159.
+func checkInputBox(t *testing.T, page func(container, content string) string, container, content, want, after string) {
+	t.Helper()
+	t.Run(container+"/"+content, func(t *testing.T) {
+		if after != "" {
+			content += `<span id=after>y</span>`
+		}
+		fl := layoutFallbackHTML(t, page(container, content), nil)
+		if got := boxRect(findBox(fl.root, byID("b"))); got != want {
+			t.Errorf("the input is at %s, Chrome 159 has %s", got, want)
+		}
+		if after == "" {
+			return
+		}
+		if got := boxRect(findBox(fl.root, byID("after"))); got != after {
+			t.Errorf("the text after it is at %s, Chrome 159 has %s", got, after)
+		}
+	})
 }
 
 // The label is where the text of a <button> with that text is. An input button
