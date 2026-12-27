@@ -48,6 +48,12 @@ import (
 //     the window of a frame navigated by then receives no message. A frame
 //     whose source is taken away, or cannot be fetched, keeps the document
 //     it had, where Blink shows an empty one or an error page.
+//   - The time origin of a frame's document (DocumentLoadTiming::
+//     ReferenceMonotonicTime, which DocumentTimeline::CalculateZeroTime,
+//     core/animation/document_timeline.cc:150-157 @
+//     a9f50e522efa9005e6ec765a9a785c74f5c2c86b, takes as the timeline's
+//     zero): performance.now(), the time a frame callback gets and the
+//     timeline's current time count from the page's.
 //   - Geometry in the frame's own coordinates: getClientRects, offsetTop
 //     and the like measure a frame's elements in the page's coordinates,
 //     for the frame's scripts and the page's alike.
@@ -84,7 +90,7 @@ func (l *eventLoop) noteDocuments(doc *html.Document) {
 	note = func(doc *html.Document) {
 		l.documents = append(l.documents, doc)
 		doc.ForEachFrameOwner(func(owner *html.Node) {
-			if _, known := l.frameOwners[owner.NestedDocument]; !known {
+			if owner.NestedDocument.HasListenerType == nil {
 				l.startDocument(owner.NestedDocument)
 			}
 			l.frameOwners[owner.NestedDocument] = owner
@@ -94,12 +100,14 @@ func (l *eventLoop) noteDocuments(doc *html.Document) {
 	note(doc)
 }
 
-// startDocument puts doc, a document new to the page, on the event loop: its
-// animation clock follows the loop's time between frames, its animations
-// notify a finished state in a microtask, and its transitions and animations
-// queue an event only when a listener for it exists. A frame's document needs
-// these with no script of its own: the page's script can reach its animations
-// and add listeners in it. They are the page's engine's then (engineOf).
+// startDocument puts doc on the event loop, a document new to the page or one
+// that is still in a frame of it after its script context ended
+// (isContextDestroyed): its animation clock follows the loop's time between
+// frames, its animations notify a finished state in a microtask, and its
+// transitions and animations queue an event only when a listener for it
+// exists. A frame's document needs these with no script of its own: the page's
+// script can reach its animations and add listeners in it. They are the page's
+// engine's then (engineOf).
 func (l *eventLoop) startDocument(doc *html.Document) {
 	doc.AnimationClock.SetTickClock(func() time.Duration { return l.now })
 	doc.AnimationClock.SetAllowedToDynamicallyUpdateTime(true)
@@ -257,11 +265,15 @@ func (l *eventLoop) isCurrent(doc *html.Document) bool {
 // @ feb46ee808abee961e9321277b70b55697d3f8ad, :1114-1147 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
-// Divergence: Blink destroys the document at the removal, and loads another,
-// into another frame with another window, when the frame owner is inserted
-// again. louis14 has a hook at neither: a frame removed and inserted again in
-// one task, before anything asks, stays what it was, and one inserted again
-// later keeps its old document, whose scripts no longer run, and its window.
+// Divergence: Blink destroys the document at the removal
+// (HTMLFrameOwnerElement::DisconnectContentFrame, core/html/
+// html_frame_owner_element.cc:360 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// and loads another, into another frame with another window, when the frame
+// owner is inserted again. louis14 only drops the document's styles and
+// animations at the removal (html.Document.NotifyNodeDetached): a frame
+// removed and inserted again in one task, before anything asks, keeps its
+// scripts too, and one inserted again later keeps its old document, whose
+// scripts no longer run, and its window.
 // A navigated frame's document lives on in Blink until the next one is ready;
 // here its scripts stop at once.
 func (e *Engine) isContextDestroyed() bool {

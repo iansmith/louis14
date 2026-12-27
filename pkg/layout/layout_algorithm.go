@@ -132,8 +132,9 @@ type LayoutContext struct {
 	// style to each SVGShape at build time. Populated by
 	// LayoutEngine.Layout before laying out the document root, and
 	// shared by the page's documents: layoutNestedDocument adds the
-	// styles of a frame's document. Nil-tolerant: SVG descendants
-	// without a style entry fall back to SVG property defaults.
+	// styles of a frame's document, so it may be nil only for a page
+	// without frames. SVG descendants without a style entry fall back
+	// to SVG property defaults.
 	ComputedStyles map[*html.Node]*css.Style
 
 	// SVGRoots maps each outermost <svg> laid out in this document to its

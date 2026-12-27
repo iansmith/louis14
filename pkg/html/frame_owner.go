@@ -31,10 +31,9 @@ func (n *Node) forEachFrameOwner(visit func(owner *Node)) {
 // core/layout/layout_view.cc:279-303, same SHA) and detaches the document's
 // styles. Unlike Blink's it may be called again while the frame stays
 // hidden, and does nothing then. The documents of the frames in it are not
-// displayed either.
+// displayed either (Node.removedFrom).
 func (d *Document) DisplayNoneChangedForFrame() {
 	if d.Root != nil {
 		d.Root.removedFrom()
 	}
-	d.ForEachFrameOwner(func(owner *Node) { owner.NestedDocument.DisplayNoneChangedForFrame() })
 }

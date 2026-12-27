@@ -441,10 +441,14 @@ func (e *Engine) runInScript(fn func()) {
 //     the text of a script or of an event handler attribute names it, or
 //     script has called it (mayReadStyleImages).
 //
-// One difference remains. After a skipped frame, the frame that first makes
-// the document able to animate starts no transition for a value that same
-// frame also changed; Blink starts one from the value the skipped frame
-// committed.
+// Two differences remain:
+//
+//   - After a skipped frame, the frame that first makes the document able to
+//     animate starts no transition for a value that same frame also changed;
+//     Blink starts one from the value the skipped frame committed.
+//   - A skipped update loads no document into a frame that script inserted
+//     (see child_frame.go), so an animation that only that document declares
+//     waits for the next layout.
 func (l *eventLoop) updateAllLifecyclePhases() {
 	if l.needsLayoutTreeUpdate {
 		mayChange := false
