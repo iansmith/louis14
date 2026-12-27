@@ -1,6 +1,11 @@
 package js
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"louis14/pkg/layout"
+)
 
 // CSS transitions in the documents of frames. The frame_transition_* pages
 // and their logs are in testdata/chrome159.
@@ -66,11 +71,78 @@ func TestChildFrame_RemovedFrameAnimations(t *testing.T) {
 	}
 }
 
-// A frame that is removed has no document, and gets another when it is inserted
-// again, later or in the same task.
-func TestChildFrame_InsertedAgainGetsAnotherDocument(t *testing.T) {
-	if err := runChrome159Page(t, "frame_inserted_again_document"); err != nil {
+// A frame that is inserted again, later or in the same task, has a document and
+// a window at once, its old animations stay ended, and new ones run and send
+// their events, to its own script's listeners and to the page's.
+//
+// Difference from Chrome, which loads another document into the frame: louis14
+// keeps the one it had (child_frame.go), also while the frame is out of the
+// page. The page of the test names what it leaves out for that.
+func TestChildFrame_InsertedAgainRunsNewAnimations(t *testing.T) {
+	if err := runChrome159Page(t, "frame_inserted_again"); err != nil {
 		t.Error(err)
+	}
+}
+
+// The scripts of a frame that is out of the page do not run, and do again once
+// it is back: its timers, frame callbacks and message listeners, and those of
+// the frame in it.
+func TestChildFrame_ScriptsRunWhenInsertedAgain(t *testing.T) {
+	if err := runChrome159Page(t, "frame_scripts_inserted_again"); err != nil {
+		t.Error(err)
+	}
+}
+
+// A frame that the script of an earlier one moves while the page loads runs its
+// scripts.
+func TestChildFrame_MovedWhileLoading(t *testing.T) {
+	if err := runChrome159Page(t, "frame_moved_while_loading"); err != nil {
+		t.Error(err)
+	}
+}
+
+// A listener that takes a frame out of the page, or moves it, ends the events
+// still queued for its document.
+func TestChildFrame_RemovedInAnimationListener(t *testing.T) {
+	if err := runChrome159Page(t, "frame_removed_in_animation_listener"); err != nil {
+		t.Error(err)
+	}
+}
+
+// The document of a frame that is out of the page keeps nothing going: no
+// animation frame runs for its animations or frame callbacks, and no layout
+// pass.
+func TestChildFrame_RemovedFrameIsIdle(t *testing.T) {
+	doc := parseHTML(t, `<html class="reftest-wait">
+<iframe id="frame" srcdoc="<!DOCTYPE html><style>@keyframes fade { from { opacity: 0 } } #box { animation: fade 1s infinite }</style><div id='box'></div>
+<script>setInterval(() => {}, 20); (function step() { requestAnimationFrame(step); })();</script>"></iframe>
+<script>
+setTimeout(() => { note("running"); frame.remove(); }, 200);
+setTimeout(() => note("removed"), 300);
+setTimeout(() => { note("still removed"); document.documentElement.className = ""; }, 5000);
+</script>`)
+	first, newEngine := firstLayout(doc, nil)
+	engine := New()
+	layouts := 0
+	type count struct {
+		layouts int
+		frame   time.Duration
+	}
+	counts := make(map[string]count)
+	_ = engine.vm.Set("note", func(when string) { counts[when] = count{layouts, engine.lastFrameTime} })
+	if _, err := engine.ExecuteWithLayout(doc, first, func() *layout.LayoutEngine {
+		layouts++
+		return newEngine()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if counts["running"].layouts == 0 {
+		t.Error("the frame's animation ran without a layout pass")
+	}
+	// The page's own timer at 300 ms asks for one more frame.
+	removed, later := counts["removed"], counts["still removed"]
+	if removed.frame == 0 || later.layouts != removed.layouts || later.frame > 400*time.Millisecond {
+		t.Errorf("4.7 s without the frame: from %+v to %+v, want no layout and no animation frame after 400 ms", removed, later)
 	}
 }
 

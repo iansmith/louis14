@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<style>iframe { display: block; border: 0; width: 200px; height: 50px }</style>
+<div id="log"></div>
+<!-- The timers, frame callbacks and message listeners of a frame, and of the frame in it, do nothing while it is out of
+     the page and work again once it is back, whether that is later or in the same task. (Chrome runs the scripts of a new
+     document, Louis14 those of the one the frame had go on.) A message sent before the removal does not arrive. -->
+<div id="from">
+<iframe id="later" srcdoc="<!DOCTYPE html><script>const ticks = parent.document.getElementById('ticks'); setInterval(() => ticks.append('t'), 20); (function step() { ticks.append('f'); requestAnimationFrame(step); })(); addEventListener('message', e => ticks.append(e.data));</script><iframe srcdoc=&quot;<!DOCTYPE html><script>const ticks = top.document.getElementById('ticks'); setInterval(() => ticks.append('i'), 20);</script>&quot;></iframe>"></iframe>
+<iframe id="atOnce" srcdoc="<!DOCTYPE html><script>const ticks = parent.document.getElementById('ticks2'); setInterval(() => ticks.append('t'), 20); (function step() { ticks.append('f'); requestAnimationFrame(step); })(); addEventListener('message', e => ticks.append(e.data));</script><iframe srcdoc=&quot;<!DOCTYPE html><script>const ticks = top.document.getElementById('ticks2'); setInterval(() => ticks.append('i'), 20);</script>&quot;></iframe>"></iframe>
+</div>
+<div id="to"></div>
+<div id="ticks"></div><div id="ticks2"></div>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms)), id = s => document.getElementById(s);
+function kinds(ticks) { return [...new Set(ticks.textContent)].sort().join(""); }
+async function test(owner, ticks, act) {
+  while (kinds(ticks) !== "fit") await wait(20);
+  await act(owner, ticks);
+  ticks.textContent = "";
+  while (kinds(ticks) !== "fit") await wait(20);
+  owner.contentWindow.postMessage("m", "*");
+  await wait(100);
+  log(owner.id + ": inserted again " + kinds(ticks));
+}
+(async () => {
+  await test(id("later"), id("ticks"), async (owner, ticks) => {
+    owner.contentWindow.postMessage("LOST", "*");
+    owner.remove();
+    ticks.textContent = "";
+    await wait(200);
+    log("later: removed '" + kinds(ticks) + "'");
+    id("to").append(owner);
+  });
+  await test(id("atOnce"), id("ticks2"), async owner => { id("to").append(owner); });
+  document.documentElement.classList.remove("reftest-wait");
+})();
+</script>
