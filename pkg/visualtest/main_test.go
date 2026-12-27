@@ -2,11 +2,29 @@ package visualtest
 
 import (
 	"image/color"
+	"os"
 	"testing"
+
+	"louis14/pkg/text"
+	"mazarin/textshape"
 )
 
-// TestRunnerText: the runner draws text as Chrome does in web tests, each glyph
-// at whole pixels and without smooth edges.
+// TestMain runs the package's tests with text as wptrunner's Chrome draws it.
+// The feature NoFontAntialiasing is on there, so glyphs are not anti-aliased
+// (FontPlatformData::CreateSkFont, platform/fonts/font_platform_data.cc:275-278 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and the monochrome hinting that goes
+// with that makes their advances whole pixels. We don't hint; turning subpixel
+// positioning off makes them whole here.
+//
+// l14render-file -web-test-text draws a page the same way.
+func TestMain(m *testing.M) {
+	text.SetSubpixelPositioning(false)
+	textshape.SetFontAntiAlias(false)
+	os.Exit(m.Run())
+}
+
+// TestRunnerText: the runner draws text as wptrunner's Chrome does, each glyph at
+// whole pixels and without smooth edges.
 func TestRunnerText(t *testing.T) {
 	const width, height = 400, 60
 	draw := func(name, body string) (inkEnd int) {
