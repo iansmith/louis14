@@ -1067,13 +1067,14 @@ func (d *InlineItemsData) opensAnnotatedColumn(i int) bool {
 	return i < len(d.Items) && d.Items[i].Type == InlineItemOpenRubyColumn && ParseRubyInInlineItems(d.Items, i).HasAnnotation()
 }
 
-// setBidiControlLevels sets bidiControlOnLine and bidiControlLevel on the
-// items, whose offsets still count the controls. The control that opens a ruby
-// column with an annotation is not on Blink's line, which has the column's base
-// and annotation there; the one that closes it is, as both are of a column
-// without an annotation (LogicalLineBuilder::PlaceRubyColumn and CreateLine,
-// core/layout/inline/logical_line_builder.cc:550-635, :337-338 @ a9f50e52,
-// :555-640, :342-343 @ feb46ee8).
+// setBidiControlLevels sets bidiControlOnLine, bidiControlLevel and
+// rubyLinePlaceholderLevel on the items, whose offsets and levels still count
+// the controls. The control that opens a ruby column with an annotation is not
+// on Blink's line, which has the column's base and annotation there; the one
+// that closes it is, as both are of a column without an annotation
+// (LogicalLineBuilder::PlaceRubyColumn and CreateLine, core/layout/inline/
+// logical_line_builder.cc:550-635, :337-338 @ a9f50e52, :555-640, :342-343 @
+// feb46ee8).
 func setBidiControlLevels(itemsData *InlineItemsData) {
 	if itemsData.RuneLevels == nil {
 		return
@@ -1088,8 +1089,9 @@ func setBidiControlLevels(itemsData *InlineItemsData) {
 		switch item.Type {
 		case InlineItemOpenRubyColumn:
 			var column *InlineItem
-			if itemsData.opensAnnotatedColumn(i) {
+			if idx := ParseRubyInInlineItems(items, i); idx.HasAnnotation() {
 				column = item
+				item.rubyLinePlaceholderLevel = items[idx.AnnotationStart].BidiLevel
 			}
 			columns = append(columns, column)
 		case InlineItemRubyLinePlaceholder:
@@ -1316,7 +1318,7 @@ func (r *InlineItemResult) isEmptyText() bool {
 func (line *LineInfo) reorderRubyBases() {
 	for i := range line.Results {
 		if column := line.Results[i].RubyColumn; column != nil {
-			column.BaseLine.reorderRubyLine()
+			column.BaseLine.reorderRubyLine(line.Results[i].Item.rubyLinePlaceholderLevel)
 		}
 	}
 }
@@ -1326,14 +1328,16 @@ func (line *LineInfo) reorderRubyBases() {
 // its own (LogicalLineBuilder::PlaceRubyAnnotation calling CreateLine, core/
 // layout/inline/logical_line_builder.cc:665-666, whose BidiReorder is :183-186 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :670-671 and :187-192 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
+// feb46ee808abee961e9321277b70b55697d3f8ad). endLevel is the bidi level of what
+// comes after the line's results: the placeholder that ends a base
+// (rubyLinePlaceholderLevel), or the paragraph's after an annotation.
 //
 // Each box has its open tag at its line-left end and its close tag at its
 // line-right one, whatever its direction: expandEmptyBoxLine finds an empty box
 // by an open tag before its close tag.
-func (line *LineInfo) reorderRubyLine() {
+func (line *LineInfo) reorderRubyLine(endLevel int) {
 	exchangeRTLBoxEdges(line.Results)
-	ReorderLineVisual(line.Results, line.BaseDirection.level())
+	reorderLineVisual(line.Results, line.BaseDirection.level(), endLevel)
 	placeInlineBoxTags(line.Results, 0, true)
 	line.reorderRubyBases()
 }
@@ -1373,6 +1377,12 @@ func exchangeRTLBoxEdges(results []InlineItemResult) {
 // even when all items have even embedding levels (e.g., LRO-overridden
 // text in an RTL paragraph).
 func ReorderLineVisual(results []InlineItemResult, paragraphLevel int) {
+	reorderLineVisual(results, paragraphLevel, paragraphLevel)
+}
+
+// reorderLineVisual is ReorderLineVisual with endLevel, the bidi level of what
+// follows the results.
+func reorderLineVisual(results []InlineItemResult, paragraphLevel, endLevel int) {
 	if len(results) == 0 {
 		return
 	}
@@ -1398,12 +1408,12 @@ func ReorderLineVisual(results []InlineItemResult, paragraphLevel int) {
 			items = append(items, reorderedItem{control, r.Item.bidiControlLevel})
 		}
 	}
-	// Opaque items take the level of what comes next, and the paragraph's at
-	// the end of the line (LogicalLineBuilder::BidiReorder, core/layout/inline/
+	// Opaque items take the level of what comes next, endLevel after the last
+	// (LogicalLineBuilder::BidiReorder, core/layout/inline/
 	// logical_line_builder.cc:738-750 @ feb46ee8).
 	maxLevel := 0
 	minOdd := 256
-	nextLevel := paragraphLevel
+	nextLevel := endLevel
 	for i := range slices.Backward(items) {
 		if items[i].level == opaqueBidiLevel {
 			items[i].level = nextLevel

@@ -132,7 +132,7 @@ func (line *LineInfo) alignRubyColumnsIn(results []InlineItemResult, textContent
 		for _, annotation := range column.AnnotationLines {
 			left, right := ApplyRubyAlign(annotationAvailable, false, false, annotation, textContent)
 			annotation.Width += annotation.alignRubyColumnsIn(annotation.Results, textContent, false, 0)
-			annotation.reorderRubyLine()
+			annotation.reorderRubyLine(annotation.BaseDirection.level())
 			expandRubyBases(annotation.Results)
 			applyLeftAndRightExpansion(left, right, annotation)
 		}
