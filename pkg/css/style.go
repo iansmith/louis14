@@ -14321,8 +14321,8 @@ type AppliedTextDecoration struct {
 	HasDecoratingBox     bool    // false → DecoratingBoxOffsetX/Width unset; painter uses fragment-local extent
 	DecoratingBoxOffsetX float64 // signed offset from this fragment's start (box.X) to the decorating box's logical-start edge; ≤ 0 (decoration starts at or before this fragment)
 	DecoratingBoxWidth   float64 // total inline-content width across all fragments of this decorating box on this row
-	IsFirstFragment      bool    // source-order first fragment of the decorating box on this line (matches layout.Box.IsFirstFragment)
-	IsLastFragment       bool    // source-order last fragment of the decorating box on this line (matches layout.Box.IsLastFragment)
+	IsFirstFragment      bool    // the visually first fragment on the first line of the decorating box; every one with IsClone
+	IsLastFragment       bool    // the visually last fragment on the last line of the decorating box; every one with IsClone
 	JoinedAtLeft         bool    // the decorating box's fragment physically left of this one on the line ends where this one starts
 	JoinedAtRight        bool    // the decorating box's fragment physically right of this one on the line starts where this one ends
 

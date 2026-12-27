@@ -7160,46 +7160,33 @@ func computeDecorationExtent(td css.AppliedTextDecoration, isRTL bool, boxX, inl
 // positioning, platform/fonts/skia/skia_text_metrics.cc:32-33, 57-71).
 // Dropping it waits on that text-metrics port (LOU-662).
 //
-// The inline-start edge (physical left for LTR, physical right for RTL) is NOT
-// clamped on the first fragment, and the inline-end edge (physical right for
-// LTR, physical left for RTL) is NOT clamped on the last fragment, because a
-// negative inset legitimately extends the decoration past those edges.
-//
-// RTL flips which physical edge is "inline-start" vs "inline-end":
-//
-//	LTR: inline-start = physical LEFT  (IsFirstFragment), inline-end = RIGHT (IsLastFragment)
-//	RTL: inline-start = physical RIGHT (IsFirstFragment), inline-end = LEFT  (IsLastFragment)
-//
-// The flags follow the box across lines but the fragments of one line in
-// visual order, so under RTL the swap frees the edges of a line's end
-// fragments that face its interior, and each paints over its neighbours.
-// Where the text skips spaces, which that would cover, only an edge of the
-// decorating box stays free.
+// A free edge is not clamped, so that a negative inset can extend the
+// decoration past it. It is one that the fragment's flags name and, in RTL, that
+// is also an edge of the decorating box: the flags follow the box across lines
+// but the fragments of one line in visual order, so on a line of several the
+// ones RTL swaps name inner edges, where a free fragment would paint over its
+// neighbours. Such a line has a free edge only with box-decoration-break: clone,
+// where every fragment has both flags.
 //
 // The extent collapsed where the returned xEnd <= xStart.
 func clampDecorationBounds(logicalStart, logicalEnd float64, td css.AppliedTextDecoration, box *layout.Box, inlineSize float64) (xStart, xEnd float64) {
 	xStart, xEnd = logicalStart, logicalEnd
 	if td.HasDecoratingBox {
-		// first/last track which fragment edge is free from clamping.
-		// RTL swaps inline-start (physical right) and inline-end (physical left),
-		// so the free-left and free-right fragment flags are exchanged.
-		first, last := td.IsFirstFragment, td.IsLastFragment
+		freeLeft, freeRight := td.IsFirstFragment, td.IsLastFragment
 		if td.SourceStyle != nil && td.SourceStyle.GetDirection() == css.DirectionRTL {
-			first, last = last, first
-			if box.Style != nil && box.Style.GetTextDecorationSkipSpaces() != (css.TextDecorationSkipSpaces{}) {
-				// Half a pixel absorbs rounding between the offsets and
-				// the fragment's size.
-				first = first && td.DecoratingBoxOffsetX > -0.5
-				last = last && td.DecoratingBoxOffsetX+td.DecoratingBoxWidth < inlineSize+0.5
-			}
+			freeLeft, freeRight = freeRight, freeLeft
+			// Half a pixel absorbs rounding between the offsets and the
+			// fragment's size.
+			freeLeft = freeLeft && td.DecoratingBoxOffsetX > -0.5
+			freeRight = freeRight && td.DecoratingBoxOffsetX+td.DecoratingBoxWidth < inlineSize+0.5
 		}
-		if !first && box.X > xStart {
+		if !freeLeft && box.X > xStart {
 			xStart = box.X
 			if td.JoinedAtLeft {
 				xStart = math.Ceil(box.X)
 			}
 		}
-		if !last && box.X+inlineSize < xEnd {
+		if !freeRight && box.X+inlineSize < xEnd {
 			xEnd = box.X + inlineSize
 			if td.JoinedAtRight {
 				xEnd = math.Min(math.Ceil(xEnd), logicalEnd)
