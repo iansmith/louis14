@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"maps"
 	"math"
 	"testing"
@@ -13,6 +14,19 @@ import (
 
 // halvingFont is a font with the features halt and vhal.
 const halvingFont = "../pkg/visualtest/testdata/wpt-css3/fonts/noto/cjk/NotoSansCJKjp-Regular-subset-halt.otf"
+
+// useContextualSpacingFace is useFace with halvingFont whose feature palt is
+// renamed to chws. As that it halves every full-width punctuation mark.
+func useContextualSpacingFace(t *testing.T, r *Renderer, rule css.FontFaceRule) {
+	t.Helper()
+	useFacesFrom(r, func(string) ([]byte, error) {
+		font, err := repoFontFetcher(halvingFont)
+		if n := bytes.Count(font, []byte("palt")); err == nil && n != 1 {
+			t.Errorf("palt is in the font %d times", n)
+		}
+		return bytes.Replace(font, []byte("palt"), []byte("chws"), 1), err
+	}, faceOf(rule, "chws.otf"))
+}
 
 // When layout halves full-width punctuation, text drawn as strings is as in the
 // shape result: each string starts where layout has its first character, and the
@@ -27,6 +41,7 @@ func TestTextSpacingTrim_StringsAreWhereTheyAreLaidOut(t *testing.T) {
 		rtl             bool
 		alternates      bool   // FontVariantAlternates, which make paint draw strings
 		featureSettings string // of the face, which do too
+		contextual      bool   // the font is that of useContextualSpacingFace
 	}{
 		{name: "font-variant-alternates", text: pairs, alternates: true},
 		{name: "a face with feature settings", text: pairs, featureSettings: `"liga" 1`},
@@ -36,10 +51,18 @@ func TestTextSpacingTrim_StringsAreWhereTheyAreLaidOut(t *testing.T) {
 		{name: "small caps", style: map[string]string{"font-family": "serif", "font-variant-caps": "small-caps"}, text: "国）（国）"},
 		{name: "right to left, letter-spacing", style: map[string]string{"letter-spacing": "4px"}, text: pairs, rtl: true, alternates: true},
 		{name: "right to left, emphasis marks", style: map[string]string{"text-emphasis-style": "dot"}, text: pairs, rtl: true},
+		{name: "the font's chws", text: pairs, alternates: true, contextual: true},
+		{name: "the font's chws, letter-spacing", style: map[string]string{"letter-spacing": "4px"}, text: pairs, alternates: true, contextual: true},
+		{name: "the author's chws", style: map[string]string{"font-feature-settings": `"chws" 1`}, text: pairs, alternates: true, contextual: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r, rec, _ := recordingRenderer(t)
-			useFace(r, css.FontFaceRule{Family: face, FeatureSettings: tt.featureSettings}, halvingFont)
+			rule := css.FontFaceRule{Family: face, FeatureSettings: tt.featureSettings}
+			if tt.contextual {
+				useContextualSpacingFace(t, r, rule)
+			} else {
+				useFace(r, rule, halvingFont)
+			}
 			style := map[string]string{"font-family": face, "font-size": "40px"}
 			maps.Copy(style, tt.style)
 			newLayer := shapedTextLayer

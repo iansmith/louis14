@@ -69,9 +69,7 @@ func paintUpright(t *testing.T, file string, fetch text.FontFetcher, s, settings
 	const size = 64
 	target := image.NewRGBA(image.Rect(0, 0, 4*size, 6*size))
 	r := NewRendererForImage(target)
-	r.SetFonts(text.DefaultFontConfig().WithUserFontFaces([]css.FontFaceRule{
-		faceOf(css.FontFaceRule{Family: "LOU1231"}, file),
-	}, fetch))
+	useFacesFrom(r, fetch, faceOf(css.FontFaceRule{Family: "LOU1231"}, file))
 	t.Cleanup(r.closeTempFonts)
 	style := css.NewStyle()
 	for k, v := range map[string]string{
@@ -152,6 +150,37 @@ func TestDrawUprightVerticalText_DrawsEachClusterOnce(t *testing.T) {
 		}
 		if got := paint(tc.text+"x", tc.settings); !bytes.Equal(got, want) {
 			t.Errorf("%s: upright %+q does not paint as %+q does", tc.name, tc.text+"x", tc.same+"x")
+		}
+	}
+}
+
+// The parts of a fragment that is cut inside a cluster, as a highlight cuts it,
+// have cells for all of their characters.
+func TestUprightVerticalClusters_PartsOfACluster(t *testing.T) {
+	for _, tc := range []struct{ name, text, settings string }{
+		{"author ligature", "xffix", `"liga" 1`},
+		{"combining mark", "xe\u0301x", "normal"},
+	} {
+		r, _, _ := recordingRenderer(t)
+		useFace(r, css.FontFaceRule{Family: "LOU1577"}, "NotoSerif-Regular.ttf")
+		layer := uprightTextLayer(r, map[string]string{
+			"font-family": "LOU1577", "font-size": "40px", "writing-mode": "vertical-rl", "text-orientation": "upright",
+			"font-feature-settings": tc.settings,
+		}, tc.text)
+		font := r.fontOfLayer(layer)
+		if n := len(layer.Box.TextShapeResult.Clusters()); n != 3 {
+			t.Fatalf("%s: %d clusters, want 3", tc.name, n)
+		}
+		for cut := range tc.text {
+			for _, part := range []PaintLayer{layer.textPart(0, cut), layer.textPart(cut, len(tc.text))} {
+				var got string
+				for _, c := range uprightVerticalClusters(&part, part.Box.Text, font) {
+					got += c.text
+				}
+				if got != part.Box.Text {
+					t.Errorf("%s: the part %+q has cells for %+q", tc.name, part.Box.Text, got)
+				}
+			}
 		}
 	}
 }

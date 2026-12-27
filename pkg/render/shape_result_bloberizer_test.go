@@ -142,7 +142,12 @@ func useFace(r *Renderer, rule css.FontFaceRule, file string) {
 
 // useFaces gives r's fonts the @font-face rules.
 func useFaces(r *Renderer, rules ...css.FontFaceRule) {
-	r.SetFonts(text.DefaultFontConfig().WithUserFontFaces(rules, repoFontFetcher))
+	useFacesFrom(r, repoFontFetcher, rules...)
+}
+
+// useFacesFrom is useFaces with the fonts that fetch reads.
+func useFacesFrom(r *Renderer, fetch text.FontFetcher, rules ...css.FontFaceRule) {
+	r.SetFonts(text.DefaultFontConfig().WithUserFontFaces(rules, fetch))
 }
 
 // faceOf returns rule for the regular face, with the font of file as its source.

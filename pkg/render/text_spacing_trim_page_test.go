@@ -32,6 +32,8 @@ func TestTextSpacingTrim_StringsAreAsTheShapeResult(t *testing.T) {
 	const pairs = `<div>国）（国国`
 	const spans = `国）<span style="color:red">（国）</span>）国`
 	const uprightPairs = `<div class=up>国）（国国`
+	const besideSpan = `国（<span>（A国</span>`
+	const besideTransformedSpan = `国（<span>（a国</span>`
 	for _, tt := range []struct {
 		name     string
 		property string // makes paint draw strings
@@ -43,6 +45,7 @@ func TestTextSpacingTrim_StringsAreAsTheShapeResult(t *testing.T) {
 		{name: "font-variant-alternates", property: alternates, body: pairs},
 		{name: "font-language-override", property: `font-language-override: "JAN"`, body: pairs},
 		{name: "a first-line text-transform", body: pairs, stringed: `<div class=upper>国）（国国`},
+		{name: "a first-line text-transform, another element beside it", body: `<div>` + besideSpan, stringed: `<div class=upper>` + besideTransformedSpan},
 		{name: "a face with feature settings", property: "font-family: settings", body: pairs},
 		{name: "small caps", style: "font-family: serif", body: pairs, stringed: `<div class=caps>国）（国国`},
 		// The marks are white, and below the text. A string of right-to-left
@@ -61,6 +64,7 @@ func TestTextSpacingTrim_StringsAreAsTheShapeResult(t *testing.T) {
 		{name: "upright, space-all", property: alternates, style: "text-spacing-trim: space-all", body: uprightPairs, full: true},
 		{name: "upright, another element beside it", property: alternates, body: `<div class=up>` + spans},
 		{name: "upright, right to left", property: alternates, body: `<div class=up><bdo dir=rtl>国、。国国`},
+		{name: "upright, a first-line text-transform, another element beside it", body: `<div class=up>` + besideSpan, stringed: `<div class="up upper">` + besideTransformedSpan},
 		{name: "upright, letter-spacing", property: alternates, style: "letter-spacing: 4px", body: uprightPairs},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
