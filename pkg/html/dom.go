@@ -1620,6 +1620,12 @@ func (n *Node) HasHTMLTagName(tag string) bool {
 	return n != nil && n.TagName == tag && n.IsHTMLElement()
 }
 
+// HiddenUntilFound is the keyword of the hidden attribute, matched ASCII case
+// insensitively, that hides an element's contents, not the element itself,
+// until they are found (keywords::kUntilFound, core/html/html_element.cc:419-428 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+const HiddenUntilFound = "until-found"
+
 // TakesLayoutChildren reports whether n's box can have children from the
 // document. An HTML <iframe> takes none: LayoutReplaced::CanHaveChildren is
 // false (core/layout/layout_replaced.h:70-73). LayoutMedia takes only its own

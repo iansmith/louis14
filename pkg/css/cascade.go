@@ -2154,7 +2154,11 @@ func effectiveViewportForUnits(doc *html.Document, stylesheets []*Stylesheet, vi
 	if reduceY {
 		effH -= scrollbarWidth
 	}
-	return effW, effH
+	// The viewport never goes below empty
+	// (LayoutView::SubtractUnconditionalScrollbarsFromViewportUnits,
+	// core/layout/layout_view.cc:939-950 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	return max(0, effW), max(0, effH)
 }
 
 // scrollbarReservationForRoot reports whether the root html element will
@@ -5692,7 +5696,7 @@ func applyHiddenPresentationalHint(node *html.Node, style *Style) bool {
 	case node.TagName == "embed":
 		style.Set("width", "0px")
 		style.Set("height", "0px")
-	case asciiToLower(value) == "until-found":
+	case asciiToLower(value) == html.HiddenUntilFound:
 		style.Set("content-visibility", "hidden")
 	default:
 		style.Set("display", "none")

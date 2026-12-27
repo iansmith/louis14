@@ -165,7 +165,7 @@ func textSearchSkips(n *Node) bool {
 		return true
 	}
 	value, hidden := n.GetAttribute("hidden")
-	return hidden && n.IsHTMLElement() && !strings.EqualFold(value, "until-found")
+	return hidden && n.IsHTMLElement() && !equalIgnoringASCIICase(value, HiddenUntilFound)
 }
 
 // NonRenderedTextContainerTag reports whether tag names an element whose
