@@ -1795,8 +1795,7 @@ func namesInvalidPseudoElement(sel string) bool {
 		if b.forgiving > 0 || b.brackets > 0 || !strings.HasPrefix(sel[i:], "::") {
 			return true
 		}
-		end := pseudoElementNameEnd(sel, i+2)
-		name := strings.ToLower(unescapeName(sel[i+2 : end]))
+		name, end := pseudoElementNameAt(sel, i)
 		hasArguments := end < len(sel) && sel[end] == '('
 		switch {
 		case !isKnownPseudoElement(name, hasArguments):
@@ -1831,6 +1830,17 @@ func pseudoElementArgument(sel string, open int) (arg string, end int) {
 // sel[start], after a `::`.
 func pseudoElementNameEnd(sel string, start int) int {
 	return identEnd(sel, start, func(c byte) bool { return !isNameCodePoint(c) })
+}
+
+// pseudoElementNameAt is the name, lower-cased, of the pseudo-element that
+// starts with the `:` at sel[i] (namesPseudoElementAt), and the index after it.
+func pseudoElementNameAt(sel string, i int) (name string, end int) {
+	start := i + 1
+	if strings.HasPrefix(sel[start:], ":") {
+		start++
+	}
+	end = pseudoElementNameEnd(sel, start)
+	return strings.ToLower(unescapeName(sel[start:end])), end
 }
 
 // legacyPseudoElements are the pseudo-elements a single colon also names
@@ -4010,8 +4020,7 @@ func orResult(a, b supportsResult) supportsResult {
 // findTopLevelPseudoElement returns the byte index of the first occurrence of
 // token in s outside every block, string and escape (walkTopLevel), or -1 if
 // none exists. For the ":before" (single-colon) tokens, the preceding
-// character must not be ':' (the ":before" tail of a "::before" the caller's
-// ordered list already extracted).
+// character must not be ':' (the ":before" tail of a "::before").
 func findTopLevelPseudoElement(s, token string) int {
 	singleColon := strings.HasPrefix(token, ":") && !strings.HasPrefix(token, "::")
 	idx := -1
@@ -4025,61 +4034,49 @@ func findTopLevelPseudoElement(s, token string) int {
 	return idx
 }
 
-// Phase 17: parseSelector parses a complex CSS selector
-// pseudoElementTokens lists the pseudo-element selector tokens that
-// parseSelector extracts from a selector string. CSS Pseudo-Elements 4 §3
-// highlight pseudos (`::selection`, `::highlight(name)`, `::target-text`,
-// `::spelling-error`, `::grammar-error`) and the originating-element-styled
-// pseudos (`::before`, `::after`, `::marker`, `::first-letter`,
-// `::first-line`) are recorded in the rule's PseudoElement field.
-// `FindMatchingRules` skips any rule with a non-empty PseudoElement when
-// computing the originating element's normal cascade, which prevents the
-// rule's declarations from leaking onto every element via the empty-Part
-// universal-match fallback. Mirrors Blink's CSSSelectorParser::ConsumePseudo()
-// classification of these tokens as pseudo-elements rather than pseudo-classes
-// (Chromium @ 4883d11f). Any pseudo-element not listed here, the functional
-// ones included, is recorded by parseSelector's general `::name` step.
-//
-// Ordered so longer/double-colon variants are tried first (e.g. "::before"
-// before ":before", "::before::marker" before "::before" and "::marker",
-// "::first-letter" before ":first-letter", and each longer
-// "::-webkit-scrollbar-*" prefix before the shorter "::-webkit-scrollbar"):
-// findTopLevelPseudoElement does a plain substring match and the caller breaks
-// on the first hit. Hoisted to package scope so it is not re-allocated on every
-// parseSelector call.
-var pseudoElementTokens = []struct {
-	token string
-	name  string
-}{
-	{"::before" + nestedMarkerSuffix, "before" + nestedMarkerSuffix},
-	{"::after" + nestedMarkerSuffix, "after" + nestedMarkerSuffix},
-	{":before" + nestedMarkerSuffix, "before" + nestedMarkerSuffix},
-	{":after" + nestedMarkerSuffix, "after" + nestedMarkerSuffix},
-	{"::before", "before"},
-	{"::after", "after"},
-	{"::first-letter", "first-letter"},
-	{"::first-line", "first-line"},
-	{"::marker", "marker"},
-	{"::selection", "selection"},
-	{"::target-text", "target-text"},
-	{"::spelling-error", "spelling-error"},
-	{"::grammar-error", "grammar-error"},
-	{"::scroll-marker-group", PseudoElementScrollMarkerGroup},
-	// Vendor-prefixed scrollbar pseudo-elements (CSS Scrollbars §color-compat).
-	// louis14 paints no scrollbar pseudo-elements; recording a non-empty
-	// PseudoElement makes FindMatchingRules skip the rule from the normal
-	// element cascade.
-	{"::-webkit-scrollbar-track-piece", "-webkit-scrollbar-track-piece"},
-	{"::-webkit-scrollbar-button", "-webkit-scrollbar-button"},
-	{"::-webkit-scrollbar-corner", "-webkit-scrollbar-corner"},
-	{"::-webkit-scrollbar-track", "-webkit-scrollbar-track"},
-	{"::-webkit-scrollbar-thumb", "-webkit-scrollbar-thumb"},
-	{"::-webkit-scrollbar", "-webkit-scrollbar"},
-	{"::-webkit-resizer", "-webkit-resizer"},
-	{":before", "before"},
-	{":after", "after"},
-	{":first-letter", "first-letter"},
-	{":first-line", "first-line"},
+// cutPseudoElement takes the pseudo-element of a complex selector out of it:
+// name is Selector.PseudoElement, "" for a selector that names none. An
+// element's own cascade skips every rule with a name, so a pseudo-element for
+// which louis14 builds no box needs one as well. A pseudo-element of a
+// pseudo-element is the chain of their names (NestedMarkerPseudoElement): the
+// rules of `::column::scroll-marker` are not those of `::column`. One inside a
+// functional pseudo-class (`:is(*, ::before)`) stays where it is: the matcher
+// of that argument voids it.
+func cutPseudoElement(sel string) (rest, name string) {
+	start := -1
+	walkTopLevel(sel, func(i int) bool {
+		if sel[i] == ':' && namesPseudoElementAt(sel, i) {
+			start = i
+		}
+		return start < 0
+	})
+	if start < 0 {
+		return sel, ""
+	}
+	var names []string
+	end := start
+	for end < len(sel) && sel[end] == ':' && namesPseudoElementAt(sel, end) {
+		var simple string
+		simple, end = pseudoElementNameAt(sel, end)
+		if end < len(sel) && sel[end] == '(' {
+			// Distinct arguments are distinct names: `::highlight(NAME)` (CSS
+			// Custom Highlight API, NAME the highlight registry key) is
+			// "highlight(NAME)". That of ::scroll-button() is a keyword
+			// (isScrollButtonArgument).
+			var arg string
+			arg, end = pseudoElementArgument(sel, end)
+			if simple == scrollButtonPseudoElementName {
+				arg = strings.ToLower(arg)
+			}
+			simple += "(" + arg + ")"
+		}
+		names = append(names, simple)
+	}
+	name = strings.Join(names, "::")
+	if start > 0 && sel[start-1] == ' ' {
+		name = descendantPseudoElementPrefix + name
+	}
+	return trimCSSSpace(sel[:start] + sel[end:]), name
 }
 
 // nestedMarkerSuffix ends Selector.PseudoElement for the marker of a
@@ -4100,14 +4097,10 @@ const nestedMarkerSuffix = "::marker"
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b. louis14 keeps the chain as one
 // name, which only a rule that spells the same chain has.
 func NestedMarkerPseudoElement(originating string) (string, bool) {
-	name := originating + nestedMarkerSuffix
-	// pseudoElementTokens says which chains a selector can spell.
-	for _, pe := range pseudoElementTokens {
-		if pe.name == name {
-			return name, true
-		}
+	if originating != "before" && originating != "after" {
+		return "", false
 	}
-	return "", false
+	return originating + nestedMarkerSuffix, true
 }
 
 // isMarkerPseudoElement reports whether pseudoElement is ::marker, an
@@ -4122,6 +4115,7 @@ func isMarkerPseudoElement(pseudoElement string) bool {
 // selector matches.
 const descendantPseudoElementPrefix = "descendant:"
 
+// parseSelector parses a complex CSS selector.
 func parseSelector(selectorStr string) Selector {
 	selectorStr = trimCSSSpace(selectorStr)
 
@@ -4131,74 +4125,7 @@ func parseSelector(selectorStr string) Selector {
 
 	selectorStr, slotted := cutSlotted(selectorStr)
 	selectorStr, part := cutPart(selectorStr)
-
-	// Phase 11: Check for pseudo-element (::before/::after or CSS 2.1 :before/:after)
-	// If there's a space before the pseudo-element (e.g., ".foo :after"), it applies to
-	// descendants only, not the element matched by the selector itself.
-	//
-	// Pseudo-element tokens nested inside functional pseudo-classes (e.g.,
-	// :is(*, ::before)) MUST NOT be extracted here — they belong to the
-	// inner selector list and are handled by the :is() matcher's contextual
-	// invalidation logic. Use a paren-depth-aware scan rather than
-	// strings.Contains so we only extract top-level pseudo-elements.
-	pseudoElement := ""
-	pseudoElementForDescendants := false
-	// pseudoElementTokens (declared above parseSelector) is scanned
-	// top-level-first; see its declaration for the ordering rationale.
-	for _, pe := range pseudoElementTokens {
-		idx := findTopLevelPseudoElement(selectorStr, pe.token)
-		if idx < 0 {
-			continue
-		}
-		pseudoElement = pe.name
-		if idx > 0 && selectorStr[idx-1] == ' ' {
-			pseudoElementForDescendants = true
-		}
-		selectorStr = selectorStr[:idx] + selectorStr[idx+len(pe.token):]
-		selectorStr = trimCSSSpace(selectorStr)
-		break
-	}
-	// Any other pseudo-element (isValidSelector lets only known names
-	// through): louis14 builds no box for it, so recording its name keeps
-	// its rule out of the originating element's cascade, as the tokens above
-	// do. Blink's ::column, for one, has no box either
-	// (ColumnPseudoElement::LayoutObjectIsNeeded,
-	// core/dom/column_pseudo_element.cc:132-134 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A functional one keeps its
-	// argument, so that distinct arguments are distinct PseudoElement
-	// values: `::highlight(NAME)` (CSS Custom Highlight API, NAME the
-	// highlight registry key) is "highlight(NAME)", and
-	// `::scroll-button(ARG)` "scroll-button(arg)", the argument lower-cased:
-	// it is a keyword (isScrollButtonArgument).
-	idx := -1
-	if pseudoElement == "" && strings.Contains(selectorStr, "::") {
-		idx = findTopLevelPseudoElement(selectorStr, "::")
-	}
-	if idx >= 0 {
-		end := pseudoElementNameEnd(selectorStr, idx+2)
-		name := unescapeName(selectorStr[idx+2 : end])
-		if end < len(selectorStr) && selectorStr[end] == '(' {
-			var arg string
-			arg, end = pseudoElementArgument(selectorStr, end)
-			if name == scrollButtonPseudoElementName {
-				arg = strings.ToLower(arg)
-			}
-			name += "(" + arg + ")"
-		}
-		if name != "" {
-			pseudoElement = name
-			if idx > 0 && selectorStr[idx-1] == ' ' {
-				pseudoElementForDescendants = true
-			}
-			selectorStr = trimCSSSpace(selectorStr[:idx] + selectorStr[end:])
-		}
-	}
-	// If pseudo-element is for descendants only, clear it from direct matching
-	// but record it somehow (we'll use a convention: if PseudoElement starts with "descendant:",
-	// it means the element must be a descendant of the selector match)
-	if pseudoElementForDescendants && pseudoElement != "" {
-		pseudoElement = descendantPseudoElementPrefix + pseudoElement
-	}
+	selectorStr, pseudoElement := cutPseudoElement(selectorStr)
 
 	// Per CSS Selectors Level 3 §6.6, a bare pseudo-element like "::marker" is
 	// shorthand for "*::marker" — the universal selector with the pseudo-element

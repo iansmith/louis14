@@ -22,6 +22,9 @@ func TestParseSelector_NestedMarker(t *testing.T) {
 		{"div:after::marker", "after::marker"},
 		{"::before::marker", "before::marker"},
 		{".a ::after::marker", descendantPseudoElementPrefix + "after::marker"},
+		{"div::column::scroll-marker", "column::scroll-marker"},
+		{"div::before::column", "before::column"},
+		{"div::column::before", "column::before"},
 		{"div::before", "before"},
 		{"div::marker", "marker"},
 	}

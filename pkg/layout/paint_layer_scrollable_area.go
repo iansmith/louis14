@@ -45,13 +45,19 @@ type PaintLayerScrollableArea struct {
 	clientWidth, clientHeight    float64
 }
 
+// IsScrollContainer reports whether f is a scroll container
+// (PhysicalFragment::IsScrollContainer, core/layout/physical_fragment.h:409-411
+// @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (f *PhysicalFragment) IsScrollContainer() bool {
+	return f.IsCSSBox() && f.Style != nil && isScrollContainerObject(f.Style, f.Node, f.LayoutNode)
+}
+
 // NewPaintLayerScrollableArea returns the scrollable area of fragment, or
 // nil if fragment is not a scroll container (only a scroll container has
 // one, LayoutBox::GetScrollableArea). The viewport-defining element is not:
 // the LayoutView scrolls its contents (newLayoutViewScrollableArea).
 func NewPaintLayerScrollableArea(fragment *PhysicalFragment) *PaintLayerScrollableArea {
-	if fragment == nil || !fragment.IsCSSBox() || fragment.Style == nil ||
-		!isScrollContainerObject(fragment.Style, fragment.Node, fragment.LayoutNode) {
+	if fragment == nil || !fragment.IsScrollContainer() {
 		return nil
 	}
 	a := &PaintLayerScrollableArea{fragment: fragment}

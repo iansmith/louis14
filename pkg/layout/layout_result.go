@@ -836,6 +836,16 @@ type PhysicalFragment struct {
 	// a9f50e522efa). Read through IsFirstForNode.
 	notFirstForNode bool
 
+	// columnPseudo is the ::column pseudo-element of a column's fragment, nil
+	// for a column without one and for other fragments. No Blink analog: there
+	// the multicol's builder takes the pseudo-element as a snap area as it adds
+	// the column (AddSnapAreaForColumn, core/layout/column_layout_algorithm.cc:
+	// 1401 and fragment_builder.cc:318-320 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad) and its fragment carries the
+	// area up. louis14 collects the areas from finished fragments
+	// (snapAreaCollector), so the column's keeps the pseudo-element until then.
+	columnPseudo *columnPseudoElement
+
 	// GapGeometry carries column-rule / row-rule geometry for multicol
 	// containers. Nil for non-multicol fragments or when no gap rules apply.
 	// Consumed by paintGapDecorations in pkg/render.

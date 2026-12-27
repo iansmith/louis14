@@ -883,7 +883,7 @@ func (r *styleResolver) pseudoElementStyle(pseudo *html.Node, base *Style, trans
 		active = &activeInterpolations{base: base, transitions: transitions}
 	}
 	return computePseudoElementStyle(pseudo.Parent, strings.TrimPrefix(pseudo.TagName, "::"), r.stylesheets,
-		base.ViewportWidth, base.ViewportHeight, active, nil, parentStyle)
+		nil, base.ViewportWidth, base.ViewportHeight, active, nil, parentStyle)
 }
 
 // styledElement returns the element whose style resolution gave n its style: n
