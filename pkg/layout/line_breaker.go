@@ -183,6 +183,11 @@ type LineBreaker struct {
 	// applied_text_indent_, inline/line_breaker.cc:876-879 @ a9f50e52, :880-883 @
 	// feb46ee8).
 	appliedTextIndent float64
+
+	// isScoring is whether scoreLineBreaker breaks these lines, which needs
+	// disableScoreLineBreak of them, and counts a line of only floats that its
+	// text-indent leaves no room beside as Blink does (endsAfterIndent).
+	isScoring bool
 	// textIndent is the text-indent of the first formatted line, and
 	// hasFirstLineStyle whether it has a ::first-line style
 	// (setLineOpportunity).
@@ -202,6 +207,16 @@ type LineBreaker struct {
 	// disable_bisect_line_break_, core/layout/inline/line_breaker.cc:871, :4335
 	// and :4371 @ feb46ee8, :867, :4266 and :4302 @ a9f50e52).
 	disableBisectLineBreak bool
+	// disableScoreLineBreak is set, where isScoring, by a line that rules out
+	// balancing the paragraph by scores: one that overflows or is broken more than once, has
+	// spaces that each take a place in it (break-spaces), or an inline box whose
+	// edges are on every line (LineBreaker::disable_score_line_break_, core/
+	// layout/inline/line_breaker.cc:713, :870, :4048, :4333, :4369 and :4697 @
+	// feb46ee8, :709, :866, :3979, :4264, :4300 and :4628 @ a9f50e52).
+	disableScoreLineBreak bool
+	// breakAt, where it is not nil, is where the next line ends, however wide
+	// it gets (setBreakAt).
+	breakAt *lineBreakPoint
 
 	// floatContext positions the floats of the line being broken; nil when
 	// the breaker only sizes (min/max-content).
@@ -423,6 +438,23 @@ func (lb *LineBreaker) probe() *LineBreaker {
 	probe.breakIterators = lb.breakIterators
 	probe.wrapAfter = lb.wrapAfter
 	return probe
+}
+
+// setBreakAt makes the next line end at point, whatever its inline size
+// (LineBreaker::SetBreakAt, core/layout/inline/line_breaker.cc:570-573 @
+// a9f50e52, :577-580 @ feb46ee8). Like overrideAvailableWidth, it is to be set
+// before setLineOpportunity.
+//
+// A point at the start of the text, after floats, does not end the line, which
+// is of infinite width all the same: BreakLine and BreakText see no point in one
+// of text offset 0 (LineBreakPoint::operator bool, core/layout/inline/
+// line_break_point.h:32 @ a9f50e52). A greedy line is not broken again in Blink,
+// and ends there.
+func (lb *LineBreaker) setBreakAt(point *lineBreakPoint) {
+	if point.isGreedy || point.offset.TextOffset > 0 {
+		lb.breakAt = point
+	}
+	lb.overrideAvailableWidth = layoutunit.MaxValue.Float64()
 }
 
 // setLineOpportunity sets the inline size there is for the next line, which its
@@ -1079,6 +1111,14 @@ func (lb *LineBreaker) NextLine(line *LineInfo) bool {
 	return lb.breakLine(line)
 }
 
+// breaksSpacesAfterItem reports whether the style current once item i is handled
+// wraps after every one of its spaces (ComputedStyle::ShouldBreakSpaces in
+// LineBreaker::SetCurrentStyleForce, core/layout/inline/line_breaker.cc:
+// 4626-4628 @ a9f50e52, :4695-4697 @ feb46ee8).
+func (lb *LineBreaker) breaksSpacesAfterItem(i int) bool {
+	return lb.autoWrapAfterItem(i) && lb.lineBreakSettingsFor(lb.wrapAfterItem(i).style).breakSpace == text.BreakAfterEverySpace
+}
+
 // currentBreakSettings is what break_iterator_ and break_anywhere_if_overflow_
 // are set to once the items before currentItemIndex are handled: the settings
 // of the latest current style that wraps, looking back to the style the line
@@ -1150,6 +1190,7 @@ func (lb *LineBreaker) prepareNextLine(line *LineInfo) {
 	lb.setDisablePhrase(false)
 	lb.overrideBreakAnywhere = false
 	lb.disableBisectLineBreak = false
+	lb.disableScoreLineBreak = lb.isScoring && lb.breaksSpacesAfterItem(lb.currentItemIndex-1)
 	lb.maybeHaveEndOverhang = false
 	lb.hyphenEnd = 0
 	lb.trailingWhitespace = whitespaceLeading
@@ -1180,6 +1221,11 @@ func (lb *LineBreaker) breakLine(line *LineInfo) bool {
 			if len(line.Results) == 0 {
 				return false
 			}
+			break
+		}
+		// The line ends where it is told to (:1041-1042 @ a9f50e52,
+		// :1056-1057 @ feb46ee8).
+		if lb.breakAt != nil && compareItemTextIndex(InlineItemTextIndex{lb.currentItemIndex, lb.currentTextOffset}, lb.breakAt.offset) >= 0 {
 			break
 		}
 
@@ -1245,7 +1291,7 @@ func (lb *LineBreaker) breakLine(line *LineInfo) bool {
 		// "Clear the overridden available width so that `line_info` has the
 		// original available width for aligning." (:983-988 @ a9f50e52,
 		// :998-1003 @ feb46ee8).
-		lb.overrideAvailableWidth = 0
+		lb.overrideAvailableWidth, lb.breakAt = 0, nil
 		lb.updateAvailableWidth(lb.opportunityWidth)
 	}
 	line.AvailableWidth = lb.availableWidth
@@ -1326,11 +1372,21 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) {
 	if lb.mode == LineBreakerMinContent && lb.parent == nil && lb.handleTextForFastMinContent(r, settings, shapedAt) {
 		return
 	}
-	available := lb.availableWidthToFit() - lb.position
-	fits := lb.breakText(line, i, shapedAt, available, available)
+	var fits, breaksHere bool
+	if lb.breakAt != nil {
+		fits, breaksHere = true, lb.breakTextAt(line, i, shapedAt)
+	} else {
+		available := lb.availableWidthToFit() - lb.position
+		fits = lb.breakText(line, i, shapedAt, available, available)
+	}
 	lb.position += r.InlineSize
 	lb.moveToNextOf(r)
 	if fits {
+		if breaksHere {
+			// "Only trailing spaces or trailing items can follow" (:1426-1435
+			// @ a9f50e52, :1462-1471 @ feb46ee8).
+			lb.state = lineBreakTrailing
+		}
 		if r.TextEnd < item.EndOffset {
 			// The break point is found, and text follows.
 			lb.handleTrailingSpaces(item, line)
@@ -1428,6 +1484,28 @@ func (lb *LineBreaker) restoreLastHyphen(line *LineInfo) {
 			return
 		}
 	}
+}
+
+// breakTextAt ends the text of result i, which starts at position on the line,
+// where breakAt has it end. It reports whether that is in this text or before
+// it, so that only spaces follow on the line (LineBreaker::BreakTextAt, core/
+// layout/inline/line_breaker.cc:1761-1792 @ a9f50e52, :1802-1833 @ feb46ee8).
+func (lb *LineBreaker) breakTextAt(line *LineInfo, i int, position float64) bool {
+	r := &line.Results[i]
+	lb.known.cut(i)
+	breaksHere := r.ItemIndex >= lb.breakAt.end.ItemIndex
+	if breaksHere {
+		r.TextEnd = lb.breakAt.end.TextOffset
+	}
+	if r.TextStart < r.TextEnd {
+		r.setText(lb.shapeTextAt(r.Item, position, r.TextStart, r.TextEnd))
+		if lb.breakAt.hyphenated {
+			lb.addHyphen(line, i)
+		}
+	}
+	r.CanBreakAfter, r.breakAfterKnown = true, true
+	lb.trailingWhitespace = whitespaceNone
+	return breaksHere
 }
 
 // breakText ends the text of result i, which starts at position on the line,
@@ -2097,7 +2175,7 @@ func (lb *LineBreaker) handleOverflow(line *LineInfo) {
 	}
 
 	line.HasOverflow = true
-	lb.disableBisectLineBreak = true
+	lb.disableBisectLineBreak, lb.disableScoreLineBreak = true, true
 	if hyphenEnd > 0 {
 		lb.position += lb.addHyphen(line, hyphenEnd-1)
 	}
@@ -2128,7 +2206,7 @@ func (lb *LineBreaker) breaksAnywhereIfOverflowAt(r *InlineItemResult) bool {
 // line_breaker.cc:4297-4320 @ a9f50e52, :4366-4389 @ feb46ee8).
 func (lb *LineBreaker) retryAfterOverflow(line *LineInfo) {
 	lb.state = lineBreakContinue
-	lb.disableBisectLineBreak = true
+	lb.disableBisectLineBreak, lb.disableScoreLineBreak = true, true
 	lb.rewind(line, 0)
 }
 
@@ -2266,11 +2344,12 @@ func (lb *LineBreaker) indentOverflows(line *LineInfo) bool {
 // endsAfterIndent reports whether the line is over because of indentOverflows.
 // The next one is not indented, unless this one is left empty: the next is
 // then still the first formatted line and moves on to where there is more
-// room, which layout does with this one.
+// room, which layout does with this one. A scoreLineBreaker counts the empty
+// line (isScoring).
 func (lb *LineBreaker) endsAfterIndent(line *LineInfo) bool {
-	return lb.indentOverflows(line) && slices.ContainsFunc(line.Results[:lb.rewindableOpenTagsStart(line)], func(r InlineItemResult) bool {
+	return lb.indentOverflows(line) && (lb.isScoring || slices.ContainsFunc(line.Results[:lb.rewindableOpenTagsStart(line)], func(r InlineItemResult) bool {
 		return !lb.isEmptyResult(&r)
-	})
+	}))
 }
 
 // isTrailableText reports whether text result r wraps, starts with a breakable
@@ -2664,6 +2743,9 @@ func (lb *LineBreaker) handleOpenTag(item *InlineItem, line *LineInfo) {
 		lb.state = lineBreakContinue
 	}
 	lb.position += startEdge
+	if lb.isScoring && (hasCloneBoxDecorationBreak(item.Style) || lb.breaksSpacesAfterItem(lb.currentItemIndex)) {
+		lb.disableScoreLineBreak = true
+	}
 	line.Results = append(line.Results, InlineItemResult{
 		Item:       item,
 		ItemIndex:  lb.currentItemIndex,
@@ -3618,7 +3700,11 @@ func (lb *LineBreaker) rewindTrailingOpenTags(line *LineInfo) {
 	if end == 0 || end == len(line.Results) {
 		return
 	}
+	// The next line starts at the tags, not at the collapsed space before them.
+	tag := &line.Results[end]
+	next, offset := tag.ItemIndex, tag.Item.StartOffset
 	lb.rewind(line, end)
+	lb.moveTo(next, offset)
 }
 
 // rewindableOpenTagsStart returns the number of results before the open tags

@@ -318,6 +318,23 @@ type InlineItemsData struct {
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	isBisectLineBreakDisabled bool
 
+	// isScoreLineBreakDisabled is set by what ScoreLineBreaker does not balance
+	// (scoreLineBreaker): the width of a line does not add up from its parts,
+	// or the first line has other widths. Mirrors InlineItemsBuilder's
+	// is_score_line_break_disabled_, set at a tab, a ruby column and an initial
+	// letter box, and what the items for ::first-line set (core/layout/inline/
+	// inline_items_builder.cc:1126, :1602, :1632, :1733 and :1787 and
+	// inline_node.cc:1884 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+	// inline_items_builder.cc:1131, :1598, :1628, :1727 and :1781 and
+	// inline_node.cc:1854 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	isScoreLineBreakDisabled bool
+
+	// hasFloats is whether one of the items is a float (InlineItemsData::
+	// has_floats_, set at inline_items_builder.cc:1339 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1345 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	hasFloats bool
+
 	// opaqueToCollapsing holds, in ascending order, the TextContent byte
 	// offsets of the bidi controls the builder wrote (appendOpaque) while the
 	// items were collected: Blink's kOpaqueToCollapsing AppendOpaque items,
@@ -517,6 +534,10 @@ func collectInlinesRecursive(
 		// Floats within inline content.
 		if childStyle.IsFloating() {
 			data.isBisectLineBreakDisabled = true
+			data.hasFloats = true
+			if childStyle.GetInitialLetter().Set {
+				data.isScoreLineBreakDisabled = true
+			}
 			offset := text.Len()
 			data.Items = append(data.Items, &InlineItem{
 				Type:        InlineItemFloat,
@@ -661,6 +682,7 @@ func collectInlinesRecursive(
 			// kDisableForcedBreakInRubyColumn gate.
 			childRubyState.textNestingLevel++
 			childRubyState.hasColumn = true
+			data.isScoreLineBreakDisabled = true
 			childRubyState.currentColumnCheckpoint = openRubyColumn(
 				data, text, childStyle, child.DOMNode, true, /* isPrimaryBase */
 			)
@@ -1275,6 +1297,7 @@ func (data *InlineItemsData) appendPreserveWhitespace(text *strings.Builder, nod
 			after := strings.TrimLeft(rest, "\t")
 			text.WriteString(rest[:len(rest)-len(after)])
 			data.appendFlowControl(text, start, '\t', node, style)
+			data.isScoreLineBreakDisabled = true
 			rest = after
 		default:
 			n := strings.IndexAny(rest, "\n\t")

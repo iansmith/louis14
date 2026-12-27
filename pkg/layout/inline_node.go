@@ -541,6 +541,7 @@ func (data *InlineItemsData) shapeTextForFirstLineIfNeeded(node *LayoutInputNode
 		first.shapeText(data.shaper)
 	}
 	data.firstLineItems = first
+	data.isScoreLineBreakDisabled = true
 
 	// The first line is broken from the items of the block, whose offsets are
 	// those of the block's text.
