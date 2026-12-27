@@ -16,10 +16,7 @@ import "testing"
 // CalculateOutOfFlowStaticInlineLevelOffset
 // (core/layout/block_layout_algorithm_utils.cc:121-162 @ the same).
 func TestOutOfFlowStaticInlineOffset(t *testing.T) {
-	const (
-		inlineBox = `<span id=a style="position:absolute; width:10px; height:10px"></span>`
-		block10   = `<div style="height:10px"></div>`
-	)
+	const inlineBox = `<span id=a style="position:absolute; width:10px; height:10px"></span>`
 	// check compares the rects of #a and of the 100px wide block #t it is in,
 	// which has room for #a on both sides and its margins and floats to itself.
 	check := func(name, style, inner string, wantA, wantT fragRect) {
@@ -55,9 +52,9 @@ func TestOutOfFlowStaticInlineOffset(t *testing.T) {
 		check(c.name, c.style, c.inner, fragRect{c.wantX, 0, 10, 10}, fragRect{200, 0, 100, 0})
 	}
 
-	check("before in-flow content", "text-indent:20px", inlineBox+block10,
+	check("before in-flow content", "text-indent:20px", inlineBox+block10High,
 		fragRect{220, 0, 10, 10}, fragRect{200, 0, 100, 10})
-	check("after in-flow content", "text-indent:20px; text-align:center", block10+inlineBox,
+	check("after in-flow content", "text-indent:20px; text-align:center", block10High+inlineBox,
 		fragRect{270, 10, 10, 10}, fragRect{200, 0, 100, 10})
 	check("vertical", "writing-mode:vertical-rl; height:100px; text-indent:20px", inlineBox,
 		fragRect{290, 20, 10, 10}, fragRect{200, 0, 100, 100})
