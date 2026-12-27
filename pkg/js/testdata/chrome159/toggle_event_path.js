@@ -3,14 +3,14 @@
 // the source for each listener on it.
 var ids = new Map([[window, "window"], [document, "document"]]);
 function name(t) { return ids.get(t) || (t ? t.id || t.nodeName : String(t)); }
-function tree(id, markup, parent) {
+function tree(id, markup, parent, mode) {
   var host = document.createElement("div"); host.id = id;
   (parent || document.body).appendChild(host);
-  var root = host.attachShadow({mode: "open"}); ids.set(root, id + "-root");
+  var root = host.attachShadow({mode: mode || "open"}); ids.set(root, id + "-root");
   root.innerHTML = markup;
   return root;
 }
-function show(what, popover, source) {
+function show(what, popover, source, toggle) {
   log("# " + what);
   var event;
   function listener(e) {
@@ -20,7 +20,8 @@ function show(what, popover, source) {
   var targets = [window, document];
   for (var n = popover; n && n !== document; n = n.assignedSlot || n.parentNode || n.host) targets.push(n);
   targets.forEach(function (t) { t.addEventListener("beforetoggle", listener, true); });
-  popover.showPopover({source: source});
+  if (toggle) popover.togglePopover({source: source});
+  else popover.showPopover({source: source});
   log("after: target " + name(event.target) + " source " + name(event.source) + " [" + event.composedPath() + "]");
   targets.forEach(function (t) { t.removeEventListener("beforetoggle", listener, true); });
   popover.hidePopover();
@@ -42,3 +43,16 @@ var c = tree("c", '<button id="button"></button><slot id="slot"></slot>'); c.hos
 show("source in the tree of the popover's slot", light, c.getElementById("button"));
 show("source is the popover, in the document", light, light);
 show("no source", pop);
+// The source is in a tree inside the popover.
+["open", "closed"].forEach(function (mode) {
+  var root = tree("host-" + mode, markup, document.body, mode), what = "source in the popover's own " + mode + " tree";
+  var host = document.getElementById("host-" + mode); host.popover = "auto";
+  show(what, host, root.getElementById("button"));
+  show(what + ", togglePopover", host, root.getElementById("button"), true);
+  show(what + ", two trees down", host, tree("deep-" + mode, markup, root, mode).getElementById("button"));
+});
+var within = tree("within", markup, a), withinHost = a.getElementById("within"); withinHost.popover = "auto";
+show("source in the popover's own tree, popover in a tree", withinHost, within.getElementById("button"));
+show("source in the popover's own tree, popover in a tree, togglePopover", withinHost, within.getElementById("button"), true);
+var slotted = tree("slotted", markup, c.host).host; slotted.popover = "auto";
+show("source in the popover's own tree, popover slotted", slotted, slotted.shadowRoot.getElementById("button"));
