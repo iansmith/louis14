@@ -50,3 +50,32 @@ func TestTextFitBaselineAtFractionalPosition(t *testing.T) {
 	assertPixel(t, img, 6, 12, color.RGBA{0, 0, 0, 255}, "the last row of the text")
 	assertPixel(t, img, 6, 13, color.RGBA{255, 255, 255, 255}, "below the text")
 }
+
+// Text at a scale of zero or less is not painted.
+func TestTextFitPaintsNothingWithoutSpace(t *testing.T) {
+	black := func(c color.RGBA) bool { return c.R < 128 }
+	for _, c := range []struct{ name, style, box string }{
+		{"no space", "", "80px"},
+		{"less than no space", "", "100px"},
+		{"letter-spacing", "letter-spacing:1px", "76px"},
+		{"letter-spacing, less than no space", "letter-spacing:1px", "100px"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			img := render.RenderPage(t, `<body style="margin:0"><div style="position:absolute;left:20px;top:40px;width:80px;white-space:pre;
+				font:10px/1 Ahem;text-fit:shrink per-line-all;`+c.style+`"><i style="display:inline-block;width:`+c.box+`;height:10px"></i>ABCD</div></body>`, 200, 100)
+			if n := countPixels(img, black); n != 0 {
+				t.Errorf("%d pixels are painted, want none", n)
+			}
+		})
+	}
+}
+
+// A text that text-overflow truncates is painted without the scale, so that it
+// ends where its ellipsis starts.
+func TestTextFitPaintsTruncatedText(t *testing.T) {
+	img := render.RenderPage(t, `<body style="margin:0"><div style="width:50px;white-space:pre;overflow:hidden;text-overflow:ellipsis;
+		font:10px/1 Ahem;text-fit:shrink per-line-all 80%">ABCDEFGHIJ</div></body>`, 100, 40)
+	for x := range 50 {
+		assertPixel(t, img, x, 4, color.RGBA{0, 0, 0, 255}, "the text and the ellipsis")
+	}
+}
