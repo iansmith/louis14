@@ -45,6 +45,20 @@ func checkDocuments(t *testing.T, rows []parsedTree) {
 	}
 }
 
+// lateFrameset is the frameset the rows of checkFramesetDropped end with.
+const lateFrameset = `<frameset><frame></frameset>`
+
+// checkFramesetDropped parses each row, the start of a document, with a frameset
+// after it, which makes no element: the body stays as the row has it.
+func checkFramesetDropped(t *testing.T, rows []parsedTree) {
+	t.Helper()
+	for i := range rows {
+		rows[i].src += lateFrameset
+		rows[i].want = `html(head body(` + rows[i].want + `))`
+	}
+	checkDocuments(t, rows)
+}
+
 // checkFragments parses each row as innerHTML of an HTML element named
 // context, or, when context starts with "s:" or "m:", of an SVG or MathML one.
 // A context is named as the parser names elements, in lower case; "" is none.
@@ -94,8 +108,6 @@ func TestHTMLTreeBuilder_StrayTableTags(t *testing.T) {
 			`table(caption('a' table(tbody(tr(td('b')))) 'c') tbody(tr(td('e'))))`},
 		// Foreign content keeps them, its integration points do not.
 		{`<svg><tr>a</svg>b`, `s:svg(s:tr('a')) 'b'`},
-		{`<svg><col>a</svg>b`, `s:svg(s:col('a')) 'b'`},
-		{`<svg><g><input>a</svg>b`, `s:svg(s:g(s:input('a'))) 'b'`},
 		{`<svg><frame>a</svg>b`, `s:svg(s:frame('a')) 'b'`},
 		{`<svg><foreignobject><p><td>a</p></svg>b`, `s:svg(s:foreignobject(p('a'))) 'b'`},
 		{`<math><mi><td>a</math>b`, `math(mi('a')) 'b'`},
@@ -212,8 +224,11 @@ func TestHTMLTreeBuilder_ForeignElementsAreNotInScope(t *testing.T) {
 			{`<table><tr><td><ROOT><tbody><POINT><tbody><tr><td>x`, `table(tbody(tr(td(F:ROOT(F:tbody(F:POINT))))) tbody(tr(td('x'))))`},
 			{`<table><caption><ROOT><caption><POINT><caption>x`, `table(caption(F:ROOT(F:caption(F:POINT))) caption('x'))`},
 			{`<table><tr><td><ROOT><tr><POINT></table>x`, `table(tbody(tr(td(F:ROOT(F:tr(F:POINT)))))) 'x'`},
-			{`<ROOT><POINT><p>a</ROOT>b`, `F:ROOT(F:POINT(p('ab')))`},
-			{`<ROOT><g><POINT><b>a</g>b</b></POINT></g></ROOT>c`, `F:ROOT(F:g(F:POINT(b('ab')))) 'c'`},
+			// Any other end tag closes the foreign element past open HTML ones.
+			{`<ROOT><POINT><h1>a</h2></POINT><g/></ROOT>b`, `F:ROOT(F:POINT(h1('a')) F:g) 'b'`},
+			{`<ROOT><POINT><keygen></POINT><g/></ROOT>a`, `F:ROOT(F:POINT(keygen) F:g) 'a'`},
+			{`<ROOT><POINT><basefont></POINT><g/></ROOT>a`, `F:ROOT(F:POINT(basefont) F:g) 'a'`},
+			{`<ROOT><POINT><bgsound></POINT><g/></ROOT>a`, `F:ROOT(F:POINT(bgsound) F:g) 'a'`},
 		}))
 	}
 }
@@ -256,12 +271,49 @@ func TestHTMLTreeBuilder_BrEndTag(t *testing.T) {
 	}
 }
 
-// Where a whole document keeps an HTML element in the foreign content it should
-// leave (LOU-437 decision L7), a void element in it still takes no children.
-func TestHTMLTreeBuilder_VoidElementUnderUnmodelledBreakout(t *testing.T) {
+// A whole document keeps an HTML element in the foreign content it should leave
+// (LOU-437 decision L7). A void element there still takes no children, and one
+// that shows still keeps a later frameset out. Nor does a frameset replace the
+// body once louis14 may be in foreign content that Blink has left, or the other
+// way round: that could remove what Blink keeps. The trees are louis14's: in
+// Chrome's these elements follow the svg or math.
+func TestHTMLTreeBuilder_UnmodelledBreakout(t *testing.T) {
 	checkBodies(t, []parsedTree{
 		{`<svg><div>a<input>b<span><wbr>c</span></div></svg>d`,
 			`s:svg(s:div('a' s:input 'b' s:span(s:wbr 'c'))) 'd'`},
+		{`<svg><p>a</p><input><b>b</b></svg>c`, `s:svg(s:p('a') s:input s:b('b')) 'c'`},
+		{`<svg><circle/><br><link><path/></svg>`, `s:svg(s:circle s:br s:link s:path)`},
+		{`<math><mi>x</mi><span>a</span><input><mo>b</mo></math>`, `math(mi('x') span('a') input mo('b'))`},
+	})
+	checkFramesetDropped(t, []parsedTree{
+		{`<svg><img></svg>`, `s:svg(s:img)`},
+		{`<svg><g/><br></svg><p></p>`, `s:svg(s:g s:br) p`},
+		{`<svg><table></table></svg>`, `s:svg(s:table)`},
+		{`<svg><p></p><input></svg>`, `s:svg(s:p s:input)`},
+		{`<math><hr></math>`, `math(hr)`},
+		{`<svg></p><input></svg>`, `s:svg(s:input)`},
+		{`<svg><foreignobject><div></foreignobject><input></svg>`, `s:svg(s:foreignobject(div) s:input)`},
+		{`<svg><g/><![CDATA[a]]></svg>`, `s:svg(s:g)`},
+		{`<svg><!a><![CDATA[a]]></svg>`, `s:svg`},
+		{`<h2><math><mi></h2></mi><mo/></math>`, `h2(math(mi)) mo`},
+		{`<p><svg><foreignobject><div></div></foreignobject>`, `p(s:svg(s:foreignobject)) div`},
+		{`<math><mi><b/></mi><input></math>`, `math(mi(b) input)`},
+		// Chrome has left the svg: the title takes its content as text.
+		{`<svg><p></p><title><frameset></title></svg>`, `s:svg(s:p s:title)`},
+	})
+}
+
+// After a <plaintext>, in a <noembed>, and after a <title/> or <noframes/>, whose
+// flag means nothing in HTML, a tag is text. louis14 does not model that, and
+// drops the frameset: it must not replace the body.
+func TestHTMLTreeBuilder_FramesetInUnmodelledText(t *testing.T) {
+	checkFramesetDropped(t, []parsedTree{
+		{`<plaintext>`, `plaintext`},
+		{`<p></p><title/>`, `p title`},
+		{`<p></p><noframes/>`, `p noframes`},
+	})
+	checkDocuments(t, []parsedTree{
+		{`<p></p><noembed><frameset></noembed>`, `html(head body(p noembed))`},
 	})
 }
 
@@ -272,8 +324,7 @@ func TestHTMLTreeBuilder_VoidElementUnderUnmodelledBreakout(t *testing.T) {
 // body. In it only frames, framesets and noframes make elements (the
 // kInFramesetMode case of ProcessStartTag, :1662-1680).
 func TestHTMLTreeBuilder_LateFrameset(t *testing.T) {
-	const frameset = `<frameset><frame></frameset>`
-	for _, before := range []parsedTree{
+	checkFramesetDropped(t, []parsedTree{
 		{`a`, `'a'`},
 		{`<br>`, `br`},
 		{`<hr>`, `hr`},
@@ -290,26 +341,28 @@ func TestHTMLTreeBuilder_LateFrameset(t *testing.T) {
 		{`<div><input></div>`, `div(input)`},
 		{`<div></div><template></template>`, `div template`},
 		{`<svg>a</svg>`, `s:svg('a')`},
-	} {
-		checkDocuments(t, []parsedTree{{before.src + frameset, `html(head body(` + before.want + `))`}})
-	}
+		{`<svg><style>a</style></svg>`, `s:svg(s:style('a'))`},
+		{`<math><script type=a>a</script></math>`, `math(script('a'))`},
+	})
 
 	const framesetDocument = `html(head frameset(frame))`
 	checkDocuments(t, []parsedTree{
-		{`<body>` + frameset, `html(head body)`},
-		{frameset, framesetDocument},
-		{`<head></head>` + frameset, framesetDocument},
-		{`<p></p>` + frameset, framesetDocument},
-		{`<div><b> </b>` + frameset, framesetDocument},
-		{`<div><input type=HIDDEN></div>` + frameset, framesetDocument},
-		{`<svg></svg>` + frameset, framesetDocument},
-		{`<template></template>` + frameset, `html(head(template) frameset(frame))`},
+		{`<body>` + lateFrameset, `html(head body)`},
+		{lateFrameset, framesetDocument},
+		{`<head></head>` + lateFrameset, framesetDocument},
+		{`<p></p>` + lateFrameset, framesetDocument},
+		{`<div><b> </b>` + lateFrameset, framesetDocument},
+		{`<div><input type=HIDDEN></div>` + lateFrameset, framesetDocument},
+		{`<svg></svg>` + lateFrameset, framesetDocument},
+		{`<svg><rect/><image/></svg>` + lateFrameset, framesetDocument},
+		{`<svg><style> </style></svg>` + lateFrameset, framesetDocument},
+		{`<template></template>` + lateFrameset, `html(head(template) frameset(frame))`},
 		// The body a tag implies starts over; what is in the head does not count.
-		{`<template>a<br></template><p></p>` + frameset, `html(head(template({'a' br})) frameset(frame))`},
-		{`<template></template><td>` + frameset, `html(head(template) frameset(frame))`},
-		{`<template></template><br>` + frameset, `html(head(template) body(br))`},
-		{`<template></template>a` + frameset, `html(head(template) body('a'))`},
-		{`<template></template><body>` + frameset, `html(head(template) body)`},
+		{`<template>a<br></template><p></p>` + lateFrameset, `html(head(template({'a' br})) frameset(frame))`},
+		{`<template></template><td>` + lateFrameset, `html(head(template) frameset(frame))`},
+		{`<template></template><br>` + lateFrameset, `html(head(template) body(br))`},
+		{`<template></template>a` + lateFrameset, `html(head(template) body('a'))`},
+		{`<template></template><body>` + lateFrameset, `html(head(template) body)`},
 		// A frameset stays open whatever its start tag ends with.
 		{`<frameset/><frameset/><frame></frameset><frame></frameset>`, `html(head frameset(frameset(frame) frame))`},
 		{`<frameset><frame><frame></frameset>`, `html(head frameset(frame frame))`},
