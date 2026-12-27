@@ -49,6 +49,7 @@ var elementFromPointGaps = map[string]string{
 	// taller than the text of the inline.
 	"inline of an image without pointer events": "a a a a",
 	"inline of a hidden inline-block":           "a a a a",
+	"inline of a positioned inline-block":       "k k k k",
 	// Nor for one around an inline with a vertical-align, which is not where the
 	// text of the outer one would be.
 	"inline of an inline with vertical-align": "a a a k k",
@@ -80,10 +81,8 @@ var elementFromPointGaps = map[string]string{
 	"list box": "m html html",
 	// The fallback content of an <object> is not laid out.
 	"object with fallback": "o d",
-	// The paint tree ignores the z-index of a grid item, and does not paint each
-	// as a unit.
-	"grid items in one cell":            "b",
-	"text of a grid item under another": "a",
+	// The paint tree ignores the z-index of a grid item.
+	"grid items in one cell": "b",
 	// The text of a <clipPath> has no size before it is painted: it clips
 	// nothing.
 	"clip-path of a text": "d d d",

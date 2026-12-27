@@ -278,11 +278,9 @@ func (h *hitTester) insideOwnClip(layer *PaintLayer, kind clipNodeKind) bool {
 	case clipNodePixelMovingFilterClipExpander:
 		return true // clips nothing
 	case clipNodeCssClip:
-		c := layer.CSSClipRect
-		return location.intersects(toLayoutRect(c[0], c[1], c[2], c[3]))
+		return location.intersects(clipLayoutRect(layer.CSSClipRect))
 	}
-	c := layer.ClipRect
-	rect := toLayoutRect(c[0], c[1], c[2], c[3])
+	rect := clipLayoutRect(layer.ClipRect)
 	if !location.intersects(rect) {
 		return false
 	}
@@ -295,7 +293,20 @@ func (h *hitTester) insideOwnClip(layer *PaintLayer, kind clipNodeKind) bool {
 	case box.ClipContentToBorderBox:
 		return location.intersectsRounded(FloatRoundedRect{Rect: rect.ToRectF(), Radii: layer.BorderRadius})
 	}
-	return location.intersectsRounded(PixelSnappedContouredInnerBorder(layer.BorderRadius, fragmentRect(box), toLayoutStrut(box.Border)))
+	return h.insideRoundedInnerBorder(layer)
+}
+
+// clipLayoutRect returns the clip rect c of a layer, which is not snapped.
+func clipLayoutRect(c [4]float64) geometry.PhysicalRect {
+	return toLayoutRect(c[0], c[1], c[2], c[3])
+}
+
+// insideRoundedInnerBorder reports whether the point is inside the rounded
+// padding box of layer, true when it has no rounded corners.
+func (h *hitTester) insideRoundedInnerBorder(layer *PaintLayer) bool {
+	box := layer.Box
+	return !hasBorderRadius(layer) || h.boxState(box).location.intersectsRounded(
+		PixelSnappedContouredInnerBorder(layer.BorderRadius, fragmentRect(box), toLayoutStrut(box.Border)))
 }
 
 // insideClipPath reports whether the point is inside layer's clip-path, whose
@@ -814,8 +825,40 @@ func (h *hitTester) hitTestLayer(layer *PaintLayer, zOffset *float64) *html.Node
 			return candidate
 		}
 	}
-	consider(h.hitTestContents(layer, hitTestSelfBlockBackground), false)
+	consider(h.hitTestSelfBlockBackground(layer), false)
 	return candidate
+}
+
+// hitTestSelfBlockBackground hit tests layer in the last phase. A self-painting
+// layer is tested there without its own overflow clip, so the block backgrounds
+// in it are hit outside it too: PaintLayer::HitTestLayer tests this phase with
+// the background rect of the layer (paint_layer.cc:1640-1660), and
+// BoxFragmentPainter::NodeAtPoint leaves the clip of such a layer to that, but
+// for rounded corners (box_fragment_painter.cc:2458-2500). Nothing is hit outside
+// the rect around the clip and the border box (LayoutBox::MayIntersect,
+// core/layout/layout_box_hot.cc:35 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (h *hitTester) hitTestSelfBlockBackground(layer *PaintLayer) *html.Node {
+	clip := h.r.clipTree.ownClipNode(layer, clipNodeOverflowClip)
+	if clip != nil && isStacked(layer) {
+		bounds := clipLayoutRect(layer.ClipRect).Unite(fragmentRect(layer.Box))
+		if !h.boxState(layer.Box).location.intersects(bounds) {
+			return nil
+		}
+		clips := h.clips
+		defer func() { h.clips = clips }()
+		h.clips = map[*ClipPaintPropertyNode]bool{
+			clip: h.insideClip(clip.Parent) && h.insideRoundedInnerBorder(layer),
+		}
+	}
+	return h.hitTestContents(layer, hitTestSelfBlockBackground)
+}
+
+// isStacked reports whether layer's box is positioned or a stacking context, which
+// gives it a self-painting layer in Blink (LayoutObject::IsStacked, core/layout/
+// layout_object.h, and LayoutBox::LayerTypeRequired, core/layout/
+// layout_box.cc:549 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func isStacked(layer *PaintLayer) bool {
+	return layer.Position != css.PositionStatic || createsStackingContext(layer.Box)
 }
 
 // stackingChildren returns the layers in layer's stacking context that are
@@ -904,20 +947,37 @@ func isHitInForeground(layer *PaintLayer) bool {
 
 // isBlockLevelControl reports whether layer is of a block-level form control
 // that is hit as a block: louis14 sizes it as a replaced element, and Blink lays
-// it out as a block. One on a line or in a flex or grid container is hit
-// atomically (PhysicalFragment::IsPaintedAtomically, core/layout/
-// physical_fragment.h:290 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// it out as a block.
 func isBlockLevelControl(layer *PaintLayer) bool {
-	node, parent := layer.Box.Node, layer.Box.Parent
+	node := layer.Box.Node
 	if node == nil || !node.IsHTMLElement() || !html.IsSemiReplacedElementTag(node.TagName) ||
 		node.TagName == "input" && html.InputTypeName(node) == "image" { // a LayoutImage
 		return false
 	}
-	return parent != nil && !parent.IsLineBox && !isFlexOrGridContainer(parent.Style)
+	return layer.Box.Parent != nil && !isPaintedAtomically(layer)
+}
+
+// isPaintedAtomically reports whether layer's box is an atomic inline or an item
+// of a flex or grid container, which are painted and hit as a whole
+// (PhysicalFragment::IsPaintedAtomically, core/layout/physical_fragment.h:290,
+// set in core/layout/grid/grid_layout_algorithm.cc:1373 for a grid item, both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The legend and the anonymous content
+// box of a flex or grid <fieldset> are no items of it.
+func isPaintedAtomically(layer *PaintLayer) bool {
+	parent := layer.Box.Parent
+	if parent == nil || layer.inlinePaintGroup != nil || isInlineItemOfLine(layer) {
+		return false
+	}
+	return parent.IsLineBox || isFlexOrGridContainer(parent.Style) && !parent.IsFieldsetContainer
 }
 
 // hitTestChildren hit tests layer's flow children, line boxes and floats.
 func (h *hitTester) hitTestChildren(layer *PaintLayer, phase hitTestPhase) *html.Node {
+	// Unlike the layers in it, these are not hit in the overflow-clip-margin of a
+	// box with rounded corners (box_fragment_painter.cc:2458-2500).
+	if layer.HasClipMargin && !h.insideRoundedInnerBorder(layer) {
+		return nil
+	}
 	if phase == hitTestFloat {
 		for _, c := range slices.Backward(unstacked(layer, layer.FloatChildren)) {
 			if hit := h.hitTestFloatChild(c); hit != nil {
@@ -925,49 +985,103 @@ func (h *hitTester) hitTestChildren(layer *PaintLayer, phase hitTestPhase) *html
 			}
 		}
 	}
-	if phase == hitTestSelfBlockBackground {
-		if defersLineBoxHits(layer) {
-			for _, line := range slices.Backward(lineBoxes(layer.Box)) {
-				if hit := h.hitTestLineBox(layer, line); hit != nil {
-					return hit
-				}
-			}
-		}
-		return nil
+	lines := splitByLine(layer, unstacked(layer, layer.FlowChildren))
+	if layer.inlinePaintGroup == nil {
+		// The box fragments of an inline are tested first to last
+		// (LayoutInline::NodeAtPoint, core/layout/layout_inline.cc:545-592 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), all others last to first.
+		slices.Reverse(lines)
 	}
-
-	// A line box is hit after its children and before the line before it.
-	var lines []*layout.Box
-	if phase == hitTestForeground {
-		lines = lineBoxes(layer.Box)
-	}
-	hitTestLine := func(line *layout.Box) *html.Node {
-		if hit := h.hitTestCulledInlines(layer, line); hit != nil || defersLineBoxHits(layer) {
-			return hit
-		}
-		return h.hitTestLineBox(layer, line)
-	}
-	for _, c := range slices.Backward(unstacked(layer, layer.FlowChildren)) {
-		if line := lineBoxOf(c.Box, layer.Box); line != nil && len(lines) > 0 && lines[len(lines)-1] != line {
-			if at := slices.Index(lines, line); at >= 0 {
-				for _, later := range slices.Backward(lines[at+1:]) {
-					if hit := hitTestLine(later); hit != nil {
-						return hit
-					}
-				}
-				lines = lines[:at+1]
-			}
-		}
-		if hit := h.hitTestFlowChild(c, phase); hit != nil {
-			return hit
-		}
-	}
-	for _, line := range slices.Backward(lines) {
-		if hit := hitTestLine(line); hit != nil {
+	for _, line := range lines {
+		if hit := h.hitTestLineItems(layer, line, phase); hit != nil {
 			return hit
 		}
 	}
 	return nil
+}
+
+// lineItems are the flow children of a layer that are on the line box line, or
+// in it, where line is the box of the blocks in an inline. line is nil for
+// children that are on no line.
+type lineItems struct {
+	line  *layout.Box
+	items []*PaintLayer
+}
+
+// splitByLine splits children, the flow children of layer, by line, in document
+// order. Lines without any are there too.
+func splitByLine(layer *PaintLayer, children []*PaintLayer) []lineItems {
+	container := layer.Box
+	var lines []*layout.Box
+	if layer.inlinePaintGroup == nil {
+		lines = lineBoxes(container)
+	} else {
+		for container = container.Parent; container.Style == nil; {
+			container = container.Parent
+		}
+	}
+	var split []lineItems
+	for i, c := range children {
+		line := lineBoxOf(c, container)
+		if n := len(split); n > 0 && split[n-1].line == line {
+			split[n-1].items = children[i-len(split[n-1].items) : i+1]
+			continue
+		}
+		if at := slices.Index(lines, line); at >= 0 {
+			for _, empty := range lines[:at] {
+				split = append(split, lineItems{line: empty})
+			}
+			lines = lines[at+1:]
+		}
+		split = append(split, lineItems{line, children[i : i+1]})
+	}
+	for _, empty := range lines {
+		split = append(split, lineItems{line: empty})
+	}
+	return split
+}
+
+// hitTestLineItems hit tests l, a line of layer's box, in one phase: its items
+// last to first, each before the culled inlines it is in, and then the line box
+// (HitTestItemsChildren and HitTestLineBoxFragment,
+// box_fragment_painter.cc:2985 and :2682).
+func (h *hitTester) hitTestLineItems(layer *PaintLayer, l lineItems, phase hitTestPhase) *html.Node {
+	onLine := l.line != nil && l.line.IsLineBox
+	// Nothing on a line is hit outside its overflow. The items of an inline's
+	// layer are tested without their line.
+	inOverflow := !onLine || layer.inlinePaintGroup != nil || h.boxState(l.line).location.intersects(l.overflowRect())
+	var culled *culledInlines
+	if onLine && inOverflow && phase == hitTestForeground {
+		culled = h.culledInlinesAtPoint(layer, l.line)
+	}
+	for _, c := range slices.Backward(l.items) {
+		if !inOverflow && isInlineItemOfLine(c) {
+			continue
+		}
+		if hit := h.hitTestFlowChild(c, phase, l.line == nil); hit != nil {
+			return hit
+		}
+		if culled != nil {
+			if hit := h.hitTestCulledInlineAncestors(culled, c.Box); hit != nil {
+				return hit
+			}
+		}
+	}
+	if !onLine || phase != lineBoxHitPhase(layer) {
+		return nil
+	}
+	return h.hitTestLineBox(layer, l.line)
+}
+
+// overflowRect returns the area of the line box and its items, for Blink's ink
+// overflow of a line box, which also has their glyphs and shadows. Items with a
+// self-painting layer are not part of it.
+func (l lineItems) overflowRect() geometry.PhysicalRect {
+	rect := fragmentRect(l.line)
+	for _, c := range l.items {
+		rect = rect.Unite(fragmentRect(c.Box))
+	}
+	return rect
 }
 
 // hitTestFloatChild hit tests the float c, once: its line asks for it too
@@ -983,9 +1097,11 @@ func (h *hitTester) hitTestFloatChild(c *PaintLayer) *html.Node {
 
 // hitTestFlowChild hit tests in one phase the flow child c of a layer, as
 // paintDescendantPhase paints it: a self-painting one, or an atomic inline,
-// whole in the foreground (HitTestBlockChildren, box_fragment_painter.cc:2901, and
-// HitTestInlineChildBoxFragment, box_fragment_painter.cc:2779).
-func (h *hitTester) hitTestFlowChild(c *PaintLayer, phase hitTestPhase) *html.Node {
+// whole in the foreground. The background of a block child, one that is not on a
+// line, is one of the descendant block backgrounds (HitTestBlockChildren,
+// box_fragment_painter.cc:2870); the items of an inline formatting context keep its
+// phase (HitTestItemsChildren, box_fragment_painter.cc:2985).
+func (h *hitTester) hitTestFlowChild(c *PaintLayer, phase hitTestPhase, blockChild bool) *html.Node {
 	if isFrameDocumentRoot(c.Box) {
 		return nil
 	}
@@ -1003,25 +1119,23 @@ func (h *hitTester) hitTestFlowChild(c *PaintLayer, phase hitTestPhase) *html.No
 			return hit
 		}
 	}
-	hit := h.hitTestContents(c, phase)
-	if hit == nil && phase == hitTestDescendantBlockBackgrounds {
-		hit = h.hitTestContents(c, hitTestSelfBlockBackground)
+	if blockChild && phase == hitTestDescendantBlockBackgrounds {
+		phase = hitTestSelfBlockBackground
 	}
-	return hit
+	return h.hitTestContents(c, phase)
 }
 
-// hitsAsLayer reports whether the flow child c is hit as a whole. It is
-// paintsAsLayer but for a block-level form control, and the legend and the
-// anonymous content box of a <fieldset>: isAtomicInlineForPaint may take them for
-// a replaced element or a flex item, and Blink hits them in phases, as any block
-// (HitTestBlockChildren, core/paint/box_fragment_painter.cc:2870 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// hitsAsLayer reports whether the flow child c is hit as a whole: it has a
+// self-painting layer or is painted atomically (HitTestBlockChildren,
+// box_fragment_painter.cc:2870, and HitTestInlineChildBoxFragment,
+// box_fragment_painter.cc:2779). paintsAsLayer also takes block-level controls and
+// the boxes in a <fieldset> for atomic, and no grid items; the layer of an inline
+// is as it says.
 func hitsAsLayer(c *PaintLayer) bool {
-	parent := c.Box.Parent
-	if isBlockLevelControl(c) || (parent != nil && parent.IsFieldsetContainer) {
-		return createsStackingContext(c.Box) || isOutOfFlowForPaint(c)
+	if c.inlinePaintGroup != nil {
+		return paintsAsLayer(c)
 	}
-	return paintsAsLayer(c)
+	return isPaintedAtomically(c) || isStacked(c) && !isInlineItemOfLine(c)
 }
 
 // hitTestSelf hit tests layer's own box, or its text. A table cell that
@@ -1037,8 +1151,7 @@ func (h *hitTester) hitTestSelf(layer *PaintLayer) *html.Node {
 	location := &h.boxState(box).location
 	border := fragmentRect(box)
 	rect := border
-	inline := isInlineItemOfLine(layer)
-	if inline {
+	if isInlineItemOfLine(layer) {
 		s := geometry.ToPixelSnappedRect(border)
 		rect = toLayoutRect(float64(s.Min.X), float64(s.Min.Y), float64(s.Dx()), float64(s.Dy()))
 	}
@@ -1049,15 +1162,12 @@ func (h *hitTester) hitTestSelf(layer *PaintLayer) *html.Node {
 	if isTableRow(box) || isTableRowGroup(box.Style) {
 		return nil
 	}
-	// An inline item is only hit where its line box is, which is not snapped
-	// (box_fragment_painter.cc:2682).
-	if line := box.Parent; inline && line != nil && line.IsLineBox && !location.intersects(lineOverflowRect(line)) {
-		return nil
-	}
 	if h.locationInClip(box, h.r.clipTree.localBorderBoxClip(box)) == nil || layer.HasCSSClip && !h.insideOwnClip(layer, clipNodeCssClip) {
 		return nil
 	}
-	if hasBorderRadius(layer) && !location.intersectsRounded(PixelSnappedContouredBorder(layer.BorderRadius, border)) {
+	// A text has the style of its parent and no corners
+	// (HitTestTextItem, box_fragment_painter.cc:2650).
+	if hasBorderRadius(layer) && !isTextFragment(box) && !location.intersectsRounded(PixelSnappedContouredBorder(layer.BorderRadius, border)) {
 		return nil
 	}
 	return nodeForHitTest(box)
@@ -1069,37 +1179,95 @@ func isInlineItemOfLine(layer *PaintLayer) bool {
 	return isTextFragment(layer.Box) || isPureInlineForPaint(layer)
 }
 
-// hitTestCulledInlines hit tests the inlines on a line of layer's box that have
-// no box fragment there, over the area of the texts and boxes in them
-// (HitTestCulledInlineAncestors, box_fragment_painter.cc:202-272, and
-// LayoutInline::HitTestCulledInline, core/layout/layout_inline.cc:602 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is for a point where none of
-// those was hit, as they are hidden or take no pointer events.
-func (h *hitTester) hitTestCulledInlines(layer *PaintLayer, line *layout.Box) *html.Node {
-	location := h.locationInClip(layer.Box, h.r.clipTree.contentsClip(layer.Box))
+// culledInlines is what the hit tests of the culled inlines on a line share.
+type culledInlines struct {
+	container *html.Node    // of the line
+	items     []*layout.Box // the boxes on the line
+	atPoint   []*layout.Box // those that the point is in
+	fragments []*layout.Box // those of inlines, which are not culled
+}
+
+// culledInlinesAtPoint returns the culledInlines of line, a line of layer's box,
+// nil if no box on it is at the point.
+func (h *hitTester) culledInlinesAtPoint(layer *PaintLayer, line *layout.Box) *culledInlines {
+	location := h.locationInClip(line, h.r.clipTree.localBorderBoxClip(line))
 	if location == nil {
 		return nil
 	}
-	hasBox := func(node *html.Node) bool {
-		return slices.ContainsFunc(line.Children, func(c *layout.Box) bool { return c.Node == node && isInlineBoxFragment(c) })
+	l := &culledInlines{container: nodeForHitTest(layer.Box), items: line.Children}
+	for _, c := range line.Children {
+		if location.intersects(fragmentRect(c)) {
+			l.atPoint = append(l.atPoint, c)
+		}
+		if isInlineBoxFragment(c) {
+			l.fragments = append(l.fragments, c)
+		}
 	}
-	container := nodeForHitTest(layer.Box)
-	for _, c := range slices.Backward(line.Children) {
-		if c.Node == nil || c.IsEllipsis || isFloat(c) || isOutOfFlow(c) || !location.intersects(fragmentRect(c)) {
+	if len(l.atPoint) == 0 {
+		return nil
+	}
+	return l
+}
+
+// fragmentNodeOf returns the node of the box fragment that item is in: the
+// innermost inline around it with one on the line, or the container.
+func (l *culledInlines) fragmentNodeOf(item *layout.Box) *html.Node {
+	node := parentNodeOfItem(item)
+	for node != nil && node != l.container && !slices.ContainsFunc(l.fragments, func(c *layout.Box) bool { return c.Node == node }) {
+		node = html.LayoutTreeBuilderTraversalParent(node)
+	}
+	return node
+}
+
+// hitTestCulledInlineAncestors hit tests, after item on the line of l was not hit,
+// the inlines around it that have no box fragment there and no item before it
+// (HitTestCulledInlineAncestors, box_fragment_painter.cc:202-272).
+func (h *hitTester) hitTestCulledInlineAncestors(l *culledInlines, item *layout.Box) *html.Node {
+	if item.IsEllipsis || isInlineBoxFragment(item) && item.Node == l.container { // the inline that has the layer
+		return nil
+	}
+	node, parent := parentNodeOfItem(item), l.fragmentNodeOf(item)
+	if node == parent {
+		return nil // no culled inline is around item
+	}
+	isSibling := func(c *layout.Box) bool { return !isFloat(c) && !isOutOfFlow(c) && l.fragmentNodeOf(c) == parent }
+	var before *html.Node // what the sibling before item is in
+	for i := slices.Index(l.items, item) - 1; i >= 0; i-- {
+		if c := l.items[i]; isSibling(c) {
+			before = parentNodeOfItem(c)
+			break
+		}
+	}
+	for ; node != nil && node != parent; node = html.LayoutTreeBuilderTraversalParent(node) {
+		if isInclusiveAncestor(node, before) {
+			return nil
+		}
+		style := h.styleOf(node)
+		if style == nil || style.GetDisplay() == css.DisplayContents || style.GetVisibility() != "visible" || !h.takesPointerEvents(node) {
 			continue
 		}
-		node := c.Node
-		if !isTextFragment(c) {
-			node = html.LayoutTreeBuilderTraversalParent(node)
-		}
-		for ; node != nil && node != container && !hasBox(node); node = html.LayoutTreeBuilderTraversalParent(node) {
-			style := h.styleOf(node)
-			if style != nil && style.GetDisplay() != css.DisplayContents && style.GetVisibility() == "visible" && h.takesPointerEvents(node) {
-				return node
-			}
+		// The area of the inline is that of its items, self-painting ones
+		// included (LayoutInline::HitTestCulledInline, core/layout/
+		// layout_inline.cc:602 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if slices.ContainsFunc(l.atPoint, func(c *layout.Box) bool {
+			return isSibling(c) && isInclusiveAncestor(node, parentNodeOfItem(c))
+		}) {
+			return node
 		}
 	}
 	return nil
+}
+
+// parentNodeOfItem returns the node that the item on a line is in, the one a text
+// has its style from.
+func parentNodeOfItem(item *layout.Box) *html.Node {
+	switch {
+	case isTextFragment(item):
+		return item.Node
+	case item.Node == nil:
+		return anonymousBoxParent(item)
+	}
+	return html.LayoutTreeBuilderTraversalParent(item.Node)
 }
 
 // nodeForHitTest returns the node a hit on box is one on: its own, for an
@@ -1123,9 +1291,15 @@ func nodeForHitTest(box *layout.Box) *html.Node {
 
 // isVisibleToHitTest reports whether layer's box is visible and takes pointer
 // events (ComputedStyle::VisibleToHitTesting, core/style/computed_style.h:2046 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The style of an ellipsis is that of
+// the block its line is in (LayoutObject::SlowEffectiveStyle, core/layout/
+// layout_object.cc:2737-2758 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (h *hitTester) isVisibleToHitTest(layer *PaintLayer) bool {
-	return layer.Visible && h.takesPointerEvents(nodeForHitTest(layer.Box))
+	box := layer.Box
+	if box.IsEllipsis {
+		box = box.Parent
+	}
+	return layer.Visible && h.takesPointerEvents(nodeForHitTest(box))
 }
 
 // takesPointerEvents reports whether the used pointer-events of node is not
@@ -1190,11 +1364,12 @@ func (h *hitTester) hitTestOverflowControls(layer *PaintLayer) *html.Node {
 	return nil
 }
 
-// lineBoxes returns the line boxes of the inline formatting context of box.
+// lineBoxes returns the line boxes of the inline formatting context of box, and
+// the boxes of blocks in an inline between them.
 func lineBoxes(box *layout.Box) []*layout.Box {
 	var lines []*layout.Box
 	for _, c := range box.Children {
-		if c.IsLineBox {
+		if c.IsLineBox || c.IsBlockInInline {
 			lines = append(lines, c)
 		} else if c.Style == nil {
 			lines = append(lines, lineBoxes(c)...)
@@ -1203,32 +1378,31 @@ func lineBoxes(box *layout.Box) []*layout.Box {
 	return lines
 }
 
-// lineOverflowRect returns the area of line and the boxes on it, for Blink's ink
-// overflow of a line box, which also has their glyphs and shadows.
-func lineOverflowRect(line *layout.Box) geometry.PhysicalRect {
-	rect := fragmentRect(line)
-	for _, c := range line.Children {
-		rect = rect.Unite(fragmentRect(c))
+// lineBoxOf returns the one of lineBoxes(container) that c, a flow child of a
+// layer, is in, nil for none. A layer for ::first-line is on the line of its
+// children.
+func lineBoxOf(c *PaintLayer, container *layout.Box) *layout.Box {
+	box := c.Box
+	if c.inlinePaintGroup != nil && len(c.FlowChildren) > 0 {
+		box = c.FlowChildren[0].Box
 	}
-	return rect
-}
-
-// lineBoxOf returns the line box of container that box is in, nil for none.
-func lineBoxOf(box, container *layout.Box) *layout.Box {
 	var line *layout.Box
 	for ; box != nil && box != container; box = box.Parent {
-		if box.IsLineBox {
+		if box.IsLineBox || box.IsBlockInInline {
 			line = box
 		}
 	}
 	return line
 }
 
-// defersLineBoxHits reports whether the line boxes of layer's box are hit after
-// its negative z-index children (ShouldDeferLineBoxHitToBackground,
-// box_fragment_painter.cc:502).
-func defersLineBoxHits(layer *PaintLayer) bool {
-	return len(layer.NegativeZ) > 0 && createsStackingContext(layer.Box)
+// lineBoxHitPhase returns the phase that the line boxes of layer's box are hit in:
+// after its negative z-index children, if it has any
+// (ShouldDeferLineBoxHitToBackground, box_fragment_painter.cc:502).
+func lineBoxHitPhase(layer *PaintLayer) hitTestPhase {
+	if len(layer.NegativeZ) > 0 && createsStackingContext(layer.Box) {
+		return hitTestSelfBlockBackground
+	}
+	return hitTestForeground
 }
 
 // hitTestLineBox hit tests the area of a line box of layer's box, a hit on the
@@ -1238,7 +1412,9 @@ func (h *hitTester) hitTestLineBox(layer *PaintLayer, line *layout.Box) *html.No
 	location := &h.boxState(box).location
 	rect := fragmentRect(line)
 	if layer.inlinePaintGroup != nil || !location.intersects(rect) || !h.isVisibleToHitTest(layer) ||
-		h.locationInClip(box, h.r.clipTree.contentsClip(box)) == nil {
+		h.locationInClip(box, h.r.clipTree.contentsClip(box)) == nil ||
+		// hitTestSelfBlockBackground leaves out the clip, the line box has it.
+		layer.HasClip && !h.insideOwnClip(layer, clipNodeOverflowClip) {
 		return nil
 	}
 	// HitTestClippedOutByBorder (box_fragment_painter.cc:3196) puts the block's
@@ -1249,7 +1425,7 @@ func (h *hitTester) hitTestLineBox(layer *PaintLayer, line *layout.Box) *html.No
 		hasBorderRadius(layer) && !location.intersectsRounded(PixelSnappedContouredBorder(layer.BorderRadius, rect)) {
 		return nil
 	}
-	if slices.ContainsFunc(line.Children, func(c *layout.Box) bool { return c.IsBlockInInline }) || h.hitsFloatOfLine(layer, line) {
+	if h.hitsFloatOfLine(layer, line) {
 		return nil
 	}
 	return nodeForHitTest(box)
