@@ -302,8 +302,6 @@ func (e *Engine) runTask(step func() error) (err error) {
 		case nil:
 		case *goja.InterruptedError:
 			err = r
-		case *goja.StackOverflowError:
-			err = r
 		case *goja.Exception:
 			err = r
 		default:
