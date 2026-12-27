@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<style>iframe { display: block; border: 0; width: 200px; height: 50px }</style>
+<div id="log"></div>
+<!-- A script moves one frame and gives another a new source before the page has loaded. The scripts of the document each
+     has in the end run. Nothing on the page animates, and nothing reads its layout. -->
+<div id="from">
+<iframe id="moved" srcdoc="<!DOCTYPE html><p id='box'></p><script>parent.document.getElementById('from').className += ' moved';</script>"></iframe>
+<iframe id="navigated" srcdoc="<!DOCTYPE html><p></p>"></iframe>
+</div>
+<div id="to"></div>
+<script>
+const moved = document.getElementById("moved"), navigated = document.getElementById("navigated"), from = document.getElementById("from");
+document.getElementById("to").append(moved);
+navigated.setAttribute("srcdoc", "<!DOCTYPE html><p id='box'></p><script>parent.document.getElementById('from').className += ' navigated';<" + "/script>");
+setTimeout(() => {
+  for (const owner of [moved, navigated])
+    document.getElementById("log").textContent += owner.id + ": ran " + from.classList.contains(owner.id) + ", box " + (owner.contentDocument.getElementById("box") !== null) + ";";
+  document.documentElement.classList.remove("reftest-wait");
+}, 300);
+</script>

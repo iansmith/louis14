@@ -55,3 +55,38 @@ func TestChildFrame_InsertedAgain(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// The animations in a frame that is removed, or gets another document, end with
+// its document: no cancel event is sent and no promise settles. That goes for a
+// frame in it, and for one below a removed element or in a shadow tree there.
+// In a frame that is only hidden they are cancelled.
+func TestChildFrame_RemovedFrameAnimations(t *testing.T) {
+	if err := runChrome159Page(t, "frame_removed_animations"); err != nil {
+		t.Error(err)
+	}
+}
+
+// A frame that is removed has no document, and gets another when it is inserted
+// again, later or in the same task.
+func TestChildFrame_InsertedAgainGetsAnotherDocument(t *testing.T) {
+	if err := runChrome159Page(t, "frame_inserted_again_document"); err != nil {
+		t.Error(err)
+	}
+}
+
+// A frame that a script of the page moves, or gives another source, before the
+// page has loaded gets its document and runs its scripts, though nothing else
+// on the page asks for a layout.
+func TestChildFrame_MovedBeforeLoad(t *testing.T) {
+	if err := runChrome159Page(t, "frame_moved_before_load"); err != nil {
+		t.Error(err)
+	}
+}
+
+// The promises of an animation in a removed frame settle no more, also when
+// script asks for them only then.
+func TestChildFrame_RemovedFrameAnimationPromises(t *testing.T) {
+	if err := runChrome159Page(t, "frame_removed_animation_promises"); err != nil {
+		t.Error(err)
+	}
+}

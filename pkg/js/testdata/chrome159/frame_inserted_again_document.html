@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<style>iframe { display: block; border: 0; width: 200px; height: 50px }</style>
+<div id="log"></div>
+<!-- A frame has no document while it is out of the page, and another one when it is inserted again: nothing script did
+     to the first is in it, and the first stays as it ended. -->
+<div id="from">
+<iframe id="later" srcdoc="<!DOCTYPE html><style>#box { margin-left: 0; transition: margin-left 100s linear }</style><div id='box'></div>"></iframe>
+<iframe id="atOnce" srcdoc="<!DOCTYPE html><style>#box { margin-left: 0; transition: margin-left 100s linear }</style><div id='box'></div>"></iframe>
+</div>
+<div id="to"></div>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+function box(owner) { return owner.contentDocument.getElementById("box"); }
+async function test(name, act) {
+  const owner = document.getElementById(name), old = owner.contentDocument, oldBox = box(owner);
+  getComputedStyle(oldBox).marginLeft;
+  oldBox.style.marginLeft = "100px";
+  await wait(50);
+  const animation = oldBox.getAnimations()[0];
+  log(name + ": before " + animation.playState);
+  await act(owner);
+  owner.offsetWidth; // Louis14 loads a frame's document at the next layout.
+  await wait(100);
+  log(name + ": same document " + (owner.contentDocument === old) + ", margin '" + box(owner).style.marginLeft + "', animations " + box(owner).getAnimations().length);
+  box(owner).addEventListener("transitionrun", e => log(name + ": got " + e.type));
+  getComputedStyle(box(owner)).marginLeft;
+  box(owner).style.marginLeft = "60px";
+  await wait(100);
+  log(name + ": changed again " + box(owner).getAnimations().map(a => a.playState));
+  log(name + ": first document " + animation.playState + ", margin '" + oldBox.style.marginLeft + "', animations " + oldBox.getAnimations().length);
+}
+(async () => {
+  await wait(300);
+  await test("later", async owner => {
+    owner.remove();
+    log("later: removed, document " + owner.contentDocument + ", window " + owner.contentWindow);
+    await wait(50);
+    to.append(owner);
+  });
+  await test("atOnce", async owner => { to.append(owner); });
+  document.documentElement.classList.remove("reftest-wait");
+})();
+</script>
