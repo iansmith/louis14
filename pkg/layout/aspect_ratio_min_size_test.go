@@ -45,6 +45,18 @@ func TestAspectRatioAutomaticMinSize(t *testing.T) {
 		{"contain-intrinsic-height", "", "width:5px;contain:size;contain-intrinsic-height:12px", "<i></i>", 5, 12},
 		{"percentage child resolves against the ratio's size", "", "width:5px", `<div style="height:200%"></div>`, 5, 10},
 
+		// Containment that is not from the contain property
+		// (ComputedStyle::EffectiveContainment, computed_style.h:1674-1701 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		{"container-type size", "", "width:5px;container-type:size", "<i></i>", 5, 5},
+		{"container-type size, height set", "", "height:5px;container-type:size", "<i></i>", 5, 5},
+		{"container-type inline-size", "", "width:5px;container-type:inline-size", "<i></i>", 5, 30},
+		{"container-type inline-size, height set", "", "height:5px;container-type:inline-size", "<i></i>", 5, 5},
+		{"content-visibility hidden", "", "width:5px;content-visibility:hidden", "<i></i>", 5, 5},
+		{"content-visibility hidden, height set", "", "height:5px;content-visibility:hidden", "<i></i>", 5, 5},
+		{"container-type, contain-intrinsic-size", "", "width:5px;container-type:size;contain-intrinsic-size:8px 12px", "<i></i>", 5, 12},
+		{"container-type, contain-intrinsic-size, height set", "", "height:5px;container-type:size;contain-intrinsic-size:8px 12px", "<i></i>", 8, 5},
+
 		// The content's size takes in the floats a new formatting context
 		// holds, and an end margin that something keeps inside the box
 		// (BlockLayoutAlgorithm::FinishLayout, block_layout_algorithm.cc:
@@ -160,6 +172,62 @@ func TestAspectRatioAutomaticMinSizeFragmented(t *testing.T) {
 			}
 			if got := rects("a"); got != tc.after {
 				t.Errorf("next box = %s, want %s (Chrome 159)", got, tc.after)
+			}
+		})
+	}
+}
+
+// What the automatic minimum of a ratio box changes around and inside it: the
+// width it gives a parent that fits its content
+// (ComputeMinAndMaxContentContributionInternal, length_utils.cc:428-433), the
+// rows of a grid that outgrows its ratio's size (applies_auto_min_size,
+// grid_layout_algorithm.cc:446-477) and the main size of a column flex
+// container, contained or not (all @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). want is Chrome 159's
+// getBoundingClientRect of #t, relative to the page.
+func TestAspectRatioAutomaticMinSizeAround(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		// The parent of a ratio box with a height.
+		{"float parent", `<div id="t" style="float:left"><div style="aspect-ratio:1;height:5px"><i></i></div></div>`, "0,0 20x5"},
+		{"inline-block parent", `<div id="t" style="display:inline-block"><div style="aspect-ratio:1;height:5px"><i></i></div></div>`, "0,3 20x5"},
+		{"abspos parent", `<div id="t" style="position:absolute"><div style="aspect-ratio:1;height:5px"><i></i></div></div>`, "0,0 20x5"},
+		{"table parent", `<div id="t" style="display:table"><div style="aspect-ratio:1;height:5px"><i></i></div></div>`, "0,0 20x5"},
+		{"inline-grid parent", `<div id="t" style="display:inline-grid"><div style="aspect-ratio:1;height:5px"><i></i></div></div>`, "0,3 20x5"},
+		{"min-content parent", `<div id="t" style="width:min-content"><div style="aspect-ratio:1;height:5px"><i></i></div></div>`, "0,0 20x5"},
+		{"max-content parent", `<div id="t" style="width:max-content"><div style="aspect-ratio:1;height:5px"><i></i></div></div>`, "0,0 20x5"},
+		{"float parent, max-width", `<div id="t" style="float:left"><div style="aspect-ratio:1;height:5px;max-width:10px"><i></i></div></div>`, "0,0 10x5"},
+		{"float parent, border-box padding", `<div id="t" style="float:left"><div style="aspect-ratio:1;height:5px;padding:0 2px;box-sizing:border-box"><i></i></div></div>`, "0,0 24x5"},
+		{"float parent, min-width 0", `<div id="t" style="float:left"><div style="aspect-ratio:1;height:5px;min-width:0"><i></i></div></div>`, "0,0 5x5"},
+		{"float parent, overflow hidden", `<div id="t" style="float:left"><div style="aspect-ratio:1;height:5px;overflow:hidden"><i></i></div></div>`, "0,0 5x5"},
+		{"vertical-lr float parent", `<div id="t" style="float:left;writing-mode:vertical-lr"><div style="aspect-ratio:1;width:5px"><i></i></div></div>`, "0,0 5x30"},
+		{"auto column of a grid", `<div style="display:grid;grid-template-columns:auto 1fr;align-items:start"><div style="aspect-ratio:1;height:5px"><i></i></div><div id="t" style="height:3px"></div></div>`, "20,0 180x3"},
+
+		// The rows of a grid whose items outgrow its ratio's 20px.
+		{"percentage row gap", `<div style="aspect-ratio:1;width:20px;display:grid;row-gap:50%"><i></i><i id="t"></i></div>`, "0,65 20x30"},
+		{"percentage row gap, max-height", `<div style="aspect-ratio:1;width:20px;display:grid;row-gap:50%;max-height:50px"><i></i><i id="t"></i></div>`, "0,55 20x30"},
+		{"percentage row", `<div style="aspect-ratio:1;width:20px;display:grid;grid-template-rows:50% 1fr"><i></i><i id="t"></i></div>`, "0,20 20x30"},
+		{"rows aligned to the end", `<div style="aspect-ratio:1;width:20px;display:grid;grid-template-rows:auto 50%;align-content:end"><i></i><i id="t"></i></div>`, "0,20 20x30"},
+		{"percentage row gap, subgrid", `<div style="aspect-ratio:1;width:20px;display:grid;row-gap:50%"><div style="display:grid;grid-template-rows:subgrid;grid-row:1/3"><i></i><i id="t"></i></div></div>`, "0,65 20x30"},
+		{"percentage row, subgrid", `<div style="aspect-ratio:1;width:20px;display:grid;grid-template-rows:50% 1fr"><div style="display:grid;grid-template-rows:subgrid;grid-row:1/3"><i></i><i id="t"></i></div></div>`, "0,20 20x30"},
+		{"rows aligned to the end, subgrid", `<div style="aspect-ratio:1;width:20px;display:grid;align-content:end"><div style="display:grid;grid-template-rows:subgrid;grid-row:1/3"><i></i><i id="t"></i></div></div>`, "0,30 20x30"},
+
+		// The number of repeated tracks is counted against the ratio's size.
+		{"auto-fill percentage rows", `<div id="t" style="aspect-ratio:1;width:20px;display:grid;grid-template-rows:repeat(auto-fill,50%)"></div>`, "0,0 20x20"},
+		{"auto-fill smaller percentage rows", `<div id="t" style="aspect-ratio:1;width:20px;display:grid;grid-template-rows:repeat(auto-fill,25%)"></div>`, "0,0 20x20"},
+		{"auto-fill rows beside another", `<div id="t" style="aspect-ratio:1;width:20px;display:grid;grid-template-rows:10px repeat(auto-fill,5px)"></div>`, "0,0 20x20"},
+		{"auto-fill rows of two sizes", `<div id="t" style="aspect-ratio:1;width:20px;display:grid;grid-template-rows:repeat(auto-fill,5px 3px)"></div>`, "0,0 20x20"},
+
+		{"item of a contained column flex container", `<div style="aspect-ratio:1;width:15px;contain:size;display:flex;flex-direction:column"><i id="t"></i></div>`, "0,0 20x30"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := findBoxByID(layoutRootTestHTML(t, ratioMinSizePage(`<div style="width:200px">`+tc.body+`</div>`)), "t")
+			if b == nil {
+				t.Fatal("no #t box")
+			}
+			if got := boxRect(b); got != tc.want {
+				t.Errorf("rect = %s, want %s (Chrome 159)", got, tc.want)
 			}
 		})
 	}
