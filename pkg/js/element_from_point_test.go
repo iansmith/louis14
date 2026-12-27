@@ -112,11 +112,45 @@ var elementFromPointGaps = map[string]string{
 	"block over a block-level select": "d d i",
 	"value of an input under a block": "d d d d",
 	"block over a block-level meter":  "d d i",
+	"block over a block-level range":  "d d i",
 	// An image input without an image is a block with its alt text.
 	"block over an image input without an image": "d i i",
-	// Layout takes a replaced element or a form control with the display of a row
-	// or a row group for that part of a table, and gives it no size.
-	"input with display: table-row-group": "d d html html html",
+	// Layout keeps the display of a part of a table for a form control or a
+	// replaced element (layoutObjectDisplay, pkg/layout/layout_tree_builder.go).
+	// Chrome makes a control that the theme draws an inline-block
+	// (LayoutTheme::AdjustStyle, core/layout/layout_theme.cc:290-308 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and an image is no part of a
+	// table.
+	"input with display: table-row-group":                                 "d d html html html",
+	"input with display: table-cell in a higher row":                      "i d",
+	"textarea with display: table-cell under empty-cells: hide":           "w w w d d",
+	"progress with display: table-row":                                    "w w",
+	"meter with display: table-row":                                       "w w",
+	"image with display: table-row":                                       "r r",
+	"image with display: table-cell under empty-cells: hide":              "w w",
+	"block over an input with display: table-cell":                        "i d d d d d d d",
+	"block over an input with display: table-cell without pointer events": "d",
+	"block over a textarea with display: table-row":                       "w w body w d d d d",
+	"block over a button with display: table-caption":                     "i d d d d d d d",
+	"block over a progress with display: table-cell":                      "d d",
+	"block over a progress with display: table-caption":                   "d d",
+	"block over a meter with display: table-cell":                         "d d",
+	"block over a meter with display: table-caption":                      "d d",
+	// The same, where appearance and -webkit-appearance are one property.
+	"block over an input with -webkit-appearance: none, appearance: auto and display: table-cell":    "d d",
+	"block over an input with -webkit-appearance: none, appearance: auto and display: table-caption": "d d",
+	// Layout puts the text of a multicol container in the columns, not in an
+	// anonymous block there (LayoutBlockFlow::AllowsInlineChildren,
+	// core/layout/layout_block_flow.cc:82 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which is hit where a column is
+	// not.
+	"text in four columns":                              "d o d o o d o d o o d o o o o o o o o o",
+	"text in columns before a positioned box":           "d d o d o o",
+	"text in columns shorter than its lines":            "d d o o o o o o",
+	"inline-blocks in columns shorter than they are":    "i o o o o o o o",
+	"text in columns around a spanner in an inline box": "d o o o o o o o",
+	// The computed border-radius of a radio button is not 50%.
+	"corners of a radio button": "i i i i i",
 	// The resizer of a box is not laid out.
 	"resizer of a textarea under a block": "d d d",
 }
