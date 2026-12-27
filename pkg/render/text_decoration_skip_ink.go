@@ -147,7 +147,7 @@ func (r *Renderer) skipInkGlyphs(layer *PaintLayer, str string, fontID int32, in
 	var out []glyphExtent
 	x := inlineStart
 	for _, c := range layer.spacedClusters(str) {
-		cw := r.measureTextStr(c.text, fontID, layer.featureInputs())
+		cw := r.measureTextStr(c.text, fontID, c.inputs)
 		if !unicode.IsSpace(c.first) {
 			out = append(out, glyphExtent{Start: x, End: x + cw})
 		}

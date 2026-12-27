@@ -125,6 +125,7 @@ func SetTextLayout(tl textshape.TextLayout) {
 	fontIDCache = make(map[fontIDKey]textshape.FontMetrics)
 	fontIDCacheMu.Unlock()
 	measureCache = sync.Map{}
+	hanKerningDataByFont.Clear()
 	emphasisMarkFontPaths = sync.Map{}
 }
 
@@ -978,10 +979,9 @@ func shapeAdvancesMixedFloat(textStr string, runs []DirectionRun, fontSize float
 // shaped too: every glyph advances by the height fallback, and the text
 // advances by its glyphs, not its characters. Not
 // mirrored: the 16.16 fixed-point rounding of each advance
-// (SkiaScalarToHarfBuzzPosition) and GPOS vertical adjustments. This is the
-// one font's shaping, with the style's OpenType features: a character it
-// lacks is its .notdef; Font.ShapeUprightVertical is the shaping with font
-// fallback.
+// (SkiaScalarToHarfBuzzPosition). This is the one font's shaping, with the
+// style's OpenType features: a character it lacks is its .notdef;
+// Font.ShapeUprightVertical is the shaping with font fallback.
 func UprightVerticalAdvances(text string, fontSize float64, fontPath string, features []textshape.FontFeature) []float64 {
 	advances := make([]float64, utf8.RuneCountInString(text))
 	shaper := uprightVerticalGlyphShaper(fontSize, features)

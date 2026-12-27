@@ -137,9 +137,24 @@ func useCJKFace(r *Renderer, rule css.FontFaceRule) {
 // useFace gives r's fonts the @font-face rule, with the font of file as the
 // rule's source.
 func useFace(r *Renderer, rule css.FontFaceRule, file string) {
+	useFaces(r, faceOf(rule, file))
+}
+
+// useFaces gives r's fonts the @font-face rules.
+func useFaces(r *Renderer, rules ...css.FontFaceRule) {
+	useFacesFrom(r, repoFontFetcher, rules...)
+}
+
+// useFacesFrom is useFaces with the fonts that fetch reads.
+func useFacesFrom(r *Renderer, fetch text.FontFetcher, rules ...css.FontFaceRule) {
+	r.SetFonts(text.DefaultFontConfig().WithUserFontFaces(rules, fetch))
+}
+
+// faceOf returns rule for the regular face, with the font of file as its source.
+func faceOf(rule css.FontFaceRule, file string) css.FontFaceRule {
 	rule.Src = []css.FontFaceSrcValue{{URL: css.CSSURIValue{Data: css.URLData{Relative: file, Absolute: file}}}}
 	rule.Weight, rule.Style = "normal", "normal"
-	r.SetFonts(text.DefaultFontConfig().WithUserFontFaces([]css.FontFaceRule{rule}, repoFontFetcher))
+	return rule
 }
 
 // serif20 is a style whose Latin text is in Liberation Serif and whose Han

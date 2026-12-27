@@ -206,7 +206,7 @@ func TestShapeSegmentSecondPassIgnoresVariationSelectors(t *testing.T) {
 	var shapes []shape
 	rc := &rangeContext{
 		font: (&Font{fontFallbackList: list}).WithVariantEmoji(css.FontVariantEmojiEmoji), end: len(text),
-		shapeRange: func(font FontDataForRangeSet, start, _ int, _ textshape.Direction, _ language.Script, mode variationSelectorMode) []ShapeResultGlyph {
+		shapeRange: func(font FontDataForRangeSet, start, _ int, _ textshape.Direction, _ language.Script, mode variationSelectorMode, _ []FontFeatureRange) []ShapeResultGlyph {
 			shapes = append(shapes, shape{font.fontPath, mode})
 			glyph := ShapeResultGlyph{CharacterIndex: start, Advance: 1}
 			if font.fontPath == "B2" {
@@ -254,7 +254,7 @@ func TestShapeOutOfRangeVariationSequenceHasOneNotdef(t *testing.T) {
 		font := FontDataForRangeSet{fontPath: paths[0], ranges: []css.UnicodeRange{r}}
 		for direction, want := range map[textshape.Direction][]int{textshape.LTR: {0, 6}, textshape.RTL: {6, 0}} {
 			var got []int
-			for _, g := range shapeRangeWith(text, defaultLocale, fc.Registry, shaper, shaper)(font, 0, len(text), direction, language.Han, kUseSpecifiedVariationSelector) {
+			for _, g := range shapeRangeWith(text, defaultLocale, fc.Registry, shaper, shaper, nil)(font, 0, len(text), direction, language.Han, kUseSpecifiedVariationSelector, nil) {
 				if g.Glyph != 0 {
 					t.Errorf("range %v, direction %v: glyph %+v is not .notdef", r, direction, g)
 				}

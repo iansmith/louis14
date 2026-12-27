@@ -606,9 +606,10 @@ func ahemBlockPage(style, content string) string {
 	return ahemBlockPageInLang("en", style, content)
 }
 
-// ahemBlockPageInLang is ahemBlockPage in the given language.
+// ahemBlockPageInLang is ahemBlockPage in the given language. Each character is
+// 10px wide, full-width punctuation of the fallback font too.
 func ahemBlockPageInLang(lang, style, content string) string {
-	return `<!DOCTYPE html><html lang="` + lang + `"><body style="margin:0;font:10px/1 Ahem">` +
+	return `<!DOCTYPE html><html lang="` + lang + `"><body style="margin:0;font:10px/1 Ahem;text-spacing-trim:space-all">` +
 		`<div id="m" style="` + style + `">` + content + `</div>`
 }
 

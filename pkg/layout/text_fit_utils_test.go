@@ -154,6 +154,10 @@ func TestTextFitSpacingAndTab(t *testing.T) {
 		{"no second scale", style + ";tab-size:2", "A\t", "57: A@0,0+60x56.98"},
 		{"word-spacing", "tab-size:4;word-spacing:3px;text-fit:grow consistent", "A\t", "13.63: A@0,0+60x13.63"},
 		{"a fixed line-height", style + ";line-height:20px", "A\t", "20: A@0,3+60x12.75"},
+		// For the second scale every text is shaped, the tab without a spacing
+		// of its own too.
+		{"spacing beside the tab", "width:97px;tab-size:4;text-fit:grow consistent", "<b style=\"letter-spacing:3px\">A</b>\tB",
+			"30.78: A@0,0+35.41x30.78 B@62.41,12.31+30.78x15.39 <b>@0,0+35.41x30.78"},
 	})
 }
 

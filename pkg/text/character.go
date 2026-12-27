@@ -176,10 +176,24 @@ type hanKerningCharTypeEntry struct {
 	charType  HanKerningCharType
 }
 
+// hanKerningCharTypesOfASCII is hanKerningCharTypes for ASCII: in Latin text
+// with curly quotes the searches would take longer than the rest of the kerning.
+var hanKerningCharTypesOfASCII = func() (types [utf8.RuneSelf]HanKerningCharType) {
+	for _, entry := range hanKerningCharTypes {
+		if entry.character < utf8.RuneSelf {
+			types[entry.character] = entry.charType
+		}
+	}
+	return types
+}()
+
 // GetHanKerningCharType returns the type of c without looking at a font.
 // Mirrors unicode::GetHanKerningCharType (platform/text/character.cc:115 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func GetHanKerningCharType(c rune) HanKerningCharType {
+	if c >= 0 && c < utf8.RuneSelf {
+		return hanKerningCharTypesOfASCII[c]
+	}
 	i, ok := slices.BinarySearchFunc(hanKerningCharTypes[:], c, func(entry hanKerningCharTypeEntry, c rune) int {
 		return cmp.Compare(entry.character, c)
 	})

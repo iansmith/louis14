@@ -306,8 +306,8 @@ func (s *itemShaper) offsetWithoutControls(offset int) int {
 // line_breaker.cc:2101 @ feb46ee808abee961e9321277b70b55697d3f8ad, :2060 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). itemIndex is the index of item or
 // of one before it.
-func (s *itemShaper) shape(item *InlineItem, itemIndex, start, end int) *text.ShapeResult {
-	result := s.shapeUnspaced(item, itemIndex, start, end)
+func (s *itemShaper) shape(item *InlineItem, itemIndex, start, end int, options text.ShapeOptions) *text.ShapeResult {
+	result := s.shapeUnspaced(item, itemIndex, start, end, options)
 	f := s.fontOf(item.Style)
 	textStart := min(s.textStart, start)
 	spacing := text.NewShapeResultSpacing(s.content[textStart:], s.wordSpacingAnywhere)
@@ -318,7 +318,7 @@ func (s *itemShaper) shape(item *InlineItem, itemIndex, start, end int) *text.Sh
 }
 
 // shapeUnspaced is shape without the spacing.
-func (s *itemShaper) shapeUnspaced(item *InlineItem, itemIndex, start, end int) *text.ShapeResult {
+func (s *itemShaper) shapeUnspaced(item *InlineItem, itemIndex, start, end int, options text.ShapeOptions) *text.ShapeResult {
 	var segments []text.RunSegmenterRange
 	if s.segments != nil {
 		segments = s.segments.Ranges(start, end, itemIndex)
@@ -335,7 +335,7 @@ func (s *itemShaper) shapeUnspaced(item *InlineItem, itemIndex, start, end int) 
 		}
 	}
 	f := s.fontOf(item.Style)
-	result := s.shaper.ShapeSegments(f.font, f.description, geometry.Direction(item.Direction()), shapeStart, shapeEnd, segments)
+	result := s.shaper.ShapeSegments(f.font, f.description, geometry.Direction(item.Direction()), shapeStart, shapeEnd, segments, options)
 	switch {
 	case shapeStart == start && shapeEnd == end:
 		return result
@@ -347,25 +347,50 @@ func (s *itemShaper) shapeUnspaced(item *InlineItem, itemIndex, start, end int) 
 	return result.CopyMappedOffsets(s.controls.offsetWithoutControls)
 }
 
+// paragraphStartOptions are the options of a text in style that starts a
+// paragraph with the character at start (InlineNode::ShapeText, :1578-1590 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (s *itemShaper) paragraphStartOptions(style *css.Style, start int) text.ShapeOptions {
+	options := text.ShapeOptions{IsLineStart: true}
+	if s.fontOf(style).font.TextSpacingTrim().ShouldTrimStartOfParagraph() {
+		first, _ := utf8.DecodeRuneInString(s.content[start:])
+		options.HanKerningStart = text.MaybeHanKerningOpen(first)
+	}
+	return options
+}
+
+// hasControlsBetween reports whether there are bidi controls from start, where
+// a paragraph starts, to the character at offset in content.
+func (s *itemShaper) hasControlsBetween(start, offset int) bool {
+	return s.offsetWithControls(offset)-s.endWithControls(start) > offset-start
+}
+
 // shapeText sets the TextShapeResult of each text item, nil where it has no
 // characters: the transform of a first line can take them away. The items that
 // nothing between them keeps apart are shaped as one text, so that letters
 // kern and join over the tags of inline boxes, and the result is then cut to
 // the items (InlineNode::ShapeText, :1541/:1551).
 //
-// Not here: reusing the results of an earlier layout, the options of Han
-// kerning, and the spaces that stand for a symbol marker.
+// Not here: reusing the results of an earlier layout, and the spaces that stand
+// for a symbol marker.
 func (data *InlineItemsData) shapeText(shaper *itemShaper) {
 	for _, item := range data.Items {
 		item.TextShapeResult = nil
 	}
 	var ranges []text.ShapeRange
 	atTextStart, atParagraphStart := true, true
+	// isNextStartOfParagraph is set while the next text starts a paragraph for
+	// text-spacing-trim, the one that starts at paragraphStart. Unlike for
+	// atParagraphStart, no break opportunity or bidi control may be before it.
+	isNextStartOfParagraph, paragraphStart := true, 0
 	for index := 0; index < len(data.Items); {
 		start := data.Items[index]
 		if !start.hasCharactersToShape() {
 			if !start.isOpaqueToCollapsing() {
 				atTextStart, atParagraphStart = false, start.TextType == TextItemForcedLineBreak
+			}
+			if !start.isOpaqueForTextProcessing() {
+				isNextStartOfParagraph, paragraphStart = start.TextType == TextItemForcedLineBreak, start.EndOffset
 			}
 			index++
 			continue
@@ -377,20 +402,27 @@ func (data *InlineItemsData) shapeText(shaper *itemShaper) {
 		// feb46ee808abee961e9321277b70b55697d3f8ad). Here no line has them, but
 		// they would be part of a cluster with a U+200D that follows, so they
 		// are shaped apart.
-		firstEnd := endOffset
+		textStart := start.StartOffset
 		if atParagraphStart {
-			textStart := data.endOfLeadingSpaces(index, endIndex)
+			textStart = data.endOfLeadingSpaces(index, endIndex)
 			atParagraphStart = textStart == endOffset
 			if atTextStart {
 				shaper.textStart, atTextStart = textStart, atParagraphStart
 			}
-			if textStart > start.StartOffset {
-				firstEnd = textStart
-			}
 		}
-		result := shaper.shape(start, index, start.StartOffset, firstEnd)
-		if firstEnd < endOffset {
-			shaper.shape(start, index, firstEnd, endOffset).CopyRange(firstEnd, endOffset, result)
+		var options text.ShapeOptions
+		if isNextStartOfParagraph && textStart < endOffset {
+			if !shaper.hasControlsBetween(paragraphStart, textStart) {
+				options = shaper.paragraphStartOptions(start.Style, textStart)
+			}
+			isNextStartOfParagraph = false
+		}
+		var result *text.ShapeResult
+		if textStart == start.StartOffset || textStart == endOffset {
+			result = shaper.shape(start, index, start.StartOffset, endOffset, options)
+		} else {
+			result = shaper.shape(start, index, start.StartOffset, textStart, text.ShapeOptions{})
+			shaper.shape(start, index, textStart, endOffset, options).CopyRange(textStart, endOffset, result)
 		}
 		if endOffset == start.EndOffset {
 			start.TextShapeResult = result

@@ -1529,7 +1529,9 @@ func (lb *LineBreaker) newShapingLineBreaker(item *InlineItem, settings lineBrea
 	shaper := lb.itemsData.shaper
 	font := shaper.fontOf(item.Style)
 	breaker := text.NewShapingLineBreaker(item.TextShapeResult, lb.breakIterator(settings), settings.hyphenation, font.font, font.description,
-		func(start, end int, _ text.ShapeOptions) *text.ShapeResult { return shaper.shape(item, 0, start, end) })
+		func(start, end int, options text.ShapeOptions) *text.ShapeResult {
+			return shaper.shape(item, 0, start, end, options)
+		})
 	// S7 (closing punctuation): SetTextSpacingTrim (:1687 @ feb46ee8).
 	breaker.SetLineStart(lb.lineStartOffset)
 	breaker.SetIsAfterForcedBreak(lb.previousLineHadForcedBreak)
@@ -3170,6 +3172,12 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 		line.HangWidth, line.endOffsetForJustify = lb.computeTrailingSpaceWidth(line)
 	}
 
+	// LineBreaker::PrepareNextLine (core/layout/inline/line_breaker.cc:844 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad). Text-fit alone reads it.
+	if lb.mode == LineBreakerContent && (lb.lineStartItem == 0 && lb.lineStartOffset == 0 || lb.previousLineHadForcedBreak) {
+		line.markStartOfParagraph()
+	}
+
 	// Sizes stop at 0: a line narrower than that takes nothing from the floats
 	// beside it (FloatsMaxSize::ComputeMaxSizeForLine, inline/inline_node.cc:
 	// 2124, :2155 @ a9f50e52, :2104, :2133 @ feb46ee8).
@@ -3361,7 +3369,7 @@ func (lb *LineBreaker) truncateText(item *InlineItem, source text.ShapeResultSou
 	}
 	return newShapedText(text.NewShapeResultView(
 		text.ShapeResultViewSegment{Result: source, StartIndex: start, EndIndex: lastSafe},
-		text.ShapeResultViewSegment{Result: lb.itemsData.shaper.shape(item, 0, lastSafe, end), StartIndex: lastSafe, EndIndex: end}))
+		text.ShapeResultViewSegment{Result: lb.itemsData.shaper.shape(item, 0, lastSafe, end, text.ShapeOptions{}), StartIndex: lastSafe, EndIndex: end}))
 }
 
 // needsAccurateEndPosition reports whether the position of the end of a line
@@ -3604,7 +3612,8 @@ func resolveFont(style *css.Style, fonts text.FontConfig) *text.Font {
 	family, _ := style.Get("font-family")
 	synth := style.GetFontSynthesis()
 	return fonts.WithFontSizeAdjust(style.GetFontSizeAdjust(), style.GetFontSize(), style.UsedFontSize, style.ComputeFontOrientation()).WithLocale(style.Locale()).NewFont(family, request, mono, ahem, synth.Weight, synth.Style).
-		WithVariantEmoji(style.GetFontVariantEmoji())
+		WithVariantEmoji(style.GetFontVariantEmoji()).
+		WithTextSpacingTrim(style.GetTextSpacingTrim())
 }
 
 // textShapeResult is the shape result of content, a text that no item has, in

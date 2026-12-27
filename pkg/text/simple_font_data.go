@@ -280,11 +280,39 @@ func (d simpleFontData) horizontalAdvance(g ShapeResultGlyph) float64 {
 		// No hmtx was read, so the glyph's own advance is not known.
 		return math.Round(g.Advance * d.openedScale())
 	}
-	widths := vertical.advanceWidths
-	units, upem := float64(widths[min(int(g.Glyph), len(widths)-1)]), float64(face.UnitsPerEmFromHeadTable())
+	units, upem := vertical.advanceWidthUnits(Glyph(g.Glyph)), float64(face.UnitsPerEmFromHeadTable())
 	openedSize := math.Round(EffectiveFontSize(d.platformData.fontPath, d.platformData.size))
 	kerning := g.Advance - math.Round(units*openedSize*64/upem)/64
 	return math.Round(d.widthForUnits(units, upem)) + kerning*d.openedScale()
+}
+
+// markContextuallySpaced marks the glyphs that the font's chws, or vchw in
+// vertical text, set at half their widths as halved, as markHanKerned does those
+// of HanKerning: the glyphs that lost more than a quarter of their own advance,
+// which no kerning takes. A glyph without an advance is a hidden character or a
+// mark.
+func (d simpleFontData) markContextuallySpaced(glyphs []ShapeResultGlyph, isHorizontal bool) {
+	vertical := d.platformData.GetHarfBuzzFace().VerticalData()
+	if !vertical.IsOpenType() {
+		return
+	}
+	scale := d.openedScale()
+	for i := range glyphs {
+		g := &glyphs[i]
+		advance, own := g.Advance, vertical.AdvanceHeight(Glyph(g.Glyph))
+		if isHorizontal {
+			advance, own = advance*scale, vertical.advanceWidthUnits(Glyph(g.Glyph))*vertical.sizePerUnit
+		}
+		if advance > 0 && advance < own*3/4 {
+			g.isHanKerned = true
+		}
+	}
+}
+
+// advanceWidthUnits is g's hmtx advance in font units, where a glyph at or past
+// the last long metric reads that metric. The font has to be OpenType.
+func (v openTypeVerticalData) advanceWidthUnits(g Glyph) float64 {
+	return float64(v.advanceWidths[min(int(g), len(v.advanceWidths)-1)])
 }
 
 // hanKerningDataKey is what a hanKerningFontData depends on
@@ -299,8 +327,8 @@ type hanKerningDataKey struct {
 }
 
 // hanKerningDataByFont holds HanKerningData's answers, *hanKerningFontData by
-// hanKerningDataKey. A font's path stands for its bytes for the life of the
-// process, those of an @font-face font included (harfBuzzFontDataByPath).
+// hanKerningDataKey, until SetTextLayout. A font's path stands for its bytes,
+// those of an @font-face font included (harfBuzzFontDataByPath).
 // Blink keeps the last two entries in each SimpleFontData, which here is a
 // value with nothing of its own to keep them in.
 var hanKerningDataByFont sync.Map

@@ -19,8 +19,9 @@ import (
 // by one unit (offset - 1, offset + 1), this file steps by one character, so
 // no offset is inside one.
 
-// ShapeOptions is what a ShapingLineBreaker tells its shape function about the
-// range (ShapeOptions, shape_options.h:15-19 @
+// ShapeOptions is what the shaper is told about the edges of a range: that it
+// starts a line, and whether to halve its first or last character, whatever they
+// are, which have to be full-width punctuation then (ShapeOptions, shape_options.h:15-19 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type ShapeOptions struct {
 	IsLineStart     bool

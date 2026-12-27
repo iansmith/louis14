@@ -49,11 +49,13 @@ func FeatureSettings(s *css.Style) []textshape.FontFeature {
 // descriptor, the face's ResolvedFeatures — are not part of it: paint
 // inserts them before this list per face (render.Renderer.shapeFeatures).
 //
+// The shaper adds chws/vchw for text-spacing-trim (:198-226,
+// appendContextualSpacingFeature): here they would give every style a feature.
+//
 // Not ported: the ligature features FromFontDescription turns off under
-// text-rendering: optimizeSpeed (:53-87), the font-width-variant features
-// (:89-106) and chws/vchw for text-spacing-trim (:198-226); and
-// font-variant-position is the features only, without the synthesized glyphs of
-// a font that lacks them.
+// text-rendering: optimizeSpeed (:53-87) and the font-width-variant features
+// (:89-106); and font-variant-position is the features only, without the
+// synthesized glyphs of a font that lacks them.
 //
 // Returns nil when every input is at its initial value (HarfBuzz defaults).
 func GetFontFeatures(s *css.Style) []textshape.FontFeature {
@@ -130,6 +132,31 @@ func GetFontFeatures(s *css.Style) []textshape.FontFeature {
 		features = append(features, textshape.FontFeature{Tag: [4]byte{'s', 'u', 'p', 's'}, Value: 1})
 	}
 	return features
+}
+
+// appendContextualSpacingFeature returns the description's features with the one
+// that makes a font trim adjacent full-width punctuation itself: chws, or vchw
+// in text that has upright characters. It is not there with trim space-all, nor if
+// the author sets it or halves the widths otherwise (FromFontDescription,
+// platform/fonts/shaping/font_features.cc:197-228 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The description's list is not
+// changed.
+func appendContextualSpacingFeature(description FontDescription, trim css.TextSpacingTrim) []textshape.FontFeature {
+	features := description.Features
+	if !trim.ShouldTrimAdjacent() {
+		return features
+	}
+	isHorizontal := description.Orientation != css.FontOrientationVerticalMixed && description.Orientation != css.FontOrientationVerticalUpright
+	chws, halt, palt := contextualSpacingFeature(isHorizontal), alternateSpacingFeature(isHorizontal), [4]byte{'p', 'a', 'l', 't'}
+	if !isHorizontal {
+		palt = [4]byte{'v', 'p', 'a', 'l'}
+	}
+	for _, feature := range features {
+		if feature.Tag == chws || feature.Value != 0 && (feature.Tag == halt || feature.Tag == palt) {
+			return features
+		}
+	}
+	return append(slices.Clip(features), textshape.FontFeature{Tag: chws, Value: 1})
 }
 
 // appendFontVariantLigatureFeatures appends the features of a

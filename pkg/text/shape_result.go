@@ -4,9 +4,12 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"unicode/utf8"
 
 	"louis14/pkg/geometry"
 	"louis14/pkg/geometry/layoutunit"
+
+	"mazarin/textshape"
 
 	"github.com/go-text/typesetting/language"
 )
@@ -25,6 +28,10 @@ type ShapeResultGlyph struct {
 	// shaped again (HarfBuzzRunGlyphData::unsafe_to_break_before). Shaping
 	// sets it to HarfBuzz's flag, computeGlyphPositions to the final value.
 	unsafeToBreakBefore bool
+	// isHanKerned is set when HanKerning, or the font's own feature chws, halved
+	// the glyph's character. No Blink analog: paint there never shapes a text
+	// again (AppendHanKerningFeatures).
+	isHanKerned bool
 	// CharacterIndex is the byte offset, in the shaped text, of the
 	// cluster the glyph belongs to.
 	CharacterIndex int
@@ -679,12 +686,56 @@ func (r *ShapeResult) PreviousSafeToBreakOffset(index int) int {
 func (r *ShapeResult) AddUnsafeToBreak(offsets []int) {
 	for i := range r.Runs {
 		run := &r.Runs[i]
+		if run.EndIndex() <= offsets[0] || run.StartIndex > offsets[len(offsets)-1] {
+			continue
+		}
 		for j := range run.Glyphs {
 			if _, found := slices.BinarySearch(offsets, run.Glyphs[j].CharacterIndex); found {
 				run.Glyphs[j].unsafeToBreakBefore = true
 			}
 		}
 	}
+}
+
+// AppendHanKerningFeatures returns features with those that halve the
+// characters of str that are halved in the result, for str to be shaped again as
+// a text of its own, for a horizontal line or for upright text of a vertical one:
+// the characters beside it, which it lacks then, count as they did. str starts at
+// offset start of the result's text; with visualOrder it is a right-to-left text
+// turned around, which ends there. features is not changed.
+//
+// What a font without halt halved by its own feature chws stays full-width. No
+// Blink analog: a stopgap for the texts that paint draws as strings.
+func (r *ShapeResult) AppendHanKerningFeatures(features []textshape.FontFeature, str string, start int, visualOrder, isHorizontal bool) []textshape.FontFeature {
+	own := len(features)
+	features = slices.Clip(features)
+	index := uint32(0)
+	for i, c := range str {
+		offset := start + i
+		if visualOrder {
+			offset = start - i - utf8.RuneLen(c)
+		}
+		if maybeHanKerningOpenOrCloseFast(c) && r.isHanKernedAt(offset) {
+			features = append(features, textshape.FontFeature{Tag: alternateSpacingFeature(isHorizontal), Value: 1, Start: index, End: index + 1})
+		}
+		index++
+	}
+	if len(features) > own {
+		// The author's chws would halve them once more.
+		features = append(features, textshape.FontFeature{Tag: contextualSpacingFeature(isHorizontal), Value: 0})
+	}
+	return features
+}
+
+// isHanKernedAt reports whether the character at offset is halved.
+func (r *ShapeResult) isHanKernedAt(offset int) bool {
+	for i := range r.Runs {
+		if run := &r.Runs[i]; offset < run.EndIndex() {
+			return slices.ContainsFunc(findGlyphDataRange(run.Glyphs, run.RTL, offset, offset+1),
+				func(g ShapeResultGlyph) bool { return g.isHanKerned })
+		}
+	}
+	return false
 }
 
 // ShapeRange is a range of characters to copy, and the result to copy it to:

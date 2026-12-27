@@ -46,6 +46,12 @@ type InlineItemResult struct {
 	// (InlineItemResult::shape_result, core/layout/inline/
 	// inline_item_result.h:130 @ a9f50e52 and @ feb46ee8).
 	shapeResult *text.ShapeResultView
+	// isStartOfParagraph is set on the first text of a line that starts a
+	// paragraph, whatever is before it on the line: LineInfo::
+	// IsStartOfParagraph with the is_first_text of LineFitter::FitLine (core/
+	// layout/inline/line_info.h:60 and text_fit_utils.cc:480-520 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	isStartOfParagraph bool
 	// InlineSize is the measured inline size of this result.
 	InlineSize float64
 	// textFitScale is how text-fit scales the text; InlineSize does not have it
@@ -125,6 +131,16 @@ type InlineItemResult struct {
 	// (`core/css/first_line_style_iterator.cc`) which yields a per-fragment
 	// style without mutating the source LayoutObject style.
 	Style *css.Style
+}
+
+// markStartOfParagraph sets isStartOfParagraph on the first text of the line.
+func (line *LineInfo) markStartOfParagraph() {
+	for i := range line.Results {
+		if r := &line.Results[i]; r.Item.Type == InlineItemText && r.TextStart < r.TextEnd {
+			r.isStartOfParagraph = true
+			return
+		}
+	}
 }
 
 // EffectiveStyle returns the style that applies to this result. The per-line
