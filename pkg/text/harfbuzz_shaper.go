@@ -1169,8 +1169,10 @@ func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeatu
 // after shaping, where what the font added has to be kept and a placed mark has
 // to follow its base.
 type verticalPositioning struct {
-	face  *font.Face // the one HarfBuzz shapes with
-	scale float64    // pixels in a font unit
+	// face is the one of the font HarfBuzz shapes with, nil when
+	// faceInCurrentProvider has none: the positioning adds nothing then.
+	face  *font.Face
+	scale float64 // pixels in a font unit
 	// openedScale is simpleFontData.openedScale.
 	openedScale float64
 	// advance is that of each glyph, in pixels, if the font has no vertical
@@ -1181,11 +1183,13 @@ type verticalPositioning struct {
 }
 
 func newVerticalPositioning(fontPath string, fontSize float64) verticalPositioning {
-	size := EffectiveFontSize(fontPath, fontSize)
-	face := CurrentProvider().Face(openFontAtSize(fontPath, size).FontID)
+	face := faceInCurrentProvider(fontPath, fontSize)
+	if face == nil {
+		return verticalPositioning{}
+	}
 	// The font is opened at the size to the pixel.
 	p := verticalPositioning{
-		face: face, scale: math.Round(size) / float64(face.Upem()),
+		face: face, scale: math.Round(EffectiveFontSize(fontPath, fontSize)) / float64(face.Upem()),
 		openedScale: simpleFontData{platformData: fontPlatformData{fontPath: fontPath, size: fontSize}}.openedScale(),
 	}
 	if !face.HasVerticalMetrics() {
@@ -1200,6 +1204,9 @@ func newVerticalPositioning(fontPath string, fontSize float64) verticalPositioni
 
 // addedAdvance is what the font adds to the glyph's advance.
 func (p verticalPositioning) addedAdvance(shaped ShapeResultGlyph) float64 {
+	if p.face == nil {
+		return 0
+	}
 	advance := p.advance
 	if p.face.HasVerticalMetrics() {
 		advance = -float64(p.face.VerticalAdvance(font.GID(shaped.Glyph))) * p.scale
@@ -1213,6 +1220,9 @@ func (p verticalPositioning) addedAdvance(shaped ShapeResultGlyph) float64 {
 // propagateAttachmentOffsets, go-text/typesetting v0.3.4 harfbuzz/
 // ot_shape.go:650-672, ot_layout_gpos.go).
 func (p verticalPositioning) addedOffset(shaped ShapeResultGlyph) (x, y float64) {
+	if p.face == nil {
+		return 0, 0
+	}
 	originX, originY := p.face.GlyphVOrigin(font.GID(shaped.Glyph))
 	return p.added(shaped.OffsetX + float64(originX)*p.scale), p.added(shaped.OffsetY - float64(originY)*p.scale)
 }
@@ -1231,8 +1241,8 @@ func (p verticalPositioning) added(length float64) float64 {
 // the base of a mark: by the font's glyph classes, or, in a font that has
 // none, by the advance HarfBuzz set to zero.
 func (p verticalPositioning) isMark(shaped ShapeResultGlyph) bool {
-	if gdef := &p.face.GDEF; gdef.GlyphClassDef != nil {
-		return gdef.GlyphProps(tables.GlyphID(shaped.Glyph))&tables.GPMark != 0
+	if p.face == nil || p.face.GDEF.GlyphClassDef == nil {
+		return shaped.Advance == 0
 	}
-	return shaped.Advance == 0
+	return p.face.GDEF.GlyphProps(tables.GlyphID(shaped.Glyph))&tables.GPMark != 0
 }

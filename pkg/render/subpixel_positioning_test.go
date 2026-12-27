@@ -15,21 +15,12 @@ import (
 	"louis14/pkg/text"
 )
 
-// setSubpixelPositioning sets text.SubpixelPositioning for the rest of the
-// test.
-func setSubpixelPositioning(t *testing.T, on bool) {
-	t.Helper()
-	before := text.SubpixelPositioning()
-	t.Cleanup(func() { text.SetSubpixelPositioning(before) })
-	text.SetSubpixelPositioning(on)
-}
-
 // inBothSettings runs test with subpixel positioning and without it.
 func inBothSettings(t *testing.T, test func(t *testing.T, on bool)) {
 	t.Helper()
 	for _, on := range []bool{true, false} {
 		t.Run(fmt.Sprintf("subpixel positioning %v", on), func(t *testing.T) {
-			setSubpixelPositioning(t, on)
+			t.Cleanup(text.SetSubpixelPositioning(on))
 			test(t, on)
 		})
 	}
@@ -87,7 +78,7 @@ func TestDrawTextRuns_AdvancesAsLayoutDoes(t *testing.T) {
 func TestMeasureTextStr_SubpixelPositioningBothWays(t *testing.T) {
 	r, _, _ := recordingRenderer(t)
 	for _, on := range []bool{true, false, true, false, true} {
-		setSubpixelPositioning(t, on)
+		t.Cleanup(text.SetSubpixelPositioning(on))
 		layer := shapedTextLayer(r, serifAt("16px"), "World")
 		want := 39.609375
 		if !on {
@@ -119,7 +110,7 @@ func TestWidenForSoftLineBreak_WidthOfASpace(t *testing.T) {
 // the glyphs of its shape result are, which HarfBuzz centers on the central
 // baseline by a whole number of pixels.
 func TestDrawUprightClusters_WholePixels(t *testing.T) {
-	setSubpixelPositioning(t, false)
+	t.Cleanup(text.SetSubpixelPositioning(false))
 	for _, size := range []string{"16px", "17px", "20.4px", "20.6px"} {
 		t.Run(size, func(t *testing.T) {
 			r, rec, _ := recordingRenderer(t)
@@ -147,7 +138,7 @@ func TestDrawUprightClusters_WholePixels(t *testing.T) {
 // draw strings: halt moves the horizontal form of an opening bracket half an em
 // to the left.
 func TestDrawUprightClusters_PositionedOnce(t *testing.T) {
-	setSubpixelPositioning(t, false)
+	t.Cleanup(text.SetSubpixelPositioning(false))
 	const x, y = 60, 8
 	for _, size := range []string{"20px", "20.6px"} {
 		r, rec, _ := recordingRenderer(t)
@@ -176,7 +167,7 @@ func TestDrawUprightClusters_PositionedOnce(t *testing.T) {
 // baseline by a whole number of pixels too, half a pixel going to the left as in
 // a shape result.
 func TestUprightClusterX_ReorderedClusterWholePixels(t *testing.T) {
-	setSubpixelPositioning(t, false)
+	t.Cleanup(text.SetSubpixelPositioning(false))
 	fontPath := filepath.Join("..", "..", "fonts", "NotoSansDevanagari-Regular.ttf")
 	const cluster = "\u0915\u093f"
 	odd := 0
@@ -204,7 +195,7 @@ func TestUprightClusterX_ReorderedClusterWholePixels(t *testing.T) {
 // when the renderer has opened the same font at that size in whole pixels for
 // other text, which gives the two one font ID.
 func TestFontSizeAdjustFallbackFont_WholePixelsOfItsSize(t *testing.T) {
-	setSubpixelPositioning(t, false)
+	t.Cleanup(text.SetSubpixelPositioning(false))
 	const size, content = 50, "AVAVAVAVAV"
 	r, layers, fonts := fontFacePage(t, fmt.Sprintf(`<!DOCTYPE html><style>
 @font-face { font-family: LOU662-Adjust; src: url(ahem-ex-500.otf); unicode-range: U+20; }

@@ -8,8 +8,9 @@ import (
 	"mazarin/textshape"
 )
 
-// noSubpixelPositioning is FontDescription's use_subpixel_text_positioning_,
-// negated: the zero value has it on.
+// noSubpixelPositioning is FontDescription's use_subpixel_text_positioning_
+// (platform/fonts/font_description.h:611 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), negated: the zero value has it on.
 var noSubpixelPositioning atomic.Bool
 
 // SetSubpixelPositioning sets whether the glyphs of a text are placed at
@@ -23,11 +24,14 @@ var noSubpixelPositioning atomic.Bool
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 //
 // Layout and paint read the one value. It must not change between the layout
-// of a document and its paint, nor while a text is shaped.
-func SetSubpixelPositioning(on bool) {
+// of a document and its paint, nor while a text is shaped. restore sets what was
+// set before.
+func SetSubpixelPositioning(on bool) (restore func()) {
+	before := SubpixelPositioning()
 	noSubpixelPositioning.Store(!on)
 	measureCache.Clear()
 	hanKerningDataByFont.Clear()
+	return func() { SetSubpixelPositioning(before) }
 }
 
 // SubpixelPositioning reports what SetSubpixelPositioning set
@@ -79,7 +83,10 @@ func (d simpleFontData) fallbackSpaces(text string) func(g ShapeResultGlyph) (ow
 	if !strings.ContainsFunc(text, isFallbackSpace) || !d.platformData.GetHarfBuzzFace().VerticalData().IsOpenType() {
 		return none
 	}
-	face := CurrentProvider().Face(openFont(d.platformData.fontPath, d.platformData.size).FontID)
+	face := faceInCurrentProvider(d.platformData.fontPath, d.platformData.size)
+	if face == nil {
+		return none
+	}
 	space, ok := face.NominalGlyph(kSpace)
 	if !ok {
 		return none

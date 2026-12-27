@@ -319,7 +319,12 @@ func (d simpleFontData) ownAdvance(g Glyph) (own, shaped float64) {
 // HarfBuzz subtracts from the offset of a mark placed on its base the advances
 // from the base up to it, which are not the ones it has in Blink. What they
 // differ by is made up for. In a right-to-left run a mark comes before its base
-// and has nothing subtracted.
+// and has nothing subtracted. This has no Blink analog: Blink gives HarfBuzz the
+// rounded advances, and then rounds every offset and advance without a notion of a
+// placed mark (RoundHarfBuzzBufferPositions, platform/fonts/shaping/
+// harfbuzz_shaper.cc:299-310 @ feb46ee808abee961e9321277b70b55697d3f8ad). Any glyph
+// with an offset counts as placed here, so one that the font moves without
+// attaching it to another may be a pixel off.
 func (d simpleFontData) roundHorizontalPositions(text string, glyphs []ShapeResultGlyph) {
 	scale := d.openedScale()
 	fallbackSpace := d.fallbackSpaces(text)

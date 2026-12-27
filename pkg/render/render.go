@@ -6455,12 +6455,13 @@ func (r *Renderer) drawUprightClusters(dc textshape.DrawContext, layer *PaintLay
 // number of pixels. reg is verticalBaselineXOffset's.
 func (r *Renderer) uprightClusterX(str, fontPath string, reg *text.FontRegistry, fontID int32, size float64, in fontFeatureInputs) float64 {
 	centralX := verticalBaselineXOffset(fontPath, size, reg)
-	if !text.SubpixelPositioning() {
-		if offsetX, ok := text.UprightVerticalOffsetX(str, fontPath, size, r.shapeFeatures(r.openFont(fontPath, size), in)); ok {
-			return centralX + offsetX
-		}
+	if text.SubpixelPositioning() {
+		return centralX - r.measureTextStr(str, fontID, in)/2
 	}
-	return centralX - r.measureTextStr(str, fontID, in)/2
+	if offsetX, ok := text.UprightVerticalOffsetX(str, fontPath, size, r.shapeFeatures(r.openFont(fontPath, size), in)); ok {
+		return centralX + offsetX
+	}
+	return centralX + math.Round(-r.measureTextStr(str, fontID, in)/2)
 }
 
 // concatRelativeToPhysical turns dc from physical space to the line-relative

@@ -15,14 +15,6 @@ import (
 	"github.com/go-text/typesetting/language"
 )
 
-// setSubpixelPositioning sets the setting for the rest of the test.
-func setSubpixelPositioning(t *testing.T, on bool) {
-	t.Helper()
-	before := SubpixelPositioning()
-	t.Cleanup(func() { SetSubpixelPositioning(before) })
-	SetSubpixelPositioning(on)
-}
-
 // roundedGlyphs is glyphs with advances and offsets in whole pixels.
 func roundedGlyphs(glyphs []testGlyph) []testGlyph {
 	rounded := slices.Clone(glyphs)
@@ -37,9 +29,9 @@ func roundedGlyphs(glyphs []testGlyph) []testGlyph {
 // without it.
 func inBothSettings(t *testing.T, shape func() []testGlyph) (on, off []testGlyph) {
 	t.Helper()
-	setSubpixelPositioning(t, true)
+	t.Cleanup(SetSubpixelPositioning(true))
 	on = shape()
-	setSubpixelPositioning(t, false)
+	t.Cleanup(SetSubpixelPositioning(false))
 	off = shape()
 	if len(on) == 0 || slices.Equal(on, roundedGlyphs(on)) {
 		t.Fatalf("test premise: with subpixel positioning no position is fractional: %+v", on)
@@ -63,7 +55,7 @@ func advancesOf(result *ShapeResult) []float64 {
 // 13px.
 func TestShape_WholePixelAdvances(t *testing.T) {
 	useOwnFontSlots(t)
-	setSubpixelPositioning(t, false)
+	t.Cleanup(SetSubpixelPositioning(false))
 	const serif, atkinson = "LiberationSerif-Regular.ttf", "AtkinsonHyperlegible-Regular.ttf"
 	for _, tc := range []struct {
 		font string
@@ -107,7 +99,7 @@ func TestShape_WholePixelAdvances(t *testing.T) {
 // Chrome 159's.
 func TestShape_WholePixelFallbackSpaces(t *testing.T) {
 	useOwnFontSlots(t)
-	setSubpixelPositioning(t, false)
+	t.Cleanup(SetSubpixelPositioning(false))
 	const spaces = "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
 	fontPath := bundled("AtkinsonHyperlegible-Regular.ttf")
 	font := DefaultFontConfig().NewFontForPath(fontPath)
@@ -175,7 +167,7 @@ func TestSetSubpixelPositioning_BothWays(t *testing.T) {
 	const text, size, fractional, whole = "World", 16, 39.609375, 39
 	font, fontPath := latinFont(), latinFont().PrimaryFontPath()
 	for _, on := range []bool{true, false, true, false, true} {
-		setSubpixelPositioning(t, on)
+		t.Cleanup(SetSubpixelPositioning(on))
 		if SubpixelPositioning() != on {
 			t.Errorf("SubpixelPositioning() = %v after SetSubpixelPositioning(%v)", SubpixelPositioning(), on)
 		}
@@ -201,7 +193,7 @@ func TestSetSubpixelPositioning_BothWays(t *testing.T) {
 // a5877f48fff8dd6cf8d53c505ce055499376aee2), and any other from the size
 // itself. The widths are Chrome 159's.
 func TestGlyphAdvance_WholePixels(t *testing.T) {
-	setSubpixelPositioning(t, false)
+	t.Cleanup(SetSubpixelPositioning(false))
 	for _, tc := range []struct {
 		font string
 		size float64
@@ -225,7 +217,7 @@ func TestGlyphAdvance_WholePixels(t *testing.T) {
 // pixels to the em has that too. The widths are Chrome 159's.
 func TestGlyphAdvance_WholePixelsOfClone(t *testing.T) {
 	useOwnFontSlots(t)
-	setSubpixelPositioning(t, false)
+	t.Cleanup(SetSubpixelPositioning(false))
 	_, varied := registerVariedFace(t, NewFontRegistry(), "LOU662-Varied", variedTestFont)
 	for _, tc := range []struct {
 		wght int
@@ -365,7 +357,7 @@ func TestHanKerningFontData_BothSettings(t *testing.T) {
 		for _, size := range []float64{10.4, 11, 16, 17.3} {
 			for _, isHorizontal := range []bool{true, false} {
 				data := func(on bool) hanKerningFontData {
-					setSubpixelPositioning(t, on)
+					t.Cleanup(SetSubpixelPositioning(on))
 					data, ok := newHanKerningFontData(fontDataAt(fontPath, size), "ja", isHorizontal)
 					if !ok || !data.hasAlternateSpacing {
 						t.Fatalf("test premise: no data of %s at %vpx", fontPath, size)
@@ -389,7 +381,7 @@ func TestMarkContextuallySpaced_WholePixels(t *testing.T) {
 	font := DefaultFontConfig().NewFontForPath(chws)
 	for _, size := range []float64{1.4, 2.4, 4.4, 10.4, 16, 17.3} {
 		kerned := func(on bool) (kerned []bool) {
-			setSubpixelPositioning(t, on)
+			t.Cleanup(SetSubpixelPositioning(on))
 			shaped := NewHarfBuzzShaper(text).Shape(font, FontDescription{Size: size}, geometry.DirectionLTR, 0, len(text))
 			for _, run := range shaped.Runs {
 				for _, g := range run.Glyphs {
@@ -423,7 +415,7 @@ func TestBoundsForGlyph_SizeOfTheAdvance(t *testing.T) {
 		{"NotoSerif-Regular.ttf", 200.4, 200.4},
 	} {
 		box := func(on bool, size float64) textshape.RectF {
-			setSubpixelPositioning(t, on)
+			t.Cleanup(SetSubpixelPositioning(on))
 			g, _ := glyphAdvance(bundled(tc.font), size, 'W')
 			return fontDataAt(bundled(tc.font), size).BoundsForGlyph(g)
 		}
@@ -440,7 +432,7 @@ func TestBoundsForGlyph_SizeOfTheAdvance(t *testing.T) {
 // are wide.
 func TestMeasureText_UnopenedFontWholePixels(t *testing.T) {
 	const fontPath = "/nonexistent/LOU662.ttf"
-	setSubpixelPositioning(t, false)
+	t.Cleanup(SetSubpixelPositioning(false))
 	for _, text := range []string{"abc", "aéb人"} {
 		for _, size := range []float64{16, 17, 20.4} {
 			shape := shapeRangeWith(text, defaultLocale, nil, horizontalGlyphShaper(size, nil), uprightVerticalGlyphShaper(size, nil), nil)
@@ -456,7 +448,7 @@ func TestMeasureText_UnopenedFontWholePixels(t *testing.T) {
 // glyph. Where the string's first glyph is another, as for a vowel sign the
 // string puts before its consonant, that one's place says nothing.
 func TestUprightVerticalOffsetX_FirstGlyph(t *testing.T) {
-	setSubpixelPositioning(t, false)
+	t.Cleanup(SetSubpixelPositioning(false))
 	fontPath := bundled("NotoSansDevanagari-Regular.ttf")
 	const size, consonant = 40, "\u0915"
 	alone, ok := UprightVerticalOffsetX(consonant, fontPath, size, nil)
@@ -485,7 +477,7 @@ func TestShape_LayoutOnHostProvider(t *testing.T) {
 	} {
 		for _, on := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, subpixel positioning %v", tc.name, on), func(t *testing.T) {
-				setSubpixelPositioning(t, on)
+				t.Cleanup(SetSubpixelPositioning(on))
 				// shape gives tc's glyphs in slots of its own, after prepare.
 				shape := func(prepare func(registry *FontRegistry)) []testGlyph {
 					useOwnFontSlots(t)
