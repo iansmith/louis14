@@ -1,6 +1,10 @@
 package html
 
-import "testing"
+import (
+	"testing"
+
+	urlpkg "louis14/pkg/url"
+)
 
 // The HTML tree builder gives the document its compatibility mode from the
 // doctype, or from its absence: HTMLConstructionSite::InsertDoctype and
@@ -243,7 +247,7 @@ func TestSrcdocDocumentIsInNoQuirksMode(t *testing.T) {
 		if !doc.InQuirksMode() {
 			t.Errorf("%q: not in quirks mode as a document of its own", src)
 		}
-		doc.Source = FrameSource{Srcdoc: src}
+		doc.Source = FrameSource{URL: urlpkg.AboutSrcdocURL, Srcdoc: src}
 		if !doc.IsSrcdocDocument() || !doc.InNoQuirksMode() {
 			t.Errorf("%q as srcdoc: %v, want no quirks", src, doc.GetCompatibilityMode())
 		}

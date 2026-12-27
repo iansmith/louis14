@@ -59,8 +59,8 @@ func (owner *Node) DisconnectContentFrame() {
 // (ChildFrameDisconnector, core/dom/child_frame_disconnector.cc @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and loads a new document into a
 // new frame when the owner is inserted again. louis14 loads a frame only in a
-// layout pass, and the scripts of one only while the page loads, so an owner
-// keeps its document, and has it at once when it is inserted again.
+// layout pass, so an owner keeps its document, and has it at once when it is
+// inserted again.
 func (n *Node) shutdownContentFrames() {
 	n.forEachFrameOwner(func(owner *Node) { owner.NestedDocument.Shutdown() })
 }

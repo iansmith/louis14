@@ -20,7 +20,8 @@ import (
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 //
 // Not ported: the SecurityError the other members of a window throw for a
-// script of another origin (BindingSecurity).
+// script of another origin (BindingSecurity); those of its Location do
+// (location.requireSameOrigin).
 
 // registerGlobalWindow gives the global object the members of a window that
 // it keeps from one document of the engine to the next (installFrameTree).
@@ -84,9 +85,12 @@ func registerDOMWindow(ctx *domContext, window *goja.Object, doc *html.Document)
 // The window is the frame's, and outlives doc: "The outer global proxy is
 // reused across navigations" (bindings/core/v8/window_proxy.h:75).
 func registerWindowProxy(ctx *domContext, window *goja.Object, doc *html.Document) {
+	current := func() *html.Document { return doc }
 	if ctx.engine != nil {
-		installFrameTree(ctx.vm, window, func() (*domContext, *html.Document) { return ctx, ctx.engine.currentDocument(doc) })
+		current = func() *html.Document { return ctx.engine.currentDocument(doc) }
+		installFrameTree(ctx.vm, window, func() (*domContext, *html.Document) { return ctx, current() })
 	}
+	registerWindowLocation(ctx, window, current)
 	initializeWindowProxy(ctx, window, doc)
 }
 
@@ -123,7 +127,7 @@ func (ctx *domContext) navigateWindowProxies() {
 		}
 		delete(ctx.windowProxies, doc)
 		window := proxy.(*goja.Object)
-		// An error is top's, which stays.
+		// An error is that of top or location, which stay.
 		for _, name := range window.GetOwnPropertyNames() {
 			_ = window.Delete(name)
 		}

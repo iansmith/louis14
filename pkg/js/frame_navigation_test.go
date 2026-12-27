@@ -1,10 +1,12 @@
 package js
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
 	"louis14/pkg/html"
+	"louis14/pkg/layout"
 )
 
 // The scripts of a document that comes into a frame after the page has loaded
@@ -14,6 +16,17 @@ import (
 // set, in one that script inserted, and in one inside another's new document.
 func TestFrameSrcdocSet(t *testing.T) {
 	if err := runChrome159Page(t, "frame_srcdoc_set"); err != nil {
+		t.Error(err)
+	}
+}
+
+// A srcdoc attribute with no text is one all the same: the frame shows an empty
+// document and not that of its src until the attribute is removed
+// (HTMLFrameElementBase::ParseAttribute,
+// core/html/html_frame_element_base.cc:107-133 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestFrameSrcdocEmpty(t *testing.T) {
+	if err := runChrome159Page(t, "frame_srcdoc_empty"); err != nil {
 		t.Error(err)
 	}
 }
@@ -82,8 +95,7 @@ func TestFrameNavigation_EndlessFrameDoesNotHoldPage(t *testing.T) {
 }
 
 // A document that puts itself into a frame of its own, and so on for ever,
-// ends at the limit of frames of a page (Page::MaxNumberOfFrames,
-// core/page/page.cc:908 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// ends (maxFrameLoadCost).
 func TestFrameNavigation_EndlessNestingEnds(t *testing.T) {
 	const nest = `<body><script>(function nest() {
 var frame = document.createElement("iframe");
@@ -102,9 +114,35 @@ document.body.appendChild(frame);
 		frame.ForEachFrameOwner(func(owner *html.Node) { next = owner.NestedDocument })
 		frame = next
 	}
-	if depth < 3 {
-		t.Errorf("the page has %d frames in each other, want the scripts of each to have run", depth)
+	// 100 frames in each other are what Chrome 159 loads in two seconds.
+	if depth < 100 || depth > 150 {
+		t.Errorf("the page has %d frames in each other, want more than 100 and an end", depth)
 	}
+}
+
+// A page that answers each load of its frame with another ends too
+// (maxFrameLoadCost). The frame shows the last document it was given, whose
+// scripts do not run, and its owner gets no load event for it.
+func TestFrameNavigation_EndlessLoadsEnd(t *testing.T) {
+	doc, _, err := executePageWithFrame(t, New(), waitingPage("100")+`<script>
+var frame = document.getElementById("frame"), loads = 0;
+frame.onload = () => {
+	document.body.setAttribute("data-loads", ++loads);
+	frame.srcdoc = "<body data-number=" + loads + "><script>document.body.setAttribute('data-ran', 'true')<\/script>";
+};</script>`, "<p>child")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectBodyAttr(t, doc, "data-done", "100")
+	loads := bodyAttr(t, doc, "data-loads")
+	// Chrome 159 loads some 250 of them in a second.
+	if n := bodyAttrFloat(t, doc, "data-loads"); n < 250 || n > 500 {
+		t.Errorf("the frame loaded %s documents, want more than 250 and an end", loads)
+	}
+	last := frameDocument(t, doc, "frame")
+	expectBodyAttr(t, last, "data-number", loads)
+	// Its script did not run.
+	expectBodyAttr(t, last, "data-ran", "")
 }
 
 // The exception of a script in a frame that navigated is the frame's, by the
@@ -161,5 +199,49 @@ frame.onload = () => {
 	}
 	if got := frameDocument(t, doc, "frame").Source.URL; got != testOrigin+"/dir/child.html?back" {
 		t.Errorf("the frame shows %q", got)
+	}
+}
+
+// A frame whose new source does not load asks for it in the next layout pass,
+// and not in a pass of its own for each frame of the page that script changes
+// something in. The pass ExecuteWithLayout makes after the scripts asks again.
+func TestFrame_FailedSourceMakesNoLayoutPasses(t *testing.T) {
+	doc := parseHTML(t, `<!DOCTYPE html><html class="reftest-wait"><body>
+<iframe id="frame" src="child.html"></iframe><iframe src="never.html"></iframe>
+<script>onload = () => {
+	document.getElementById("frame").src = "missing.html";
+	let frames = 0;
+	requestAnimationFrame(function step() {
+		document.body.setAttribute("data-frames", ++frames);
+		if (frames < 5) requestAnimationFrame(step);
+		else document.documentElement.classList.remove("reftest-wait");
+	});
+};</script>`)
+	var fetched []string
+	newEngine := func() *layout.LayoutEngine {
+		le := layout.NewLayoutEngine(800, 600)
+		le.SetDocumentFetcher(func(uri string) (string, string, error) {
+			if uri == "child.html" {
+				return "<p>child", "", nil
+			}
+			fetched = append(fetched, uri)
+			return "", "", errors.New("not found")
+		})
+		return le
+	}
+	first := newEngine()
+	first.Layout(doc)
+	if _, err := New().ExecuteWithLayout(doc, first, newEngine); err != nil {
+		t.Fatal(err)
+	}
+	expectBodyAttr(t, doc, "data-frames", "5")
+	missing := 0
+	for _, uri := range fetched {
+		if uri == "missing.html" {
+			missing++
+		}
+	}
+	if missing != 2 {
+		t.Errorf("missing.html was fetched %d times, want 2 (fetched %q)", missing, fetched)
 	}
 }

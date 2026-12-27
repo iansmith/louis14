@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"louis14/pkg/html"
+	urlpkg "louis14/pkg/url"
 
 	"github.com/dop251/goja"
 )
@@ -39,8 +40,9 @@ import (
 type eventLoop struct {
 	// page is the engine of the page's top-level document, and engines the
 	// engines of all its documents that have script, page first, in tree
-	// order. A frame's engine is in it from the start of its document's load
-	// until the frame is gone for good (Engine.isContextDestroyed).
+	// order (setEngines). A frame's engine is in it from the start of its
+	// document's load until the frame is gone for good
+	// (Engine.isContextDestroyed).
 	page    *Engine
 	engines []*Engine
 	// documents are the documents of the page, its own first, in tree
@@ -87,6 +89,20 @@ type eventLoop struct {
 	// loaded into a frame of the page (noteDocuments), or did until another
 	// document replaced it (currentDocument). A removed owner embeds it still.
 	frameOwners map[*html.Document]*html.Node
+	// failedFrameOwners are the frame owners whose frame the last layout pass
+	// did not give the document they name (noteDocuments).
+	failedFrameOwners map[*html.Node]bool
+
+	// documentURLs has the URL of each document that was asked for its own
+	// (domContext.documentURL).
+	documentURLs map[*html.Document]urlpkg.KURL
+	// frameLoaders has the loader of each frame script navigated, by its
+	// owner, loadProgress how far the load of each document has come, and
+	// frameLoadCost what the loads of frames have cost so far
+	// (maxFrameLoadCost).
+	frameLoaders  map[*html.Node]*frameLoader
+	loadProgress  map[*html.Document]loadProgress
+	frameLoadCost int
 
 	// styleImages holds the images the styles of each document requested, by
 	// styleImageKey (element_style_resources.go), and loadingStyleImages
@@ -107,14 +123,18 @@ const eventLoopTimeout = 10 * time.Second
 // its animation clock is, with the first layout pass as the latest frame.
 func newEventLoop(page *Engine, documentTime time.Duration, timeOrigin int64) *eventLoop {
 	return &eventLoop{
-		page:          page,
-		engines:       []*Engine{page},
-		now:           documentTime,
-		lastFrameTime: documentTime,
-		deadline:      documentTime + eventLoopTimeout,
-		timeOrigin:    timeOrigin,
-		frameOwners:   make(map[*html.Document]*html.Node),
-		styleImages:   make(map[*html.Document]map[string]*styleImage),
+		page:              page,
+		engines:           []*Engine{page},
+		now:               documentTime,
+		lastFrameTime:     documentTime,
+		deadline:          documentTime + eventLoopTimeout,
+		timeOrigin:        timeOrigin,
+		frameOwners:       make(map[*html.Document]*html.Node),
+		failedFrameOwners: make(map[*html.Node]bool),
+		documentURLs:      make(map[*html.Document]urlpkg.KURL),
+		frameLoaders:      make(map[*html.Node]*frameLoader),
+		loadProgress:      make(map[*html.Document]loadProgress),
+		styleImages:       make(map[*html.Document]map[string]*styleImage),
 	}
 }
 
@@ -159,10 +179,11 @@ func (l *eventLoop) forEachDocument(step func(doc *html.Document)) {
 }
 
 // delayedTask is a task the event loop runs at a time of its own (schedule):
-// a timer that fires, a message that arrives. It does not run once
-// executionContext, the one its engine's document had when it was made, is
-// destroyed, as a task of a document's FrameScheduler does not; a timer is
-// given the next one (Engine.resume).
+// a timer that fires, a message that arrives, a step of a frame's load. It
+// does not run once executionContext, the one its engine's document had when it
+// was made, is destroyed, as a task of a document's FrameScheduler does not; a timer is
+// given the next one (Engine.resume). A task with no engine is the loop's own
+// (newLoopTask).
 type delayedTask struct {
 	engine           *Engine
 	executionContext *html.ExecutionContext
@@ -183,6 +204,13 @@ func (t *delayedTask) compare(other *delayedTask) int {
 // newDelayedTask returns a task of e that runs step, not yet scheduled.
 func newDelayedTask(e *Engine, step func() error) delayedTask {
 	return delayedTask{engine: e, executionContext: e.doc.GetExecutionContext(), run: step, heapIndex: -1}
+}
+
+// newLoopTask returns a task of the event loop itself that runs step, not yet
+// scheduled. It enters script only through tasks of the page's engines, each
+// with a budget of its own (runTask).
+func newLoopTask(step func()) delayedTask {
+	return delayedTask{run: func() error { step(); return nil }, heapIndex: -1}
 }
 
 // delayedTaskQueue is a heap of tasks by due time, then by the order they
@@ -233,7 +261,7 @@ func (l *eventLoop) nextDelayedTask() *delayedTask {
 	l.forEachEngine((*Engine).resume)
 	for len(l.delayedTasks) > 0 {
 		task := l.delayedTasks[0]
-		if !task.engine.isContextDestroyed() && !task.executionContext.IsContextDestroyed() {
+		if task.engine == nil || !task.engine.isContextDestroyed() && !task.executionContext.IsContextDestroyed() {
 			return task
 		}
 		l.unschedule(task)
@@ -269,7 +297,12 @@ func (l *eventLoop) runReadyTask() bool {
 	}
 	l.tasksSinceTimePassed++
 	l.unschedule(task)
-	task.engine.reportException(task.engine.runTask(task.run))
+	if task.engine == nil {
+		l.notifyTaskStart()
+		_ = task.run()
+	} else {
+		task.engine.reportException(task.engine.runTask(task.run))
+	}
 	return true
 }
 

@@ -3,6 +3,7 @@ package html
 import (
 	"testing"
 
+	urlpkg "louis14/pkg/url"
 	"louis14/pkg/weborigin"
 )
 
@@ -15,8 +16,9 @@ func TestDocumentSecurityOrigin(t *testing.T) {
 		container weborigin.SecurityOrigin
 		want      weborigin.SecurityOrigin
 	}{
-		{"srcdoc", "", a, a},
-		{"srcdoc in a document of unknown origin", "", unknown, unknown},
+		{"srcdoc", urlpkg.AboutSrcdocURL, a, a},
+		{"srcdoc in a document of unknown origin", urlpkg.AboutSrcdocURL, unknown, unknown},
+		{"no URL", "", a, a},
 		{"about:blank", "about:blank", a, a},
 		{"about:blank with a fragment", "About:Blank#x", a, a},
 		{"another about: URL is opaque", "about:other", a, weborigin.Create("about:other")},

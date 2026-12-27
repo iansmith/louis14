@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"louis14/pkg/html"
+	urlpkg "louis14/pkg/url"
 	"louis14/pkg/weborigin"
 )
 
@@ -62,6 +63,12 @@ func (test *navigateFrameTest) navigate(t *testing.T, url string) {
 	}
 }
 
+// setAttribute sets the frame owner's attribute name as script does.
+func (test *navigateFrameTest) setAttribute(name, value string) {
+	test.owner.Attributes[name] = value
+	FrameOwnerAttributeSet(test.owner, name)
+}
+
 // expectShown lays the page out, and expects the frame to show the document
 // of url with an element of id, or any element if that is "", and the frames
 // to have been loaded from fetched so far.
@@ -98,11 +105,9 @@ func TestNavigateFrame_StaysUntilSourceIsSet(t *testing.T) {
 	test.expectShown(t, src, "src", src)
 	test.navigate(t, to)
 	test.expectShown(t, to, "to", src, to)
-	test.owner.Attributes["name"] = "n"
-	FrameOwnerAttributeSet(test.owner, "name")
+	test.setAttribute("name", "n")
 	test.expectShown(t, to, "to", src, to)
-	test.owner.Attributes["src"] = src
-	FrameOwnerAttributeSet(test.owner, "src")
+	test.setAttribute("src", src)
 	test.expectShown(t, src, "src", src, to, src)
 }
 
@@ -157,5 +162,55 @@ func TestNavigateFrame_SelfReferentialURL(t *testing.T) {
 	}
 	if test.engine.NavigateFrame(inner, page) || inner.NestedDocument != before {
 		t.Error("the inner frame navigated to the URL of both documents around it")
+	}
+}
+
+// A srcdoc attribute, with text or without, stands before the src, and its
+// document has the URL about:srcdoc, and the origin and the base URL of the
+// document around it, whichever document the frame had before. Each change from
+// one to the other loads (HTMLFrameElementBase::ParseAttribute,
+// core/html/html_frame_element_base.cc:107-133,
+// DocumentLoader::CalculateOrigin, core/loader/document_loader.cc:2503,
+// Document::FallbackBaseURL, core/dom/document.cc:5190 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestFrameSrcdoc_ContainerOriginAndBaseURL(t *testing.T) {
+	const src, to = "http://other.test/src.html", "http://other.test/to.html"
+	test := newNavigateFrameTest(t, map[string]string{src: `<p id="other">`, to: `<p id="to">`})
+	fetched := []string{navigateSrcURL}
+	expect := func(url, id string) *html.Document {
+		t.Helper()
+		wantOrigin, wantBase := weborigin.Create(url), url
+		if url == urlpkg.AboutSrcdocURL {
+			wantOrigin, wantBase = test.doc.SecurityOrigin(), test.doc.BaseDir
+		} else {
+			fetched = append(fetched, url)
+		}
+		test.expectShown(t, url, id, fetched...)
+		shown := test.owner.NestedDocument
+		if got := shown.SecurityOrigin(); got != wantOrigin {
+			t.Errorf("the origin of %s is %+v, want %+v", url, got, wantOrigin)
+		}
+		if got := urlpkg.CompleteURL("x", shown.BaseDir); got != urlpkg.CompleteURL("x", wantBase) {
+			t.Errorf("the base URL of %s completes x to %q", url, got)
+		}
+		return shown
+	}
+	test.setAttribute("src", src)
+	expect(src, "other")
+	for _, c := range []struct{ srcdoc, id string }{{`<p id="srcdoc">`, "srcdoc"}, {"", ""}} {
+		test.setAttribute("srcdoc", c.srcdoc)
+		first := expect(urlpkg.AboutSrcdocURL, c.id)
+		// Not this one's: srcdoc is there.
+		test.setAttribute("src", src)
+		if expect(urlpkg.AboutSrcdocURL, c.id) != first {
+			t.Errorf("srcdoc=%q: setting src loaded another document", c.srcdoc)
+		}
+		test.navigate(t, to)
+		expect(to, "to")
+		test.setAttribute("srcdoc", c.srcdoc)
+		expect(urlpkg.AboutSrcdocURL, c.id)
+		test.owner.RemoveAttribute("srcdoc")
+		FrameOwnerAttributeSet(test.owner, "srcdoc")
+		expect(src, "other")
 	}
 }

@@ -36,20 +36,10 @@ func (d *Document) CommitSecurityOrigin(container weborigin.SecurityOrigin) {
 	case strings.HasPrefix(url, "//") && !container.IsZero():
 		// The scheme is the container's.
 		d.securityOrigin = weborigin.Create(container.Protocol() + ":" + url)
-	case !urlpkg.IsAbsoluteURL(url), strings.HasPrefix(url, "/"), isAboutBlankURL(url):
+	case !urlpkg.IsAbsoluteURL(url), strings.HasPrefix(url, "/"), d.IsSrcdocDocument(),
+		urlpkg.ProtocolIs(url, "about") && urlpkg.NewKURL(url).IsAboutBlankURL():
 		d.securityOrigin = container
 	default:
 		d.securityOrigin = weborigin.Create(url)
 	}
-}
-
-// isAboutBlankURL reports whether url is about:blank, with or without a
-// query and a fragment (KURL::IsAboutBlankUrl, platform/weborigin/kurl.cc:210
-// @ feb46ee808abee961e9321277b70b55697d3f8ad and @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func isAboutBlankURL(url string) bool {
-	if end := strings.IndexAny(url, "?#"); end >= 0 {
-		url = url[:end]
-	}
-	return equalIgnoringASCIICase(url, "about:blank")
 }
