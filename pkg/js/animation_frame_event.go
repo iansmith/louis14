@@ -2,6 +2,7 @@ package js
 
 import (
 	"fmt"
+	"reflect"
 
 	"louis14/pkg/html"
 	"louis14/pkg/js/bindings"
@@ -12,14 +13,16 @@ import (
 // animationFrameEvent is what blink::TransitionEvent and AnimationEvent
 // (core/events/transition_event.h, animation_event.h @
 // feb46ee808abee961e9321277b70b55697d3f8ad) have in common. name is the
-// property's or the animation's, elapsedTime is in seconds, and animation is
-// nil for an event script gave none.
+// property's or the animation's, and elapsedTime is in seconds.
 type animationFrameEvent struct {
 	domEvent
 	name          string
 	elapsedTime   float64
 	pseudoElement string
-	animation     *html.Animation
+	// animation is that of an event of the engine's, and scriptAnimation the
+	// object script made its event with: at most one is not nil.
+	animation       *html.Animation
+	scriptAnimation goja.Value
 }
 
 // transitionEvent and animationEvent are reached through the generated
@@ -50,10 +53,23 @@ func (ev *animationFrameEvent) PseudoElementAttr() string { return ev.pseudoElem
 func (ev *animationFrameEvent) PseudoTargetAttr() bindings.CSSPseudoElement { return nil }
 
 func (ev *animationFrameEvent) AnimationAttr() bindings.Animation {
-	if ev.animation == nil {
-		return nil
+	switch {
+	case ev.scriptAnimation != nil:
+		return ev.scriptAnimation
+	case ev.animation != nil:
+		return ev.ctx.animationWrapper(ev.animation)
 	}
-	return ev.ctx.animationWrapper(ev.animation)
+	return nil
+}
+
+// isAnimation reports whether object is an Animation: one getAnimations()
+// gives, or one animate() returned.
+func isAnimation(object *goja.Object) bool {
+	switch object.ExportType() {
+	case reflect.TypeFor[*animationWrapper](), reflect.TypeFor[*animationAccessor]():
+		return true
+	}
+	return false
 }
 
 // makeAnimationFrameEvent is the part of a constructor of script's that the
@@ -64,11 +80,10 @@ func (ev *animationFrameEvent) AnimationAttr() bindings.Animation {
 func (ctx *domContext) makeAnimationFrameEvent(iface, typ string, init bindings.EventInit, name string, elapsedTime float64, pseudoElement string, animation bindings.Animation) animationFrameEvent {
 	ev := animationFrameEvent{domEvent: ctx.makeDOMEventOf(typ, init), name: name, elapsedTime: elapsedTime, pseudoElement: pseudoElement}
 	if object, ok := animation.(*goja.Object); ok {
-		wrapper, ok := object.Export().(*animationWrapper)
-		if !ok {
+		if !isAnimation(object) {
 			ctx.throwInitMemberNotConverted(iface, "animation", "Animation")
 		}
-		ev.animation = wrapper.animation
+		ev.scriptAnimation = object
 	}
 	return ev
 }
@@ -81,9 +96,9 @@ func (ctx *domContext) newAnimationFrameEvent(queued html.AnimationFrameEvent) e
 	base := ctx.makeDOMEvent(queued.EventType(), true, true, false)
 	switch queued := queued.(type) {
 	case *html.TransitionEvent:
-		return &transitionEvent{animationFrameEvent{base, queued.PropertyName, queued.ElapsedTime.InSecondsF(), queued.PseudoElement, queued.Animation}}
+		return &transitionEvent{animationFrameEvent{base, queued.PropertyName, queued.ElapsedTime.InSecondsF(), queued.PseudoElement, queued.Animation, nil}}
 	case *html.AnimationEvent:
-		return &animationEvent{animationFrameEvent{base, queued.AnimationName, queued.ElapsedTime.InSecondsF(), queued.PseudoElement, queued.Animation}}
+		return &animationEvent{animationFrameEvent{base, queued.AnimationName, queued.ElapsedTime.InSecondsF(), queued.PseudoElement, queued.Animation, nil}}
 	}
 	panic(fmt.Sprintf("js: no event interface for a %T", queued))
 }

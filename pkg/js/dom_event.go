@@ -237,7 +237,7 @@ func (ctx *domContext) constructEvent(arguments []any) event {
 // document.cc:6856-6878): an event of the interface with that name, which may
 // be a legacy one (EventFactory, bindings/core/v8/event_factory.cc, whose
 // names are in events/event_type_names.json5 and event_aliases), that is not
-// initialized. Of the interfaces louis14 has, only the three here have such a
+// initialized. Of the interfaces louis14 has, only the four here have such a
 // name, and no other name is valid.
 func (ctx *domContext) createEvent(call goja.FunctionCall) goja.Value {
 	context := failedToExecute("createEvent", "Document")
@@ -253,6 +253,8 @@ func (ctx *domContext) createEvent(call goja.FunctionCall) goja.Value {
 		ev = &customEvent{domEvent: base}
 	case "messageevent":
 		ev = &messageEvent{domEvent: base}
+	case "transitionevent":
+		ev = &transitionEvent{animationFrameEvent{domEvent: base}}
 	default:
 		ctx.throwNamedError("NotSupportedError", context+"The provided event type ('"+name+"') is invalid.")
 	}
