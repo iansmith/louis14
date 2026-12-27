@@ -113,24 +113,23 @@ func TestLinesNotBalancedByBisection(t *testing.T) {
 	})
 	// More lines than line-clamp leaves. Chrome balances those before the clamp,
 	// which changes nothing in these (paragraph_line_breaker.cc:158-187).
-	const clampBox = "display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:"
 	checkBisectedLines(t, []linePositionCase{
-		{"100px", clampBox + "2", `aaaa bb cc aaaa bb cc dd`, "100x20 |0:@0aaaa@50bb@80cc |10:@0aaaa@50bb@80cc |20:@0dd"},
-		{"80px", clampBox + "1", `aaaa bb cc`, "80x10 |0:@0aaaa@50bb |10:@0cc"},
+		{"100px", clampBox + "2", `aaaa bb cc aaaa bb cc dd`, "100x20 |0:@0aaaa@50bb@80cc |10:@0aaaa@50bb@80c… |20:@0dd"},
+		{"80px", clampBox + "1", `aaaa bb cc`, "80x10 |0:@0aaaa@50bb… |10:@0cc"},
 		{"80px", clampBox + "2", `aaaa bb cc`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
 		{"80px", clampBox + "1;display:block", `aaaa bb cc`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
 	})
-	// The same in the anonymous item of a text.
+	// The same where the text is not in a span.
 	checkLinePositions(t, []linePositionCase{
-		{"100px", "text-wrap:balance;" + clampBox + "2", `aaaa bb cc aaaa bb cc dd`, "100x20 |0:@0aaaa@50bb@80cc |10:@0aaaa@50bb@80cc |20:@0dd"},
+		{"100px", "text-wrap:balance;" + clampBox + "2", `aaaa bb cc aaaa bb cc dd`, "100x20 |0:@0aaaa@50bb@80cc |10:@0aaaa@50bb@80c… |20:@0dd"},
 		{"80px", "text-wrap:balance;" + clampBox + "2", `aaaa bb cc`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
 	})
 	// The clamp is that of a -webkit-box, and goes to the children in its
 	// formatting context (core/layout/block_layout_algorithm.cc:3619-3627 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	checkLinePositions(t, []linePositionCase{
-		{"80px", "text-wrap:balance;" + clampBox + "1", inOwnBlock, "80x10 |0:@0aaaa@50bb |10:@0cc"},
-		{"80px", "text-wrap:balance;" + clampBox + "1;display:-webkit-inline-box", inOwnBlock, "80x10 |0:@0aaaa@50bb |10:@0cc"},
+		{"80px", "text-wrap:balance;" + clampBox + "1", inOwnBlock, "80x10 |0:@0aaaa@50bb… |10:@0cc"},
+		{"80px", "text-wrap:balance;" + clampBox + "1;display:-webkit-inline-box", inOwnBlock, "80x10 |0:@0aaaa@50bb… |10:@0cc"},
 		{"80px", "text-wrap:balance;height:20px", `<div style="` + clampBox + `1;display:flex">` + inOwnBlock + `</div>`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
 		{"80px", "text-wrap:balance;height:20px", `<div style="` + clampBox + `1;display:inline-flex;width:80px">` + inOwnBlock + `</div>`, "80x20 |0:@0aaaa |10:@0bb@30cc"},
 		{"80px", "text-wrap:balance;height:20px", `<div style="` + clampBox + `1"><div style="display:flow-root">` + paragraph + `</div></div>`, "80x20 |0:@0aaaa |10:@0bb@30cc"},

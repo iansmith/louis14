@@ -188,21 +188,21 @@ func TestLinesNotScored(t *testing.T) {
 func TestScoredLinesBeforeClamp(t *testing.T) {
 	const longText = "bb ccc eeeee dddd dddd ccc a bb bb ccc bb"
 	clamp := func(lines int, content, want string) linePositionCase {
-		box := fmt.Sprintf(`<div style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:%d">`, lines)
+		box := fmt.Sprintf(`<div style="%s%d">`, clampBox, lines)
 		return linePositionCase{"100px", "height:100px", box + "<div>" + content + "</div></div>", want}
 	}
 	checkBalancedLines(t, []linePositionCase{
-		clamp(1, scoredText, "100x100 |0:@0ccc@40bb@70a |10:@0ccc@40a@60dddd |20:@0dddd"),
-		clamp(2, scoredText, "100x100 |0:@0ccc@40bb@70a |10:@0ccc@40a@60dddd |20:@0dddd"),
+		clamp(1, scoredText, "100x100 |0:@0ccc@40bb@70a… |10:@0ccc@40a@60dddd |20:@0dddd"),
+		clamp(2, scoredText, "100x100 |0:@0ccc@40bb@70a |10:@0ccc@40a@60ddd… |20:@0dddd"),
 		clamp(3, scoredText, "100x100 |0:@0ccc@40bb |10:@0a@20ccc@60a |20:@0dddd@50dddd"),
 		clamp(4, scoredText, "100x100 |0:@0ccc@40bb |10:@0a@20ccc@60a |20:@0dddd@50dddd"),
-		clamp(3, longText, "100x100 |0:@0bb@30ccc |10:@0eeeee@60dddd |20:@0dddd@50ccc@90a |30:@0bb@30bb@60ccc |40:@0bb"),
-		clamp(4, longText, "100x100 |0:@0bb@30ccc |10:@0eeeee@60dddd |20:@0dddd@50ccc@90a |30:@0bb@30bb@60ccc |40:@0bb"),
+		clamp(3, longText, "100x100 |0:@0bb@30ccc |10:@0eeeee@60dddd |20:@0dddd@50ccc@90… |30:@0bb@30bb@60ccc |40:@0bb"),
+		clamp(4, longText, "100x100 |0:@0bb@30ccc |10:@0eeeee@60dddd |20:@0dddd@50ccc@90a |30:@0bb@30bb@60ccc… |40:@0bb"),
 		clamp(5, longText, "100x100 |0:@0bb@30ccc |10:@0eeeee@60dddd |20:@0dddd@50ccc |30:@0a@20bb@50bb |40:@0ccc@40bb"),
 		clamp(8, longText, "100x100 |0:@0bb@30ccc |10:@0eeeee@60dddd |20:@0dddd@50ccc |30:@0a@20bb@50bb |40:@0ccc@40bb"),
-		clamp(2, scoredText+" eeeeee ffffff", "100x100 |0:@0ccc@40bb@70a |10:@0ccc@40a@60dddd |20:@0dddd |30:@0eeeeee |40:@0ffffff"),
-		clamp(3, scoredText+" eeeeee ffffff", "100x100 |0:@0ccc@40bb |10:@0a@20ccc@60a |20:@0dddd@50dddd |30:@0eeeeee |40:@0ffffff"),
-		clamp(4, scoredText+" eeeeee ffffff", "100x100 |0:@0ccc@40bb |10:@0a@20ccc@60a |20:@0dddd@50dddd |30:@0eeeeee |40:@0ffffff"),
+		clamp(2, scoredText+" eeeeee ffffff", "100x100 |0:@0ccc@40bb@70a |10:@0ccc@40a@60ddd… |20:@0dddd |30:@0eeeeee |40:@0ffffff"),
+		clamp(3, scoredText+" eeeeee ffffff", "100x100 |0:@0ccc@40bb |10:@0a@20ccc@60a |20:@0dddd@50dddd… |30:@0eeeeee |40:@0ffffff"),
+		clamp(4, scoredText+" eeeeee ffffff", "100x100 |0:@0ccc@40bb |10:@0a@20ccc@60a |20:@0dddd@50dddd |30:@0eeeeee… |40:@0ffffff"),
 	})
 }
 

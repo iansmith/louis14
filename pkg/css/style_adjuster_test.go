@@ -234,3 +234,61 @@ func TestAdjustStyleForSvgElement_SVGInForeignObject(t *testing.T) {
 		}
 	}
 }
+
+// TestAdjustComputedStyle_LineClamp: a vertical -webkit-box with a
+// -webkit-line-clamp computes to flow-root, a -webkit-inline-box to
+// inline-block, after the changes for its layout parent
+// (StyleAdjuster::AdjustStyleForDisplay, css/resolver/style_adjuster.cc:850-862
+// @ feb46ee808abee961e9321277b70b55697d3f8ad). Without a clamp, the block
+// equivalent of -webkit-inline-box is -webkit-box, and the other way round
+// (EquivalentBlockDisplay and EquivalentInlineDisplay, :248-356).
+func TestAdjustComputedStyle_LineClamp(t *testing.T) {
+	styles := cascadeHTML(t, `<!DOCTYPE html>
+<style>
+.box { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
+.inline-box { display: -webkit-inline-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
+</style>
+<div id="box" class="box">a</div>
+<div id="inline-box" class="inline-box">a</div>
+<div id="float" class="inline-box" style="float:left">a</div>
+<div style="display:flex"><div id="item" class="box">a</div><div id="inline-item" class="inline-box">a</div></div>
+<ruby>a<rt><div id="in-rt" class="box">a</div></rt></ruby>
+<div id="block-axis" class="box" style="-webkit-box-orient:block-axis">a</div>
+<div id="upper-case" class="box" style="display:-WEBKIT-BOX;-webkit-box-orient:VERTICAL">a</div>
+<div id="horizontal" class="box" style="-webkit-box-orient:horizontal">a</div>
+<div id="inline-axis" class="box" style="-webkit-box-orient:inline-axis">a</div>
+<div id="no-orient" style="display:-webkit-box;-webkit-line-clamp:2">a</div>
+<div id="no-clamp" class="box" style="-webkit-line-clamp:none">a</div>
+<div id="inline-no-clamp" class="inline-box" style="-webkit-line-clamp:none">a</div>
+<div style="display:flex"><div id="item-no-clamp" class="inline-box" style="-webkit-line-clamp:none">a</div></div>
+<ruby>a<rt><div id="in-rt-no-clamp" class="box" style="-webkit-line-clamp:none">a</div></rt></ruby>
+<div id="flex" class="box" style="display:flex">a</div>
+<div id="flow-root" class="box" style="display:flow-root">a</div>
+<div id="none" class="box" style="display:none">a</div>
+`, nil)
+	cases := []struct{ id, display string }{
+		{"box", "flow-root"},
+		{"inline-box", "inline-block"},
+		{"float", "flow-root"},
+		{"item", "flow-root"},
+		{"inline-item", "flow-root"},
+		{"in-rt", "inline-block"},
+		{"block-axis", "flow-root"},
+		{"upper-case", "flow-root"},
+		{"horizontal", "-webkit-box"},
+		{"inline-axis", "-webkit-box"},
+		{"no-orient", "-webkit-box"},
+		{"no-clamp", "-webkit-box"},
+		{"inline-no-clamp", "-webkit-inline-box"},
+		{"item-no-clamp", "-webkit-box"},
+		{"in-rt-no-clamp", "-webkit-inline-box"},
+		{"flex", "flex"},
+		{"flow-root", "flow-root"},
+		{"none", "none"},
+	}
+	for _, c := range cases {
+		if got, _ := styleByID(t, styles, c.id).Get("display"); got != c.display {
+			t.Errorf("#%s display = %q, want %q", c.id, got, c.display)
+		}
+	}
+}
