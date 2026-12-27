@@ -128,7 +128,8 @@ func (d *Document) SetTextAreaValue(textarea *Node, value string) {
 		return
 	}
 	d.SetTextContent(textarea, value)
-	if d.FocusedElement == textarea || d.Selection != nil && d.Selection.TextControl == textarea {
+	// As on focus, a frame's textarea takes none of this document's selection.
+	if d.isConnected(textarea) && (d.FocusedElement == textarea || d.Selection != nil && d.Selection.TextControl == textarea) {
 		end := len(textarea.Children)
 		d.Selection = textControlRange(textarea, end, end)
 	}

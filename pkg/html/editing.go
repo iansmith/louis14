@@ -63,15 +63,15 @@ func IsRootEditableElement(node *Node) bool {
 	return node != nil && node.Type == ElementNode && RootEditableElementOf(node) == node
 }
 
-// rootEditableElement returns the root editable element the range starts in:
-// the text control whose inner editor holds it, which the control stands for
-// and which is no part of an editing host around the control, else the root
-// editable element of its start container.
-func (r *Range) rootEditableElement() *Node {
+// RootEditableElement returns the root editable element of node, a node of the
+// range: the text control whose inner editor holds the range, which the
+// control stands for and which is no part of an editing host around the
+// control, else node's own.
+func (r *Range) RootEditableElement(node *Node) *Node {
 	if r.TextControl != nil {
 		return r.TextControl
 	}
-	return RootEditableElementOf(r.StartContainer)
+	return RootEditableElementOf(node)
 }
 
 // FocusElement makes element the document's focused element. Mirrors
@@ -314,7 +314,9 @@ func ParseHTMLInteger(s string) (int, bool) {
 // caret at (0, 0). An <input> is not ported: its value is not rendered.
 func (d *Document) UpdateSelectionOnFocus(element *Node) {
 	if element.HasHTMLTagName("textarea") {
-		if d.Selection == nil || d.Selection.TextControl != element {
+		// A frame's textarea, focused from this document's script, is not in
+		// this document's tree and takes none of its selection.
+		if d.isConnected(element) && (d.Selection == nil || d.Selection.TextControl != element) {
 			d.Selection = textControlRange(element, 0, 0)
 		}
 		return
@@ -322,7 +324,7 @@ func (d *Document) UpdateSelectionOnFocus(element *Node) {
 	if !IsRootEditableElement(element) {
 		return
 	}
-	if d.Selection != nil && d.Selection.rootEditableElement() == element {
+	if d.Selection != nil && d.Selection.RootEditableElement(d.Selection.StartContainer) == element {
 		return
 	}
 	d.Selection = &Range{StartContainer: element, StartOffset: 0, EndContainer: element, EndOffset: 0}
@@ -360,7 +362,7 @@ func (d *Document) SetFocusedNodeIfNeeded() {
 	if d.Selection == nil {
 		return
 	}
-	if root := d.Selection.rootEditableElement(); root != nil {
+	if root := d.Selection.RootEditableElement(d.Selection.StartContainer); root != nil {
 		d.SetFocusedElement(root)
 	}
 }

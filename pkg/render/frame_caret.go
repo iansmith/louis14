@@ -162,11 +162,7 @@ func lastTextNode(n *html.Node) *html.Node {
 func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	// The box of the text control, or of the root editable element, holds
 	// every text box of its text.
-	container := r.selectionRange.TextControl
-	if container == nil {
-		container = html.RootEditableElementOf(t)
-	}
-	root := r.nodeBoxIndex[container]
+	root := r.nodeBoxIndex[r.selectionRange.RootEditableElement(t)]
 	if root == nil {
 		return nil
 	}
