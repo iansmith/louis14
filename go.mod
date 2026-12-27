@@ -19,7 +19,6 @@ replace github.com/fogleman/gg v1.3.0 => ./third_party/gg
 replace mazarin/textshape => ../mazzy/mazarin/textshape
 
 require (
-	github.com/dlclark/regexp2/v2 v2.11.0 // indirect
 	github.com/go-sourcemap/sourcemap v2.1.3+incompatible // indirect
 	github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0 // indirect
 	github.com/google/pprof v0.0.0-20230207041349-798e818bf904 // indirect
@@ -27,6 +26,8 @@ require (
 	golang.org/x/net v0.35.0 // indirect
 )
 
-// Upstream goja and one fix: script that calls too deep gets a RangeError it
-// can catch (LOU-1588). To go once upstream has it.
-replace github.com/dop251/goja => github.com/iansmith/goja v0.0.0-20261227125417-26a27757d3dc
+// Upstream goja and fixes (LOU-1588): script that calls too deep gets a
+// RangeError it can catch, a regular expression is stopped by
+// goja.Runtime.Interrupt, matches surrogates and has no groups but
+// ECMAScript's. To go once upstream has them.
+replace github.com/dop251/goja => github.com/iansmith/goja v0.0.0-20261227135657-0869873caddc
