@@ -3284,6 +3284,7 @@ func createLineBoxEx(
 					fonts:           fonts,
 					centralBaseline: centralBaseline,
 					lineBox:         &lineBox,
+					decorations:     decoratingBoxMetadata,
 					atomicInlines: subLineAtomicInlines{
 						lineBox:               rubyLineBox,
 						relativeAvailableSize: relativeAvailableSize,
