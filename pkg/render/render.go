@@ -67,8 +67,9 @@ type Renderer struct {
 	fontCache   map[fontCacheKey]int32
 	fontCacheMu sync.Mutex
 	// fontKeys is the path and size openFont last returned a font ID for, a
-	// sized path only where no unsized one of the font got the ID: fontCache
-	// read the other way, with the instances of variable fonts (recordFont).
+	// sized path only where no unsized one of the font at that size got the
+	// ID: fontCache read the other way, with the instances of variable fonts
+	// (recordFont).
 	fontKeys map[int32]fontCacheKey
 	// faceFeatureSettings holds, per font ID openFont returned for a
 	// registered @font-face, that face's font-feature-settings descriptor —
@@ -388,7 +389,7 @@ func (r *Renderer) SetCounterStyles(rules []css.CounterStyleRule) {
 
 // openFont returns the fontID for the given path+size, opening it if needed.
 // The path is parsed into a logical (family, variant) pair before calling
-// dc.OpenTemporaryFont so that IPC-only providers (e.g. mazzy fontsvc) receive
+// OpenTemporaryFont so that IPC-only providers (e.g. mazzy fontsvc) receive
 // a resolvable family name rather than the raw filesystem path.
 //
 // Uses OpenTemporaryFont so that fontIDs returned during a single Render
@@ -401,8 +402,8 @@ func (r *Renderer) SetCounterStyles(rules []css.CounterStyleRule) {
 // The provider gives one fontID to every path of a face at one size, among
 // them the sized paths of font-size-adjust (text.IsSizedFontPath), which are
 // drawn at a size other than the one asked for. A sized path does not replace
-// an unsized path's fontKeys entry: fontRuns reads the entry for text set in
-// the font, which may not be opened again.
+// an unsized path's fontKeys entry at that size: fontRuns reads the entry for
+// text set in the font, which may not be opened again.
 //
 // An instance of a variable font is asked for each time
 // (text.FontInstances.Open) and is in neither fontCache nor tempFontIDs: its
@@ -414,7 +415,8 @@ func (r *Renderer) openFont(fontPath string, fontSize float64) int32 {
 	key := fontCacheKey{path: fontPath, size: int32(math.Round(fontSize)), openedSize: size}
 	r.fontCacheMu.Lock()
 	defer r.fontCacheMu.Unlock()
-	if metrics, ok := r.fontInstances.Open(r.dc.TextLayout(), fontPath, size); ok {
+	tl := r.dc.TextLayout()
+	if metrics, ok := r.fontInstances.Open(tl, fontPath, size); ok {
 		r.recordFont(metrics.FontID, key)
 		return metrics.FontID
 	}
@@ -422,7 +424,7 @@ func (r *Renderer) openFont(fontPath string, fontSize float64) int32 {
 		return id
 	}
 	family, variant := text.FontPathToFamilyVariant(fontPath)
-	metrics, err := r.dc.OpenTemporaryFont(family, variant, size)
+	metrics, err := text.OpenInFreeSlot(tl, tl.OpenTemporaryFont, textshape.OpenFontRequest{Family: family, Variant: variant, Size: size})
 	if err != nil {
 		return -1
 	}
@@ -440,7 +442,7 @@ func (r *Renderer) recordFont(fontID int32, key fontCacheKey) {
 	if held == key {
 		return
 	}
-	sameFont := ok && text.UnsizedFontPath(held.path) == text.UnsizedFontPath(key.path)
+	sameFont := ok && held.openedSize == key.openedSize && text.UnsizedFontPath(held.path) == text.UnsizedFontPath(key.path)
 	if !sameFont || !text.IsSizedFontPath(key.path) || text.IsSizedFontPath(held.path) {
 		if r.fontKeys == nil {
 			r.fontKeys = make(map[int32]fontCacheKey)

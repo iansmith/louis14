@@ -8,8 +8,9 @@ import (
 
 // maxOpenFontInstances is how many of the font provider's textshape.MaxFonts
 // slots the instances of variable fonts take at most. Animated settings make
-// an instance for each frame, and a font that is opened like any other keeps
-// its slot for the life of the process (openFontAtSize).
+// an instance for each frame, and without a limit they would fill the
+// provider. Another font takes an instance's slot when it has no free one
+// (OpenInFreeSlot).
 //
 // no Blink analog: Blink's font cache has no fixed number of slots.
 const maxOpenFontInstances = textshape.MaxFonts / 4
@@ -74,19 +75,32 @@ func (f *FontInstances) Open(tl textshape.TextLayout, fontPath string, size int3
 	return instance.metrics, true
 }
 
-// openFontInstance opens the font of key in tl. While every slot of the
-// provider is taken, the oldest instance gives its own up.
+// openFontInstance opens the font of key in tl.
 func openFontInstance(tl textshape.TextLayout, key fontIDKey) (textshape.FontMetrics, error) {
 	family, variant := FontPathToFamilyVariant(key.path)
 	request := textshape.OpenFontRequest{
 		Family: family, Variant: variant, Size: key.size, Variations: fontVariationsOfPath(key.path),
 	}
-	for {
-		metrics, err := tl.OpenTemporaryFont(request)
-		if err == nil || !isFontSlotsExhausted(err) || !closeOldestFontInstance(tl) {
-			return metrics, err
-		}
+	return openInFreeSlot(tl, tl.OpenTemporaryFont, request)
+}
+
+// OpenInFreeSlot opens the font of request, which is no instance of a variable
+// font, with open, a method of tl. While every slot of the provider is taken,
+// the oldest instance gives its own up.
+func OpenInFreeSlot(tl textshape.TextLayout, open func(textshape.OpenFontRequest) (textshape.FontMetrics, error), request textshape.OpenFontRequest) (textshape.FontMetrics, error) {
+	openFontInstancesMu.Lock()
+	defer openFontInstancesMu.Unlock()
+	return openInFreeSlot(tl, open, request)
+}
+
+// openInFreeSlot is OpenInFreeSlot for a caller that holds
+// openFontInstancesMu.
+func openInFreeSlot(tl textshape.TextLayout, open func(textshape.OpenFontRequest) (textshape.FontMetrics, error), request textshape.OpenFontRequest) (textshape.FontMetrics, error) {
+	metrics, err := open(request)
+	for err != nil && isFontSlotsExhausted(err) && closeOldestFontInstance(tl) {
+		metrics, err = open(request)
 	}
+	return metrics, err
 }
 
 // closeOldestFontInstance closes the instance that was not used for the

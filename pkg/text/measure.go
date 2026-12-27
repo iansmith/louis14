@@ -241,11 +241,8 @@ func openFontAtSize(fontPath string, fontSize float64) textshape.FontMetrics {
 		return m
 	}
 	family, variant := FontPathToFamilyVariant(fontPath)
-	metrics, err := getLayout().OpenFont(textshape.OpenFontRequest{
-		Family:  family,
-		Variant: variant,
-		Size:    size,
-	})
+	tl := getLayout()
+	metrics, err := OpenInFreeSlot(tl, tl.OpenFont, textshape.OpenFontRequest{Family: family, Variant: variant, Size: size})
 	if err != nil {
 		if isFontSlotsExhausted(err) {
 			fontSlotsExhaustedOnce.Do(func() {
@@ -294,8 +291,10 @@ func (fc FontConfig) WithStyle(s *css.Style) FontConfig {
 // variable @font-face font on its axes besides the FontSelectionRequest and
 // the size (FontFallbackList.getFontPlatformData): font-variation-settings,
 // font-optical-sizing, and whether font-style is the keyword `italic`
-// (Blink's FontDescription::VariationSettings, FontOpticalSizing and
-// GetStyleSyntax). Optical sizing takes the size of WithFontSizeAdjust.
+// (FontDescription::VariationSettings, FontOpticalSizing and GetStyleSyntax,
+// platform/fonts/font_description.h:356, :289 and :245 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Optical sizing takes the size of
+// WithFontSizeAdjust.
 func (fc FontConfig) withVariations(s *css.Style) FontConfig {
 	// Only an @font-face font is placed on its axes, so a document without a
 	// variable one does not read the properties for each font it resolves.
@@ -878,7 +877,8 @@ func FontXHeightFromFont(fontSize float64, fontPath string) float64 {
 	return float64(m.XHeight) / 64.0
 }
 
-// fontCacheKeyPrecision is Blink's FontCacheKey::PrecisionMultiplier.
+// fontCacheKeyPrecision is FontCacheKey::PrecisionMultiplier (platform/fonts/
+// font_cache_key.h:131 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 const fontCacheKeyPrecision = 100
 
 // variedHeight is the height that metric reads from the typeface of a varied
