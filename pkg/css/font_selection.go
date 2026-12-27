@@ -244,7 +244,9 @@ func convertFontStretch(value string) fontselection.FontSelectionValue {
 }
 
 // isAngleWithinLimits is css_parsing_utils::IsAngleWithinLimits
-// (css_parsing_utils.cc:6452-6461): an oblique angle is within ±90deg.
+// (css_parsing_utils.cc:6406-6415 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :6452-6461 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): an oblique angle is
+// within ±90deg.
 func isAngleWithinLimits(degrees float64) bool {
 	return degrees >= -90 && degrees <= 90
 }
