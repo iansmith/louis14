@@ -734,12 +734,7 @@ func measureWidth(text string, fontSize float64, fontPath string, features []tex
 	m := openFont(fontPath, fontSize)
 	var w float64
 	if !SubpixelPositioning() {
-		shaper := horizontalGlyphShaper(fontSize, features)
-		glyphs, ok := shaper.shape(fontPath, text, false)
-		if !ok {
-			glyphs = shaper.notdefGlyphs(fontPath, text, 0, false)
-		}
-		w = sumAdvances(glyphs)
+		w = sumAdvances(horizontalGlyphShaper(fontSize, features).shapeOrNotdef(fontPath, text))
 	} else if m.FontID < 0 {
 		w = math.Round(float64(len(text)) * fontSize * unopenedAdvanceRatio)
 	} else if adv, err := getLayout().MeasureText(textshape.ShapingParams{

@@ -66,7 +66,8 @@ func (p paragraphLineBreaker) attemptParagraphBalancing(availableWidth layoutuni
 // space (EstimateNumLines, :126-140).
 func (p paragraphLineBreaker) isLongerThan(maxLines int, availableWidth layoutunit.LayoutUnit) bool {
 	data := p.lb.itemsData
-	spaceWidth := data.shaper.fontOf(data.ContainerStyle).shape(" ", 0).Width
+	font := data.shaper.fontOf(data.ContainerStyle)
+	spaceWidth := font.font.ShapeSpace(font.description).Width
 	if spaceWidth <= 0 {
 		return false // "Can't estimate without space glyph".
 	}

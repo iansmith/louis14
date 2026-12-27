@@ -5,7 +5,9 @@ import (
 	"sync"
 
 	"louis14/pkg/css"
+	"louis14/pkg/geometry"
 
+	"github.com/go-text/typesetting/language"
 	"mazarin/textshape"
 )
 
@@ -176,6 +178,25 @@ func (f *Font) TextAutoSpaceInlineSize(description FontDescription) float64 {
 		platformData: fontPlatformData{f.FontPathForCharacter(kSpace), description.Size, description.Orientation},
 		ideographic:  new(ideographicAdvance),
 	}.TextAutoSpaceInlineSize()
+}
+
+// ShapeSpace is the space of the primary font at the description's size, which
+// tab stops are measured with: no small capital, without the description's
+// features and without letter and word spacing, and with its horizontal advance
+// in upright vertical text too (SimpleFontData::SpaceWidth and SpaceGlyph,
+// platform/fonts/simple_font_data.h:149-150, set at simple_font_data.cc:239-241
+// and read by Font::TabWidth, font.cc:404-426 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). It is a shape result, where Blink
+// returns a float: the run of a tab takes the glyph and the font from it too.
+func (f *Font) ShapeSpace(description FontDescription) *ShapeResult {
+	const space = string(kSpace)
+	path := f.FontPathForCharacter(kSpace)
+	result := newShapeResult(0, len(space), geometry.DirectionLTR)
+	result.insertRun(ShapeResultRun{
+		FontPath: path, FontSize: description.Size, NumCharacters: len(space), script: language.Common,
+		Glyphs: horizontalGlyphShaper(description.Size, nil).shapeOrNotdef(path, space),
+	})
+	return result
 }
 
 // kSmallCapsFontSizeMultiplier is Blink's (platform/fonts/

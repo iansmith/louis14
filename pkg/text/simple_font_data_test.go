@@ -1,6 +1,7 @@
 package text
 
 import (
+	"fmt"
 	"os"
 	"testing"
 
@@ -275,5 +276,54 @@ func TestEmHeightOverAdjustment(t *testing.T) {
 		if got := EmHeightOverAdjustment(tc.size, tc.path, nil, tc.central); got != tc.want {
 			t.Errorf("%s: EmHeightOverAdjustment = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// ShapeSpace is the space glyph of the font, whatever the caps, the features and
+// the orientation are, and what was shaped before it: a space among small
+// capitals is one, at 0.7 of the size, and one of upright vertical text is as
+// long as a line is high.
+func TestFont_ShapeSpace(t *testing.T) {
+	path := bundled("LiberationSerif-Regular.ttf")
+	glyph := uint32(GlyphForCharacter(path, 17, ' '))
+	if glyph == 0 {
+		t.Fatal("test premise: the font has no space")
+	}
+	for subpixel, width := range map[bool]float64{true: 4.25, false: 4} { // a quarter of an em
+		for _, spaceFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("subpixel positioning %v, space first %v", subpixel, spaceFirst), func(t *testing.T) {
+				t.Cleanup(SetSubpixelPositioning(subpixel))
+				font := DefaultFontConfig().NewFontForPath(path).withVariantCaps(FontVariantCapsUnicase, false)
+				for _, orientation := range []css.FontOrientation{css.FontOrientationHorizontal, css.FontOrientationVerticalUpright} {
+					description := FontDescription{Size: 17, Features: tags("smcpc2scvert"), Orientation: orientation}
+					for _, space := range []bool{spaceFirst, !spaceFirst, spaceFirst} {
+						if !space {
+							checkCaps(t, font, description, " ", []capsRun{{1, 12, " ", "smcpc2scvert", nil}})
+							if got := font.MeasureText(" ", 17, nil).Float64(); got != 3 {
+								t.Errorf("a space among small capitals is %v wide, want 3", got)
+							}
+							continue
+						}
+						got := font.ShapeSpace(description)
+						checkConsistency(t, got)
+						if len(got.Runs) != 1 || len(got.Runs[0].Glyphs) != 1 {
+							t.Fatalf("runs %+v, want one of one glyph", got.Runs)
+						}
+						if run := got.Runs[0]; run.FontPath != path || run.FontSize != 17 || run.Glyphs[0].Glyph != glyph || got.Width != width {
+							t.Errorf("glyph %d of %s at %v, %v wide; want %d of %s at 17, %v wide", run.Glyphs[0].Glyph, run.FontPath, run.FontSize, got.Width, glyph, path, width)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+// The space of a font that cannot be opened has the width that all its
+// characters are taken to have.
+func TestFont_ShapeSpaceOfUnopenedFont(t *testing.T) {
+	font := DefaultFontConfig().NewFontForPath("LOU1313-NoSuchFont.ttf")
+	if got, want := font.ShapeSpace(FontDescription{Size: 20}).Width, 20*unopenedAdvanceRatio; got != want {
+		t.Errorf("the space is %v wide, want %v", got, want)
 	}
 }

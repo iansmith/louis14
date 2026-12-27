@@ -775,6 +775,16 @@ func (s glyphShaper) shape(fontPath, text string, rtl bool) ([]ShapeResultGlyph,
 	return s.shapeRounded(fontPath, params)
 }
 
+// shapeOrNotdef is shape without rtl, with a .notdef glyph for each
+// character where the font cannot be opened or shaped with.
+func (s glyphShaper) shapeOrNotdef(fontPath, text string) []ShapeResultGlyph {
+	glyphs, ok := s.shape(fontPath, text, false)
+	if !ok {
+		glyphs = s.notdefGlyphs(fontPath, text, 0, false)
+	}
+	return glyphs
+}
+
 // notdefAdvance is the advance of fontPath's .notdef glyph, for c.
 func (s glyphShaper) notdefAdvance(fontPath string, c rune) float64 {
 	if glyphs, ok := s.shape(fontPath, notdefProbe, false); ok && len(glyphs) > 0 {

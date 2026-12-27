@@ -6813,13 +6813,13 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []emp
 // bare number is that many space-character widths (CSS Text 3 §4.2).
 // Only an ellipsis is drawn with it: other tabs are fragments of their own, as
 // wide as layout made them (Box.TextShapeResult).
-func (r *Renderer) tabStopIntervalPx(layer *PaintLayer, fontID int32) float64 {
+func (r *Renderer) tabStopIntervalPx(layer *PaintLayer) float64 {
 	tabSizeVal := layer.TabSize
 	var tabStopPx float64
 	if layer.TabSizeIsLength {
 		tabStopPx = tabSizeVal
 	} else {
-		spaceW := r.measureTextStr(" ", fontID, layer.featureInputs())
+		spaceW := r.fontOfLayer(layer).ShapeSpace(text.FontDescription{Size: layer.FontSize}).Width
 		if spaceW <= 0 {
 			spaceW = layer.FontSize
 		}
@@ -6861,7 +6861,7 @@ func lineStartX(box *layout.Box) float64 {
 // start (containing block's content edge), lineStart. The text is drawn on dc
 // from x on, with its baseline at baselineY.
 func (r *Renderer) drawTextWithTabs(dc textshape.DrawContext, layer *PaintLayer, str string, fontID int32, x, baselineY, lineStart float64) {
-	tabStopPx := r.tabStopIntervalPx(layer, fontID)
+	tabStopPx := r.tabStopIntervalPx(layer)
 	segments := strings.Split(str, "\t")
 	for i, seg := range segments {
 		if seg != "" {
