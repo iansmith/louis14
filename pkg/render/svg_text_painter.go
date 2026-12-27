@@ -255,8 +255,9 @@ func (tp *svgTextPainter) paintFragment(fragment *svg.SVGTextFragment, font *svg
 		}
 		shadowLayer := *font.layer
 		shadowLayer.TextShadows = rs.shadows
-		segBox := layout.Box{Text: rs.text, X: rs.x, Y: fragment.Y - font.ascent}
-		r.drawTextShadows(&shadowLayer, rs.text, &segBox, font.fontID, font.ascent)
+		r.drawTextShadows(&shadowLayer, func(dc textshape.DrawContext, offset textshape.Point) {
+			r.drawTextRunsWithSpacing(dc, rs.text, font.fontID, rs.x+offset.X, math.Round(fragment.Y)+offset.Y, font.layer)
+		})
 	}
 
 	for _, rs := range resolved {

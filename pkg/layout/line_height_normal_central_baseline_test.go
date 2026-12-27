@@ -31,3 +31,34 @@ func TestLineHeightNormal_CentralBaselineUsesFontLineSpacing(t *testing.T) {
 		}
 	}
 }
+
+// A line's baseline is the one of its container's style, whatever the
+// orientation of the text on it (InlineLayoutAlgorithm's and
+// LogicalLineBuilder's baseline_type_, core/layout/inline/
+// inline_layout_algorithm.cc:267 and logical_line_builder.cc:105 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): a smaller span is centred in a
+// line of text-orientation: mixed, also when all of the line's text is
+// sideways or of a script written vertically. The offsets are those of
+// Chrome 159.
+func TestLineBaselineIsTheContainers(t *testing.T) {
+	const container = "font:40px/80px Ahem;height:200px;writing-mode:"
+	for _, c := range []struct {
+		name, container, span, text string
+		want                        float64
+	}{
+		{"mixed", "vertical-rl", "", "x", 30},
+		{"sideways span", "vertical-rl", "text-orientation:sideways", "x", 30},
+		{"sideways span, vertical-lr", "vertical-lr", "text-orientation:sideways", "x", 30},
+		{"Mongolian", "vertical-rl", "", "\u182D", 30},
+		{"sideways container", "vertical-rl;text-orientation:sideways", "", "x", 24},
+	} {
+		root := layoutRootTestHTML(t, `<body style="margin:0"><div style="position:absolute;left:0;top:0;`+container+c.container+
+			`"><span style="font-size:20px;line-height:20px;`+c.span+`">`+c.text+`</span></div>`)
+		box := findTextBox(root, c.text)
+		if box == nil {
+			t.Errorf("%s: no box for the text: %v", c.name, paintedTextRuns(root))
+		} else if box.X != c.want {
+			t.Errorf("%s: the text is at x %v, want %v", c.name, box.X, c.want)
+		}
+	}
+}

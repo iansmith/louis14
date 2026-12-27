@@ -3649,8 +3649,8 @@ func isSupportedDeclaration(property, value string) bool {
 }
 
 // supportsOnlyValueCheck is the value check @supports makes for a property
-// whose value the declaration parser keeps unchecked: the position
-// keywords, and the color longhands isColorProperty does not name. Blink
+// whose value the declaration parser keeps unchecked: the position and
+// overlay keywords, and the color longhands isColorProperty does not name. Blink
 // parses each with ConsumeColor, accent-color after trying auto
 // (OutlineColor and AccentColor::ParseSingleValue,
 // core/css/properties/longhands/longhands_custom.cc:7529-7548 @
@@ -3665,6 +3665,8 @@ func supportsOnlyValueCheck(property, value string) bool {
 			return true
 		}
 		return false
+	case "overlay":
+		return strings.EqualFold(value, overlayNone) || strings.EqualFold(value, overlayAuto)
 	case "accent-color":
 		return strings.EqualFold(value, "auto") || isValidColorValue(value)
 	case "outline-color", "text-decoration-color", "text-emphasis-color":
@@ -3768,6 +3770,7 @@ var supportedCSSProperties = map[string]struct{}{
 	// Layout
 	"display":              {},
 	"position":             {},
+	"overlay":              {},
 	"top":                  {},
 	"right":                {},
 	"bottom":               {},

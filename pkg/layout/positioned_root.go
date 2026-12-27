@@ -436,9 +436,13 @@ func resolvePositionedRootOffset(
 // container's overflow still ends at its children's border boxes
 // (ScrollableOverflowCalculator's type doc).
 //
-// The view's fixed-position children are not in it (Blink's is_view_):
-// louis14 keeps them in the root fragment, whose own scrollable overflow
-// leaves them out (updateScrollableOverflow).
+// The view's other children are the boxes louis14 keeps in the root fragment,
+// whose own scrollable overflow leaves them out (updateScrollableOverflow).
+// Those of the top layer (LayoutInputNode.HoldsForLayoutView) count here,
+// without the root's transform and clip; a fixed-position one never does
+// (is_view_ in ScrollableOverflowCalculator::AddChild, core/layout/
+// scrollable_overflow_calculator.h:44-51 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func layoutViewScrollableOverflow(layoutView *LayoutView, root *PhysicalFragment, rootOffset, rootRelative PhysicalOffset, rootWDM WritingDirectionMode) geometry.PhysicalRect {
 	viewContent := layoutView.OverflowClipRect()
 	viewWDM := layoutView.WritingDirection()
@@ -456,6 +460,13 @@ func layoutViewScrollableOverflow(layoutView *LayoutView, root *PhysicalFragment
 	}
 	offset := geometry.PhysicalOffsetFromF64Round(rootOffset.X+rootRelative.X, rootOffset.Y+rootRelative.Y)
 	c.AddChild(root, offset)
+	contentOffset := offset.Add(root.contentOrigin())
+	for _, child := range root.Children {
+		if child.Fragment != nil && root.LayoutNode.HoldsForLayoutView(child.Fragment.LayoutNode) &&
+			child.Fragment.Style.GetPosition() != css.PositionFixed {
+			c.AddChild(child.Fragment, contentOffset.Add(child.Offset))
+		}
+	}
 	if !rootIsOutOfFlow(root.Style) {
 		inlineSize := ToLogicalSize(viewContent.Size, rootWDM.WM).InlineSize
 		margins := ToPhysicalEdges(ResolveMargins(root.Style, rootWDM, inlineSize), rootWDM)

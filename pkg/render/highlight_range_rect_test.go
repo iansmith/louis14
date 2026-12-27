@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 
 	"louis14/pkg/html"
@@ -534,8 +535,8 @@ func imageDifference(a, b *image.RGBA) image.Rectangle {
 // A range's edge inside a grapheme cluster is painted at an edge of the
 // cluster.
 //
-// Its end is painted at the cluster's end, whatever paints it, so the range
-// paints as one that ends there does: a part's edges are
+// Its end is painted at the cluster's end, whatever paints it, so up to there
+// the range paints as one that ends there does: a part's edges are
 // ShapeResult::CaretPositionForOffset with AdjustMidCluster::kToEnd (the
 // HighlightPainter constructor's edges_info_,
 // core/paint/highlight_painter.cc:516-548 @
@@ -544,6 +545,14 @@ func imageDifference(a, b *image.RGBA) image.Rectangle {
 // FragmentItem::LocalRect, whose LineLeftAndRightForOffsets
 // (core/layout/inline/fragment_item.cc:1169-1236 @ feb46ee8; :1132-1199 @
 // a9f50e52) moves the end the same way.
+//
+// Beyond it a selection painted alone is the same too. Under ::target-text and
+// ::highlight() the next part starts there, but its text is cut from the offset
+// inside the cluster and then takes in the glyphs it cuts
+// (ShapeResultView::ExpandRangeToIncludePartialGlyphs, called at
+// highlight_painter.cc:997-1008 @ feb46ee8), so ink of the cluster that reaches
+// out of it shows there in the originating color. Chrome 159 paints
+// the reordered vowel sign so, whose ka overhangs its advance.
 //
 // Its start is two edges. The background starts at the cluster's start:
 // LineLeftAndRightForOffsets moves the start with AdjustMidCluster::kToStart
@@ -590,7 +599,19 @@ func TestHighlightRangeRect_EdgeInsideAClusterIsAtTheClusterEdge(t *testing.T) {
 			}
 			t.Run(fmt.Sprintf("%s/%s/end", kind, text.name), func(t *testing.T) {
 				got, want := page(t, 0, 1), page(t, 0, 2)
-				bounds(t, want, inlineLayerLime, "highlight over the cluster")
+				edge := bounds(t, want, inlineLayerLime, "highlight over the cluster").Max.X
+				if kind != "selection" {
+					// From the pixel of the edge on, the next part has the
+					// cluster's ink too, in the text's own color.
+					cluster, _ := highlightTextPage(t, kind, text.family, "blue", strings.TrimSuffix(text.text, "X"), 0, 0)
+					for y := range want.Rect.Dy() {
+						for x := edge; x < want.Rect.Dx(); x++ {
+							under, light := want.RGBAAt(x, y), int(cluster.RGBAAt(x, y).G)
+							through := func(v uint8) uint8 { return uint8(int(v) * light / 255) }
+							want.SetRGBA(x, y, color.RGBA{through(under.R), through(under.G), through(under.B), 255})
+						}
+					}
+				}
 				if diff := imageDifference(got, want); !diff.Empty() {
 					t.Errorf("the range that ends inside the cluster is not painted as the one that ends at its end: the images differ within %v", diff)
 				}

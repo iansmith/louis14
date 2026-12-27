@@ -598,6 +598,10 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 	case "legend":
 		style.Set("display", "block")
 		expandShorthand(style, "padding-inline", "2px")
+	case "iframe":
+		// Blink html.css:1764-1766 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b:
+		//   iframe { border: 2px inset }
+		expandShorthand(style, "border", "2px inset")
 	}
 
 	applyPopoverUserAgentStyles(node, style)
@@ -695,6 +699,18 @@ func applyPopoverUserAgentStyles(node *html.Node, style *Style) {
 	}
 }
 
+// applyPopoverBackdropUserAgentStyles applies the normal declarations of the
+// UA sheet's rules for
+// [popover]:-internal-popover-in-top-layer::backdrop
+// (core/html/resources/html.css:2012-2017 and :2030-2033 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The second also has
+// pointer-events: none !important.
+func applyPopoverBackdropUserAgentStyles(style *Style) {
+	style.Set("position", "fixed")
+	expandShorthand(style, "inset", "0px")
+	style.Set("background-color", "transparent")
+}
+
 // applyDetailsSummaryUserAgentStyles applies the rules of the UA sheet for
 // details > summary:first-of-type, if they match node, and returns whether
 // they do (core/html/resources/html.css:1925-1933 @
@@ -761,6 +777,15 @@ func layerPriority(layerName string, layerOrder []string) int {
 //	  overflow-clip-margin: content-box !important;
 //	}
 //
+// and @ feb46ee808abee961e9321277b70b55697d3f8ad:
+//
+//	dialog, [popover] { overlay: none !important; }          (:2039-2041)
+//	dialog:modal, [popover]:popover-open {                    (:2046-2048)
+//	  overlay: auto !important;
+//	}
+//
+// No dialog is modal here (html.TopLayerReason).
+//
 // `overflow` sets both longhands, so an author overflow-x/-y is overridden
 // too.
 //
@@ -781,6 +806,14 @@ func applyUserAgentImportantStyles(node *html.Node, style *Style) []string {
 			style.Set(p, "clip")
 		}
 		style.Set("overflow-clip-margin", "content-box")
+	}
+	if isPopover := hasAttribute(node, "popover"); isPopover || node.HasHTMLTagName("dialog") {
+		set = append(set, "overlay")
+		overlay := overlayNone
+		if isPopover && node.IsPopoverOpen {
+			overlay = overlayAuto
+		}
+		style.Set("overlay", overlay)
 	}
 	return set
 }
@@ -1957,6 +1990,11 @@ func ApplyStylesAndTransitionsToDocument(doc *html.Document, viewportWidth, view
 func applyStylesToDocument(doc *html.Document, viewportWidth, viewportHeight float64, fs FontSelector, runsTransitions bool) map[*html.Node]*Style {
 	resolver := newDocumentStyleResolver(doc, viewportWidth, viewportHeight, fs, runsTransitions)
 	resolver.applyStylesToNode(doc.Root, nil)
+	// PostStyleUpdateScope::Apply (core/css/post_style_update_scope.cc:55 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	doc.RemoveFinishedTopLayerElements(func(element *html.Node) bool {
+		return resolver.styles[element].OverlayCSSValue() == overlayAuto
+	})
 	return resolver.styles
 }
 
@@ -2405,6 +2443,15 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 		originating = parentStyles[0]
 	}
 
+	isBackdrop := pseudoElement == html.PseudoIDBackdrop
+	if isBackdrop && originating.IsRenderedInTopLayer() {
+		finalStyle.topLayerElement = node
+	}
+	isPopoverBackdrop := isBackdrop && node.IsPopoverInTopLayer()
+	if isPopoverBackdrop {
+		applyPopoverBackdropUserAgentStyles(finalStyle)
+	}
+
 	// Collect the matching rules for this pseudo-element, in cascade order:
 	// layer, specificity, scope proximity
 	collector := elementRuleCollector{
@@ -2543,6 +2590,12 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	}
 	applyRules(allRules, false, cascadeRankAuthorNormal)
 	applyRules(importantCascadeOrder(allRules), true, cascadeRankAuthorImportant)
+	if isPopoverBackdrop {
+		// The !important declaration of applyPopoverBackdropUserAgentStyles'
+		// rules.
+		finalStyle.Set("pointer-events", "none")
+		importantProps["pointer-events"] = true
+	}
 
 	// CSS Pseudo-4 §4.4: the ::marker pseudo-element only accepts the
 	// marker-allowed property subset, and the UA stylesheet sets specific
@@ -4531,6 +4584,35 @@ func addHTMLLengthToStyle(style *Style, property, value string) {
 	style.Set(property, strconv.FormatFloat(d.Value, 'g', -1, 64)+unit)
 }
 
+// applyAlignmentAttributeToStyle maps the align attribute of embedded content
+// to float and vertical-align, ASCII case-insensitively
+// (HTMLElement::ApplyAlignmentAttributeToStyle, core/html/html_element.cc:1136
+// @ feb46ee808abee961e9321277b70b55697d3f8ad). louis14 lays
+// -webkit-baseline-middle out as baseline.
+func applyAlignmentAttributeToStyle(style *Style, value string) {
+	verticalAlign := ""
+	switch v := asciiToLower(value); v {
+	case "left", "right":
+		style.Set("float", v)
+		verticalAlign = "top"
+	case "top":
+		verticalAlign = "top"
+	case "middle", "center":
+		verticalAlign = "-webkit-baseline-middle"
+	case "bottom":
+		verticalAlign = "baseline"
+	case "texttop":
+		verticalAlign = "text-top"
+	case "absmiddle", "abscenter":
+		verticalAlign = "middle"
+	case "absbottom":
+		verticalAlign = "bottom"
+	}
+	if verticalAlign != "" {
+		style.Set("vertical-align", verticalAlign)
+	}
+}
+
 // applyAspectRatioToStyle sets the presentational hint
 // `aspect-ratio: auto w / h` (HTMLElement::ApplyAspectRatioToStyle,
 // core/html/html_element.cc:1082-1098 @
@@ -4559,9 +4641,9 @@ func applyPresentationalAttributes(node *html.Node, style *Style) {
 	// through the aspect ratio correctly.
 	if val, ok := node.GetAttribute("width"); ok {
 		switch node.TagName {
-		case "img":
+		case "img", "iframe", "embed", "object":
 			addHTMLLengthToStyle(style, "width", val)
-		case "table", "td", "th", "col", "colgroup", "input", "object", "embed", "hr":
+		case "table", "td", "th", "col", "colgroup", "input", "hr":
 			if strings.HasSuffix(val, "%") {
 				style.Set("width", val)
 			} else {
@@ -4580,9 +4662,9 @@ func applyPresentationalAttributes(node *html.Node, style *Style) {
 	// to determine block-size from an author-set inline-size.
 	if val, ok := node.GetAttribute("height"); ok {
 		switch node.TagName {
-		case "img":
+		case "img", "iframe", "embed", "object":
 			addHTMLLengthToStyle(style, "height", val)
-		case "table", "td", "th", "tr", "input", "object", "embed":
+		case "table", "td", "th", "tr", "input":
 			if strings.HasSuffix(val, "%") {
 				style.Set("height", val)
 			} else {
@@ -4633,10 +4715,29 @@ func applyPresentationalAttributes(node *html.Node, style *Style) {
 				style.Set("text-align", val)
 			}
 		}
-		// table/img align="center" → auto margins
-		if val == "center" && (node.TagName == "table" || node.TagName == "img") {
+		// table align="center" → auto margins
+		if val == "center" && node.TagName == "table" {
 			style.Set("margin-left", "auto")
 			style.Set("margin-right", "auto")
+		}
+		// CollectStyleForPresentationAttribute of HTMLImageElement
+		// (core/html/html_image_element.cc:183), HTMLIFrameElement
+		// (html_iframe_element.cc:146) and HTMLPlugInElement, for <embed> and
+		// <object> (html_plugin_element.cc:532), all @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+		switch node.TagName {
+		case "img", "iframe", "embed", "object":
+			applyAlignmentAttributeToStyle(style, val)
+		}
+	}
+
+	// <iframe frameborder>: a value that is zero as a loose integer, or is
+	// no integer, takes the border away
+	// (HTMLIFrameElement::CollectStyleForPresentationAttribute, core/html/
+	// html_iframe_element.cc:182 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	if val, ok := node.GetAttribute("frameborder"); ok && node.TagName == "iframe" {
+		if n, ok := html.ParseHTMLInteger(val); !ok || n == 0 {
+			expandShorthand(style, "border-width", "0px")
 		}
 	}
 

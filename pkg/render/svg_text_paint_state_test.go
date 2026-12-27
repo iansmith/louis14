@@ -259,6 +259,31 @@ func TestSVGText_WiderThanAnEffectBuffer(t *testing.T) {
 	}
 }
 
+// A shadow is its offset away from the glyphs as they are painted, whose
+// baseline is on a whole pixel, and not from where the baseline was: here
+// 0.3px down, which moves no pixel, so all of the shadow is under the text.
+func TestSVGText_ShadowIsPlacedFromTheGlyphs(t *testing.T) {
+	img := render.RenderPage(t, `<!DOCTYPE html><style>body{margin:0}svg{display:block}</style>
+<svg width="60" height="60"><text x="20" y="36.4" style="font:20px Ahem;text-shadow:0 0.3px blue" fill="green">X</text></svg>`, 60, 60)
+	wantPixel(t, img, 30, 30, canvasGreen, "the text")
+	if blue := pixelBounds(img, func(c color.RGBA) bool { return c.B > c.G }); !blue.Empty() {
+		t.Errorf("the shadow shows at %v, want it under the text", blue)
+	}
+}
+
+// TestSVGText_ShadowIsPlacedFromTheGlyphs for upright text painted as strings.
+func TestUprightText_ShadowIsPlacedFromTheGlyphs(t *testing.T) {
+	img := render.RenderPage(t, `<!DOCTYPE html><style>
+@font-face { font-family: a; src: url(Ahem.ttf) }
+body { margin: 0 }
+div { position: absolute; left: 20px; top: 20.4px; font: 20px/20px a; letter-spacing: 5px; color: green; writing-mode: vertical-rl; text-orientation: upright; text-shadow: 0 0.3px blue }
+</style><div>X</div>`, 60, 60)
+	wantPixel(t, img, 30, 30, canvasGreen, "the text")
+	if blue := pixelBounds(img, func(c color.RGBA) bool { return c.B > c.G }); !blue.Empty() {
+		t.Errorf("the shadow shows at %v, want it under the text", blue)
+	}
+}
+
 // renderGreenBoxClippedBy renders a green 120×120 box with clip-path:
 // url(#c), the <clipPath id="c"> being in svgContent.
 func renderGreenBoxClippedBy(t *testing.T, svgContent string) *image.RGBA {

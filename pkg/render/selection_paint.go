@@ -844,6 +844,7 @@ type highlightPainter struct {
 	r      *Renderer
 	layer  *PaintLayer // the whole fragment's
 	fontID int32
+	info   textFragmentPaintInfo // the whole fragment's
 	// crossOrigin and crossExtent are the highlight rects' side across the
 	// line (selectionRectCrossAxis).
 	crossOrigin, crossExtent float64
@@ -858,16 +859,15 @@ type highlightPainter struct {
 
 // newHighlightPainter makes the painter of layer's fragment, cut into segs.
 //
-// Blink reads an edge's position from the fragment's one ShapeResult.
-// louis14 paints each part as a text of its own, shaped apart from its
-// neighbours, so an edge is where the parts before it end: the sum of their
-// advances from the line-left edge, the last edge being the fragment's own
-// inline size. In a run of tabs only the leftmost can have another width than
-// the tab stops are apart (Box.TabStopInterval), so its edges are counted
-// from the line-right one.
+// An edge is a caret in the fragment's one ShapeResult, the last edge being
+// the fragment's own inline size. Each part of a fragment painted as strings
+// is shaped apart from its neighbours, so an edge is where the parts before it
+// end: the sum of their advances from the line-left edge. In a run of tabs
+// only the leftmost can have another width than the tab stops are apart
+// (Box.TabStopInterval), so its edges are counted from the line-right one.
 func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []selectionSegment) *highlightPainter {
 	box := layer.Box
-	p := &highlightPainter{r: r, layer: layer, fontID: fontID}
+	p := &highlightPainter{r: r, layer: layer, fontID: fontID, info: r.textFragmentPaintInfo(layer)}
 	p.crossOrigin, p.crossExtent = selectionRectCrossAxis(box, layer.IsVerticalText)
 
 	// The first part starts at 0, and every other one where the one before
@@ -901,6 +901,8 @@ func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []s
 		case isFlowControl(box):
 			tabsAfter := len(box.Text) - p.lineLeftLength(*edge)
 			edge.x = layer.decorationInlineSize() - float64(tabsAfter)*box.TabStopInterval
+		case p.info.shapeResult != nil:
+			edge.x = box.TextShapeResult.CaretPositionForOffset(offset, clusterEnds)
 		default:
 			edge.x = before.x + r.measureSegmentAdvance(layer.visualText(p.textBetween(before, *edge)), fontID, layer)
 		}

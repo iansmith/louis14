@@ -1681,7 +1681,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// as their containing block.
 			var blockInInlineRelativeOffset LogicalOffset
 			if child.IsBlockInInline() {
-				blockInInlineRelativeOffset = bla.adoptBlockInInlineResult(wdm, child, childResult)
+				blockInInlineRelativeOffset = bla.adoptBlockInInlineResult(child, childResult)
 			}
 
 			// Step 1: Append child's block-start margin to the strut.
@@ -1876,9 +1876,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 
 			// The child's relative offset, plus its inline boxes' for a
 			// block-in-inline.
-			relativeOffset := bla.containerBuilder.relativeOffsetFor(childResult.Fragment)
-			relativeOffset.InlineOffset += blockInInlineRelativeOffset.InlineOffset
-			relativeOffset.BlockOffset += blockInInlineRelativeOffset.BlockOffset
+			relativeOffset := bla.containerBuilder.relativeOffsetFor(childResult.Fragment).Add(blockInInlineRelativeOffset)
 
 			// Step 5: Handle parent-child top margin collapsing.
 			// CSS 2.1 §8.3.1: parent-child collapsing requires that the
@@ -2581,34 +2579,44 @@ func resolveOutOfFlowCandidates(ctx *LayoutContext, builder *BoxFragmentBuilder,
 	return NewOutOfFlowLayoutPart(ctx, builder, space, paddingBoxSize, geom.Padding, previousConsumedContent).Run()
 }
 
-// adoptBlockInInlineResult applies to the laid-out block-in-inline wrapper
-// what Blink applies to the block-in-inline item on its line: the inline
-// boxes around it paint it in their paint group, their relative offsets
-// move it (InlineLayoutStateStack::ApplyRelativePositioning,
-// inline/inline_box_state.cc:940-984), and the innermost of them that
-// contains an out-of-flow descendant becomes its inline containing block
-// (BoxData::CreateBoxFragment propagating the block-in-inline result into
-// the inline box fragment, :1066-1091 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Returns the relative offset.
-func (bla *BlockLayoutAlgorithm) adoptBlockInInlineResult(wdm WritingDirectionMode, wrapper *LayoutInputNode, result *LayoutResult) LogicalOffset {
-	bla.prepareInlineItems(wdm)
+// adoptBlockInInlineResult takes the laid-out block-in-inline wrapper into the
+// inline boxes around it (adoptIntoInlineBoxes) and returns their relative
+// offset.
+func (bla *BlockLayoutAlgorithm) adoptBlockInInlineResult(wrapper *LayoutInputNode, result *LayoutResult) LogicalOffset {
+	bla.prepareInlineItems(bla.containerBuilder.wdm)
 	c := bla.inlineItemsCache
-	bii, ok := c.blockInInline[wrapper]
+	index, ok := c.blockInInline[wrapper]
 	if !ok {
 		return LogicalOffset{}
 	}
-	item := c.data.Items[bii.index]
+	return bla.adoptIntoInlineBoxes(c.data.Items[index], result)
+}
+
+// adoptIntoInlineBoxes applies to result, the laid-out float or
+// block-in-inline of item, what Blink applies to it on its line: the inline
+// boxes around it paint it in their paint group, the innermost of them that
+// contains an out-of-flow descendant becomes its inline containing block
+// (InlineLayoutStateStack::BoxData::CreateBoxFragment propagating the child's
+// result into the inline box fragment, inline/inline_box_state.cc:1066-1091),
+// and their relative offsets move it (InlineLayoutStateStack::
+// ApplyRelativePositioning, :940-984 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It returns the sum of those
+// offsets for the caller to add the fragment with: in this block's logical
+// coordinates, not the line-logical ones of ComputeRelativeOffsetForInline,
+// since louis14 adds the fragment to the block and not to a line box.
+func (bla *BlockLayoutAlgorithm) adoptIntoInlineBoxes(item *InlineItem, result *LayoutResult) LogicalOffset {
 	if result.Fragment != nil {
 		result.Fragment.PaintGroup = item.EnclosingPaintGroup
 	}
+	containers := bla.inlineItemsCache.atomicInlineContainers[item]
 	for i := range result.PropagatedOOFCandidates {
 		if cand := &result.PropagatedOOFCandidates[i]; cand.InlineContainer == nil {
-			cand.InlineContainer = c.atomicInlineContainers[item].For(*cand)
+			cand.InlineContainer = containers.For(*cand)
 		}
 	}
 	var offset LogicalOffset
-	for _, open := range bii.openInlineStack {
-		offset = offset.Add(ComputeRelativeOffsetForInline(wdm, bla.containerBuilder.ChildAvailableSize(), open.Style))
+	for _, box := range containers {
+		offset = offset.Add(ComputeRelativeOffset(box.Style, bla.containerBuilder.wdm, bla.containerBuilder.ChildAvailableSize()))
 	}
 	return offset
 }
@@ -2734,18 +2742,22 @@ func (bla *BlockLayoutAlgorithm) addPositionedFloat(
 	bfcBlockOrigin, bfcInlineOrigin float64,
 ) (*ExclusionSpace, *BlockBreakToken) {
 	positioned := PositionFloat(uf, &es)
-	return es, bla.commitPositionedFloat(uf.Node, positioned, bfcBlockOrigin, bfcInlineOrigin)
+	return es, bla.commitPositionedFloat(uf.Node, nil, positioned, bfcBlockOrigin, bfcInlineOrigin)
 }
 
 // commitPositionedFloat adds a positioned float to this block: its space
-// shortage or unbreakable block-size when it breaks before, else its
-// fragment and break info (the AddResult part, BoxFragmentBuilder::
-// PropagateBreakInfo, box_fragment_builder.cc:479-617 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It returns the break token to
-// resume the float with in the next fragmentainer, if any. A float of the
-// inline formatting context is committed with its line, once the line is
-// kept (layoutInlineChildren).
-func (bla *BlockLayoutAlgorithm) commitPositionedFloat(node *LayoutInputNode, positioned PositionedFloat, bfcBlockOrigin, bfcInlineOrigin float64) *BlockBreakToken {
+// shortage or unbreakable block-size when it breaks before, else what
+// BoxFragmentBuilder::AddResult takes over from its layout result
+// (block_layout_algorithm.cc:1821, box_fragment_builder.cc:180-233 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): its fragment, moved by its
+// relative offset (AddChild, :255-267, :372-375), its out-of-flow descendants
+// (PropagateOOFPositionedInfo) and its break info. It returns the break token
+// to resume the float with in the next fragmentainer, if any.
+//
+// item is the inline item of a float of the inline formatting context, whose
+// inline boxes move it too, and nil in a block flow. Such a float is
+// committed with its line, once the line is kept (commitLineFloats).
+func (bla *BlockLayoutAlgorithm) commitPositionedFloat(node *LayoutInputNode, item *InlineItem, positioned PositionedFloat, bfcBlockOrigin, bfcInlineOrigin float64) *BlockBreakToken {
 	if positioned.MinimumSpaceShortage > 0 {
 		bla.containerBuilder.PropagateSpaceShortage(positioned.MinimumSpaceShortage)
 	} else if positioned.TallestUnbreakableBlockSize > 0 {
@@ -2761,7 +2773,14 @@ func (bla *BlockLayoutAlgorithm) commitPositionedFloat(node *LayoutInputNode, po
 		InlineOffset: positioned.BfcLineOffset - bfcInlineOrigin,
 		BlockOffset:  positioned.BfcBlockOffset - bfcBlockOrigin,
 	}
-	bla.containerBuilder.AddChild(result.Fragment, offset)
+	relativeOffset := bla.containerBuilder.relativeOffsetFor(result.Fragment)
+	if item != nil {
+		relativeOffset = relativeOffset.Add(bla.adoptIntoInlineBoxes(item, result))
+	}
+	// Not the builder's AddResult: it would collect the float's break token,
+	// which the caller collects.
+	bla.containerBuilder.AddChildWithRelativeOffset(result.Fragment, offset, relativeOffset)
+	bla.containerBuilder.PropagateOOFPositionedInfo(result, node.Style(), offset, relativeOffset)
 	if !bla.space.HasBlockFragmentation {
 		return nil
 	}

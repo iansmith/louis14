@@ -207,6 +207,10 @@ type Node struct {
 	// Popover API needs it. CloneNode does not copy it.
 	PopoverData *PopoverData
 
+	// topLayerDocument is the document whose top layer the element is in, nil
+	// for one in none (IsInTopLayer). CloneNode does not copy it.
+	topLayerDocument *Document
+
 	// pseudoElements holds the element's pseudo-elements by pseudo id; see
 	// GetPseudoElement.
 	pseudoElements map[string]*Node
@@ -664,6 +668,13 @@ type Document struct {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	HasListenerType func(eventType string) bool
 
+	// topLayerElements is the top layer, and topLayerElementsPendingRemoval
+	// the elements of it that leave once their overlay computes to none
+	// (Document, core/dom/document.h:3048-3073 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad); see top_layer.go.
+	topLayerElements               []*Node
+	topLayerElementsPendingRemoval []topLayerPendingRemoval
+
 	// Popovers are the document's open popovers. The Popover API keeps them.
 	Popovers DocumentPopovers
 
@@ -965,8 +976,11 @@ func (d *Document) NotifyNodeDetached(removed *Node) {
 	}
 	// d is the document of the script that removes the subtree, which may
 	// not be the one the subtree is in: a frame's, say.
-	if document := removed.GetDocument(); document != nil && document.HidePopoversOnRemoval != nil {
-		document.HidePopoversOnRemoval(removed)
+	if document := removed.GetDocument(); document != nil {
+		if document.HidePopoversOnRemoval != nil {
+			document.HidePopoversOnRemoval(removed)
+		}
+		document.removeSubtreeFromTopLayer(removed)
 	}
 	// WHATWG DOM §4.2.3 "remove" steps 12-16: live ranges whose boundary
 	// points live inside the removed subtree collapse to (parent, index of

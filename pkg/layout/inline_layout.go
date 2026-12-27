@@ -704,8 +704,8 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	after := segment.after()
 	if after != nil && startItemIndex == 0 && startTextOffset == 0 {
 		// The run starts right after its block-in-inline item.
-		bii, ok := bla.inlineItemsCache.blockInInline[after]
-		startItemIndex = bii.index + 1
+		index, ok := bla.inlineItemsCache.blockInInline[after]
+		startItemIndex = index + 1
 		if !ok || startItemIndex >= len(itemsData.Items) {
 			return segment.blockStart, exclusionSpace, 0, 0, false, nil
 		}
@@ -1283,21 +1283,11 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// container's writing mode and text-orientation. text-orientation:
 		// sideways causes vertical modes to use alphabetic baseline.
 		centralBaseline := wdm.UsesCentralBaselineWithStyle(bla.style)
-		// When every text run on the line has been resolved to
-		// text-orientation: sideways (e.g. because its content is all
-		// vertical-script — see collectTextNode), the line must use the
-		// alphabetic baseline even if the container's computed value is
-		// mixed/upright. This mirrors Blink's per-run font-metrics-driven
-		// baseline selection when the font's vertical metrics coincide with
-		// its horizontal metrics.
-		if centralBaseline && lineIsSidewaysResolved(line.Results) {
-			centralBaseline = false
-		}
 		// The available size inline-level relative offsets resolve against:
 		// the inline formatting context's, the block's child available size
 		// (ComputeRelativeOffsetForInline reads space.AvailableSize,
 		// relative_utils.cc:100-124 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
-		// as for a block-in-inline (adoptBlockInInlineResult).
+		// as for a float or block-in-inline (adoptIntoInlineBoxes).
 		relativeAvailableSize := bla.containerBuilder.ChildAvailableSize()
 		// createLineBoxEx gives the first line's root inline box the
 		// ::first-line style, so the line's strut and what is aligned to it
@@ -1645,12 +1635,6 @@ func (bla *BlockLayoutAlgorithm) placeInlineFloat(
 	context *InlineChildLayoutContext,
 ) (*ExclusionSpace, bool) {
 	positioned := PositionFloat(uf, &es)
-	if positioned.BreakBeforeToken == nil {
-		// A float paints inside the paint group of its nearest enclosing
-		// group inline (Blink: LayoutObject::PaintingLayer returns the
-		// enclosing self-painting layer, layout_object.cc:1218 @ 4883d11f).
-		positioned.LayoutResult.Fragment.PaintGroup = item.EnclosingPaintGroup
-	}
 	context.lineFloats = append(context.lineFloats, lineFloat{
 		node:       uf.Node,
 		start:      InlineItemTextIndex{ItemIndex: itemIndex, TextOffset: item.StartOffset},
@@ -1684,7 +1668,8 @@ func lastFloatBlockStart(es *ExclusionSpace) float64 {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (bla *BlockLayoutAlgorithm) commitLineFloats(context *InlineChildLayoutContext, bfcBlockOrigin, bfcInlineOrigin float64) {
 	for _, f := range context.lineFloats {
-		if token := bla.commitPositionedFloat(f.node, f.positioned, bfcBlockOrigin, bfcInlineOrigin); token != nil {
+		item := bla.inlineItemsCache.data.Items[f.start.ItemIndex]
+		if token := bla.commitPositionedFloat(f.node, item, f.positioned, bfcBlockOrigin, bfcInlineOrigin); token != nil {
 			context.PropagateParallelFlowBreakToken(CreateInlineBreakTokenForParallelBlockFlow(bla.node, f.start, token))
 		}
 	}
@@ -1752,22 +1737,14 @@ type inlineItems struct {
 	// over all items (an item's entry depends only on the items before it).
 	positionedInlineMap    map[*InlineItem]*html.Node
 	atomicInlineContainers map[*InlineItem]AtomicInlineContainers
-	// blockInInline maps each block-in-inline wrapper to its item.
-	blockInInline map[*LayoutInputNode]blockInInlineItem
+	// blockInInline maps each block-in-inline wrapper to its item index.
+	blockInInline map[*LayoutInputNode]int
 	// textOffsets gives where each item of a text node starts in its text.
 	textOffsets nodeTextOffsets
 
 	// floats are the measured floats (inlineFloats, built on first use).
 	floats              map[*InlineItem]*pendingFloat
 	initialLetterAdjust float64
-}
-
-// blockInInlineItem is a block-in-inline wrapper's item index and the
-// inline boxes open around it, outermost first (rebuildOpenInlineStack of
-// the items before it).
-type blockInInlineItem struct {
-	index           int
-	openInlineStack []*InlineItem
 }
 
 // pendingFloat is a float of the inline formatting context, measured (laid
@@ -1793,18 +1770,14 @@ func (bla *BlockLayoutAlgorithm) prepareInlineItems(wdm WritingDirectionMode) (*
 	itemsData, baseDir := prepareInlineLayout(bla.node, bla.ctx.FontConfig, wdm.Dir)
 	c := &inlineItems{data: itemsData, baseDir: baseDir, textOffsets: newNodeTextOffsets(itemsData)}
 	c.positionedInlineMap, c.atomicInlineContainers = BuildPositionedInlineMap(itemsData.Items)
-	var open []*InlineItem
-	openEnd := 0
 	for i, item := range itemsData.Items {
 		if item.Type != InlineItemBlockInInline {
 			continue
 		}
-		open = advanceOpenInlineStack(open, itemsData.Items[openEnd:i])
-		openEnd = i
 		if c.blockInInline == nil {
-			c.blockInInline = map[*LayoutInputNode]blockInInlineItem{}
+			c.blockInInline = map[*LayoutInputNode]int{}
 		}
-		c.blockInInline[item.LayoutNode] = blockInInlineItem{index: i, openInlineStack: slices.Clone(open)}
+		c.blockInInline[item.LayoutNode] = i
 	}
 	bla.inlineItemsCache = c
 	return itemsData, baseDir
@@ -2453,29 +2426,6 @@ func hasVisibleInlinePaint(style *css.Style) bool {
 func inlineBoxPaintsOrContains(style *css.Style, node *html.Node) bool {
 	return hasVisibleInlinePaint(style) || inlineEstablishesContainingBlock(style) ||
 		IsInlinePaintGroup(style, node)
-}
-
-// lineIsSidewaysResolved reports whether every text/atomic run on the line has
-// an effective text-orientation of "sideways". collectTextNode rewrites
-// text-orientation for all-vertical-script runs so their downstream metrics
-// converge with a sideways layout; this helper lets the caller pick the
-// matching alphabetic baseline when that rewrite covered the entire line.
-func lineIsSidewaysResolved(results []InlineItemResult) bool {
-	sawText := false
-	for _, r := range results {
-		if r.Item == nil || r.Item.Style == nil {
-			continue
-		}
-		if !r.Item.hasTextFragment() {
-			continue
-		}
-		sawText = true
-		to, _ := r.Item.Style.Get("text-orientation")
-		if to != "sideways" {
-			return false
-		}
-	}
-	return sawText
 }
 
 // createLineBox positions items within a line and produces a line box fragment.

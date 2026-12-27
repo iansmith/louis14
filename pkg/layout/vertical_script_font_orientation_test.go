@@ -9,20 +9,17 @@ import (
 	"louis14/pkg/text"
 )
 
-// TestCollectTextNode_VerticalScriptCloneUpdatesFontOrientation (LOU-425
-// review): an all-vertical-script run is collected with a clone of its style
-// set to text-orientation: sideways, and the clone's font must follow the new
-// orientation. Since LOU-425 the "0" advance is set at font time
-// (SimpleFontData::ZeroInlineSize reads the font's orientation), so the clone
-// re-builds its font, as Blink's ComputedStyleBuilder::UpdateFontOrientation
-// re-creates the FontDescription when the orientation changes
-// (core/style/computed_style.cc:3274-3287 @
-// 5992657f556bcd9d207a4aca187488462f027cab). Upright serif (Liberation
-// Serif, no vmtx) at 20px has ZeroWidth equal to its FontMetrics Height, the
-// OpenTypeVerticalData::AdvanceHeight fallback (platform/fonts/opentype/
-// open_type_vertical_data.cc:298-299 @ the same SHA); rotated, it is the
-// horizontal "0" advance, narrower than that.
-func TestCollectTextNode_VerticalScriptCloneUpdatesFontOrientation(t *testing.T) {
+// TestCollectTextNode_VerticalScriptKeepsItsStyle: text of a script written
+// vertically has the style of its parent like any other text, text-orientation
+// and font included. Blink has no rule for such text of its own:
+// InlineItemsBuilder makes the items of a LayoutText with the style the
+// LayoutText has (AppendText and AppendTextItem, core/layout/inline/
+// inline_items_builder.cc:601-642, :301-314 @
+// feb46ee808abee961e9321277b70b55697d3f8ad); which characters lie on their
+// side is for the font orientation segments to say.
+// louis14 used to give it a clone with text-orientation: sideways, which took
+// the "0" advance of a sideways font and the alphabetic baseline with it.
+func TestCollectTextNode_VerticalScriptKeepsItsStyle(t *testing.T) {
 	parent := css.NewStyle()
 	parent.Set("font-family", "serif")
 	parent.Set("font-size", "20px")
@@ -40,20 +37,12 @@ func TestCollectTextNode_VerticalScriptCloneUpdatesFontOrientation(t *testing.T)
 	var b strings.Builder
 	collectTextNode(&LayoutInputNode{DOMNode: &html.Node{Type: html.TextNode, Text: "ᠮᠣᠩᠭᠣᠯ"}}, parent, data, &b, nil)
 
-	var got *css.Style
+	if len(data.Items) == 0 {
+		t.Fatal("no item collected for the text")
+	}
 	for _, it := range data.Items {
-		if it.Style != nil && it.Style != parent {
-			got = it.Style
-			break
+		if to, _ := it.Style.Get("text-orientation"); to != "upright" || it.Style.ChWidth != upright {
+			t.Errorf("the item has text-orientation %q and ZeroWidth %v, want its parent's upright and %v", to, it.Style.ChWidth, upright)
 		}
-	}
-	if got == nil {
-		t.Fatal("no cloned text style collected for the all-vertical-script run")
-	}
-	if to, _ := got.Get("text-orientation"); to != "sideways" {
-		t.Fatalf("clone text-orientation = %q, want sideways", to)
-	}
-	if got.ChWidth <= 0 || got.ChWidth >= upright {
-		t.Errorf("sideways clone ZeroWidth = %v, want the rotated horizontal \"0\" advance (0 < w < %v), not the upright one", got.ChWidth, upright)
 	}
 }

@@ -8,7 +8,7 @@ import (
 )
 
 // TestSidewaysEmphasisMarkScreenX pins where a sideways text fragment's
-// emphasis mark buffer lands on screen. Blink paints the text in its
+// line of emphasis marks lands on screen. Blink paints the text in its
 // line-relative frame from the text origin (fragment left, fragment top +
 // integer ascent; TextFragmentPainter::Paint, core/paint/
 // text_fragment_painter.cc:516-522), offsets the marks' baseline by
@@ -18,7 +18,7 @@ import (
 // ComputeRelativeToPhysicalTransform (core/paint/line_relative_rect.cc:
 // 19-75): x = -ly + L + O + B clockwise (every vertical writing mode but
 // sideways-lr), x = ly + L - O counter-clockwise (sideways-lr), all @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. A mark buffer annotH tall whose
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. A marks' line annotH tall whose
 // glyph baseline sits markAscent from its top then starts at
 // L + B - rel + markAscent - annotH clockwise and at L + rel - markAscent
 // counter-clockwise, rel being the mark baseline less the fragment top.
@@ -28,7 +28,7 @@ import (
 // text_painter.cc:529, from AdjustTextOverUnderOffsetsForEmHeight,
 // core/layout/inline/ruby_utils.cc:36-79, same SHA). Liberation Serif
 // 16px: fragment at L = 100, width B = 17, adjustment
-// floor(14 - 12.203125) = 1; mark ascent 6.09375, descent 1.90625, buffer
+// floor(14 - 12.203125) = 1; mark ascent 6.09375, descent 1.90625, line
 // 8 px: rel = floor(1 - 1.90625) = -1.
 func TestSidewaysEmphasisMarkScreenX(t *testing.T) {
 	g := sidewaysEmphasisGeometry{
@@ -80,11 +80,11 @@ func TestSidewaysEmphasisMarkScreenX_Under(t *testing.T) {
 }
 
 // TestSidewaysEmphasisMarkScreenX_Central: on the central baseline the mark
-// buffer is where a ruby annotation of the mark's size is, past the
+// line is where a ruby annotation of the mark's size is, past the
 // fragment's em height on the marks' side (see sidewaysEmphasisGeometry.
 // screenX). A 17px fragment at L = 100 has its baseline 8px from its left
 // (the line-under side); with an em height of 8.5 over and 7.5 under, an 8px
-// buffer starts at 108 + 8.5 over and ends at 108 - 7.5 under.
+// line starts at 108 + 8.5 over and ends at 108 - 7.5 under.
 func TestSidewaysEmphasisMarkScreenX_Central(t *testing.T) {
 	g := sidewaysEmphasisGeometry{
 		boxLeft: 100, boxWidth: 17, central: true, emHeight: 8.5,

@@ -931,7 +931,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		if e.hasInterfaceMember(key) {
 			return e.ctx.popoverOperations[key]
 		}
-	case "name", "content", "srcset", "sizes", "href":
+	case "name", "content", "srcset", "sizes", "href", "width", "height", "align", "frameBorder":
 		// HTMLTemplateElement::content (html_template_element.idl).
 		if key == "content" && e.isHTMLElement("template") {
 			return e.ctx.elementProxy(e.node.TemplateContent())
@@ -948,7 +948,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		// Reflected attributes of the interfaces that have them
 		// (interfaceMember).
 		if e.hasInterfaceMember(key) {
-			return vm.ToValue(e.node.Attributes[key])
+			return vm.ToValue(e.node.Attributes[asciiLower(key)])
 		}
 	case "innerHTML":
 		return vm.ToValue(e.node.Serialize())
@@ -1173,6 +1173,12 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		}
 		return goja.Null()
 
+	case "clientLeft", "clientTop", "clientWidth", "clientHeight":
+		if e.node.Type != html.ElementNode {
+			return goja.Undefined()
+		}
+		return vm.ToValue(e.clientInt(key))
+
 	case "focus":
 		// HTMLElement.focus(): make this element the document's focused
 		// element. Mirrors Blink's Element::Focus → Document::SetFocusedElement
@@ -1366,7 +1372,7 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 			e.setAttribute(name, val.String())
 		}
 		return true
-	case "name", "content", "srcset", "sizes", "href":
+	case "name", "content", "srcset", "sizes", "href", "width", "height", "align", "frameBorder":
 		// Reflected attributes of the interfaces that have them
 		// (interfaceMember); HTMLTemplateElement's content is read only.
 		if e.isHTMLElement("template") {
@@ -1375,7 +1381,7 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		if !e.hasInterfaceMember(key) {
 			return e.setExpando(key, val) // script's own, on any other node
 		}
-		e.setAttribute(key, val.String())
+		e.setAttribute(asciiLower(key), val.String())
 		return true
 	case "textContent":
 		// Node::setTextContent (core/dom/node.cc:2436 @
@@ -1656,7 +1662,7 @@ func (e *elementAccessor) Has(key string) bool {
 // and not of every node's, and whether this node's is one of them.
 func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 	switch key {
-	case "dataset", "computedStyleMap":
+	case "dataset", "computedStyleMap", "clientLeft", "clientTop", "clientWidth", "clientHeight":
 		return true, e.node.Type == html.ElementNode
 	case "onload", "onerror", "onbeforetoggle", "ontoggle":
 		// The interfaces that include GlobalEventHandlers (core/html/
@@ -1726,10 +1732,14 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 		// crossOrigin too, not ported.
 		return true, e.isHTMLElement("img")
 	case "width", "height":
-		// The other interfaces with a width and height (embed, iframe,
-		// input, object, source, video and the table parts) are not
-		// ported.
-		return true, e.isHTMLElement("img", "canvas")
+		// The other interfaces with a width and height (embed, input,
+		// object, source, video and the table parts) are not ported.
+		return true, e.isHTMLElement("img", "canvas", "iframe")
+	case "align", "frameBorder":
+		// HTMLIFrameElement's (core/html/html_iframe_element.idl @
+		// feb46ee808abee961e9321277b70b55697d3f8ad); the other interfaces
+		// with an align are not ported.
+		return true, e.isHTMLElement("iframe")
 	case "name":
 		// The interfaces with `[CEReactions, Reflect] attribute DOMString
 		// name` (the .idl files under core/html/, forms/ included, @
@@ -1953,8 +1963,9 @@ func (e *elementAccessor) Keys() []string {
 	keys = append(keys, shadowMembers(e.node)...)
 	// The members Has reports for one interface only.
 	for _, key := range []string{"data", "src", "type", "value", "checked", "defaultChecked", "indeterminate", "length", "splitText", "substringData", "appendData", "insertData", "deleteData", "replaceData", "content", "contentDocument", "contentWindow", "name",
+		"clientLeft", "clientTop", "clientWidth", "clientHeight",
 		"onload", "onerror", "onbeforetoggle", "ontoggle", "tabIndex", "contentEditable", "inert", "popover", "showPopover", "hidePopover", "togglePopover", "controls", "href", "disabled", "open",
-		"currentSrc", "crossOrigin", "naturalWidth", "naturalHeight", "complete", "width", "height"} {
+		"currentSrc", "crossOrigin", "naturalWidth", "naturalHeight", "complete", "width", "height", "align", "frameBorder"} {
 		if e.hasInterfaceMember(key) {
 			keys = append(keys, key)
 		}

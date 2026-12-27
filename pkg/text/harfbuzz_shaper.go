@@ -1,6 +1,7 @@
 package text
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"unicode"
@@ -9,6 +10,8 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 
+	"github.com/go-text/typesetting/font"
+	"github.com/go-text/typesetting/font/opentype/tables"
 	"github.com/go-text/typesetting/language"
 
 	"mazarin/textshape"
@@ -801,10 +804,10 @@ func harfBuzzPositionToFloat(value int32) float64 { return float64(value) / 64 }
 // uprightVerticalGlyphShaper shapes upright text of a vertical writing mode
 // top to bottom with the style's features; a glyph advances by its font's
 // vertical advance (UprightVerticalAdvances) and is offset by its font's
-// vertical origin (GetVerticalTranslationsForGlyph; paint does not read the
-// x, half the glyph's advance width: it centres the cluster's measured width
-// on the central baseline). Blink adds no vertical
-// feature of its own: it sets the buffer direction (RangeContext::
+// vertical origin (GetVerticalTranslationsForGlyph). A mark the font places
+// on its base keeps that place (verticalMarks); what the font's
+// positioning adds to any other glyph is lost. Blink adds no
+// vertical feature of its own: it sets the buffer direction (RangeContext::
 // HarfBuzzDirection, platform/fonts/shaping/harfbuzz_shaper.cc:250-260;
 // hb_buffer_set_direction, :341) and hands the description's features to
 // hb_shape_full (:324-352 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -846,16 +849,82 @@ func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeatu
 		f := face(fontPath)
 		vd := f.VerticalData()
 		offset := glyphOffset(f, vd)
-		for i := range glyphs {
+		// baseCharacter is the character of the glyph the marks after it are
+		// placed on, and (moveX, moveY) what a mark on that glyph is moved by.
+		baseCharacter := -1
+		var moveX, moveY float64
+		var marks verticalMarks
+		for i, shaped := range glyphs {
 			g := &glyphs[i]
-			// HarfBuzz sets the advance of a mark and of a
+			// HarfBuzz sets the advance of most marks and of a
 			// default-ignorable character to zero after it has asked the
 			// font for it.
-			if g.Advance != 0 {
+			if shaped.Advance != 0 {
 				g.Advance = vd.AdvanceHeight(Glyph(g.Glyph))
 			}
-			g.OffsetX, g.OffsetY = offset(Glyph(g.Glyph))
+			sameCluster := shaped.CharacterIndex == baseCharacter
+			if sameCluster && marks.face == nil {
+				marks = newVerticalMarks(fontPath, fontSize)
+			}
+			if sameCluster && marks.placed(shaped) {
+				g.OffsetX += moveX
+				g.OffsetY += moveY
+			} else {
+				g.OffsetX, g.OffsetY = offset(Glyph(g.Glyph))
+				if !sameCluster || !marks.isMark(shaped) {
+					baseCharacter = shaped.CharacterIndex
+					moveX, moveY = g.OffsetX-shaped.OffsetX, g.OffsetY-shaped.OffsetY
+				}
+			}
+			// A mark's offset is less the advances from its base up to it. The
+			// base comes first bottom to top too: HarfBuzz reverses the
+			// graphemes of such a text and shapes it top to bottom
+			// (ensureNativeDirection, go-text/typesetting v0.3.4 harfbuzz/
+			// unicode.go:450-496).
+			moveY -= g.Advance - shaped.Advance
 		}
 		return glyphs, true
 	}}
+}
+
+// verticalMarks tells the marks among the glyphs HarfBuzz shaped for a
+// vertical line, and those the font places on another glyph. It has no Blink
+// analog: Blink gives HarfBuzz its own vertical metrics (harfbuzz_face.cc:
+// 271-291 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and
+// mazarin's HarfBuzz takes them from its tables, so the glyphs' are changed
+// after shaping and a placed mark has to follow its base.
+type verticalMarks struct {
+	face  *font.Face // the one HarfBuzz shapes with
+	scale float64    // pixels in a font unit
+}
+
+func newVerticalMarks(fontPath string, fontSize float64) verticalMarks {
+	size := EffectiveFontSize(fontPath, fontSize)
+	face := CurrentProvider().Face(openFontAtSize(fontPath, size).FontID)
+	// The font is opened at the size to the pixel.
+	return verticalMarks{face: face, scale: math.Round(size) / float64(face.Upem())}
+}
+
+// placed reports whether the font places the glyph on another one. HarfBuzz
+// sets a placed glyph's offset from the other's, and leaves any other glyph
+// at minus its own vertical origin (positionDefault and
+// propagateAttachmentOffsets, go-text/typesetting v0.3.4 harfbuzz/
+// ot_shape.go:650-672, ot_layout_gpos.go). A placed glyph need not be a mark
+// by isMark: Liberation Sans has no class for its dot below.
+func (m verticalMarks) placed(shaped ShapeResultGlyph) bool {
+	// HarfBuzz rounds to 1/64ths of a pixel, x twice.
+	const rounding = 2.0 / 64
+	x, y := m.face.GlyphVOrigin(font.GID(shaped.Glyph))
+	return math.Abs(shaped.OffsetX+float64(x)*m.scale) > rounding ||
+		math.Abs(shaped.OffsetY-float64(y)*m.scale) > rounding
+}
+
+// isMark reports whether HarfBuzz passes over the glyph when it looks for
+// the base of a mark: by the font's glyph classes, or, in a font that has
+// none, by the advance HarfBuzz set to zero.
+func (m verticalMarks) isMark(shaped ShapeResultGlyph) bool {
+	if gdef := &m.face.GDEF; gdef.GlyphClassDef != nil {
+		return gdef.GlyphProps(tables.GlyphID(shaped.Glyph))&tables.GPMark != 0
+	}
+	return shaped.Advance == 0
 }

@@ -129,12 +129,14 @@ func LayoutParentStyle(parent *html.Node, styles map[*html.Node]*Style) *Style {
 // (style_adjuster.cc:1118-1199, :1316-1325 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
 //  1. AdjustStyleForHTMLElement (:1126-1130);
-//  2. the document element and floated / out-of-flow boxes get
+//  2. an element rendered in the top layer, and a ::backdrop, are out of flow
+//     and not display: contents (adjustStyleForTopLayer);
+//  3. the document element and floated / out-of-flow boxes get
 //     EquivalentBlockDisplay (:1172-1178);
-//  3. math display values on non-MathML elements compute to inline / block
+//  4. math display values on non-MathML elements compute to inline / block
 //     (:1186-1191);
-//  4. AdjustStyleForDisplay against the layout parent (:1196-1199);
-//  5. AdjustStyleForSvgElement, or display:contents → none on MathML
+//  5. AdjustStyleForDisplay against the layout parent (:1196-1199);
+//  6. AdjustStyleForSvgElement, or display:contents → none on MathML
 //     elements (:1316-1325).
 func AdjustComputedStyle(element *html.Node, style, layoutParentStyle *Style) {
 	style.originalDisplay = style.GetDisplay()
@@ -151,6 +153,7 @@ func AdjustComputedStyle(element *html.Node, style, layoutParentStyle *Style) {
 	if ns == html.XHTMLNamespaceURI && style.GetDisplay() != DisplayNone {
 		AdjustStyleForHTMLElement(element, style)
 	}
+	adjustStyleForTopLayer(element, style)
 
 	if style.GetDisplay() != DisplayNone {
 		display := style.GetDisplay()
@@ -177,6 +180,60 @@ func AdjustComputedStyle(element *html.Node, style, layoutParentStyle *Style) {
 			setDisplay(style, DisplayNone)
 		}
 	}
+}
+
+// adjustStyleForTopLayer marks style as rendered in the top layer when element
+// is, and gives it, as a ::backdrop's, an absolute position unless it has a
+// fixed one, and a box if it is display: contents. An element is rendered in
+// the top layer when it is in it and its overlay is auto; the document element
+// then keeps its style. Mirrors StyleAdjuster::AdjustComputedStyle
+// (core/css/resolver/style_adjuster.cc:1135-1172 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) and
+// ComputedStyle::IsRenderedInTopLayer (core/style/computed_style.cc:3018 @ the
+// same SHA). The forced stacking context of both is pkg/render's to read from
+// IsRenderedInTopLayer.
+func adjustStyleForTopLayer(element *html.Node, style *Style) {
+	if element != nil {
+		style.topLayerElement = nil
+		if element.IsInTopLayer() && style.Properties["overlay"] == overlayAuto {
+			style.topLayerElement = element
+		}
+	}
+	if !style.IsRenderedInTopLayer() || isDocumentElement(element) || style.GetDisplay() == DisplayNone {
+		return
+	}
+	if !style.HasOutOfFlowPosition() {
+		style.Set("position", "absolute")
+	}
+	if style.GetDisplay() == DisplayContents {
+		setDisplay(style, DisplayBlock)
+	}
+}
+
+// overlayNone and overlayAuto are the values of `overlay` (EOverlay, generated
+// from core/css/css_properties.json5:6555-6563 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+const (
+	overlayNone = "none"
+	overlayAuto = "auto"
+)
+
+// IsRenderedInTopLayer reports whether the box of s goes in the top layer: s
+// is the style of an element rendered there, or of its ::backdrop. Mirrors
+// ComputedStyle::IsRenderedInTopLayer (core/style/computed_style.cc:3018 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (s *Style) IsRenderedInTopLayer() bool { return s != nil && s.topLayerElement != nil }
+
+// OverlayCSSValue is the resolved value of `overlay` for an element of style
+// s: none, unless the element has a box in the top layer. Mirrors
+// Overlay::CSSValueFromComputedStyleInternal
+// (core/css/properties/longhands/longhands_custom.cc:12567-12583 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (s *Style) OverlayCSSValue() string {
+	if s.IsRenderedInTopLayer() && s.topLayerElement.HasDisplayedStyle {
+		return overlayAuto
+	}
+	return overlayNone
 }
 
 // AdjustStyleForHTMLElement mirrors the display cases of

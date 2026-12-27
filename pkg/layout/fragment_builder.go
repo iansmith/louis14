@@ -1179,9 +1179,11 @@ func (b *BoxFragmentBuilder) TransferOutOfFlowCandidates(destination *BoxFragmen
 // fragmentainer descendants or inner multicols with pending OOFs (the
 // condition of the early return in Blink's OutOfFlowLayoutPart constructor,
 // out_of_flow_layout_part.cc:551-556 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), or, for the document element,
+// the boxes of the top layer.
 func (b *BoxFragmentBuilder) NeedsOutOfFlowLayoutPart() bool {
-	return len(b.outOfFlowCandidates) > 0 || b.HasOutOfFlowFragmentainerDescendants() || b.HasMulticolsWithPendingOOFs()
+	return len(b.outOfFlowCandidates) > 0 || b.HasOutOfFlowFragmentainerDescendants() || b.HasMulticolsWithPendingOOFs() ||
+		(b.layoutNode != nil && len(b.layoutNode.topLayerChildren) > 0)
 }
 
 // HasOutOfFlowFragmentainerDescendants reports whether any deferred OOFs are

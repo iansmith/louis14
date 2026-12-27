@@ -207,10 +207,9 @@ func shapeResultPart(result *text.ShapeResult, content string, start int, style 
 // No Blink analog: a fragment is painted from its result, which "may not
 // contain all characters of the text" (TextFragmentPaintInfo::shape_result,
 // platform/fonts/text_fragment_paint_info.h:32-34 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). PR 4 of S3 (LOU-1292), where
-// paint draws every fragment from its result, removes it: until then the
-// string path takes the fonts of a text from the runs (fontRuns in
-// pkg/render), which must hold all of it.
+// feb46ee808abee961e9321277b70b55697d3f8ad). It goes away with the last text
+// that paint draws as a string (shapeResultToDraw in pkg/render): such a text
+// takes its fonts from the runs (fontRuns), which must hold all of it.
 func coverText(result *text.ShapeResult, content string, style *css.Style, fonts text.FontConfig) *text.ShapeResult {
 	if content == "" {
 		return result
