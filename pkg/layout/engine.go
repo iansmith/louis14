@@ -824,6 +824,7 @@ func fragmentToBox(frag *PhysicalFragment, parent *Box, absX, absY float64) *Box
 		IsLineBreak:                   frag.IsLineBreak,
 		HasSoftWrapToNextLine:         frag.HasSoftWrapToNextLine,
 		TextShapeResult:               frag.TextShapeResult,
+		TextFitScale:                  frag.TextFitScale,
 		AnnotationMetrics:             frag.AnnotationMetrics,
 	}
 

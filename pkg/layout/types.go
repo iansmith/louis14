@@ -95,6 +95,8 @@ type Box struct {
 	// PhysicalFragment's: the runs of Text, each with the font its stretch
 	// of Text is set in.
 	TextShapeResult *text.ShapeResult
+	// TextFitScale is how text-fit scales the text, its PhysicalFragment's.
+	TextFitScale *TextFitScale
 
 	// AnnotationMetrics is PhysicalFragment.AnnotationMetrics, copied by
 	// fragmentToBox: where an emphasized text box's marks go.

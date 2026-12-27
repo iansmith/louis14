@@ -5928,6 +5928,22 @@ func (layer *PaintLayer) isSideways() bool { return layer.IsSidewaysRL || layer.
 // core/paint/text_painter.cc:83-106 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer, box *layout.Box, info textFragmentPaintInfo, str string, fontID int32, ascent float64, offset textshape.Point) {
+	scale := box.TextFitScale.Factor()
+	if scale <= 0 {
+		return
+	}
+	if scale != 1 || box.TextFitScale.IsHyphen() {
+		ascent = r.textFitAscent(layer, box.TextFitScale)
+	}
+	if scale != 1 {
+		// Without a scale the rasterizer rounds the x of a glyph to 1/64 pixel
+		// before it cuts it to a whole pixel, and under one it cuts it right
+		// away: half a 64th more does the rounding, so that a glyph a hair left
+		// of a pixel is not drawn a pixel to the left.
+		dc.Push()
+		defer dc.Pop()
+		dc.MultiplyMatrix(1, 0, 0, 1, 1.0/128, 0)
+	}
 	x, y, lineStart := box.X, roundHalfUp(box.Y+ascent), lineStartX(box)
 	switch {
 	case layer.isSideways():
@@ -5940,6 +5956,16 @@ func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer,
 		// Upright glyphs go down the page from the top of the box, off the
 		// line's alphabetic baseline.
 		x, y = box.X+box.Width-math.Round(ascent), box.Y
+	}
+	if scale != 1 {
+		// The canvas is scaled about the text's origin
+		// (TextPainter::ApplyTextFitScale and ComputeTextFitTransform,
+		// core/paint/text_painter.cc:801-816, :361-369 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		dc.Push()
+		defer dc.Pop()
+		dc.MultiplyMatrix(scale, 0, 0, scale, x*(1-scale), y*(1-scale))
+		lineStart = x + (lineStart-x)/scale
 	}
 	switch {
 	case info.shapeResult != nil:
@@ -5954,6 +5980,16 @@ func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer,
 	default:
 		r.drawTextRunsWithSpacing(dc, str, fontID, x+offset.X, y+offset.Y, layer)
 	}
+}
+
+// textFitAscent is the distance from the top of the box of layer's text to its
+// baseline at a text-fit scale: the ascent of the font of the scaled size times
+// the scale the text is painted at (TextFragmentPainter::Paint,
+// core/paint/text_fragment_painter.cc:511-521 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *Renderer) textFitAscent(layer *PaintLayer, scale *layout.TextFitScale) float64 {
+	ascent, _ := layout.FixedAscentAndDescent(layer.FontSize*scale.FontScale, r.fontPathForLayer(layer), false)
+	return ascent * scale.Scale
 }
 
 // textPaintBox returns the box that layer's text, its decorations and its

@@ -97,6 +97,16 @@ type BlockLayoutAlgorithm struct {
 	// (block_layout_algorithm.h:555-559).
 	fitAllLines bool
 
+	// isMeasuringTextFit is set on the copy of a block that finds out the
+	// scale text-fit: consistent gives its lines, which are not scaled in it
+	// (measurePerBlockScale). Mirrors BlockLayoutAlgorithm::
+	// is_measuring_text_fit_ (block_layout_algorithm.cc:651 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	isMeasuringTextFit bool
+
+	// textFitMeasure is what the copy measured, nil before it ran.
+	textFitMeasure *textFitMeasure
+
 	// inlineItemsCache holds this block's prepared inline items once
 	// prepareInlineItems has run.
 	inlineItemsCache *inlineItems

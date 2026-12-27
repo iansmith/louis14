@@ -192,11 +192,13 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 		// Between characters the caret is where the glyphs drawn have it
 		// (FragmentItem::CaretInlinePositionForOffset, core/layout/inline/
 		// fragment_item.cc:1099-1130 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		caretLeft = tb.TextShapeResult.CaretPositionForOffset(local, clusterEnds)
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), at the text's text-fit
+		// scale. The width of a block or underscore caret, below, is not
+		// scaled (characterWidthAtOffset).
+		caretLeft = tb.TextFitScale.ScalePosition(tb.TextShapeResult.CaretPositionForOffset(local, clusterEnds))
 	default:
 		// Text that is drawn as strings.
-		caretLeft = r.measureTextPart(layer.textPart(0, local), fontID)
+		caretLeft = tb.TextFitScale.ScalePosition(r.measureTextPart(layer.textPart(0, local), fontID))
 		if rtl {
 			caretLeft = inlineLen - caretLeft
 		}
@@ -210,14 +212,11 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 		// box's first character, else 1ch.
 		inlineSize = 0
 		if local < len(tb.Text) {
-			// The character is a grapheme cluster (LengthOfGraphemeCluster
-			// in ComputeCharacterWidthAtOffset, caret_rect.cc:58-66), and
-			// its width has the spacing after it.
-			inlineSize = r.measureTextPart(layer.textPart(local, local+text.LengthOfGraphemeCluster(tb.Text, local)), fontID)
+			inlineSize = r.characterWidthAtOffset(layer, local, fontID)
 		} else if next != nil && next.Text != "" {
 			nextLayer := newPaintLayer(next)
 			if nextFont := r.fontIDForLayer(nextLayer); nextFont >= 0 {
-				inlineSize = r.measureTextPart(nextLayer.textPart(0, text.LengthOfGraphemeCluster(next.Text, 0)), nextFont)
+				inlineSize = r.characterWidthAtOffset(nextLayer, 0, nextFont)
 			}
 			blockStart, blockSize = caretBlockExtent(next, vertical)
 		}
@@ -431,4 +430,23 @@ func caretBlockExtent(textBox *layout.Box, vertical bool) (origin, extent float6
 		}
 	}
 	return crossAxisOriginExtent(textBox, vertical)
+}
+
+// characterWidthAtOffset is the width of the grapheme cluster at byte offset in
+// the text of layer, with the spacing after it, in the font and with the
+// letter-spacing of the style, not as text-fit scales them. Mirrors
+// ComputeCharacterWidthAtOffset (core/layout/inline/caret_rect.cc:77-87 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *Renderer) characterWidthAtOffset(layer *PaintLayer, offset int, fontID int32) float64 {
+	box := layer.Box
+	character := layer.textPart(offset, offset+text.LengthOfGraphemeCluster(box.Text, offset))
+	width := r.measureTextPart(character, fontID)
+	if divided := box.TextFitScale.StyleLetterSpacing(box.Style) - layer.LetterSpacing; divided != 0 {
+		str := character.visualText(character.Box.Text)
+		// None after a character of a cursive script.
+		if _, spacing := character.spacingOf(str); spacing(0, len(str)) != 0 {
+			width += divided
+		}
+	}
+	return width
 }

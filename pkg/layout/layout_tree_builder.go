@@ -3309,12 +3309,11 @@ func (b *LayoutTreeBuilder) applyInitialLetter(flStyle, parentStyle *css.Style) 
 	if parentStyle.GetDirection() == css.DirectionRTL {
 		floatSide = "right"
 	}
-	px := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) + "px" }
-	fontSizePx := px(adjustedFontSize)
+	fontSizePx := pixels(adjustedFontSize)
 	flStyle.Set("float", floatSide)
 	flStyle.Set("font-size", fontSizePx)
 	flStyle.Set("line-height", fontSizePx)
-	flStyle.Set("margin-top", px(blockOffset))
+	flStyle.Set("margin-top", pixels(blockOffset))
 	// The cascade built flStyle's font at the author's ::first-letter size;
 	// re-build it at the initial-letter size so the used size and metrics
 	// follow. Blink likewise gives the initial-letter text a new Font at the

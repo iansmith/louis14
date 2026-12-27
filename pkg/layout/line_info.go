@@ -9,6 +9,12 @@ type LineInfo struct {
 	Results []InlineItemResult
 	// Width is the actual used width of the line content.
 	Width float64
+	// textFitScale is how text-fit scales the line's strut, nil on a line it
+	// does not scale (LineInfo::TextFitScale,
+	// core/layout/inline/line_info.h:288, and should_scale_line_height,
+	// inline_layout_algorithm.cc:1377 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	textFitScale *TextFitScale
 	// AvailableWidth is the space available for this line.
 	AvailableWidth float64
 	// TextAlign is the computed text-align for this line.
