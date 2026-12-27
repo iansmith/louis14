@@ -45,14 +45,17 @@ func TestLayoutInputNode_IsMonolithic(t *testing.T) {
 		{"contain strict", []string{"contain", "strict"}, false, true},
 		{"contain inline-size", []string{"contain", "inline-size"}, false, false},
 		{"writing mode root", nil, true, true},
+		{"line clamp", []string{"display", "-webkit-box", "-webkit-box-orient", "vertical", "-webkit-line-clamp", "2"}, false, true},
+		{"line clamp without -webkit-box", []string{"-webkit-box-orient", "vertical", "-webkit-line-clamp", "2"}, false, false},
+		{"line clamp without orient", []string{"display", "-webkit-box", "-webkit-line-clamp", "2"}, false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			props := append([]string{"display", "block"}, tc.props...)
 			dom := makeNode("div")
-			node := buildTestTree(dom, map[*html.Node]*css.Style{
-				dom: makeStyle(props...),
-			})
+			style := makeStyle(props...)
+			css.AdjustComputedStyle(dom, style, nil)
+			node := buildTestTree(dom, map[*html.Node]*css.Style{dom: style})
 			if got := node.IsMonolithic(tc.isWritingModeRoot); got != tc.want {
 				t.Errorf("IsMonolithic(%v) with %v = %v, want %v",
 					tc.isWritingModeRoot, tc.props, got, tc.want)

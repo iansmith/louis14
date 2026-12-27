@@ -129,8 +129,8 @@ func TestLineClampFormattingContexts(t *testing.T) {
 	})
 }
 
-// TestLineClampBoxSizes checks a clamped box as an inline block, a float, an
-// item and in columns, and by its intrinsic sizes.
+// TestLineClampBoxSizes checks a clamped box as an inline block, a float and
+// an item, and by its intrinsic sizes.
 func TestLineClampBoxSizes(t *testing.T) {
 	checkLinePositions(t, []linePositionCase{
 		// The baseline of the inline block is that of the clamped line.
@@ -145,9 +145,25 @@ func TestLineClampBoxSizes(t *testing.T) {
 			"160x20 |0:@0aaa@40bbb |10:@0ccc@40ddd… |20:@0eee@40fff |30:@0ggg [0,0,100,20]"},
 		{"100px", "display:grid", `<div class=q style="` + clampBox + `2">` + clampedText + `</div>`,
 			"100x20 |0:@0aaa@40bbb |10:@0ccc@40ddd… |20:@0eee@40fff |30:@0ggg [0,0,100,20]"},
-		// A clamped box is not broken between columns.
-		{"200px", "columns:2;column-gap:0;column-fill:auto;height:15px;orphans:1;widows:1", `<div class=q style="` + clampBox + `3">` + clampedText + `</div>`,
+	})
+}
+
+// TestLineClampInColumns checks that a clamped box is not broken between
+// columns: it moves whole to the next one, and overflows one that is too low
+// for it (LayoutBox::IsMonolithic, core/layout/layout_box.cc:3576 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A line-clamp value alone does not
+// keep a box together.
+func TestLineClampInColumns(t *testing.T) {
+	const columns = "columns:2;column-gap:0;column-fill:auto;orphans:1;widows:1;height:"
+	checkLinePositions(t, []linePositionCase{
+		{"200px", columns + "30px", spacer20 + `<div class=q style="` + clampBox + `2">` + clampedText + `</div>`,
+			"200x30 |0:@100aaa@140bbb |10:@100ccc@140ddd… |20:@100eee@140fff |30:@100ggg [100,0,100,20]"},
+		{"200px", columns + "15px", `<div class=q style="` + clampBox + `3">` + clampedText + `</div>`,
 			"200x15 |0:@0aaa@40bbb |10:@0ccc@40ddd |20:@0eee@40fff… |30:@0ggg [0,0,100,30]"},
+		{"200px", columns + "15px", spacer20 + `<div class=q style="` + clampBox + `3">` + clampedText + `</div>`,
+			"200x15 |0:@200aaa@240bbb |10:@200ccc@240ddd |20:@200eee@240fff… |30:@200ggg [200,0,100,30]"},
+		{"200px", columns + "30px", spacer20 + `<div style="` + clampBox + `2;display:block">` + clampedText + `</div>`,
+			"200x30 |0:@100ccc@140ddd |10:@100eee@140fff |20:@0aaa@40bbb@100ggg"},
 	})
 }
 
