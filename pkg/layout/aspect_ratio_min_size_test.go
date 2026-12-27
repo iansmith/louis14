@@ -220,6 +220,41 @@ func TestAspectRatioAutomaticMinSizeAround(t *testing.T) {
 		{"auto-fill rows of two sizes", `<div id="t" style="aspect-ratio:1;width:20px;display:grid;grid-template-rows:repeat(auto-fill,5px 3px)"></div>`, "0,0 20x20"},
 
 		{"item of a contained column flex container", `<div style="aspect-ratio:1;width:15px;contain:size;display:flex;flex-direction:column"><i id="t"></i></div>`, "0,0 20x30"},
+
+		// A height the parent fixes is final: the content and the ratio leave it
+		// alone (ComputeBlockSizeForFragment, length_utils.cc:909-916 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the width comes from it.
+		{"flex item, keyword height", `<div style="display:flex;flex-direction:column;height:10px"><div id="t" style="aspect-ratio:1;align-self:start;height:max-content;min-height:0;display:flex"><i></i></div></div>`, "0,0 20x10"},
+		{"grid item of a flex column, keyword height", `<div style="display:flex;flex-direction:column;height:10px"><div id="t" style="aspect-ratio:1;align-self:start;height:max-content;min-height:0;display:grid"><i></i></div></div>`, "0,0 20x10"},
+
+		// Keyword sizes in the inline axis are content sizes, without the
+		// automatic minimum (ResolveInlineLengthInternal, length_utils.cc:110-114 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		{"keyword width in a flex column", `<div style="display:flex;flex-direction:column;align-items:start"><div id="t" style="aspect-ratio:1;width:fit-content;max-height:12px"><i></i></div></div>`, "0,0 12x12"},
+		{"keyword height in a flex row, vertical-lr", `<div style="display:flex;height:50px"><div id="t" style="writing-mode:vertical-lr;aspect-ratio:2;height:min-content;max-width:10px;align-self:center"><i></i></div></div>`, "0,22.5 10x5"},
+		{"max-width min-content in a flex column", `<div style="display:flex;flex-direction:column;height:12px"><div id="t" style="aspect-ratio:1;align-self:start;flex:1;min-height:0;max-width:min-content"><i style="width:auto;height:4px"></i></div></div>`, "0,0 12x12"},
+		{"min-width min-content, contained, in a flex column", `<div style="display:flex;flex-direction:column;height:10px"><div id="t" style="aspect-ratio:1;align-self:start;height:15px;min-width:min-content;contain:size"></div></div>`, "0,0 10x10"},
+
+		// A minimum wins over a maximum.
+		{"grid, max-height fit-content below min-height", `<div id="t" style="aspect-ratio:1;display:grid;width:5px;max-height:fit-content;min-height:8px"><i></i></div>`, "0,0 5x8"},
+		{"grid, max-height below min-height", `<div id="t" style="aspect-ratio:1;display:grid;width:5px;max-height:6px;min-height:8px"><i></i></div>`, "0,0 5x8"},
+
+		// Grid items: an explicit stretch fixes the height, a normal alignment
+		// leaves it to the ratio where the columns stretch the item.
+		{"stretched grid item, max-height min-content", `<div style="display:grid;grid-template:50px/100px"><div id="t" style="aspect-ratio:1;place-self:stretch;max-height:min-content"><i></i></div></div>`, "0,0 100x50"},
+		{"grid item, normal alignment", `<div style="display:grid;grid-template:12px/60px"><div id="t" style="aspect-ratio:1"><i></i></div></div>`, "0,0 60x60"},
+		{"grid item, normal alignment, max-height min-content", `<div style="display:grid;grid-template:12px/60px"><div id="t" style="aspect-ratio:1;max-height:min-content"><i></i></div></div>`, "0,0 60x60"},
+		{"grid item, stretched rows, keyword width", `<div style="display:grid;grid-template:12px/60px"><div id="t" style="aspect-ratio:2;align-self:stretch;width:min-content"><i style="width:3px"></i></div></div>`, "0,0 24x12"},
+		{"grid item, columns start", `<div style="display:grid;grid-template:50px/100px;justify-items:start"><div id="t" style="aspect-ratio:1"><i></i></div></div>`, "0,0 50x50"},
+
+		// The parent fixes the height the content gives: flex: 1 has a basis of
+		// 0%, content where the column has no height.
+		{"flex 1 in an indefinite column, keyword height", `<div style="display:flex;flex-direction:column"><div id="t" style="aspect-ratio:1;align-self:start;height:min-content;display:flex;flex:1;min-height:0"><i></i></div></div>`, "0,0 20x20"},
+		{"flex 1 in an indefinite column, keyword height, max-height", `<div style="display:flex;flex-direction:column"><div id="t" style="aspect-ratio:1;align-self:start;height:min-content;display:flex;flex:1;max-height:6px;overflow:hidden"><i></i></div></div>`, "0,0 6x6"},
+
+		// A box that clips is no scroll container and holds no floats.
+		{"overflow clip holds no float", `<div id="t" style="aspect-ratio:1;width:10px;overflow:clip"><i style="float:left"></i><i style="height:4px"></i></div>`, "0,0 10x10"},
+		{"overflow-x clip holds no float", `<div id="t" style="aspect-ratio:1;width:10px;overflow-x:clip"><i style="float:left"></i><i style="height:4px"></i></div>`, "0,0 10x10"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := findBoxByID(layoutRootTestHTML(t, ratioMinSizePage(`<div style="width:200px">`+tc.body+`</div>`)), "t")

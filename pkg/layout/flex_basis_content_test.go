@@ -76,3 +76,28 @@ func TestFlexBasisContent_IgnoresOwnMainSize(t *testing.T) {
 		})
 	}
 }
+
+// The basis that `flex: 1` leaves out is 0% (Flex::ParseShorthand,
+// shorthands_custom.cc:3030-3033 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// :3150-3153 @ feb46ee808abee961e9321277b70b55697d3f8ad), so in a column of indefinite
+// height it is the content's size, not 0. An orthogonal item's percentage has
+// the viewport to resolve against instead (BuildSpaceForFlexBasis,
+// flex/flex_layout_algorithm.cc:685-697 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). want is Chrome 159's
+// getBoundingClientRect of #t, relative to the page.
+func TestFlexBasisOmittedInColumn(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"min-height 0", `<div style="display:flex;flex-direction:column"><div id="t" style="flex:1;min-height:0"><i></i></div></div>`, "0,0 200x30"},
+		{"min-height 0, keyword height", `<div style="display:flex;flex-direction:column"><div id="t" style="height:min-content;display:flex;flex:1;min-height:0"><i></i></div></div>`, "0,0 200x30"},
+		{"keyword height, column with a height", `<div style="display:flex;flex-direction:column;height:10px"><div id="t" style="height:max-content;min-height:0;display:flex"><i></i></div></div>`, "0,0 200x10"},
+		{"orthogonal item", `<div style="display:flex;flex-direction:column"><div id="t" style="writing-mode:vertical-lr;overflow:hidden;flex:1"><i></i></div></div>`, "0,0 200x0"},
+		{"orthogonal item, 10%", `<div style="display:flex;flex-direction:column"><div id="t" style="writing-mode:vertical-lr;overflow:hidden;flex:0 0 10%"><i></i></div></div>`, "0,0 200x60"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := findBoxByID(layoutRootTestHTML(t, ratioMinSizePage(`<div style="width:200px">`+tc.body+`</div>`)), "t")
+			if got := boxRect(b); got != tc.want {
+				t.Errorf("rect = %s, want %s (Chrome 159)", got, tc.want)
+			}
+		})
+	}
+}

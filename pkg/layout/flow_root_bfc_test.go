@@ -493,3 +493,29 @@ func TestTable_CreatesNewFormattingContext(t *testing.T) {
 		}
 	}
 }
+
+// A box that only clips (overflow: clip) is no scroll container and
+// establishes no formatting context: it holds no floats, its margins collapse
+// with its children's and it does not avoid a float beside it
+// (LayoutBlockFlow::CreatesNewFormattingContext,
+// layout_block_flow_hot.cc:18-31 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b
+// and @ feb46ee808abee961e9321277b70b55697d3f8ad). want is Chrome 159's
+// getBoundingClientRect of #t, relative to the page.
+func TestOverflowClip_NoNewFormattingContext(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"float inside", `<div id="t" style="overflow:clip"><i style="float:left"></i></div>`, "0,0 200x0"},
+		{"float inside, one axis", `<div id="t" style="overflow-x:clip"><i style="float:left"></i></div>`, "0,0 200x0"},
+		{"float inside, hidden", `<div id="t" style="overflow:hidden"><i style="float:left"></i></div>`, "0,0 200x30"},
+		{"margins of a child", `<div style="display:flow-root"><div id="t" style="overflow:clip"><i style="margin:7px 0"></i></div></div>`, "0,7 200x30"},
+		{"margins of a child, hidden", `<div style="display:flow-root"><div id="t" style="overflow:hidden"><i style="margin:7px 0"></i></div></div>`, "0,0 200x44"},
+		{"beside a float", `<i style="float:left"></i><div id="t" style="overflow:clip"><i></i></div>`, "0,0 200x30"},
+		{"beside a float, hidden", `<i style="float:left"></i><div id="t" style="overflow:hidden"><i></i></div>`, "20,0 180x30"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := findBoxByID(layoutRootTestHTML(t, ratioMinSizePage(`<div style="width:200px">`+tc.body+`</div>`)), "t")
+			if got := boxRect(b); got != tc.want {
+				t.Errorf("rect = %s, want %s (Chrome 159)", got, tc.want)
+			}
+		})
+	}
+}

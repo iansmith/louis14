@@ -143,6 +143,21 @@ func TestSubstitutedValuesAreChecked(t *testing.T) {
 	})
 }
 
+// The flex shorthand gives an omitted basis 0%, a written 0 stays a length
+// (Flex::ParseShorthand, shorthands_custom.cc:3030-3033 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :3150-3153 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The values are Chrome 159's.
+func TestFlexShorthandOmittedBasis(t *testing.T) {
+	checkComputedValues(t, []computedValueCase{
+		{`a{flex:1}`, "a flex-basis", "0%"},
+		{`a{flex:2 3}`, "a flex-basis", "0%"},
+		{`a{--n:1;flex:var(--n)}`, "a flex-basis", "0%"},
+		{`a{flex:1 1 0px}`, "a flex-basis", "0px"},
+		{`a{flex:3px}`, "a flex-basis", "3px"},
+		{`a{flex:none}`, "a flex-basis", "auto"},
+	})
+}
+
 // A math function is a value of the property when its type is one the property
 // takes, whatever the types and functions inside it, and only then.
 func TestMathFunctionsAreChecked(t *testing.T) {
