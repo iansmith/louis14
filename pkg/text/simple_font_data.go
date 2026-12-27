@@ -178,6 +178,29 @@ func (f *Font) TextAutoSpaceInlineSize(description FontDescription) float64 {
 	}.TextAutoSpaceInlineSize()
 }
 
+// kSmallCapsFontSizeMultiplier is Blink's (platform/fonts/
+// simple_font_data.cc:67 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+const kSmallCapsFontSizeMultiplier = 0.7
+
+// smallCapsFontData returns the font for the synthesized small capitals of a
+// text whose font at fontPath is one of f's: the same font at 0.7 of the
+// computed size, in whole pixels (SimpleFontData::SmallCapsFontData and
+// CreateScaledFontData, platform/fonts/simple_font_data.cc:293-300 and :311-319
+// @ feb46ee808abee961e9321277b70b55697d3f8ad). The size is the computed one, so
+// neither font-size-adjust nor the size-adjust descriptor of @font-face changes
+// it: the path returned is of the font without them.
+func (f *Font) smallCapsFontData(fontPath string, description FontDescription) simpleFontData {
+	fc := &f.fontFallbackList.fc
+	computedSize := description.Size
+	if fc.hasSizeAdjust() {
+		computedSize = fc.sizeAdjust.computedSize
+	}
+	return simpleFontData{platformData: fontPlatformData{
+		fontPath: withoutSizeAdjust(UnsizedFontPath(fontPath)),
+		size:     math.Round(float64(float32(computedSize) * kSmallCapsFontSizeMultiplier)),
+	}}
+}
+
 // HasXHeight reports that the font has a usable x-height. Mirrors
 // FontMetrics::HasXHeight, has_x_height_ && x_height_ > 0
 // (platform/fonts/font_metrics.h:107 @

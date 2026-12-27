@@ -855,7 +855,7 @@ func TestShapeResultCopyRangeMergesOneRun(t *testing.T) {
 func TestShapeResultRunSize(t *testing.T) {
 	font := latinFont()
 	const text = "AbA"
-	result := NewHarfBuzzShaper(text).Shape(font, FontDescription{Size: 20, VariantCaps: FontVariantCapsSmallCaps}, geometry.DirectionLTR, 0, len(text))
+	result := NewHarfBuzzShaper(text).Shape(font.withVariantCaps(FontVariantCapsSmallCaps, false), FontDescription{Size: 20}, geometry.DirectionLTR, 0, len(text))
 	sizes := func(r *ShapeResult) (sizes []float64) {
 		for _, run := range r.Runs {
 			sizes = append(sizes, run.FontSize)

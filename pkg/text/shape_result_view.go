@@ -210,12 +210,12 @@ func (v *ShapeResultView) NumGlyphs() (n int) {
 	return n
 }
 
-// UsedFonts returns the paths of the fonts the view's text is set in, each
-// once, from left to right (ShapeResultView::UsedFonts).
-func (v *ShapeResultView) UsedFonts() []string {
-	var used []string
+// UsedFonts returns the fonts the view's text is set in, each once, from left to
+// right (ShapeResultView::UsedFonts).
+func (v *ShapeResultView) UsedFonts() []UsedFont {
+	var used []UsedFont
 	for i := range v.parts {
-		used = appendUnique(used, v.parts[i].run.FontPath)
+		used = appendUsedFont(used, v.parts[i].run)
 	}
 	return used
 }

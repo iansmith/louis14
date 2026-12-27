@@ -49,6 +49,13 @@ type Font struct {
 	// languageOverride is FontDescription::FontLanguageOverride, "" for
 	// normal. It selects glyphs, so it is part of cacheKeyID.
 	languageOverride string
+	// variantCaps is FontDescription::VariantCaps, which the shaper applies font
+	// by font: with the font's features, or with capitals of a smaller size where
+	// it has none. noSynthesisSmallCaps is font-synthesis-small-caps: none
+	// (kNoneFontSynthesisSmallCaps), false where variantCaps is normal. They are
+	// on the Font, and in cacheKeyID, for what textSpacingTrim is.
+	variantCaps          FontVariantCaps
+	noSynthesisSmallCaps bool
 }
 
 // NewFont returns the Font of a font-family value and the style's font
@@ -117,17 +124,33 @@ func (f *Font) WithLanguageOverride(override string) *Font {
 	return &with
 }
 
+// withVariantCaps returns f with the font-variant-caps value caps, and
+// noSynthesis for font-synthesis-small-caps: none
+// (FontDescription::SetVariantCaps and SetFontSynthesisSmallCaps, platform/fonts/
+// font_description.h:392 and :445 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (f *Font) withVariantCaps(caps FontVariantCaps, noSynthesis bool) *Font {
+	if f.variantCaps == caps && f.noSynthesisSmallCaps == noSynthesis {
+		return f
+	}
+	with := *f
+	with.variantCaps, with.noSynthesisSmallCaps, with.keyID = caps, noSynthesis, 0
+	return &with
+}
+
 // WithStyle returns f with what the FontDescription of style s has besides
-// the arguments of NewFont: font-variant-emoji, text-spacing-trim and
-// font-language-override. FontConfig.WithStyle is the same for what the fonts
-// of the list are made with. A nil style leaves f as it is.
+// the arguments of NewFont: font-variant-emoji, text-spacing-trim,
+// font-language-override, font-variant-caps and font-synthesis-small-caps.
+// FontConfig.WithStyle is the same for what the fonts of the list are made with.
+// A nil style leaves f as it is.
 func (f *Font) WithStyle(s *css.Style) *Font {
 	if s == nil {
 		return f
 	}
+	caps := fontVariantCapsOf(s)
 	return f.WithVariantEmoji(s.GetFontVariantEmoji()).
 		WithTextSpacingTrim(s.GetTextSpacingTrim()).
-		WithLanguageOverride(s.GetFontLanguageOverride())
+		WithLanguageOverride(s.GetFontLanguageOverride()).
+		withVariantCaps(caps, caps != FontVariantCapsNormal && !s.GetFontSynthesis().SmallCaps)
 }
 
 // PrimaryFontPath is the path of the first font of the list, whatever
@@ -152,8 +175,9 @@ var (
 // cacheKeyID stands for every font the shaper can reach from f, in caches
 // of shaping results: the fonts of the whole list with their ranges, and
 // what the fallback and last resort fonts after it, the choice among them
-// all (font-variant-emoji) and the widths of full-width punctuation
-// (text-spacing-trim) depend on. Two Fonts with one id shape alike.
+// all (font-variant-emoji), the widths of full-width punctuation
+// (text-spacing-trim) and the small capitals (font-variant-caps) depend on. Two
+// Fonts with one id shape alike.
 //
 // no Blink analog: Blink caches a ShapeResult on the Font's FontFallbackList
 // (ShapeCache), which louis14 makes anew for each Font.
@@ -186,6 +210,9 @@ func (f *Font) cacheKeyID() uint32 {
 	b.WriteString(f.locale())
 	b.WriteByte('\x03')
 	b.WriteString(f.languageOverride)
+	if f.variantCaps != FontVariantCapsNormal {
+		fmt.Fprintf(&b, "\x03%d%t", f.variantCaps, f.noSynthesisSmallCaps)
+	}
 	key := b.String()
 	id, ok := fontListKeyIDs.Load(key)
 	if !ok {

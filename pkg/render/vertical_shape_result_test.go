@@ -1,9 +1,12 @@
 package render
 
 import (
+	"bytes"
+	"image"
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 
 	"mazarin/textshape"
@@ -333,5 +336,44 @@ func TestDrawTextSegment_SidewaysEmphasisMarkWithoutAdvance(t *testing.T) {
 	r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
 	if want := []string{"\u0301", "\u0301"}; !slices.Equal(rec.strings, want) {
 		t.Errorf("strings drawn: %q, want %q", rec.strings, want)
+	}
+}
+
+// The marks of emphasized text are shaped with the font of the text, small caps
+// included, and are as large as all marks (FontFallbackList::
+// GetOrCreateEmphasisMarkShape, font_fallback_list.cc:286-300, and
+// ShapeResult::EmphasisMarkGlyphData, shape_result.cc:1081-1093 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): they are painted as the capital is
+// without small caps, by Chrome 159 too.
+func TestDrawTextSegment_SmallCapsEmphasisMark(t *testing.T) {
+	const upright, sideways = "upright", "mixed"
+	for _, tt := range []struct{ orientation, mark, capital string }{
+		{"", "a", "A"},
+		{"", "ß", "S"}, // of its two capitals the first
+		{upright, "a", "A"},
+		{sideways, "a", "A"},
+	} {
+		paint := func(caps, mark string) *image.RGBA {
+			style := map[string]string{"font-family": "serif", "font-size": "80px", "font-variant-caps": caps, "color": "transparent"}
+			r, _, target := recordingRenderer(t)
+			var layer *PaintLayer
+			if tt.orientation == "" {
+				layer = shapedTextLayer(r, style, "1 2")
+			} else {
+				style["writing-mode"], style["text-orientation"] = "vertical-rl", tt.orientation
+				layer = verticalTextLayer(r, style, tt.orientation == sideways, "1 2")
+			}
+			layer.Box.X, layer.Box.Y = 40, 40
+			layer.TextEmphasisMark, layer.TextEmphasisOver, layer.TextEmphasisColor = mark, true, css.Color{A: 1}
+			r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
+			return target
+		}
+		got, want := paint("small-caps", tt.mark), paint("normal", tt.capital)
+		if !bytes.Equal(got.Pix, want.Pix) {
+			t.Errorf("%s: the mark %q in small caps is not painted as %q is", tt.orientation, tt.mark, tt.capital)
+		}
+		if other := paint("normal", strings.ToLower(tt.capital)); bytes.Equal(want.Pix, other.Pix) {
+			t.Errorf("%s: %q is painted as its small letter is", tt.orientation, tt.capital)
+		}
 	}
 }

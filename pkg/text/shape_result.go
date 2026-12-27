@@ -66,8 +66,8 @@ type ShapeResultRun struct {
 	// FontPath is the font the run's glyphs belong to (font_data_).
 	FontPath string
 	// FontSize is the size to open FontPath at (font_data_'s): the style's, or a
-	// smaller one for synthesized small capitals. 0 in a run HarfBuzzShaper did
-	// not make.
+	// smaller one for synthesized small capitals. 0 in a run that is not drawn,
+	// a tab's.
 	FontSize float64
 	// StartIndex and NumCharacters are the run's text (start_index_,
 	// num_characters_).
@@ -347,22 +347,34 @@ func CreateForTabulationCharacters(space *ShapeResult, direction geometry.Direct
 // (ShapeResult::SnappedWidth, shape_result.h:170).
 func (r *ShapeResult) SnappedWidth() layoutunit.LayoutUnit { return shapeWidthSnap(r.Width) }
 
-// UsedFonts returns the paths of the fonts the result's runs are set in,
-// each once, in the order of their first run. Mirrors
-// ShapeResultView::UsedFonts (shaping/shape_result_view.cc:383-391).
-func (r *ShapeResult) UsedFonts() []string {
-	var used []string
+// UsedFont is a font text is set in: what the metrics of Blink's SimpleFontData
+// (platform/fonts/simple_font_data.h @
+// feb46ee808abee961e9321277b70b55697d3f8ad) are read from in louis14, a font and
+// the size to open it at. Synthesized small capitals are in a font of their own,
+// the text's at a smaller size.
+type UsedFont struct {
+	FontPath string
+	FontSize float64
+}
+
+// UsedFonts returns the fonts the result's runs are set in, each once, in the
+// order of their first run (ShapeResultView::UsedFonts, platform/fonts/shaping/
+// shape_result_view.cc:397-406 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (r *ShapeResult) UsedFonts() []UsedFont {
+	var used []UsedFont
 	for i := range r.Runs {
-		used = appendUnique(used, r.Runs[i].FontPath)
+		used = appendUsedFont(used, &r.Runs[i])
 	}
 	return used
 }
 
-func appendUnique(paths []string, path string) []string {
-	if slices.Contains(paths, path) {
-		return paths
+// appendUsedFont appends the font of run to used if it is not in it.
+func appendUsedFont(used []UsedFont, run *ShapeResultRun) []UsedFont {
+	font := UsedFont{FontPath: run.FontPath, FontSize: run.FontSize}
+	if slices.Contains(used, font) {
+		return used
 	}
-	return append(paths, path)
+	return append(used, font)
 }
 
 // EmphasisMarkFontPath returns the path of the font a text-emphasis mark
@@ -420,8 +432,8 @@ var emphasisMarkFontPaths sync.Map
 // End are byte offsets of the shaped text, Advance the sum of the glyphs'
 // advances, Spacing and SpacingBefore how much of that is space on the right and
 // on the left of the glyphs (ShapeResult.ApplySpacing and ApplyExpansion),
-// OffsetY the first glyph's (ShapeResultGlyph.OffsetY), FontPath the font of the
-// run the cluster is in.
+// OffsetY the first glyph's (ShapeResultGlyph.OffsetY), FontPath and FontSize the
+// font of the run the cluster is in.
 type ShapeResultCluster struct {
 	Start, End    int
 	Advance       float64
@@ -429,6 +441,7 @@ type ShapeResultCluster struct {
 	SpacingBefore float64
 	OffsetY       float64
 	FontPath      string
+	FontSize      float64
 }
 
 // Clusters returns the result's clusters in the text's order, whatever the
@@ -463,7 +476,7 @@ func (r *ShapeResultRun) appendClusters(clusters []ShapeResultCluster) []ShapeRe
 			}
 			clusters[n-1].End = g.CharacterIndex
 		}
-		clusters = append(clusters, ShapeResultCluster{Start: g.CharacterIndex, End: r.EndIndex(), Advance: g.Advance, Spacing: g.spacing, SpacingBefore: g.spacingBefore, OffsetY: g.OffsetY, FontPath: r.FontPath})
+		clusters = append(clusters, ShapeResultCluster{Start: g.CharacterIndex, End: r.EndIndex(), Advance: g.Advance, Spacing: g.spacing, SpacingBefore: g.spacingBefore, OffsetY: g.OffsetY, FontPath: r.FontPath, FontSize: r.FontSize})
 	}
 	return clusters
 }

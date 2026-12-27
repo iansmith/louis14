@@ -231,13 +231,10 @@ type PaintLayer struct {
 	// oblique-only) — none forbids cross-family italic fallback, oblique-only
 	// forbids italic↔oblique substitution at the matcher (and still allows
 	// skew on a true oblique face). See
-	// text.FontConfig.FontPathForFamilyWithSynthesis. FontSynthesisSmallCaps
-	// gates the synthesize-caps fallback in render.drawTextSmallCaps; native
-	// OpenType `smcp`/`c2sc` features are emitted unconditionally below in
-	// the font-feature-settings block.
-	FontSynthesisWeight    bool
-	FontSynthesisStyle     css.FontSynthesisStyleValue
-	FontSynthesisSmallCaps bool
+	// text.FontConfig.FontPathForFamilyWithSynthesis. font-synthesis-small-caps
+	// is the shaper's (text.Font.WithStyle).
+	FontSynthesisWeight bool
+	FontSynthesisStyle  css.FontSynthesisStyleValue
 	// FontLocale is the content language of the text (css.Style.Locale).
 	FontLocale              string
 	LetterSpacing           float64
@@ -331,7 +328,9 @@ type PaintLayer struct {
 	// Text shadows:
 	TextShadows []css.TextShadow
 
-	// CSS font-variant-caps (small-caps, all-small-caps, etc.):
+	// CSS font-variant-caps (small-caps, all-small-caps, etc.). The text's Font has
+	// it too (fontOfLayer); here it tells which texts only the shaper can shape
+	// (Renderer.shapeVariantCaps).
 	FontVariantCaps string
 
 	// FontFeatures is text.GetFontFeatures of the style: the face-independent
@@ -1257,7 +1256,6 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	synth := s.GetFontSynthesis()
 	layer.FontSynthesisWeight = synth.Weight
 	layer.FontSynthesisStyle = synth.Style
-	layer.FontSynthesisSmallCaps = synth.SmallCaps
 	layer.FontLocale = s.Locale()
 	if family, ok := s.Get("font-family"); ok {
 		layer.FontFamily = family

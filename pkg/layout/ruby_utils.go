@@ -93,7 +93,7 @@ func baseEmHeightFromSubLine(
 		// core/layout/inline/ruby_utils.cc:82-107 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		fontPath := resolvePrimaryFontPath(style, fonts)
-		var usedFonts []string // not read on the central baseline
+		var usedFonts []text.UsedFont // not read on the central baseline
 		if !centralBaseline {
 			usedFonts = r.usedFonts()
 		}
@@ -117,7 +117,7 @@ func baseEmHeightFromSubLine(
 // integer text top (core/layout/inline/ruby_utils.cc:90-107 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which moves it only on the
 // central baseline, where the ascent Height() / 2 can be a half pixel.
-func EmHeightDescent(fontSize float64, fontPath string, reg *text.FontRegistry, centralBaseline bool, usedFonts ...string) float64 {
+func EmHeightDescent(fontSize float64, fontPath string, reg *text.FontRegistry, centralBaseline bool, usedFonts ...text.UsedFont) float64 {
 	descent, normDescent := emHeightDescents(fontSize, fontPath, reg, centralBaseline, usedFonts)
 	return min(math.Ceil(normDescent), descent) + descent - math.Ceil(descent)
 }
@@ -126,7 +126,7 @@ func EmHeightDescent(fontSize float64, fontPath string, reg *text.FontRegistry, 
 // typo descent of the fonts the text is set in, for the alphabetic or
 // central baseline: the line-under counterpart of text's emHeightAscents,
 // with the same Height() / 2 on the central baseline.
-func emHeightDescents(fontSize float64, fontPath string, reg *text.FontRegistry, centralBaseline bool, usedFonts []string) (descent, normDescent float64) {
+func emHeightDescents(fontSize float64, fontPath string, reg *text.FontRegistry, centralBaseline bool, usedFonts []text.UsedFont) (descent, normDescent float64) {
 	_, descent = FixedAscentAndDescent(fontSize, fontPath, reg, centralBaseline)
 	if !centralBaseline {
 		return descent, text.NormalizedTypoHeight(fontSize, fontPath, usedFonts).Descent
@@ -201,18 +201,16 @@ func annotationEmHeightFromSubLine(
 			continue
 		}
 		style := r.EffectiveStyle()
-		fontSize, _, _, _, _ := fontPropsFromStyle(style)
-		primaryPath := resolvePrimaryFontPath(style, fonts)
-		runPaths := []string{""} // the run's fonts are not read on the central baseline
+		primary := primaryUsedFont(style, fonts)
+		runFonts := []text.UsedFont{primary} // the run's fonts are not read on the central baseline
 		if !centralBaseline {
-			runPaths = r.usedFonts()
-			if len(runPaths) == 0 {
-				// A run without text has its primary font's em height.
-				runPaths = []string{primaryPath}
+			// A run without text has its primary font's em height.
+			if used := r.usedFonts(); len(used) > 0 {
+				runFonts = used
 			}
 		}
-		for _, runPath := range runPaths {
-			ascent, descent := computeEmHeight(fontSize, runPath, primaryPath, fonts.Registry, centralBaseline)
+		for _, runFont := range runFonts {
+			ascent, descent := computeEmHeight(runFont, primary, fonts.Registry, centralBaseline)
 			emHeight.Unite(text.FontHeight{Ascent: ascent, Descent: descent})
 		}
 	}
@@ -407,18 +405,18 @@ func rubyAnnotationAtomicInlineBlockOffset(r *InlineItemResult, wdm WritingDirec
 }
 
 // computeEmHeight is ComputeEmHeight's height for one text item drawn in
-// runPath with primary font primaryPath: the run font's normalized typo
+// runFont with primary font primary: the run font's normalized typo
 // ascent and descent (SimpleFontData::NormalizedTypoAscentAndDescent,
 // platform/fonts/simple_font_data.cc:339-349 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), each rounded up and capped at
 // the primary font's line-relative ascent and descent.
-func computeEmHeight(fontSize float64, runPath, primaryPath string, reg *text.FontRegistry, centralBaseline bool) (ascent, descent float64) {
+func computeEmHeight(runFont, primary text.UsedFont, reg *text.FontRegistry, centralBaseline bool) (ascent, descent float64) {
 	if centralBaseline {
-		ascent, descent = text.CentralNormalizedTypoAscentAndDescent(fontSize)
+		ascent, descent = text.CentralNormalizedTypoAscentAndDescent(primary.FontSize)
 	} else {
-		ascent, descent = text.NormalizedTypoAscentAndDescent(fontSize, runPath)
+		ascent, descent = text.NormalizedTypoAscentAndDescent(runFont.FontSize, runFont.FontPath)
 	}
-	primaryAscent, primaryDescent := lineRelativeAscentDescent(fontSize, primaryPath, reg, centralBaseline)
+	primaryAscent, primaryDescent := lineRelativeAscentDescent(primary.FontSize, primary.FontPath, reg, centralBaseline)
 	return min(math.Ceil(ascent), primaryAscent), min(math.Ceil(descent), primaryDescent)
 }
 
@@ -604,7 +602,7 @@ func textEmphasisAnnotationMetrics(r *InlineItemResult, wdm WritingDirectionMode
 	style = r.textFitScale.scaledFontStyle(style)
 	fontSize, _, _, _, _ := fontPropsFromStyle(style)
 	fontPath := resolvePrimaryFontPath(style, fonts)
-	adjustments := r.textFitScale.emHeightAdjustments(fontSize, fontPath, fonts.Registry, centralBaseline, r.usedFonts())
+	adjustments := r.textFitScale.emHeightAdjustments(fontSize, fontPath, fonts.Registry, centralBaseline, r.scaledUsedFonts())
 	metrics := text.FontHeight{Ascent: -adjustments.Ascent, Descent: -adjustments.Descent}
 	if matchedColumn != nil {
 		// text-fit does not scale the base of a ruby column.
@@ -631,7 +629,7 @@ func textEmphasisAnnotationMetrics(r *InlineItemResult, wdm WritingDirectionMode
 // (SetTextEmphasisAnnotationMetrics, :898-941), which
 // TextPainter::SetEmphasisMark (core/paint/text_painter.cc:531-532) and
 // ComputeAnnotationOverflow (ruby_utils.cc:779-780) both apply.
-func EmHeightUnderAdjustment(fontSize float64, fontPath string, reg *text.FontRegistry, centralBaseline bool, usedFonts ...string) float64 {
+func EmHeightUnderAdjustment(fontSize float64, fontPath string, reg *text.FontRegistry, centralBaseline bool, usedFonts ...text.UsedFont) float64 {
 	descent, normDescent := emHeightDescents(fontSize, fontPath, reg, centralBaseline, usedFonts)
 	return math.Floor(math.Max(0, descent-normDescent))
 }

@@ -209,13 +209,6 @@ type FontDescription struct {
 	// name other characters.
 	Features    []textshape.FontFeature
 	Orientation css.FontOrientation
-	// VariantCaps is font-variant-caps, which the shaper applies font by font:
-	// with the font's features, or with capitals of a smaller size where it has
-	// none. Features must not include the property's own.
-	VariantCaps FontVariantCaps
-	// NoSynthesisSmallCaps is font-synthesis-small-caps: none
-	// (kNoneFontSynthesisSmallCaps).
-	NoSynthesisSmallCaps bool
 }
 
 // getLanguageFromFontDescription is the language text is shaped in with f:
@@ -364,7 +357,7 @@ func (s *HarfBuzzShaper) newRangeContext(font *Font, description FontDescription
 	features, ranges := splitFeatureRanges(description.Features, s.text)
 	rc := &rangeContext{font: font, description: description}
 	rc.shapeRange = rc.shapeRangeOf(s.text, description.Size, features, ranges)
-	if description.VariantCaps != FontVariantCapsNormal {
+	if font.variantCaps != FontVariantCapsNormal {
 		rc.caps = &capsContext{caseMapping: s.caseMappingFor(font.locale()), features: features, featureRanges: ranges}
 	}
 	return rc
@@ -397,9 +390,15 @@ func (rc *rangeContext) shapeRangeOf(text string, size float64, features []texts
 // (HarfBuzzShaper::ShapeSegment, platform/fonts/shaping/
 // harfbuzz_shaper.cc:1035-1064 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
+//
+// Before all of them go those of the font's font-feature-settings descriptor,
+// where ShapeRange puts the ResolvedFeatures (:328-339 @ the same commit).
+// Text in font-variant-caps: normal is still shaped without them, and paint adds
+// them (LOU-1292).
 func (rc *rangeContext) shapeRangeWithCaps(support openTypeCapsSupport, behavior SmallCapsBehavior, font FontDataForRangeSet, adjustedFont fontPlatformData, start, end int, direction textshape.Direction, script language.Script, mode variationSelectorMode, hanKerning []FontFeatureRange) []ShapeResultGlyph {
 	mapped := rc.caps.caseMapping.fill(support.needsCaseChange(behavior), start, end)
-	features := append(support.fontFeatureToUse(behavior).features(), rc.caps.features...)
+	features := slices.Concat(rc.font.fontFallbackList.fc.Registry.FontFeatureSettingsForPath(font.fontPath),
+		support.fontFeatureToUse(behavior).features(), rc.caps.features)
 	shapeRange := rc.shapeRangeOf(mapped.text, adjustedFont.size, features, mapped.mappedFeatures(rc.caps.featureRanges))
 	font.fontPath = adjustedFont.fontPath
 	glyphs := shapeRange(font, mapped.mappedOffset(start), mapped.mappedOffset(end), direction, script, mode, mapped.mappedFeatures(hanKerning))
@@ -469,7 +468,7 @@ func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRang
 			}
 			if needsCapsHandling {
 				capsSupport = newOpenTypeCapsSupport(currentFontDataForRangeSet.fontPath, rc.description.Size,
-					rc.description.VariantCaps, !rc.description.NoSynthesisSmallCaps, segment.Script)
+					rc.font.variantCaps, !rc.font.noSynthesisSmallCaps, segment.Script)
 				smallCapsFont = rc.font.smallCapsFontData(currentFontDataForRangeSet.fontPath, rc.description)
 			}
 			fontCycleQueued = false

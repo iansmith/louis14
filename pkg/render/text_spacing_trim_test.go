@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"maps"
 	"math"
+	"reflect"
 	"testing"
 	"unicode/utf8"
 
@@ -49,7 +50,7 @@ func TestTextSpacingTrim_StringsAreWhereTheyAreLaidOut(t *testing.T) {
 		{name: "letter-spacing", style: map[string]string{"letter-spacing": "4px"}, text: pairs, alternates: true},
 		{name: "word-spacing", style: map[string]string{"word-spacing": "4px"}, text: "国）（国 ）（国", alternates: true},
 		{name: "two fonts", style: map[string]string{"font-family": "serif"}, text: "ab）（国ab）（", alternates: true},
-		{name: "small caps", style: map[string]string{"font-family": "serif", "font-variant-caps": "small-caps"}, text: "国）（国）"},
+		{name: "small caps", style: map[string]string{"font-family": "serif", "font-variant-caps": "small-caps"}, text: "国）（国）", alternates: true},
 		{name: "a line separator", text: "国\u2028国）（国", alternates: true},
 		{name: "right to left, letter-spacing", style: map[string]string{"letter-spacing": "4px"}, text: pairs, rtl: true, alternates: true},
 		{name: "right to left, emphasis marks", style: map[string]string{"text-emphasis-style": "dot"}, text: pairs, rtl: true},
@@ -86,6 +87,16 @@ func TestTextSpacingTrim_StringsAreWhereTheyAreLaidOut(t *testing.T) {
 				if got := r.measureTextPart(before, fontID) + r.measureTextPart(after, fontID); math.Abs(got-result.Width) > 0.01 {
 					t.Errorf("the strings of two parts cut at %d are %v long, want %v", i, got, result.Width)
 				}
+			}
+
+			if layer.hasVariantCaps() {
+				// Its strings are drawn as the glyphs of the shaper.
+				r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
+				ascent, _ := r.fontAscentAndDescent(layer, layer.FontSize)
+				if want := wantGlyphRuns(r, layer, layer.Box.X, math.Round(layer.Box.Y+ascent)); !reflect.DeepEqual(rec.glyphRuns, want) || len(rec.strings) != 0 {
+					t.Errorf("DrawGlyphs calls = %+v and strings %q, want %+v alone", rec.glyphRuns, rec.strings, want)
+				}
+				return
 			}
 
 			drawn := drawnStrings(t, r, rec, layer)

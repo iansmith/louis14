@@ -17,8 +17,9 @@ import (
 // same places. The spans are Chrome 159's.
 func TestLetterSpacing_PaintedCharacters(t *testing.T) {
 	const (
-		// These two make paint draw a string.
+		// This makes paint draw a string.
 		firstLine = "first-line"
+
 		smallCaps = "font-variant-caps: small-caps; "
 
 		collapsing = "white-space: normal; "

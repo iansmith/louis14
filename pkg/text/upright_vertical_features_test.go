@@ -158,7 +158,7 @@ func TestShapeResultClusters_UprightVertical(t *testing.T) {
 	o := ascentFallback(serif, size)
 	liga := []textshape.FontFeature{ff("liga", 1)}
 	cell := func(start, end int) ShapeResultCluster {
-		return ShapeResultCluster{Start: start, End: end, Advance: h, OffsetY: o, FontPath: serif}
+		return ShapeResultCluster{Start: start, End: end, Advance: h, OffsetY: o, FontPath: serif, FontSize: size}
 	}
 	for _, tc := range []struct {
 		name, text string
@@ -189,7 +189,7 @@ func TestShapeResultClusters_RightToLeft(t *testing.T) {
 	if a <= 0 || b <= 0 || a == b {
 		t.Fatalf("test premise: alef and bet advance by %v and %v, want two different advances", a, b)
 	}
-	if got, want := rtl(alef+bet).Clusters(), []ShapeResultCluster{{Start: 0, End: 2, Advance: a, FontPath: serif}, {Start: 2, End: 4, Advance: b, FontPath: serif}}; !slices.Equal(got, want) {
+	if got, want := rtl(alef+bet).Clusters(), []ShapeResultCluster{{Start: 0, End: 2, Advance: a, FontPath: serif, FontSize: size}, {Start: 2, End: 4, Advance: b, FontPath: serif, FontSize: size}}; !slices.Equal(got, want) {
 		t.Errorf("clusters = %v, want %v", got, want)
 	}
 }

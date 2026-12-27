@@ -178,11 +178,30 @@ func (r *InlineItemResult) advance() float64 {
 // em height are taken from (ShapeResultView::UsedFonts, platform/fonts/shaping/
 // shape_result_view.cc:383 @ a9f50e52, :397 @ feb46ee8); tabs and line breaks
 // have none.
-func (r *InlineItemResult) usedFonts() []string {
+func (r *InlineItemResult) usedFonts() []text.UsedFont {
 	if r.shapeResult == nil || r.Item.isTab() {
 		return nil
 	}
 	return r.shapeResult.UsedFonts()
+}
+
+// scaledUsedFonts are usedFonts at the sizes text-fit sets them in, where the
+// shape result of r keeps the unscaled ones (TextFitScale.FontScale).
+func (r *InlineItemResult) scaledUsedFonts() []text.UsedFont {
+	fonts := r.usedFonts()
+	if r.textFitScale != nil {
+		for i := range fonts {
+			fonts[i].FontSize *= r.textFitScale.FontScale
+		}
+	}
+	return fonts
+}
+
+// primaryUsedFont is the primary font of style (resolvePrimaryFontPath) at its
+// size, as text.ShapeResult.UsedFonts has the fonts of a text.
+func primaryUsedFont(style *css.Style, fonts text.FontConfig) text.UsedFont {
+	fontSize, _, _, _, _ := fontPropsFromStyle(style)
+	return text.UsedFont{FontPath: resolvePrimaryFontPath(style, fonts), FontSize: fontSize}
 }
 
 // fragmentShapeResult is the shape result the text fragment of r keeps: r's,
@@ -235,8 +254,10 @@ func coverText(result *text.ShapeResult, content string, style *css.Style, fonts
 		return result
 	}
 	if len(result.Runs) == 0 {
+		font := primaryUsedFont(style, fonts)
 		result.Runs = []text.ShapeResultRun{{
-			FontPath:      resolvePrimaryFontPath(style, fonts),
+			FontPath:      font.FontPath,
+			FontSize:      font.FontSize,
 			NumCharacters: len(content),
 			RTL:           result.Direction() == geometry.DirectionRTL,
 		}}

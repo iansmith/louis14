@@ -11,8 +11,9 @@ import (
 
 // Tests of font-variant-caps on pages: the capitals a font has none of are
 // painted as wide as layout measured them, and where Chrome 159 paints them.
-// Every number is Chrome 159's. The glyphs of the text are the tests of
-// HarfBuzzShaper::ShapeSegment (pkg/text).
+// Every number is Chrome 159's, with whole-pixel letter widths and with
+// fractional ones (--font-render-hinting=none), as they are here. The glyphs of
+// the text are the tests of HarfBuzzShaper::ShapeSegment (pkg/text).
 
 // smallCapsPage is a page with body in a red block of Ahem at 50px, where a small
 // capital is 35px, with the declarations of style. smcp is a web font that has
@@ -83,7 +84,7 @@ func TestSmallCaps_Painted(t *testing.T) {
 
 		// A font that has the feature, and the font after it that does not.
 		{"font with smcp", "font-family: smcp", `<div><span class="box">Abcdefg</span></div>`, []spans{cols(blue, 0, 50, [2]int{0, 186})}},
-		{"fallback without smcp", "font-family: smcpAToM, Ahem", `<div><span>abm</span>no</div>`, []spans{cols(blue, 0, 50, [2]int{0, 86}), cols(red, 0, 50, [2]int{86, 156})}},
+		{"fallback without smcp", "font-family: smcpAToM, Ahem", `<div><span>ef</span>no</div>`, []spans{cols(blue, 0, 50, [2]int{0, 46}), cols(red, 0, 50, [2]int{46, 116})}},
 		{"smcp turned off", `font-family: smcp; font-feature-settings: "smcp" 0`, `<div><span class="box">Abcdefg</span></div>`, []spans{cols(blue, 0, 50, [2]int{0, 169})}},
 		{"smcp 0 in @font-face", "font-family: smcpOff", `<div><span class="box">Abcdefg</span></div>`, []spans{cols(blue, 0, 50, [2]int{0, 186})}},
 
@@ -134,22 +135,22 @@ func TestSmallCaps_PaintedAsStrings(t *testing.T) {
 // GetOrCreateEmphasisMarkShape, font_fallback_list.cc:286-300, and
 // ShapeResult::EmphasisMarkGlyphData, shape_result.cc:1081-1093 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). want is the size of what Chrome 159
-// paints more than half black: from the capital A or S at 40px over the 1 to
-// the one over the 2.
+// paints, from the mark at 40px over the 1 to the one over the 2. The É of Ahem is
+// a square without its lowest fifth, the other letters are whole squares.
 func TestSmallCaps_EmphasisMark(t *testing.T) {
 	for _, tt := range []struct {
 		name, style, mark string
 		want              image.Point
 	}{
-		{"horizontal", "", "a", image.Pt(88, 26)},
-		{"a letter of two capitals", "", "ß", image.Pt(76, 26)},
-		{"upright", "writing-mode: vertical-rl; text-orientation: upright; ", "a", image.Pt(28, 202)},
-		{"sideways", "writing-mode: vertical-rl; ", "a", image.Pt(26, 88)},
+		{"horizontal", "", "é", image.Pt(200, 32)},
+		{"a letter of two capitals", "", "ß", image.Pt(200, 40)},
+		{"upright", "writing-mode: vertical-rl; text-orientation: upright; ", "é", image.Pt(40, 192)},
+		{"sideways", "writing-mode: vertical-rl; ", "é", image.Pt(32, 200)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			img := render.RenderPage(t, `<!DOCTYPE html><meta charset="utf-8"><style>
 	body { margin: 0 }
-	div { position: absolute; top: 0; left: 0; font: 80px/200px Liberation Serif; color: transparent; `+tt.style+`
+	div { position: absolute; top: 0; left: 0; font: 80px/200px Ahem; color: transparent; `+tt.style+`
 		font-variant-caps: small-caps; text-emphasis: '`+tt.mark+`' black }
 </style><div>1 2</div>`, 400, 300)
 			if got := pixelBounds(img, func(c color.RGBA) bool { return c.R < 128 }); got.Size() != tt.want {

@@ -476,10 +476,9 @@ func (r *Renderer) recordFont(fontID int32, key fontCacheKey) {
 
 // fontFeatureInputs is the feature state of a text run's font description
 // that shaping needs, each input kept apart: features is Blink's
-// Font::GetFontFeatures() with the font-variant-caps overlay (PaintLayer.
-// FontFeatures), settings is FontDescription::FeatureSettings() (the
-// font-feature-settings property) and alternates is the
-// font-variant-alternates features.
+// Font::GetFontFeatures() (PaintLayer.FontFeatures), settings is
+// FontDescription::FeatureSettings() (the font-feature-settings property) and
+// alternates is the font-variant-alternates features.
 //
 // layer is the text's paint layer, which has the Font the text is shaped
 // with and the text fragment's shape result (fontRuns); nil for a text
@@ -499,7 +498,7 @@ func (r *Renderer) recordFont(fontID int32, key fontCacheKey) {
 // fontPath and fontSize are the font the text is set in, where they are not what
 // the font ID tells and the layer has: a font ID is that of a whole number of
 // pixels, and of every path of a face (openFont). "" is the path the font ID was
-// opened with, and 0 the layer's size, which a mark or a small capital has not.
+// opened with, and 0 the layer's size, which an emphasis mark has not.
 type fontFeatureInputs struct {
 	features        []textshape.FontFeature
 	settings        []textshape.FontFeature
@@ -619,7 +618,7 @@ func (r *Renderer) runFeatures(run string, fontID int32, in fontFeatureInputs) (
 }
 
 // shapeFeaturesMemoSize bounds shapeFeaturesMemo: enough for a run's font
-// IDs (primary, small-caps, emphasis) across the layers being painted.
+// IDs (primary, fallback, emphasis) across the layers being painted.
 const shapeFeaturesMemoSize = 8
 
 // shapeFeaturesMemoEntry is one memoized shapeFeatures result.
@@ -4740,8 +4739,12 @@ func (r *Renderer) drawTextStr(text string, fontID int32, x, y float64, in fontF
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Here the rasterizer shapes
 // each run's text again in the run's font. drawShapeResult draws the glyphs
 // of the fragment's shape result instead, for the text shapeResultToDraw
-// gives it.
+// gives it, and those of shapeVariantCaps for a text with font-variant-caps.
 func (r *Renderer) drawTextRuns(dc textshape.DrawContext, content string, fontID int32, x, y float64, in fontFeatureInputs) {
+	if result := r.shapeVariantCaps(content, in); result != nil {
+		r.drawShapeResult(dc, result.View(), 0, len(content), x, y, textshape.Point{}, in.layer)
+		return
+	}
 	draw := func(run string, fontID int32, x float64, in fontFeatureInputs) {
 		skewX := r.syntheticItalicSkewX(fontID, in.layer)
 		if skewX != 0 {
@@ -4851,8 +4854,11 @@ func (r *Renderer) fontKey(fontID int32) (fontCacheKey, bool) {
 
 // measureTextStr measures a text string, applying OpenType features if
 // present: the sum of its runs' advances, each in the run's own font
-// (fontRuns).
+// (fontRuns), as drawTextRuns draws it.
 func (r *Renderer) measureTextStr(text string, fontID int32, in fontFeatureInputs) float64 {
+	if result := r.shapeVariantCaps(text, in); result != nil {
+		return result.Width
+	}
 	runs := r.fontRuns(text, fontID, in)
 	if len(runs) == 0 {
 		return r.measureInFont(text, fontID, in)
@@ -4948,34 +4954,110 @@ func (r *Renderer) shapeResultToDraw(layer *PaintLayer) *text.ShapeResultView {
 		// path draws it, a letter of a joined script in its form alone.
 		// Goes away when the marks are put over the glyphs of the result.
 		return nil
-	case r.synthesizesSmallCaps(layer):
-		// The lowercase letters are drawn as capitals of a smaller font
-		// (drawTextSmallCaps), which the result does not hold. S9.
-		return nil
 	case len(layer.FontVariantAlternates) > 0:
 		// Layout shaped the text without the features of
 		// font-variant-alternates, which paint adds (shapeFeatures). The
 		// feature half of PR 1 gives them to layout.
 		return nil
-	}
-	for i := range result.Runs {
-		run := &result.Runs[i]
-		if len(r.fonts.Registry.FontFeatureSettingsForPath(run.FontPath)) > 0 {
-			// Layout shaped the run without the features of its face's
-			// font-feature-settings descriptor, which paint adds
-			// (shapeFeatures). The feature half of PR 1.
-			return nil
-		}
-		if r.openFont(run.FontPath, layer.FontSize) < 0 {
-			// The rasterizer has no face for the run's glyphs, which no
-			// other face can draw; the string is drawn in the text's
-			// first font instead (fontRuns). No Blink analog: a run's
-			// SimpleFontData is the font Skia draws with. This stays
-			// while paint opens a run's face by its path.
-			return nil
-		}
+	case !layer.hasVariantCaps() && slices.ContainsFunc(result.Runs, func(run text.ShapeResultRun) bool {
+		return len(r.fonts.Registry.FontFeatureSettingsForPath(run.FontPath)) > 0
+	}):
+		// Layout shaped a run without the features of its face's
+		// font-feature-settings descriptor, which paint adds
+		// (shapeFeatures). The feature half of PR 1. The shaper has them
+		// where it does font-variant-caps.
+		return nil
+	case !r.opensFontsOf(result):
+		return nil
 	}
 	return result.View()
+}
+
+// opensFontsOf reports whether the rasterizer has a face for the glyphs of each
+// run of result, which no other face can draw. Where it has not, the string is
+// drawn in the text's first font instead (fontRuns). No Blink analog: a run's
+// SimpleFontData is the font Skia draws with. This stays while paint opens a
+// run's face by its path.
+func (r *Renderer) opensFontsOf(result *text.ShapeResult) bool {
+	return !slices.ContainsFunc(result.UsedFonts(), func(font text.UsedFont) bool { return r.openFont(font.FontPath, font.FontSize) < 0 })
+}
+
+// hasVariantCaps reports whether the text has a font-variant-caps other than
+// normal.
+func (layer *PaintLayer) hasVariantCaps() bool {
+	return layer != nil && layer.FontVariantCaps != "" && layer.FontVariantCaps != "normal"
+}
+
+// shapeVariantCaps returns the shape result to draw str from, a text of in whose
+// layer has a font-variant-caps, and nil for any other text, which the
+// rasterizer shapes: only the shaper knows which features a font has for the
+// property, and which characters are capitals of a smaller size
+// (openTypeCapsSupport). Blink draws no string; this goes away when no text is
+// drawn as one (LOU-1292).
+func (r *Renderer) shapeVariantCaps(str string, in fontFeatureInputs) *text.ShapeResult {
+	layer := in.layer
+	if !layer.hasVariantCaps() {
+		return nil
+	}
+	logical, start, direction := str, in.start, geometry.DirectionLTR
+	if in.visualOrder {
+		// The shaper mirrors the characters itself.
+		logical, start, direction = layer.visualText(str), in.start-len(str), geometry.DirectionRTL
+	}
+	description := text.FontDescription{Size: layer.FontSize, Features: slices.Concat(in.alternates, in.features)}
+	if in.uprightVertical {
+		description.Orientation = css.FontOrientationVerticalUpright
+	}
+	if in.shaped != nil {
+		description.Features = in.shaped.AppendHanKerningFeatures(description.Features, logical, start, false, !in.uprightVertical)
+	}
+	result := text.NewHarfBuzzShaper(logical).Shape(r.fontOfLayer(layer), description, direction, 0, len(logical))
+	if !r.opensFontsOf(result) {
+		return nil
+	}
+	return result
+}
+
+// shapeVariantCapsMark is shapeVariantCaps of an emphasis mark of in's text, as
+// it is drawn: its first glyph alone, at in.fontSize. A small capital is as large
+// as any other mark. Mirrors ShapeResult::EmphasisMarkGlyphData, which is the
+// first glyph with the EmphasisMarkFontData of its run's font
+// (platform/fonts/shaping/shape_result.cc:1081-1093 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (r *Renderer) shapeVariantCapsMark(mark string, in fontFeatureInputs) *text.ShapeResult {
+	result := r.shapeVariantCaps(mark, in)
+	if result == nil {
+		return nil
+	}
+	first := slices.IndexFunc(result.Runs, func(run text.ShapeResultRun) bool { return len(run.Glyphs) > 0 })
+	if first < 0 {
+		return result
+	}
+	run := result.Runs[first]
+	glyph, scale := run.Glyphs[0], in.fontSize/run.FontSize
+	for _, length := range []*float64{&glyph.Advance, &glyph.OffsetX, &glyph.OffsetY} {
+		*length *= scale
+		if !text.SubpixelPositioning() {
+			*length = math.Round(*length)
+		}
+	}
+	run.FontSize, run.Glyphs, run.Width = in.fontSize, []text.ShapeResultGlyph{glyph}, glyph.Advance
+	drawn := *result
+	drawn.Runs, drawn.Width = []text.ShapeResultRun{run}, run.Width
+	return &drawn
+}
+
+// emphasisMark returns the advance of mark, an emphasis mark of in's text set
+// horizontally, and what draws it on the renderer's canvas with its baseline
+// origin at (x, y).
+func (r *Renderer) emphasisMark(mark string, fontID int32, in fontFeatureInputs) (advance float64, draw func(x, y float64)) {
+	if result := r.shapeVariantCapsMark(mark, in); result != nil {
+		view := result.View()
+		return result.Width, func(x, y float64) {
+			r.drawShapeResult(r.dc, view, 0, len(mark), x, y, textshape.Point{}, in.layer)
+		}
+	}
+	return r.measureTextStr(mark, fontID, in), func(x, y float64) { r.drawTextRuns(r.dc, mark, fontID, x, y, in) }
 }
 
 // fontRun is a stretch of a painted text set in one font: the bytes
@@ -5082,53 +5164,6 @@ func (r *Renderer) fontRuns(str string, fontID int32, in fontFeatureInputs) []fo
 		}
 	}
 	return runs
-}
-
-// synthesizesSmallCaps reports whether layer's text is drawn with
-// synthesized small caps (drawTextSmallCaps).
-//
-// CSS font-variant-caps: small-caps / all-small-caps. When the active
-// face carries native `smcp`/`c2sc` glyphs (emitted as feature tags in
-// paint_layer.go), HarfBuzz substitutes them during shaping and the
-// regular drawText path renders correctly. We only need the synthesized
-// scale-lowercase-to-uppercase fallback (drawTextSmallCaps) when:
-//
-//	(a) the synthesis is permitted (font-synthesis-small-caps != none), AND
-//	(b) the active face has no native small-caps support.
-//
-// Heuristic for (b): a face that resolved through the @font-face
-// FontRegistry is treated as "may have native smcp" (defer to feature
-// emission); a face from the UA built-in defaults is treated as "no
-// native smcp" (synthesize). This handles the WPT
-// font-synthesis-small-caps-not-applied fixture (Exo-DemiBold via
-// @font-face) without needing a per-fontID GSUB probe. CSS Fonts 4 §6.6
-// mirrors Blink's gate at
-// platform/fonts/opentype/open_type_caps_support.cc::SyntheticSmallCapsAllowed
-// (SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f), which checks only the
-// synthesis flag — Blink's NeedsSyntheticFont() then consults a real
-// per-font GSUB lookup. The louis14 heuristic is a conservative stand-in
-// that avoids double-application of native + synthesized small-caps.
-func (r *Renderer) synthesizesSmallCaps(layer *PaintLayer) bool {
-	wantsCaps := layer.FontVariantCaps == "small-caps" || layer.FontVariantCaps == "all-small-caps"
-	return wantsCaps && layer.FontSynthesisSmallCaps && !r.familyDeclaredViaFontFace(layer.FontFamily)
-}
-
-// familyDeclaredViaFontFace reports whether any family name in the CSS
-// `font-family` list was declared via @font-face — i.e. resolves through
-// the FontRegistry rather than a UA built-in or system fallback. Used as
-// the louis14 heuristic for "the active face may carry native OpenType
-// features" (small-caps GSUB lookups) when deciding whether to also run
-// the synthesized small-caps fallback.
-func (r *Renderer) familyDeclaredViaFontFace(family string) bool {
-	if r.fonts.Registry == nil {
-		return false
-	}
-	for _, fam := range text.ParseFontFamilyList(family) {
-		if r.fonts.Registry.IsDeclared(fam) {
-			return true
-		}
-	}
-	return false
 }
 
 // shouldFlipUnderlineAndOverline reports whether a central-baseline
@@ -6304,8 +6339,6 @@ func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer,
 		r.drawShapeResult(dc, info.shapeResult, info.from, info.to, x, y, offset, layer)
 	case layer.IsVerticalText && !layer.isSideways():
 		r.drawUprightClusters(dc, layer, uprightVerticalClusters(layer, str, r.fontOfLayer(layer)), fontID, x, y, offset)
-	case r.synthesizesSmallCaps(layer):
-		r.drawTextSmallCaps(dc, layer, str, fontID, x+offset.X, y+offset.Y, lineStart+offset.X)
 	case strings.Contains(str, "\t"):
 		// CSS Text 3 §4.2: tab characters advance to the next tab stop.
 		r.drawTextWithTabs(dc, layer, str, fontID, x+offset.X, y+offset.Y, lineStart+offset.X)
@@ -6432,18 +6465,27 @@ func roundHalfUp(v float64) float64 {
 func (r *Renderer) drawUprightClusters(dc textshape.DrawContext, layer *PaintLayer, clusters []uprightCluster, fontID int32, baselineX, y float64, offset textshape.Point) {
 	in := layer.uprightVerticalFeatureInputs()
 	for _, c := range clusters {
-		// The cluster's characters are one string: the rasterizer
-		// shapes them together, as the top-to-bottom shape did. A
-		// cluster of several advancing glyphs (two .notdef of one
-		// grapheme) is drawn as one row at the top of its cell, not
-		// stacked down it.
-		x := baselineX + r.uprightClusterX(c.text, c.fontPath, r.fonts.Registry, fontID, layer.FontSize, in)
-		// The baseline is the glyph's own font's vertical origin below
-		// the top of the cell, not the primary font's ascent
-		// (OpenTypeVerticalData::GetVerticalTranslationsForGlyphs,
-		// platform/fonts/opentype/open_type_vertical_data.cc:303-358 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		r.drawTextRuns(dc, c.text, fontID, x+offset.X, math.Round(y+c.offsetY)+offset.Y, in)
+		if result := r.shapeVariantCaps(c.text, in); result != nil {
+			// Its glyphs are as far down as those of the text's result.
+			top := y
+			if cells := result.Clusters(); len(cells) > 0 {
+				top += c.offsetY - cells[0].OffsetY
+			}
+			r.drawShapeResult(dc, result.View(), 0, len(c.text), baselineX, top, offset, layer)
+		} else {
+			// The cluster's characters are one string: the rasterizer
+			// shapes them together, as the top-to-bottom shape did. A
+			// cluster of several advancing glyphs (two .notdef of one
+			// grapheme) is drawn as one row at the top of its cell, not
+			// stacked down it.
+			x := baselineX + r.uprightClusterX(c.text, c.fontPath, r.fonts.Registry, fontID, layer.FontSize, in)
+			// The baseline is the glyph's own font's vertical origin below
+			// the top of the cell, not the primary font's ascent
+			// (OpenTypeVerticalData::GetVerticalTranslationsForGlyphs,
+			// platform/fonts/opentype/open_type_vertical_data.cc:303-358 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			r.drawTextRuns(dc, c.text, fontID, x+offset.X, math.Round(y+c.offsetY)+offset.Y, in)
+		}
 		y += c.advance
 	}
 }
@@ -6594,7 +6636,7 @@ func (r *Renderer) drawTextEmphasis(layer *PaintLayer, characters []emphasizedCh
 	// platform/fonts/font.cc:251-257 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	markInputs := fontFeatureInputs{layer: layer, fontSize: emphFontSize}
-	markW := r.measureTextStr(mark, emphFontID, markInputs)
+	markW, drawMark := r.emphasisMark(mark, emphFontID, markInputs)
 
 	// Compute vertical position of the emphasis mark.
 	// TextPainter::SetEmphasisMark (core/paint/text_painter.cc:510-550 @
@@ -6623,7 +6665,7 @@ func (r *Renderer) drawTextEmphasis(layer *PaintLayer, characters []emphasizedCh
 	x := box.X
 	for _, c := range characters {
 		if canReceiveTextEmphasis(c.first) {
-			r.drawTextRuns(r.dc, mark, emphFontID, x+layer.markCenter(c.advance)-markW/2, emphY+emphAscent, markInputs)
+			drawMark(x+layer.markCenter(c.advance)-markW/2, emphY+emphAscent)
 		}
 		x += c.advance
 	}
@@ -6731,25 +6773,38 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []emp
 		// emphasis font's ascent.
 		markOffsetY := float64(r.dc.GetFontMetrics(emphFontID).Ascent) / 64
 		markFontPath := fontPath
-		for i, c := range r.fontOfLayer(layer).ShapeUprightVertical(mark, emphFontSize, layer.FontFeatures).Clusters() {
+		uprightInputs := markInputs
+		uprightInputs.features, uprightInputs.uprightVertical = layer.FontFeatures, true
+		upright := r.shapeVariantCapsMark(mark, uprightInputs)
+		inCaps := upright != nil
+		if !inCaps {
+			upright = r.fontOfLayer(layer).ShapeUprightVertical(mark, emphFontSize, layer.FontFeatures)
+		}
+		for i, c := range upright.Clusters() {
 			markAdvance += c.Advance
 			if i == 0 {
 				markOffsetY, markFontPath = c.OffsetY, c.FontPath
 			}
 		}
 		markCenter = func(advance float64) float64 { return advance / 2 }
-		markX := screenX + float64(annotH) - markBaseline +
-			r.uprightClusterX(mark, markFontPath, nil, emphFontID, emphFontSize, markInputs)
-		drawMark = func(inline float64) {
-			r.drawTextStr(mark, emphFontID, markX, box.Y+inline+markOffsetY, markInputs)
+		horizontalAdvance, draw := r.emphasisMark(mark, emphFontID, markInputs)
+		markX := screenX + float64(annotH) - markBaseline
+		if inCaps {
+			offsetX := -horizontalAdvance / 2
+			if !text.SubpixelPositioning() {
+				offsetX = math.Round(offsetX)
+			}
+			markX += verticalBaselineXOffset(markFontPath, emphFontSize, nil) + offsetX
+		} else {
+			markX += r.uprightClusterX(mark, markFontPath, nil, emphFontID, emphFontSize, markInputs)
 		}
+		drawMark = func(inline float64) { draw(markX, math.Round(box.Y+inline+markOffsetY)) }
 	} else {
 		// The mark is horizontal text on a canvas turned as the text's is.
-		markAdvance = r.measureTextStr(mark, emphFontID, markInputs)
+		var draw func(x, y float64)
+		markAdvance, draw = r.emphasisMark(mark, emphFontID, markInputs)
 		line := concatRelativeToPhysical(r.dc, &layout.Box{X: screenX, Y: box.Y, Width: float64(annotH), Height: box.Height}, layer.IsSidewaysLR)
-		drawMark = func(inline float64) {
-			r.drawTextRuns(r.dc, mark, emphFontID, line.X+inline, line.Y+markBaseline, markInputs)
-		}
+		drawMark = func(inline float64) { draw(line.X+inline, line.Y+markBaseline) }
 	}
 
 	// A mark is centered over each character that takes one, as a ruby
@@ -6760,51 +6815,6 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []emp
 			drawMark(inline + markCenter(c.advance) - markAdvance/2)
 		}
 		inline += c.advance
-	}
-}
-
-// smallCapsScale is the ratio of the small-caps glyph size to the normal size.
-// Blink uses ~0.7; CSS Fonts Level 4 suggests using the font's x-height/cap-height
-// ratio when available, but synthesis typically uses 0.7–0.8.
-const smallCapsScale = 0.7
-
-// drawTextSmallCaps renders text with font-variant-caps: small-caps or all-small-caps.
-// Lowercase letters (and for all-small-caps, uppercase too) are drawn as uppercase
-// glyphs at a reduced font size.  The baseline remains aligned with the normal text.
-// The text is drawn on dc from x on, with its baseline at baselineY. Its tab
-// stops are measured from lineStart.
-func (r *Renderer) drawTextSmallCaps(dc textshape.DrawContext, layer *PaintLayer, str string, fontID int32, x, baselineY, lineStart float64) {
-	allSmall := layer.FontVariantCaps == "all-small-caps"
-
-	// Open a second font at the reduced size for small-cap glyphs.
-	smallSize := math.Round(layer.FontSize * smallCapsScale)
-	if smallSize < 1 {
-		smallSize = 1
-	}
-	smallFontID := r.openFont(r.fontPathForLayer(layer), smallSize)
-	if smallFontID < 0 {
-		smallFontID, smallSize = fontID, layer.FontSize // fallback: draw at normal size
-	}
-	// The small font has a smaller ascent; shift down so baselines match.
-	smallShift := math.Round(float64(r.dc.GetFontMetrics(fontID).Ascent-r.dc.GetFontMetrics(smallFontID).Ascent) / 64)
-
-	for _, c := range layer.spacedClusters(str) {
-		x += c.before
-		// A tab advances to its stop, as drawTextWithTabs has it.
-		if c.first == '\t' {
-			x += tabAdvance(x-lineStart, r.tabStopIntervalPx(layer, fontID))
-			continue
-		}
-
-		// small-caps makes the lowercase letters small capitals, and
-		// all-small-caps the uppercase ones too.
-		clusterFontID, y, in := fontID, baselineY, c.inputs
-		if unicode.IsLower(c.first) || allSmall && unicode.IsLetter(c.first) {
-			c.text = strings.ToUpper(c.text)
-			clusterFontID, y, in.fontSize = smallFontID, baselineY+smallShift, smallSize
-		}
-		r.drawTextRuns(dc, c.text, clusterFontID, x, y, in)
-		x += r.measureTextStr(c.text, clusterFontID, in) + c.spacing
 	}
 }
 
@@ -6844,8 +6854,7 @@ func tabAdvance(posFromLineStart, tabStopPx float64) float64 {
 
 // lineStartX finds the line start (containing block's content-area left
 // edge) for box: the nearest ancestor with a Style, per CSS Text 3 §4.2's
-// "tab stops are measured from the line's start" rule. Factored out of
-// drawTextWithTabs for the same dedup reason as tabStopIntervalPx.
+// "tab stops are measured from the line's start" rule.
 func lineStartX(box *layout.Box) float64 {
 	lineStart := box.X
 	for p := box.Parent; p != nil; p = p.Parent {

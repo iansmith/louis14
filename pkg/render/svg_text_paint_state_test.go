@@ -273,9 +273,12 @@ func TestSVGText_ShadowIsPlacedFromTheGlyphs(t *testing.T) {
 
 // TestSVGText_ShadowIsPlacedFromTheGlyphs for upright text: the glyphs of a
 // shape result, with letter-spacing and without, and text painted as strings,
-// as small caps are.
+// as font-variant-alternates makes it, with small caps and without.
 func TestUprightText_ShadowIsPlacedFromTheGlyphs(t *testing.T) {
-	for _, style := range []string{"", "letter-spacing: 5px", "font-variant-caps: small-caps"} {
+	for _, style := range []string{
+		"", "letter-spacing: 5px", "font-variant-caps: small-caps",
+		"font-variant-alternates: historical-forms", "font-variant-alternates: historical-forms; font-variant-caps: small-caps",
+	} {
 		t.Run(style, func(t *testing.T) {
 			img := render.RenderPage(t, `<!DOCTYPE html><style>
 @font-face { font-family: a; src: url(Ahem.ttf) }

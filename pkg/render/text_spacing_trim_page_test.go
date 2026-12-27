@@ -49,6 +49,8 @@ func TestTextSpacingTrim_StringsAreAsTheShapeResult(t *testing.T) {
 		{name: "a face with feature settings", property: "font-family: settings", body: pairs},
 		{name: "a line separator before it", property: alternates, body: `<div>国&#x2028;国）（国`},
 		{name: "small caps", style: "font-family: serif", body: pairs, stringed: `<div class=caps>国）（国国`},
+		{name: "small caps, drawn as strings", style: "font-family: serif", property: alternates, body: pairs, stringed: `<div class=caps>国）（国国`},
+		{name: "upright small caps, drawn as strings", style: "font-variant-caps: small-caps", property: alternates, body: uprightPairs},
 		// The marks are white, and below the text. A string of right-to-left
 		// text has no full-width brackets mirrored (layout.ReverseAndMirrorRunes),
 		// so those texts have none.

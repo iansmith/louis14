@@ -61,7 +61,9 @@ func layerWithStyle(props map[string]string) *PaintLayer {
 //     font_description.cc:549-576), inserted first by ShapeRange
 //     (platform/fonts/shaping/harfbuzz_shaper.cc:327-340);
 //  2. the font-variant-caps features CapsFeatureSettingsScopedOverlay
-//     prepends to the font's features (harfbuzz_shaper.cc:823-857);
+//     prepends to the font's features (harfbuzz_shaper.cc:823-857), which are
+//     not in this list: the shaper adds them
+//     (TestSmallCapsFeatureAfterDescriptor, pkg/text);
 //  3. the font's features, FontFeatureRange::FromFontDescription order:
 //     font-kerning, font-variant-ligatures, -east-asian, -numeric, then the
 //     font-feature-settings property last so it wins
@@ -73,7 +75,6 @@ func TestShapingFeatures_BlinkOrder(t *testing.T) {
 	layer := layerWithStyle(map[string]string{
 		"font-family":             "LOU465-FFS",
 		"font-feature-settings":   `"liga" 0, "smcp" 0`,
-		"font-variant-caps":       "small-caps",
 		"font-variant-ligatures":  "discretionary-ligatures",
 		"font-variant-alternates": "historical-forms",
 	})
@@ -84,7 +85,6 @@ func TestShapingFeatures_BlinkOrder(t *testing.T) {
 	want := []textshape.FontFeature{
 		feature("hist", 1),                     // alternates
 		feature("onum", 1), feature("kern", 0), // descriptor leftovers
-		feature("smcp", 1),                     // caps
 		feature("dlig", 1),                     // ligatures
 		feature("liga", 0), feature("smcp", 0), // property
 	}

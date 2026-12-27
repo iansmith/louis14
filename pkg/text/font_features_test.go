@@ -19,7 +19,9 @@ func styleWith(props ...string) *css.Style {
 }
 
 // TestGetFontFeatures: the face-independent list, in FromFontDescription's
-// order with the caps overlay first and font-feature-settings last.
+// order with font-feature-settings last. The features of font-variant-caps are
+// not in it: the shaper puts them in front, font by font
+// (TestSmallCapsFeatureBeforeOthers).
 func TestGetFontFeatures(t *testing.T) {
 	if got := GetFontFeatures(styleWith()); got != nil {
 		t.Errorf("initial values: got %v, want nil (HarfBuzz defaults)", got)
@@ -34,7 +36,7 @@ func TestGetFontFeatures(t *testing.T) {
 		"font-feature-settings", `"kern" 1`,
 	))
 	want := []textshape.FontFeature{
-		ff("smcp", 1), ff("kern", 0), ff("vkrn", 0),
+		ff("kern", 0), ff("vkrn", 0),
 		ff("tnum", 1), ff("kern", 1),
 	}
 	if !slices.Equal(got, want) {
@@ -156,26 +158,33 @@ func TestGetFontFeatures_FontVariantCascade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	outer := []textshape.FontFeature{ff("smcp", 1), ff("dlig", 1), ff("hlig", 1), ff("jp90", 1), ff("onum", 1), ff("subs", 1)}
+	outer := []textshape.FontFeature{ff("dlig", 1), ff("hlig", 1), ff("jp90", 1), ff("onum", 1), ff("subs", 1)}
 	want := map[string][]textshape.FontFeature{
 		"inherits": outer,
 		"normal":   nil,
 		"none":     {ff("liga", 0), ff("clig", 0), ff("calt", 0)},
 		"super":    {ff("sups", 1)},
 		"invalid":  outer,
-		"var":      {ff("smcp", 1), ff("c2sc", 1), ff("sups", 1)},
+		"var":      {ff("sups", 1)},
 		// A longhand's var() value is not parsed again once substituted.
 		"varcase": {ff("tnum", 1), ff("sups", 1)},
 		// font resets every font-variant longhand (ConsumeFont,
 		// core/css/properties/shorthands/shorthands_custom.cc:3163-3229 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		"font":     nil,
-		"fontcaps": {ff("smcp", 1)},
+		"fontcaps": nil,
 		// A font value without a family is invalid and resets nothing.
 		"fontinvalid": outer,
 		// A system font resets them too (ConsumeSystemFont, :3081-3092;
 		// a pending system font value is normal for each longhand).
 		"fontsystem": nil,
+	}
+	wantCaps := map[string]FontVariantCaps{ // the others are normal
+		"inherits":    FontVariantCapsSmallCaps,
+		"invalid":     FontVariantCapsSmallCaps,
+		"var":         FontVariantCapsAllSmallCaps,
+		"fontcaps":    FontVariantCapsSmallCaps,
+		"fontinvalid": FontVariantCapsSmallCaps,
 	}
 	seen := 0
 	for node, style := range css.ApplyStylesToDocument(doc, 800, 600) {
@@ -187,6 +196,9 @@ func TestGetFontFeatures_FontVariantCascade(t *testing.T) {
 		seen++
 		if got := GetFontFeatures(style); !slices.Equal(got, w) {
 			t.Errorf("#%s: got %v, want %v", id, got, w)
+		}
+		if got := fontVariantCapsOf(style); got != wantCaps[id] {
+			t.Errorf("#%s: font-variant-caps %v, want %v", id, got, wantCaps[id])
 		}
 	}
 	if seen != len(want) {
