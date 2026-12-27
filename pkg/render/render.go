@@ -5931,6 +5931,13 @@ func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer,
 	scale := box.TextFitScale.Factor()
 	if scale != 1 {
 		ascent = r.textFitAscent(layer, box.TextFitScale)
+		// Without a scale the rasterizer rounds the x of a glyph to 1/64 pixel
+		// before it cuts it to a whole pixel, and under one it cuts it right
+		// away: half a 64th more does the rounding, so that a glyph a hair left
+		// of a pixel is not drawn a pixel to the left.
+		dc.Push()
+		defer dc.Pop()
+		dc.MultiplyMatrix(1, 0, 0, 1, 1.0/128, 0)
 	}
 	x, y, lineStart := box.X, roundHalfUp(box.Y+ascent), lineStartX(box)
 	switch {
