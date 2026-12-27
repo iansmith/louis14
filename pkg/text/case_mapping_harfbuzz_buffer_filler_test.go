@@ -67,6 +67,14 @@ func TestCaseMappedTextOffsets(t *testing.T) {
 		{"backward", true,
 			[]ShapeResultGlyph{glyph(3, false), glyph(2, false), glyph(1, true), glyph(0, false)},
 			[]ShapeResultGlyph{glyph(3, false), glyph(1, true), glyph(1, true), glyph(0, false)}},
+		// One glyph for A and the first S: the second S, of the same cluster
+		// as the first, is in that of the glyph.
+		{"ligature with the character before", false,
+			[]ShapeResultGlyph{glyph(0, false), glyph(2, true), glyph(3, false)},
+			[]ShapeResultGlyph{glyph(0, false), glyph(0, false), glyph(3, false)}},
+		{"ligature with the character before, backward", true,
+			[]ShapeResultGlyph{glyph(3, false), glyph(2, false), glyph(0, true)},
+			[]ShapeResultGlyph{glyph(3, false), glyph(0, true), glyph(0, true)}},
 	} {
 		mapped.setSourceClusters(tc.glyphs, tc.backward)
 		if !reflect.DeepEqual(tc.glyphs, tc.wantAfter) {

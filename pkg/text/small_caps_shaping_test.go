@@ -4,6 +4,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -117,6 +118,36 @@ func fetchCSSFontsFont(url string) ([]byte, error) {
 	return os.ReadFile("../visualtest/testdata/wpt-css3/css-fonts/support/fonts/" + url)
 }
 
+// exoFontWithout is Exo without the tables of tags. It has c2sc and smcp in
+// GSUB for Latin and not for Greek, and in morx and feat small capitals for
+// the small letters only.
+func exoFontWithout(t *testing.T, tags ...string) *Font {
+	t.Helper()
+	return registeredFont(t, "LOU1313-Exo-without-"+strings.Join(tags, "-"), "Exo-DemiBold.otf", func(url string) ([]byte, error) {
+		data, err := fetchCSSFontsFont(url)
+		if err != nil {
+			return nil, err
+		}
+		for _, tag := range tags {
+			fontFrom(t, data, []byte(tag))[0] = 'X' // no reader knows the table by that name
+		}
+		return data, nil
+	})
+}
+
+// exoOpenTypeFont is Exo as a web font of Chrome's, which leaves out Apple's
+// tables: with them the letters are shaped by morx.
+func exoOpenTypeFont(t *testing.T) *Font {
+	t.Helper()
+	return exoFontWithout(t, "morx", "feat")
+}
+
+// exoAATFont is Exo with Apple's tables alone.
+func exoAATFont(t *testing.T) *Font {
+	t.Helper()
+	return exoFontWithout(t, "GSUB")
+}
+
 // A font without the feature of the property: the letters are split by their
 // case and the small capitals are capitals at 0.7 of the size, rounded
 // (kSmallCapsFontSizeMultiplier and CreateScaledFontData, platform/fonts/
@@ -220,6 +251,9 @@ func TestSmallCapsFeatureFontsHaveTheFeatures(t *testing.T) {
 	}{
 		{libertineFont(t), "Hb", []string{"smcp", "c2scsmcp"}},
 		{fancyFont(t), fancyText, []string{"pcap", "c2pcpcap", "unic", "titl"}},
+		{exoOpenTypeFont(t), "A", []string{"c2scsmcp"}},
+		{exoOpenTypeFont(t), "b", []string{"c2scsmcp"}},
+		{exoAATFont(t), "b", []string{"smcp"}},
 	} {
 		glyphs := func(features string) []testGlyph {
 			return visualGlyphs(NewHarfBuzzShaper(tc.text).Shape(tc.font, FontDescription{Size: 16, Features: tags(features)}, geometry.DirectionLTR, 0, len(tc.text)))
@@ -235,9 +269,31 @@ func TestSmallCapsFeatureFontsHaveTheFeatures(t *testing.T) {
 // Each script has its own features: Exo has c2sc for Latin and not for Greek,
 // whose all-small-caps are synthesized.
 func TestSmallCapsPerScript(t *testing.T) {
-	font := registeredFont(t, "LOU1313-Exo", "Exo-DemiBold.otf", fetchCSSFontsFont)
-	checkCaps(t, font, FontDescription{Size: 16, VariantCaps: FontVariantCapsAllSmallCaps}, "AbΩ",
+	checkCaps(t, exoOpenTypeFont(t), FontDescription{Size: 16, VariantCaps: FontVariantCapsAllSmallCaps}, "AbΩ",
 		[]capsRun{{2, 16, "Ab", "c2scsmcp", nil}, {3, 11, "Ω", "", nil}})
+}
+
+// A font with morx and without GSUB has the small capitals its feat table
+// names, in every script, and no other feature of the property
+// (OpenTypeCapsSupport::GetFontFormat and SupportsAatFeature,
+// platform/fonts/opentype/open_type_caps_support.cc:135-155 and :164-221 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestSmallCapsOfAATFont(t *testing.T) {
+	font := exoAATFont(t)
+	for _, tc := range []struct {
+		name string
+		caps FontVariantCaps
+		want []capsRun
+	}{
+		{"small-caps", FontVariantCapsSmallCaps, []capsRun{{2, 16, "Ab", "smcp", nil}}},
+		{"all-small-caps without c2sc", FontVariantCapsAllSmallCaps, []capsRun{{1, 11, "A", "", nil}, {2, 11, "B", "", nil}}},
+		{"petite-caps falls back", FontVariantCapsPetiteCaps, []capsRun{{1, 16, "A", "smcp", nil}, {2, 16, "b", "smcp", nil}}},
+		{"titling-caps", FontVariantCapsTitlingCaps, []capsRun{{2, 16, "Ab", "", nil}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkCaps(t, font, FontDescription{Size: 16, VariantCaps: tc.caps}, "Ab", tc.want)
+		})
+	}
 }
 
 // The features of the property go before the style's
