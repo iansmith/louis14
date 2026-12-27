@@ -2609,6 +2609,16 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	if isHighlight {
 		highlightAuthorProps = make(map[string]bool)
 	}
+	// A ::first-letter or ::first-line rule cannot set
+	// font-language-override, nor reset it with the font shorthand
+	// (markerAllowedProperty is ::marker's side of this). It has no
+	// valid_for_* flag (core/css/css_properties.json5:1806-1816), and those
+	// rules' declarations pass only the properties that have the
+	// pseudo-element's flag (DetermineValidPropertyFilter,
+	// core/css/rule_set.cc:88-118, and AddValidPropertiesFilter,
+	// core/css/resolver/cascade_expansion.cc:17-37 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	isFirstLetterOrLine := pseudoElement == "first-letter" || pseudoElement == "first-line"
 	// pseudoAllowed filters a declaration to the pseudo-element's applicable
 	// properties; recordPseudoAuthor records an applied one as author-set.
 	// `all` resets every property, the highlight color pair included, so it
@@ -2616,7 +2626,8 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// applySelectionCascade/applyHighlightPairedColorCascade sees neither
 	// side as author-set and reapplies the UA pair default over it.
 	pseudoAllowed := func(property string) bool {
-		return !(isMarker && !markerAllowedProperty(property)) &&
+		return !(isFirstLetterOrLine && property == "font-language-override") &&
+			!(isMarker && !markerAllowedProperty(property)) &&
 			!(isSelection && !selectionAllowedProperty(property)) &&
 			!(isTargetText && !targetTextAllowedProperty(property)) &&
 			!(isCustomHighlight && !highlightAllowedProperty(property))
@@ -2933,9 +2944,15 @@ func seedHighlightInheritance(finalStyle, highlightParent *Style, parentStyles [
 // line-height, text-shadow, text-transform, and the animation-*/transition-*
 // properties. Custom properties (--*) and the internal viewport tracking
 // keys are always allowed (custom props inherit; var() must resolve).
+// font-language-override, though a font-* longhand, has no valid_for_marker
+// (core/css/css_properties.json5:1806-1816 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func markerAllowedProperty(name string) bool {
 	if isCustomProperty(name) {
 		return true
+	}
+	if name == "font-language-override" {
+		return false
 	}
 	if strings.HasPrefix(name, "font-") ||
 		strings.HasPrefix(name, "animation-") ||
