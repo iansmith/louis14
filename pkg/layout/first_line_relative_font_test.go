@@ -211,3 +211,13 @@ func TestFirstLineStyle_LineHeightOfRelativeFont(t *testing.T) {
 		}
 	}
 }
+
+// Without a line-height anywhere above, the ::first-line style has none, and a
+// pseudo-element's own em line-height must still compute on the line.
+func TestFirstLineStyle_PseudoElementLineHeight(t *testing.T) {
+	box := onlyTextBox(t, `<!DOCTYPE html><style>p::first-line { font-size: 40px; } `+
+		`span::before { content: "X"; font-size: 2em; line-height: 2em; }</style><p><span></span></p>`)
+	if got := box.Style.GetLineHeight(); got != 160 {
+		t.Errorf("line-height = %v, want 160", got)
+	}
+}
