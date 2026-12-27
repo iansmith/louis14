@@ -405,6 +405,17 @@ var lineHeightQuirkListItemRows = []quirksRow{
 	{`<div id=t style="display:list-item"><span class=s>x<br>y</span></div>`,
 		`t=0,0 800x80`,
 		`t=0,0 800x80`},
+	// The strut in the box open where the line starts has the line-height of the
+	// list item, a number of which is of the font size of the box.
+	{`<div id=t style="display:list-item;line-height:2"><span class=s>x<br>y</span></div>`,
+		`t=0,0 800x60`,
+		`t=0,0 800x80`},
+	{`<div id=t style="display:list-item;line-height:200%"><span class=s>x<br>y</span></div>`,
+		`t=0,0 800x80`,
+		`t=0,0 800x80`},
+	{`<div id=t style="display:list-item;line-height:normal"><span style="font-size:10px;line-height:60px">x<br><b class=s>y</b></span></div>`,
+		`t=0,0 800x70`,
+		`t=0,0 800x120`},
 	{`<div id=t style="display:list-item;list-style-position:inside"><span class=s>x<br>y</span></div>`,
 		`t=0,0 800x80`,
 		`t=0,0 800x80`},
@@ -576,6 +587,9 @@ var lineHeightQuirkTextFitRows = []quirksRow{
 	{`<div id=t style="width:200px;text-fit:grow;display:list-item;line-height:2">x<br><span class=s>x</span></div>`,
 		`t=0,0 200x449`,
 		`t=0,0 200x800`},
+	{`<div id=t style="width:200px;text-fit:grow 300%;display:list-item;line-height:2"><span class=s>x<br>y</span></div>`,
+		`t=0,0 200x100`,
+		`t=0,0 200x240`},
 }
 
 var lineHeightQuirkElements = []string{"a", "t"}
@@ -647,13 +661,13 @@ func TestLineHeightQuirkTextFit(t *testing.T) {
 // core/layout/inline/inline_box_state.cc:299 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). No-quirks mode is not checked:
 // louis14 gives the box the line's scale there, and Chrome has
-// `a=0,209 10x10 t=0,0 200x219` and `a=0,82 10x10 t=0,0 200x94`.
+// `a=0,209 10x10 t=0,0 200x219` and `a=0,97 10x10 t=0,0 200x248`.
 func TestLineHeightQuirkTextFitBoxWithoutText(t *testing.T) {
 	for _, row := range []struct{ page, want string }{
 		{`<div id=t style="width:200px;text-fit:grow"><span class=s>x<br><canvas id=a width=10 height=10 style="vertical-align:sub"></canvas><b>y</b></span></div>`,
 			`a=0,65 10x10 t=0,0 200x75`},
-		{`<div id=t style="width:200px;text-fit:grow"><span class=s style="vertical-align:top">x<br><canvas id=a width=10 height=10></canvas><sub>z</sub></span></div>`,
-			`a=0,52 10x10 t=0,0 200x62`},
+		{`<div id=t style="width:200px;text-fit:grow"><span class=s style="line-height:40px">x<br><canvas id=a width=10 height=10 style="vertical-align:top"></canvas><b style="line-height:10px">y</b></span></div>`,
+			`a=0,40 10x10 t=0,0 200x65`},
 	} {
 		checkLineHeightQuirkPage(t, row.page, row.want)
 	}
