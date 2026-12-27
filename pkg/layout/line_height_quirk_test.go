@@ -74,7 +74,8 @@ var lineHeightQuirkTextRows = []quirksRow{
 // alone (LogicalLineBuilder::PlaceAtomicInline,
 // logical_line_builder.cc:470-507 @
 // feb46ee808abee961e9321277b70b55697d3f8ad), and its vertical-align finds
-// a parent with no metrics (InlineLayoutStateStack::ApplyBaselineShift).
+// a parent with no metrics (InlineLayoutStateStack::ApplyBaselineShift,
+// inline_box_state.cc:1164-1378, same SHA).
 var lineHeightQuirkAtomicInlineRows = []quirksRow{
 	{`<div id=t><canvas id=a width=10 height=10></canvas></div>`,
 		`a=0,0 10x10 t=0,0 800x10`,
@@ -182,6 +183,9 @@ var lineHeightQuirkControlRows = []quirksRow{
 	{`<style>#t::first-line{font-size:30px;line-height:60px}</style><div id=t><span class=s><br></span></div>`,
 		`t=0,0 800x10`,
 		`t=0,0 800x60`},
+	{`<div id=t style="line-height:10px"><span style="line-height:80px"><canvas id=a width=10 height=10 style="vertical-align:top"></canvas><wbr></span></div>`,
+		`a=0,0 10x10 t=0,0 800x80`,
+		`a=0,0 10x10 t=0,0 800x80`},
 	{`<div id=t style="white-space:pre"><canvas id=a width=10 height=10></canvas>	</div>`,
 		`a=0,0 10x10 t=0,0 800x10`,
 		`a=0,16 10x10 t=0,0 800x40`},
@@ -193,8 +197,8 @@ var lineHeightQuirkControlRows = []quirksRow{
 // logical_line_builder.cc:372, :392-397 @
 // feb46ee808abee961e9321277b70b55697d3f8ad); a margin does not count
 // (IsInlineBoxStartEmpty and IsInlineBoxEndEmpty,
-// core/layout/inline/inline_item.cc:28-68), so a line of nothing else is
-// empty.
+// core/layout/inline/inline_item.cc:28-68, same SHA), so a line of nothing
+// else is empty.
 var lineHeightQuirkInlineBoxRows = []quirksRow{
 	{`<div id=t><span style="padding-left:5px"></span></div>`,
 		`t=0,0 800x40`,
@@ -299,7 +303,10 @@ var lineHeightQuirkInlineBoxRows = []quirksRow{
 
 // lineHeightQuirkListItemRows: a list item keeps the strut on every line
 // (LogicalLineBuilder::CreateLine, logical_line_builder.cc:144-155 @
-// feb46ee808abee961e9321277b70b55697d3f8ad), its block children do not.
+// feb46ee808abee961e9321277b70b55697d3f8ad), its block children do not. Their first
+// line goes down where the outside marker beside it has the higher ascent
+// (UnpositionedListMarker::AddToBox,
+// core/layout/list/unpositioned_list_marker.cc:99-117, same SHA).
 var lineHeightQuirkListItemRows = []quirksRow{
 	{`<div id=t style="display:list-item"><span class=s>x<br>y</span></div>`,
 		`t=0,0 800x80`,
@@ -319,6 +326,9 @@ var lineHeightQuirkListItemRows = []quirksRow{
 	{`<div id=t style="display:list-item;margin-left:50px"><div id=a><span class=s>x<br>y</span></div></div>`,
 		`a=50,18 750x20 t=50,0 750x38`,
 		`a=50,0 750x80 t=50,0 750x80`},
+	{`<div id=t style="display:list-item"><div><canvas id=a width=10 height=10 style="vertical-align:-20px"></canvas><br>x</div></div>`,
+		`a=0,36 10x10 t=0,0 800x86`,
+		`a=0,36 10x10 t=0,0 800x86`},
 	{`<div id=t style="display:list-item"><span class=s>x<br><canvas id=a width=10 height=10></canvas></span></div>`,
 		`a=0,53 10x10 t=0,0 800x80`,
 		`a=0,56 10x10 t=0,0 800x80`},
@@ -393,6 +403,9 @@ var lineHeightQuirkRubyRows = []quirksRow{
 	{`<div id=t><span style="vertical-align:top"><canvas id=a width=10 height=10></canvas><ruby class=s><span style="margin-right:5px">x</span><rt style="font-size:10px">y</rt></ruby></span></div>`,
 		`a=0,18 10x10 t=0,0 800x40`,
 		`a=0,16 10x10 t=0,0 800x40`},
+	{`<div id=t style="line-height:10px"><span style="line-height:80px"><ruby><canvas id=a width=10 height=10 style="vertical-align:top"></canvas><wbr></ruby></span></div>`,
+		`a=0,0 10x10 t=0,0 800x80`,
+		`a=0,0 10x10 t=0,0 800x80`},
 	{`<div id=t style="white-space:pre"><ruby><canvas id=a width=10 height=10></canvas>	</ruby></div>`,
 		`a=0,0 10x10 t=0,0 800x10`,
 		`a=0,16 10x10 t=0,0 800x40`},

@@ -126,7 +126,8 @@ type InlineLayoutStateStack struct {
 // line without the quirk has none.
 type lineHeightQuirk struct {
 	// useFirstLineStyle: the line has a ::first-line style (LineInfo::
-	// UseFirstLineStyle, core/layout/inline/line_info.h).
+	// UseFirstLineStyle, core/layout/inline/line_info.h:68 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	useFirstLineStyle bool
 	// outsideMarker is the style of the outside list marker on the line, whose
 	// item louis14's lines do not have.
@@ -134,7 +135,8 @@ type lineHeightQuirk struct {
 }
 
 // newLineHeightQuirk is the line-height quirk of the next line of the block, in
-// a document that has it (Document::InLineHeightQuirksMode).
+// a document that has it (Document::InLineHeightQuirksMode,
+// core/dom/document.h:1128 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (bla *BlockLayoutAlgorithm) newLineHeightQuirk(isFirstLine bool) *lineHeightQuirk {
 	quirk := &lineHeightQuirk{}
 	if isFirstLine {
@@ -229,9 +231,10 @@ func (s *InlineLayoutStateStack) scaledFontHeight(style *css.Style, scale *TextF
 }
 
 // scaledLineHeight is the line-height of style in font at a text-fit scale: a
-// normal line-height is the font's (ComputedStyle::ComputedLineHeightAsFixed).
-// A length or a percentage is not scaled (inline_box_state.cc:142-147 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
+// normal line-height is the font's (ComputedStyle::ComputedLineHeightAsFixed,
+// core/style/computed_style.cc:2460 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A length or a percentage is not
+// scaled (inline_box_state.cc:142-147, same SHA).
 func scaledLineHeight(style, font *css.Style, scale *TextFitScale) float64 {
 	if style != font && style.IsLineHeightNormal() {
 		style = font
@@ -726,7 +729,9 @@ func (s *InlineLayoutStateStack) ApplyBaselineShift(stackIndex int) (positionPen
 		}
 	case css.VerticalAlignMiddle:
 		// A box without metrics is centred on its baseline: the sides of an
-		// empty FontHeight are the same (FontHeight::Empty).
+		// empty FontHeight are the same (FontHeight::Empty,
+		// platform/fonts/font_height.h:23-25 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
 		baselineShift = 0
 		if !box.metrics.IsEmpty() {
 			baselineShift = layoutunit.FromFloat64Round(box.metrics.Ascent - box.metrics.Descent).DivInt(2).Float64()

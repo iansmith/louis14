@@ -3816,7 +3816,8 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	// it any (LogicalLineBuilder::PlaceControlItem, logical_line_builder.cc:
 	// 440-444 @ feb46ee808abee961e9321277b70b55697d3f8ad): the line-height is
 	// the control's own. A control is a text in Blink, whose ::first-line style
-	// is its parent's (LayoutObject::FirstLineStyle).
+	// is its parent's (LayoutObject::FirstLineStyleWithoutFallback,
+	// core/layout/layout_object.cc:4860-4864, same SHA).
 	ensureControlMetrics := func(box *InlineBoxState, r *InlineItemResult) {
 		if quirk == nil || r.Item.isGeneratedForLineBreak || r.TextEnd <= r.TextStart || box.HasMetrics() {
 			return
