@@ -1,6 +1,7 @@
 package render
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"strings"
@@ -160,11 +161,15 @@ func (s *hitTestingTransformState) zOffset() float64 {
 // nothing.
 type hitTester struct {
 	r     *Renderer
+	page  *layout.Box // the document element's
 	root  *hitTestingTransformState
 	state map[*TransformPaintPropertyNode]*hitTestingTransformState
 	clips map[*ClipPaintPropertyNode]bool
 	// floats has the hit of each float tested so far, nil for none.
 	floats map[*PaintLayer]*html.Node
+	// boxOrder has the positions of the boxes in the page's tree, once they are
+	// needed.
+	boxOrder map[*layout.Box]int
 	// clipContents has the results of clipContentContains.
 	clipContents map[clipContentTest]bool
 	// clipPathCycles has, for each <clipPath> and node in one, the state of the
@@ -202,6 +207,7 @@ func HitTest(root *layout.Box, x, y float64) *html.Node {
 	}
 	h := &hitTester{
 		r:                  r,
+		page:               root,
 		root:               newHitTestingTransformState(geometry.PointF{X: x, Y: y}, geometry.QuadFFromRect(pixel.ToRectF()), geometry.Transform{}),
 		state:              make(map[*TransformPaintPropertyNode]*hitTestingTransformState),
 		clips:              make(map[*ClipPaintPropertyNode]bool),
@@ -284,14 +290,14 @@ func (h *hitTester) insideOwnClip(layer *PaintLayer, kind clipNodeKind) bool {
 	if !location.intersects(rect) {
 		return false
 	}
-	box := layer.Box
-	switch {
-	case !hasBorderRadius(layer):
+	if !layer.ClipX || !layer.ClipY {
+		// A clip on one axis has no rounded corners (NeedsInnerBorderRadiusClip,
+		// core/paint/paint_property_tree_builder.cc:2816 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		return true
-	case layer.HasClipMargin:
+	}
+	if layer.HasClipMargin && hasBorderRadius(layer) {
 		return location.intersectsRounded(FloatRoundedRect{Rect: rect.ToRectF(), Radii: overflowClipRadii(layer)})
-	case box.ClipContentToBorderBox:
-		return location.intersectsRounded(FloatRoundedRect{Rect: rect.ToRectF(), Radii: layer.BorderRadius})
 	}
 	return h.insideRoundedInnerBorder(layer)
 }
@@ -833,8 +839,8 @@ func (h *hitTester) hitTestLayer(layer *PaintLayer, zOffset *float64) *html.Node
 // layer is tested there without its own overflow clip, so the block backgrounds
 // in it are hit outside it too: PaintLayer::HitTestLayer tests this phase with
 // the background rect of the layer (paint_layer.cc:1640-1660), and
-// BoxFragmentPainter::NodeAtPoint leaves the clip of such a layer to that, but
-// for rounded corners (box_fragment_painter.cc:2458-2500). Nothing is hit outside
+// BoxFragmentPainter::NodeAtPoint leaves the clip of such a layer to that
+// (box_fragment_painter.cc:2458). Nothing is hit outside
 // the rect around the clip and the border box (LayoutBox::MayIntersect,
 // core/layout/layout_box_hot.cc:35 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (h *hitTester) hitTestSelfBlockBackground(layer *PaintLayer) *html.Node {
@@ -846,9 +852,7 @@ func (h *hitTester) hitTestSelfBlockBackground(layer *PaintLayer) *html.Node {
 		}
 		clips := h.clips
 		defer func() { h.clips = clips }()
-		h.clips = map[*ClipPaintPropertyNode]bool{
-			clip: h.insideClip(clip.Parent) && h.insideRoundedInnerBorder(layer),
-		}
+		h.clips = map[*ClipPaintPropertyNode]bool{clip: h.insideClip(clip.Parent)}
 	}
 	return h.hitTestContents(layer, hitTestSelfBlockBackground)
 }
@@ -973,19 +977,17 @@ func isPaintedAtomically(layer *PaintLayer) bool {
 
 // hitTestChildren hit tests layer's flow children, line boxes and floats.
 func (h *hitTester) hitTestChildren(layer *PaintLayer, phase hitTestPhase) *html.Node {
-	// Unlike the layers in it, these are not hit in the overflow-clip-margin of a
-	// box with rounded corners (box_fragment_painter.cc:2458-2500).
-	if layer.HasClipMargin && !h.insideRoundedInnerBorder(layer) {
+	// Unlike the layers in it, these are only hit inside the rounded inner border
+	// of a box with an overflow clip, whatever the clip
+	// (box_fragment_painter.cc:2458-2500).
+	if layer.HasClip && !h.insideRoundedInnerBorder(layer) {
 		return nil
 	}
+	children := unstacked(layer, layer.FlowChildren)
 	if phase == hitTestFloat {
-		for _, c := range slices.Backward(unstacked(layer, layer.FloatChildren)) {
-			if hit := h.hitTestFloatChild(c); hit != nil {
-				return hit
-			}
-		}
+		children = h.withFloats(layer, children)
 	}
-	lines := splitByLine(layer, unstacked(layer, layer.FlowChildren))
+	lines := splitByLine(layer, children)
 	if layer.inlinePaintGroup == nil {
 		// The box fragments of an inline are tested first to last
 		// (LayoutInline::NodeAtPoint, core/layout/layout_inline.cc:545-592 @
@@ -1000,7 +1002,8 @@ func (h *hitTester) hitTestChildren(layer *PaintLayer, phase hitTestPhase) *html
 	return nil
 }
 
-// lineItems are the flow children of a layer that are on the line box line, or
+// lineItems are the flow children of a layer, and for the float phase its floats,
+// that are on the line box line, or
 // in it, where line is the box of the blocks in an inline. line is nil for
 // children that are on no line.
 type lineItems struct {
@@ -1008,8 +1011,8 @@ type lineItems struct {
 	items []*PaintLayer
 }
 
-// splitByLine splits children, the flow children of layer, by line, in document
-// order. Lines without any are there too.
+// splitByLine splits children, those of layer that lineItems has, by line, in
+// document order. Lines without any are there too.
 func splitByLine(layer *PaintLayer, children []*PaintLayer) []lineItems {
 	container := layer.Box
 	var lines []*layout.Box
@@ -1047,11 +1050,13 @@ func splitByLine(layer *PaintLayer, children []*PaintLayer) []lineItems {
 // box_fragment_painter.cc:2985 and :2682).
 func (h *hitTester) hitTestLineItems(layer *PaintLayer, l lineItems, phase hitTestPhase) *html.Node {
 	onLine := l.line != nil && l.line.IsLineBox
-	// Nothing on a line is hit outside its overflow. The items of an inline's
-	// layer are tested without their line.
-	inOverflow := !onLine || layer.inlinePaintGroup != nil || h.boxState(l.line).location.intersects(l.overflowRect())
+	inForeground := onLine && phase == hitTestForeground
+	// Nothing on a line is hit in the foreground outside its overflow, which here
+	// does not have the floats and blocks in its inlines that the other phases
+	// test. The items of an inline's layer are tested without their line.
+	inOverflow := !inForeground || layer.inlinePaintGroup != nil || h.boxState(l.line).location.intersects(l.overflowRect())
 	var culled *culledInlines
-	if onLine && inOverflow && phase == hitTestForeground {
+	if inForeground && inOverflow {
 		culled = h.culledInlinesAtPoint(layer, l.line)
 	}
 	for _, c := range slices.Backward(l.items) {
@@ -1084,6 +1089,43 @@ func (l lineItems) overflowRect() geometry.PhysicalRect {
 	return rect
 }
 
+// withFloats returns children, flow children of layer, and its floats in the order
+// of their boxes, which is that of the float phase (HitTestFloatingChildren and
+// HitTestFloatingChildItems, box_fragment_painter.cc:3067 and :3137). The paint
+// tree has the two in separate lists.
+func (h *hitTester) withFloats(layer *PaintLayer, children []*PaintLayer) []*PaintLayer {
+	floats := unstacked(layer, layer.FloatChildren)
+	if len(floats) == 0 {
+		return children
+	}
+	if h.boxOrder == nil {
+		h.boxOrder = make(map[*layout.Box]int)
+		h.numberBoxes(h.page)
+	}
+	children = slices.Concat(children, floats)
+	slices.SortStableFunc(children, func(a, b *PaintLayer) int {
+		return cmp.Compare(h.boxOrder[boxInTree(a)], h.boxOrder[boxInTree(b)])
+	})
+	return children
+}
+
+// numberBoxes puts box and those in it in boxOrder.
+func (h *hitTester) numberBoxes(box *layout.Box) {
+	h.boxOrder[box] = len(h.boxOrder)
+	for _, c := range paintOrderChildren(box) {
+		h.numberBoxes(c)
+	}
+}
+
+// boxInTree returns the box of c, or the first in it for the layer of an inline,
+// whose own is not in the box tree.
+func boxInTree(c *PaintLayer) *layout.Box {
+	if c.inlinePaintGroup != nil && len(c.FlowChildren) > 0 {
+		return c.FlowChildren[0].Box
+	}
+	return c.Box
+}
+
 // hitTestFloatChild hit tests the float c, once: its line asks for it too
 // (hitsFloatOfLine).
 func (h *hitTester) hitTestFloatChild(c *PaintLayer) *html.Node {
@@ -1095,7 +1137,8 @@ func (h *hitTester) hitTestFloatChild(c *PaintLayer) *html.Node {
 	return hit
 }
 
-// hitTestFlowChild hit tests in one phase the flow child c of a layer, as
+// hitTestFlowChild hit tests in one phase the flow child c of a layer, or in the
+// float phase a float, as
 // paintDescendantPhase paints it: a self-painting one, or an atomic inline,
 // whole in the foreground. The background of a block child, one that is not on a
 // line, is one of the descendant block backgrounds (HitTestBlockChildren,
@@ -1104,6 +1147,9 @@ func (h *hitTester) hitTestFloatChild(c *PaintLayer) *html.Node {
 func (h *hitTester) hitTestFlowChild(c *PaintLayer, phase hitTestPhase, blockChild bool) *html.Node {
 	if isFrameDocumentRoot(c.Box) {
 		return nil
+	}
+	if isFloat(c.Box) {
+		return h.hitTestFloatChild(c)
 	}
 	if hitsAsLayer(c) {
 		if phase == hitTestForeground {
@@ -1382,12 +1428,8 @@ func lineBoxes(box *layout.Box) []*layout.Box {
 // layer, is in, nil for none. A layer for ::first-line is on the line of its
 // children.
 func lineBoxOf(c *PaintLayer, container *layout.Box) *layout.Box {
-	box := c.Box
-	if c.inlinePaintGroup != nil && len(c.FlowChildren) > 0 {
-		box = c.FlowChildren[0].Box
-	}
 	var line *layout.Box
-	for ; box != nil && box != container; box = box.Parent {
+	for box := boxInTree(c); box != nil && box != container; box = box.Parent {
 		if box.IsLineBox || box.IsBlockInInline {
 			line = box
 		}
