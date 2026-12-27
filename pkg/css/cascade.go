@@ -421,9 +421,12 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		style.Set("display", "none")
 	}
 
-	// Form controls take no style, weight or size from their parent: html.css
-	// gives them `font: -webkit-small-control` (:424-437 @
+	// Form controls take no style, weight, size or language override from their
+	// parent: html.css gives them `font: -webkit-small-control` (:424-437 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad, :427-440 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the `font` shorthand
+	// resets every longhand it has, font-language-override among them
+	// (core/css/css_properties.json5:9641-9651 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The family stays the
 	// inherited one, but for textarea's monospace below.
 	switch node.TagName {
@@ -431,6 +434,7 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		style.Set("font-style", "normal")
 		style.Set("font-weight", "normal")
 		style.Set("font-size", "13.3333px")
+		style.Set("font-language-override", "normal")
 	}
 
 	// Default styles for form elements — rendered as simple boxes.
