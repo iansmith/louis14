@@ -153,24 +153,33 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		style.Set("_margin-block-end", "1em")
 	}
 
-	// Headings: logical block margins per HTML spec.
+	// Headings: a size relative to the parent's (h4 keeps it) and logical
+	// block margins in ems of that size (html.css:187-243 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad and @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Their bold weight is set
+	// with strong's below.
 	switch node.TagName {
 	case "h1":
+		style.Set("font-size", "2em")
 		style.Set("_margin-block-start", "0.67em")
 		style.Set("_margin-block-end", "0.67em")
 	case "h2":
+		style.Set("font-size", "1.5em")
 		style.Set("_margin-block-start", "0.83em")
 		style.Set("_margin-block-end", "0.83em")
 	case "h3":
+		style.Set("font-size", "1.17em")
 		style.Set("_margin-block-start", "1em")
 		style.Set("_margin-block-end", "1em")
 	case "h4":
 		style.Set("_margin-block-start", "1.33em")
 		style.Set("_margin-block-end", "1.33em")
 	case "h5":
+		style.Set("font-size", "0.83em")
 		style.Set("_margin-block-start", "1.67em")
 		style.Set("_margin-block-end", "1.67em")
 	case "h6":
+		style.Set("font-size", "0.67em")
 		style.Set("_margin-block-start", "2.33em")
 		style.Set("_margin-block-end", "2.33em")
 	}
@@ -233,10 +242,26 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		style.Set("font-style", "italic")
 	}
 
-	// Default font-weight for strong elements
+	// Default font-weight for strong elements and headings
 	switch node.TagName {
-	case "strong", "b":
+	case "strong", "b", "h1", "h2", "h3", "h4", "h5", "h6":
 		style.Set("font-weight", "bold")
+	}
+
+	// Sizes relative to the parent's, and the sub and superscript baselines
+	// (html.css:1691-1712 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+	// :1556-1576 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	switch node.TagName {
+	case "big":
+		style.Set("font-size", "larger")
+	case "small":
+		style.Set("font-size", "smaller")
+	case "sub":
+		style.Set("font-size", "smaller")
+		style.Set("vertical-align", "sub")
+	case "sup":
+		style.Set("font-size", "smaller")
+		style.Set("vertical-align", "super")
 	}
 
 	// Default monospace font-family for code elements
@@ -394,6 +419,17 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		}
 	case "rp":
 		style.Set("display", "none")
+	}
+
+	// Form controls take no style or weight from their parent: html.css gives
+	// them `font: -webkit-small-control` (:424-437 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad, :427-440 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The size is set per control
+	// below, and the family stays the inherited one.
+	switch node.TagName {
+	case "input", "textarea", "select", "button":
+		style.Set("font-style", "normal")
+		style.Set("font-weight", "normal")
 	}
 
 	// Default styles for form elements — rendered as simple boxes.

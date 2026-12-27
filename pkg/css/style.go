@@ -4310,19 +4310,30 @@ func expandFontProperty(style *Style, value string) {
 	first := peek()
 	consumeComponentText(stream)
 	if stream.AtEnd() {
-		// A system font: only the longhands a pending system font value
-		// leaves at their initial value are set (ConsumeSystemFont,
-		// shorthands_custom.cc:3081-3092 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		// A system font: every longhand takes a pending system font value
+		// (ConsumeSystemFont, shorthands_custom.cc:3081-3092 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which computes to
+		// normal and, for the size, to the default font size
+		// (core/css/resolver/style_builder_converter.cc:947-949, :1119-1120
+		// and :1168-1169 @ feb46ee808abee961e9321277b70b55697d3f8ad). Its
+		// family, the platform's GUI font, is not ported: font-family stays.
 		if isSystemFontKeyword(asciiToLower(first)) {
+			for _, lh := range []string{"font-style", "font-weight", "font-stretch", "line-height"} {
+				style.Set(lh, "normal")
+			}
+			style.Set("font-size", formatPx(initialFontSize))
 			resetLonghands()
 		}
 		return
 	}
 	stream.Restore(state)
 
+	// ConsumeFont sets the style and weight a value does not name to
+	// `normal` (shorthands_custom.cc:3157-3161, :3229-3234 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3277-3281, :3349-3354 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	fontStyle, fontWeight := "normal", "normal"
 	// Skip optional font-style
-	var fontStyle, fontWeight string
 	if t := peek(); t == "italic" || t == "oblique" || t == "normal" {
 		fontStyle = consumeComponentText(stream)
 	}
@@ -4376,12 +4387,8 @@ func expandFontProperty(style *Style, value string) {
 	stream.SkipUntilPeekedTypeIs()
 	family := stream.StringRangeAt(familyStart, stream.LookAheadOffset()-familyStart)
 
-	if fontStyle != "" {
-		style.Set("font-style", fontStyle)
-	}
-	if fontWeight != "" {
-		style.Set("font-weight", fontWeight)
-	}
+	style.Set("font-style", fontStyle)
+	style.Set("font-weight", fontWeight)
 	style.Set("font-stretch", fontStretch)
 	style.Set("font-size", size)
 	style.Set("line-height", lineHeight)
