@@ -370,6 +370,25 @@ func TestFlexItemPercentageCrossSizesInAutoRow(t *testing.T) {
 	})
 }
 
+// A keyword limit names the contain-intrinsic size, 0 without one, where
+// container-type or content-visibility contains the item, as where contain does (ComputedStyle::EffectiveContainment, core/style/
+// computed_style.h:1674-1701 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestContainedItemKeywordBlockLimits(t *testing.T) {
+	const (
+		column = "display:flex;flex-direction:column;width:200px"
+		grid   = "display:grid;grid-template-rows:minmax(0,1fr);width:200px;height:4px"
+	)
+	runItemSizingCases(t, []itemSizingCase{
+		{container: column, style: "height:15px;min-height:min-content;max-height:5px;container-type:size;display:flex", want: "0,0 200x5", wantContainer: "200x5"},
+		{container: column, style: "height:5px;min-height:max-content;content-visibility:hidden", want: "0,0 200x5", wantContainer: "200x5"},
+		{container: column, style: "height:5px;min-height:fit-content;container-type:size;contain-intrinsic-size:20px 7px", want: "0,0 200x7", wantContainer: "200x7"},
+		{container: column, style: "height:5px;min-height:min-content;container-type:inline-size;display:flex", want: "0,0 200x10", wantContainer: "200x10"},
+		{container: grid, style: "min-height:min-content;container-type:size;display:flex", want: "0,0 200x4", wantContainer: "200x4"},
+		{container: grid, style: "min-height:max-content;content-visibility:hidden;display:flex", want: "0,0 200x4", wantContainer: "200x4"},
+		{container: grid, style: "min-height:min-content;container-type:size;contain-intrinsic-size:20px 7px;display:flex", want: "0,0 200x7", wantContainer: "200x4"},
+	})
+}
+
 // layoutTwoFlexItems lays out a flex container with two items and returns where
 // they are from its corner.
 func layoutTwoFlexItems(t *testing.T, container, first, second string) (a, b PhysicalOffset) {
