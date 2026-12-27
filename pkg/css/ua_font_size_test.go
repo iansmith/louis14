@@ -136,3 +136,36 @@ func TestUserAgentFontSizesInMonospace(t *testing.T) {
 			"mono-h1":       26,
 		})
 }
+
+// Form controls take no weight or style from their parent: html.css gives
+// them `font: -webkit-small-control` (:424-437 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :427-440 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a control in a heading is not
+// bold. An author declaration still wins.
+func TestUserAgentFormControlFontStyleAndWeight(t *testing.T) {
+	styles := cascadeHTML(t, `<!DOCTYPE html><body>
+		<h1><i><input id="text"><input id="submit" type="submit"><input id="checkbox" type="checkbox">
+		<textarea id="textarea"></textarea><select id="select"></select><button id="button">a</button>
+		<button id="author" style="font: inherit">a</button></i></h1></body>`, nil)
+	for _, tc := range []struct {
+		id     string
+		weight FontWeight
+		style  FontStyle
+	}{
+		{"text", FontWeightNormal, FontStyleNormal},
+		{"submit", FontWeightNormal, FontStyleNormal},
+		{"checkbox", FontWeightNormal, FontStyleNormal},
+		{"textarea", FontWeightNormal, FontStyleNormal},
+		{"select", FontWeightNormal, FontStyleNormal},
+		{"button", FontWeightNormal, FontStyleNormal},
+		{"author", FontWeightBold, FontStyleItalic},
+	} {
+		style := styleByID(t, styles, tc.id)
+		if got := style.GetFontWeight(); got != tc.weight {
+			t.Errorf("#%s: font-weight = %q, want %q", tc.id, got, tc.weight)
+		}
+		if got := style.GetFontStyle(); got != tc.style {
+			t.Errorf("#%s: font-style = %q, want %q", tc.id, got, tc.style)
+		}
+	}
+}
