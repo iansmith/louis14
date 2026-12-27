@@ -48,7 +48,9 @@ type Parser struct {
 	// framesetOK is cleared once a frameset can no longer take the place of
 	// the body (HTMLTreeBuilder::frameset_ok_, core/html/parser/
 	// html_tree_builder.cc:381, :839 @
-	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	// feb46ee808abee961e9321277b70b55697d3f8ad). louis14 also clears it where
+	// it may have lost track of Blink: whether that is still in foreign content,
+	// or takes tags as text. A frameset must not remove a body Blink keeps.
 	framesetOK bool
 	// templateModes is the insertion mode of the contents of each open HTML
 	// <template>, and of a fragment's context that is one, that has left
@@ -119,9 +121,16 @@ func (p *Parser) Parse() (*Document, error) {
 	p.stack = []*Node{p.doc.Root}
 
 	for {
+		start := p.tokenizer.pos
 		token, err := p.tokenizer.NextToken()
 		if err != nil {
 			return nil, fmt.Errorf("tokenizer error: %w", err)
+		}
+		// In foreign content a CDATA section is text. The HTML tokenizer skips
+		// it on the way to a token: see framesetOK.
+		if isForeignElement(p.currentParent()) &&
+			strings.Contains(p.tokenizer.input[start:p.tokenizer.pos], xmlCDATAStart) {
+			p.clearFramesetOK()
 		}
 		if token.Type == TokenEOF {
 			break
@@ -165,11 +174,19 @@ func (p *Parser) Parse() (*Document, error) {
 			// content bypass it (HTMLTreeBuilder::ConstructTree,
 			// html_tree_builder.cc:469-472 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			if p.usesHTMLTreeBuilder() && !p.processTokenInForeignContent(token.TagName) && !p.processStartTag(node) {
-				if !p.fragmentMode {
-					p.defaultsBeforeInBody()
+			if p.usesHTMLTreeBuilder() {
+				if p.processTokenInForeignContent(token.TagName) {
+					// A whole document does not model the breakout
+					// (LOU-437 decision L7): see framesetOK.
+					if isForeignContentBreakoutStartTag(node) {
+						p.clearFramesetOK()
+					}
+				} else if !p.processStartTag(node) {
+					if !p.fragmentMode {
+						p.defaultsBeforeInBody()
+					}
+					continue
 				}
-				continue
 			}
 
 			// Special handling for <script> tags in normal mode: extract
@@ -274,7 +291,7 @@ func (p *Parser) Parse() (*Document, error) {
 				p.insertElement(node, parent)
 			}
 
-			if p.isTextOnlyElement(node, token.SelfClosing) {
+			if !token.SelfClosing && p.isTextOnlyElement(node) {
 				// <title> is RCDATA, <noframes> and, scripting being on,
 				// <noscript> raw text: the content up to the end tag is the
 				// element's text, never markup, and the element is never
@@ -356,16 +373,21 @@ func (p *Parser) Parse() (*Document, error) {
 				}
 			}
 
-			// In XML the self-closing flag alone decides: both helpers
-			// are false there. HTML has no such syntax: the flag is
+			// In an XML document the self-closing flag alone decides: both
+			// helpers are false there. HTML has no such syntax: the flag is
 			// ignored on a non-void element (HTML §13.2.5.40,
 			// non-void-html-element-start-tag-with-trailing-solidus).
 			// louis14 honours it there too, except on the html, head,
 			// body and frameset, which the insertion modes need open.
-			if !p.isSelfClosing(node) &&
-				(!token.SelfClosing || p.staysOpenWhenSelfClosing(node)) {
+			switch {
+			case p.isSelfClosing(node):
+			case !token.SelfClosing || p.staysOpenWhenSelfClosing(node):
 				// Push onto stack to become new parent
 				p.push(node)
+			case p.isTextOnlyElement(node) || node.IsHTMLElement() && slices.ContainsFunc(p.stack, isForeignElement):
+				// In Blink what follows is the element's text, or still in
+				// the integration point it is in: see framesetOK.
+				p.clearFramesetOK()
 			}
 
 		case TokenComment:
@@ -484,12 +506,12 @@ func isHTMLHeadOrBodyTag(tag string) bool {
 // in an integration point, and merge (Chrome 157 merges
 // <svg><foreignObject><body class=…> onto the document's body).
 func (p *Parser) repeatedTagIsAnElement() bool {
-	for _, n := range p.stack {
-		if n.Type == ElementNode && n.NamespaceURI() != XHTMLNamespaceURI {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(p.stack, isForeignElement)
+}
+
+// isForeignElement reports an element in another namespace than HTML's.
+func isForeignElement(n *Node) bool {
+	return n.Type == ElementNode && n.NamespaceURI() != XHTMLNamespaceURI
 }
 
 // staysOpenWhenSelfClosing reports whether node is the html, head or body of a
@@ -501,11 +523,11 @@ func (p *Parser) staysOpenWhenSelfClosing(node *Node) bool {
 
 // isTextOnlyElement reports whether node, just inserted, takes everything
 // up to its end tag as text: an HTML <title>, <noscript> or <noframes>
-// that is not XML. selfClosing is the start tag's flag, which
-// louis14 honours in an HTML document too: see the push in Parse.
-func (p *Parser) isTextOnlyElement(node *Node, selfClosing bool) bool {
+// that is not XML. louis14 honours a self-closing flag on its start tag, in an
+// HTML document too: see the push in Parse.
+func (p *Parser) isTextOnlyElement(node *Node) bool {
 	return (node.TagName == "title" || node.TagName == "noscript" || node.TagName == "noframes") &&
-		!selfClosing && p.usesHTMLTreeBuilder() && node.NamespaceURI() == XHTMLNamespaceURI
+		p.usesHTMLTreeBuilder() && node.NamespaceURI() == XHTMLNamespaceURI
 }
 
 // isHTMLSpaceOnly reports whether s is HTML whitespace throughout (space,
@@ -935,26 +957,14 @@ func (p *Parser) pop() *Node {
 	return node
 }
 
-// isSelfClosing reports whether node, just inserted, is a void element, which
-// takes no children. Only an HTML element is one: in foreign content the
-// elements of those names are like any other, and XML has none. frame is not in
-// isVoidElement, which the serializers share: they write its end tag.
+// isSelfClosing reports whether node, just inserted, takes no children: an
+// element with a void element's name, whatever its namespace, or an HTML frame.
+// frame is not in isVoidElement, which the serializers share: they write its end
+// tag. In an XML document only the self-closing flag counts.
+//
+// Not Blink's rule for foreign content, where those names are like any other.
 func (p *Parser) isSelfClosing(node *Node) bool {
-	return p.usesHTMLTreeBuilder() && (isVoidElement(node.TagName) || node.TagName == "frame") &&
-		(node.NamespaceURI() == XHTMLNamespaceURI || shouldHaveLeftForeignContent(node))
-}
-
-// shouldHaveLeftForeignContent reports whether node is a foreign element only
-// because a whole document does not model the HTML start tags that leave
-// foreign content (LOU-437 decision L7): it, or a foreign element it is in, has
-// the name of one.
-func shouldHaveLeftForeignContent(node *Node) bool {
-	for n := node; n != nil && n.NamespaceURI() != XHTMLNamespaceURI; n = n.Parent {
-		if isForeignContentBreakoutStartTag(n) {
-			return true
-		}
-	}
-	return false
+	return !p.isXML && isVoidElement(node.TagName) || p.usesHTMLTreeBuilder() && node.HasHTMLTagName("frame")
 }
 
 // isHeadElement reports whether a tagName start tag is head content: one
@@ -988,7 +998,10 @@ func (p *Parser) closeTag(tagName string) {
 	// 3025 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3136 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad). The </p> that breaks out of
 	// foreign content is not modelled; for </br> see processBrEndTag.
-	for i := len(p.stack) - 1; i >= 1 && p.stack[i].NamespaceURI() != XHTMLNamespaceURI; i-- {
+	if tagName == "p" && isForeignElement(p.currentParent()) {
+		p.clearFramesetOK() // the breakout: see framesetOK
+	}
+	for i := len(p.stack) - 1; i >= 1 && isForeignElement(p.stack[i]); i-- {
 		if p.stack[i].LocalName() == tagName {
 			p.popUntilPopped(i)
 			return
@@ -1017,18 +1030,27 @@ func (p *Parser) closeTag(tagName string) {
 	// html_element_stack.cc:47-56) and special elements for
 	// ProcessAnyOtherEndTagForInBody (html_tree_builder.cc:1730) @ the same
 	// SHA. Unmatched end tags are ignored.
+	if isTableStructureTag(tagName) {
+		p.processEndTagInTableScope(tagName)
+		return
+	}
 	// </template> goes to the innermost open template, whatever is open in
 	// it (ProcessTemplateEndTag, html_tree_builder.cc:1248-1270 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	//
+	// Unlike a table part's, these end tags close a foreign element too, past
+	// HTML ones that are still open: Blink has closed those by then, by rules
+	// louis14 does not have (the headings, <a>, <button>, the active formatting
+	// list).
 	marker := isCellOrTableScopeMarker
-	if tagName == "template" {
+	switch tagName {
+	case "template":
 		marker = isTemplateScopeMarker
-	} else if tagName == "caption" || tagName == "colgroup" || tagName == "tr" || tagName == "table" ||
-		isTableCellContextTag(tagName) || isTableBodyContextTag(tagName) {
+	case "table":
 		marker = isTableScopeMarker
 	}
-	if i := p.inScopeCommon(marker, tagName); i >= 0 {
-		p.popUntilPopped(i)
+	if i := p.topmostInScope(marker, func(n *Node) bool { return n.TagName == tagName }); i >= 0 {
+		p.popOutOfForeignContent(i)
 	}
 }
 
@@ -1159,14 +1181,18 @@ func (p *Parser) popUntil(marker func(*Node) bool) {
 // the index of the topmost open HTML element named one of tags, searching down
 // to the first element satisfying marker (inclusive), or -1.
 func (p *Parser) inScopeCommon(marker func(*Node) bool, tags ...string) int {
+	return p.topmostInScope(marker, func(n *Node) bool { return slices.ContainsFunc(tags, n.HasHTMLTagName) })
+}
+
+// topmostInScope returns the index of the topmost open element that satisfies
+// match, searching down to the first element satisfying marker (inclusive), or
+// -1.
+func (p *Parser) topmostInScope(marker, match func(*Node) bool) int {
 	for i := len(p.stack) - 1; i >= 1; i-- {
-		n := p.stack[i]
-		for _, t := range tags {
-			if n.HasHTMLTagName(t) {
-				return i
-			}
+		if match(p.stack[i]) {
+			return i
 		}
-		if marker(n) {
+		if marker(p.stack[i]) {
 			return -1
 		}
 	}
@@ -1199,6 +1225,15 @@ func isTemplateScopeMarker(n *Node) bool {
 // PopUntilPopped, after the caller located the element).
 func (p *Parser) popUntilPopped(i int) {
 	p.stack = p.stack[:i]
+}
+
+// popOutOfForeignContent is popUntilPopped for the rules that, unlike Blink's,
+// pop foreign elements and leave an integration point: see framesetOK.
+func (p *Parser) popOutOfForeignContent(i int) {
+	if slices.ContainsFunc(p.stack[i:], isForeignElement) {
+		p.clearFramesetOK()
+	}
+	p.popUntilPopped(i)
 }
 
 // processFakeStartTag inserts an implied element (no attributes) as the
@@ -1359,6 +1394,10 @@ func (p *Parser) processStartTagForInBody(node *Node) bool {
 	case "body", "li", "dd", "dt", "button", "pre", "listing", "applet", "object", "marquee", "table",
 		"area", "br", "embed", "img", "keygen", "wbr", "hr", "textarea", "xmp", "iframe", "select":
 		p.clearFramesetOK()
+	case "plaintext", "noembed":
+		// Tags are text from here on (:997-1001), or to its end tag
+		// (:1110-1112), which louis14 does not model: see framesetOK.
+		p.clearFramesetOK()
 	case "input":
 		if InputTypeName(node) != "hidden" {
 			p.clearFramesetOK()
@@ -1507,8 +1546,7 @@ func (p *Parser) adjustedCurrentNode(current *Node) *Node {
 // blink::HTMLTreeBuilder::ConstructTree makes before ProcessToken (:469-472).
 func (p *Parser) processTokenInForeignContent(tag string) bool {
 	cur := p.adjustedCurrentNode(p.currentParent())
-	return cur.Type == ElementNode && cur.NamespaceURI() != XHTMLNamespaceURI &&
-		shouldProcessTokenInForeignContent(tag, cur)
+	return isForeignElement(cur) && shouldProcessTokenInForeignContent(tag, cur)
 }
 
 // processStartTagForRuby ports the rb/rtc and rt/rp cases of
@@ -1599,17 +1637,12 @@ func (p *Parser) inScope(tag string) bool {
 	return p.inScopeCommon(isScopeMarker, tag) >= 0
 }
 
-// autoCloseP closes an open <p> element if one is on the stack
+// autoCloseP closes an open <p> element if one is on the stack, but not past
+// block-level containers, or out of a template.
 func (p *Parser) autoCloseP() {
-	for i := len(p.stack) - 1; i >= 1; i-- {
-		if p.stack[i].TagName == "p" {
-			p.stack = p.stack[:i]
-			return
-		}
-		// Don't close past block-level containers, or out of a template
-		if p.isBlockElement(p.stack[i].TagName) || p.stack[i].TagName == "template" {
-			return
-		}
+	marker := func(n *Node) bool { return p.isBlockElement(n.TagName) || n.TagName == "template" }
+	if i := p.topmostInScope(marker, func(n *Node) bool { return n.TagName == "p" }); i >= 0 {
+		p.popOutOfForeignContent(i)
 	}
 }
 
@@ -1878,7 +1911,12 @@ func looksLikeXML(s string) bool {
 // XML it is the element's character data, and an empty-element tag has none.
 func (p *Parser) readRawText(token Token) string {
 	if !p.isXML {
-		return p.tokenizer.ReadRawUntil(token.TagName)
+		content := p.tokenizer.ReadRawUntil(token.TagName)
+		// In foreign content Blink takes it as any other: see framesetOK.
+		if p.processTokenInForeignContent(token.TagName) && !isHTMLSpaceOnly(content) {
+			p.clearFramesetOK()
+		}
+		return content
 	}
 	if token.SelfClosing {
 		return ""
@@ -2057,8 +2095,7 @@ func (p *Parser) attachDeclarativeShadowRoot(node, parent *Node) bool {
 // htmlStartTagsBreakOut; LOU-437 decision L7). Tag names arrive lowercased
 // from the tokenizer, so SVG's foreignObject is "foreignobject".
 func namespaceForInsertedElement(tag string, parent *Node) string {
-	if parent != nil && parent.Type == ElementNode && parent.NamespaceURI() != XHTMLNamespaceURI &&
-		shouldProcessTokenInForeignContent(tag, parent) {
+	if parent != nil && isForeignElement(parent) && shouldProcessTokenInForeignContent(tag, parent) {
 		return parent.NamespaceURI()
 	}
 	switch tag {
