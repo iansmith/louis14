@@ -222,6 +222,28 @@ func TestFrameCaret_OffsetInShapedText(t *testing.T) {
 	}
 }
 
+// With unicode-bidi: plaintext a line has the direction of its text, here left
+// to right in a right-to-left block. The caret at the end of text that runs
+// with the line stays there, and after a soft wrap it is on the next line.
+// Every want is where Chrome 159 paints it.
+func TestFrameCaret_PlaintextLine(t *testing.T) {
+	const (
+		plaintext = "unicode-bidi:plaintext;"
+		narrow    = plaintext + "width:75px;word-break:break-all"
+		rtl       = ` dir="rtl"`
+		mixed     = "XX\u05d0\u05d1XX"
+		seven     = "XXXXXXX"
+	)
+	runCaretCases(t, []caretCase{
+		{name: "before text against the line", css: plaintext + "width:280px", attr: rtl, body: mixed, offsets: []int{2}, want: image.Pt(40, 0)},
+		{name: "before text against the line, left-to-right block", css: plaintext + "width:280px", body: mixed, offsets: []int{2}, want: image.Pt(40, 0)},
+		{name: "before a soft wrap", css: narrow, attr: rtl, body: seven, offsets: []int{2}, want: image.Pt(40, 0)},
+		{name: "after a soft wrap", css: narrow, attr: rtl, body: seven, offsets: []int{3}, want: image.Pt(0, 20)},
+		{name: "after the second soft wrap", css: narrow, attr: rtl, body: seven, offsets: []int{6}, want: image.Pt(0, 40)},
+		{name: "after a soft wrap behind text against the line", css: narrow, body: mixed, offsets: []int{4}, want: image.Pt(0, 20)},
+	})
+}
+
 // caretCase is a page and where its caret is painted.
 type caretCase struct {
 	name, css, attr, body string

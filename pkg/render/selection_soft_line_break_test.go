@@ -1,6 +1,7 @@
 package render_test
 
 import (
+	"image"
 	"image/color"
 	"testing"
 
@@ -88,4 +89,44 @@ func TestSelection_SoftLineBreakNotSelectedWithoutLaterSelectedText(t *testing.T
 	wantPixel(t, img, 70, 10, inlineLayerLime, "line 1 still selects its soft line break")
 	wantPixel(t, img, 30, 30, inlineLayerLime, "line 2 glyphs are selected")
 	wantPixel(t, img, 70, 30, canvasWhite, "no selected text follows the div, so its last line is not widened")
+}
+
+// A selected soft line break is painted past text that runs in the base
+// direction of its line, which with unicode-bidi: plaintext is the text's and
+// not the block's (InlineCursor::IsBeforeSoftLineBreak, core/layout/inline/
+// inline_cursor.cc:368-393 @ feb46ee808abee961e9321277b70b55697d3f8ad). Every
+// want is the extent of the selection in Chrome 159.
+func TestSelection_SoftLineBreakInPlaintextLine(t *testing.T) {
+	const (
+		ltr = "XXX XXX"
+		rtl = "&#x200f;&#x202e;" + ltr
+	)
+	for _, tc := range []struct {
+		name, dir, bidi, text string
+		lines                 [2][2]int // the left and right of each
+	}{
+		{"right-to-left text in a left-to-right block", "ltr", "plaintext", rtl, [2][2]int{{20, 100}, {40, 100}}},
+		{"left-to-right text in a right-to-left block", "rtl", "plaintext", ltr, [2][2]int{{0, 80}, {0, 60}}},
+		{"right-to-left text in a right-to-left block", "rtl", "plaintext", rtl, [2][2]int{{20, 100}, {40, 100}}},
+		{"not plaintext, right-to-left text in a left-to-right block", "ltr", "normal", rtl, [2][2]int{{0, 60}, {0, 60}}},
+		{"not plaintext, left-to-right text in a right-to-left block", "rtl", "normal", ltr, [2][2]int{{40, 100}, {40, 100}}},
+		{"not plaintext, right-to-left text in a right-to-left block", "rtl", "normal", rtl, [2][2]int{{20, 100}, {40, 100}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			img, _ := renderScripted(t, `<!DOCTYPE html><style>
+				body { margin: 0 }
+				div { font: 20px/20px Ahem; width: 100px; color: transparent; unicode-bidi: `+tc.bidi+` }
+				div::selection { background: lime; color: transparent }
+			</style><div id="d" dir="`+tc.dir+`">`+tc.text+`</div>
+			<script>getSelection().selectAllChildren(document.getElementById("d"));</script>`,
+				200, 60, render.WithEditingState())
+			for i, x := range tc.lines {
+				line := image.Rect(0, 20*i, 200, 20*i+20)
+				want := image.Rect(x[0], line.Min.Y, x[1], line.Max.Y)
+				if got := pixelBounds(img.SubImage(line).(*image.RGBA), isGreen); got != want {
+					t.Errorf("line %d: selected %v, want %v", i+1, got, want)
+				}
+			}
+		})
+	}
 }
