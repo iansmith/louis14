@@ -63,6 +63,17 @@ func IsRootEditableElement(node *Node) bool {
 	return node != nil && node.Type == ElementNode && RootEditableElementOf(node) == node
 }
 
+// rootEditableElement returns the root editable element the range starts in:
+// the text control whose inner editor holds it, which the control stands for
+// and which is no part of an editing host around the control, else the root
+// editable element of its start container.
+func (r *Range) rootEditableElement() *Node {
+	if r.TextControl != nil {
+		return r.TextControl
+	}
+	return RootEditableElementOf(r.StartContainer)
+}
+
 // FocusElement makes element the document's focused element. Mirrors
 // Element::Focus(const FocusParams&) (core/dom/element.cc:8304 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): Document::SetFocusedElement,
@@ -293,13 +304,25 @@ func ParseHTMLInteger(s string) (int, bool) {
 // Element::UpdateSelectionOnFocus (core/dom/element.cc:8559-8600 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose
 // FirstPositionInOrBeforeNode is (element, 0) for an element that can hold
-// children. The non-editable branch (restoring a text control's selection)
-// is not ported.
+// children.
+//
+// A <textarea> gets the selection inside itself, as its override restores the
+// range the control cached (HTMLTextAreaElement::UpdateSelectionOnFocus,
+// core/html/forms/html_text_area_element.cc:402-417 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). louis14 does not store that
+// range: a selection already in the control stays, and any other gives a
+// caret at (0, 0). An <input> is not ported: its value is not rendered.
 func (d *Document) UpdateSelectionOnFocus(element *Node) {
+	if element.HasHTMLTagName("textarea") {
+		if d.Selection == nil || d.Selection.TextControl != element {
+			d.Selection = textControlRange(element, 0, 0)
+		}
+		return
+	}
 	if !IsRootEditableElement(element) {
 		return
 	}
-	if d.Selection != nil && RootEditableElementOf(d.Selection.StartContainer) == element {
+	if d.Selection != nil && d.Selection.rootEditableElement() == element {
 		return
 	}
 	d.Selection = &Range{StartContainer: element, StartOffset: 0, EndContainer: element, EndOffset: 0}
@@ -337,7 +360,7 @@ func (d *Document) SetFocusedNodeIfNeeded() {
 	if d.Selection == nil {
 		return
 	}
-	if root := RootEditableElementOf(d.Selection.StartContainer); root != nil {
+	if root := d.Selection.rootEditableElement(); root != nil {
 		d.SetFocusedElement(root)
 	}
 }

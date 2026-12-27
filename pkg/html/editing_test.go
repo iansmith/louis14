@@ -97,6 +97,20 @@ func TestUpdateSelectionOnFocusTextArea(t *testing.T) {
 	}
 }
 
+// TestUpdateSelectionOnFocusHostOfTextArea: a selection inside a textarea is
+// not in the editing host around it, as the inner editor is in the control's
+// shadow tree: focusing the host puts the caret at its start.
+func TestUpdateSelectionOnFocusHostOfTextArea(t *testing.T) {
+	doc := editingTestDoc(t, `<div id=h contenteditable>ab<textarea id=t>x</textarea></div>`)
+	host, ta := doc.Root.ElementByID("h"), doc.Root.ElementByID("t")
+	doc.FocusElement(ta, false, true)
+	doc.FocusElement(host, false, true)
+	want := Range{StartContainer: host, EndContainer: host}
+	if doc.Selection == nil || *doc.Selection != want {
+		t.Errorf("selection %+v, want collapsed at (host, 0)", doc.Selection)
+	}
+}
+
 // TestSetTextAreaValueSelectionInControl: the selection in an unfocused
 // <textarea> stands for the range it has cached, which setting a new value
 // moves to the end (HTMLTextAreaElement::SetValueCommon, core/html/forms/
