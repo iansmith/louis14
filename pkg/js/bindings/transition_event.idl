@@ -1,0 +1,24 @@
+// https://drafts.csswg.org/css-transitions-2/#interface-transitionevent
+// (Blink: core/events/transition_event.idl and transition_event_init.idl @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+[Exposed=Window]
+interface TransitionEvent : Event {
+  constructor(DOMString type, optional TransitionEventInit eventInitDict = {});
+  readonly attribute DOMString propertyName;
+  readonly attribute double elapsedTime;
+  readonly attribute DOMString pseudoElement;
+  readonly attribute CSSPseudoElement? pseudoTarget;
+  readonly attribute Animation? animation;
+};
+
+dictionary TransitionEventInit : EventInit {
+  DOMString propertyName = "";
+  double elapsedTime = 0.0;
+  DOMString pseudoElement = "";
+  Animation? animation = null;
+};
+
+// The animations of pkg/js are no generated interface: an animation is the
+// object script has for it. louis14 has no CSSPseudoElement.
+typedef object Animation;
+typedef object CSSPseudoElement;

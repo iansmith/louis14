@@ -9,6 +9,40 @@ import (
 	rt "github.com/iansmith/catherine/jsbinding"
 )
 
+func animationEventInterface(ctx *rt.Ctx, i *rt.Interface) {
+	rt.Attribute(i, "animationName", func(impl AnimationEvent) goja.Value {
+		return ctx.WrapString(impl.AnimationNameAttr())
+	}, nil)
+	rt.Attribute(i, "elapsedTime", func(impl AnimationEvent) goja.Value {
+		return ctx.VM().ToValue(impl.ElapsedTimeAttr())
+	}, nil)
+	rt.Attribute(i, "pseudoElement", func(impl AnimationEvent) goja.Value {
+		return ctx.WrapString(impl.PseudoElementAttr())
+	}, nil)
+	rt.Attribute(i, "pseudoTarget", func(impl AnimationEvent) goja.Value {
+		return rt.WrapAs[CSSPseudoElement](ctx, impl.PseudoTargetAttr())
+	}, nil)
+	rt.Attribute(i, "animation", func(impl AnimationEvent) goja.Value {
+		return rt.WrapAs[Animation](ctx, impl.AnimationAttr())
+	}, nil)
+	i.Constructor(1, func(call goja.FunctionCall) any {
+		ctx.RequireArgs(len(call.Arguments), 1, "AnimationEvent constructor")
+		return ctx.Environment().Construct("AnimationEvent", []any{rt.ToDOMString[string](ctx, call.Argument(0)), animationEventInitFromJS(ctx, call.Argument(1))})
+	})
+}
+
+// animationEventInitFromJS converts v to the dictionary AnimationEventInit, member by member: see
+// rt.DictionaryObject.
+func animationEventInitFromJS(c *rt.Ctx, v goja.Value) (d AnimationEventInit) {
+	obj := rt.DictionaryObject(c, v, "AnimationEventInit")
+	d.EventInit = eventInitFromJS(c, v)
+	d.Animation = rt.MemberOr(c, obj, "animation", rt.Nilable(rt.ToObject), nil)
+	d.AnimationName = rt.MemberOr(c, obj, "animationName", rt.ToDOMString[string], "")
+	d.ElapsedTime = rt.MemberOr(c, obj, "elapsedTime", rt.ToFloat[float64], 0.0)
+	d.PseudoElement = rt.MemberOr(c, obj, "pseudoElement", rt.ToDOMString[string], "")
+	return d
+}
+
 func customEventInterface(ctx *rt.Ctx, i *rt.Interface) {
 	rt.Attribute(i, "detail", func(impl CustomEvent) goja.Value {
 		return ctx.WrapAny(impl.DetailAttr())
@@ -313,6 +347,40 @@ func toggleEventInitFromJS(c *rt.Ctx, v goja.Value) (d ToggleEventInit) {
 	return d
 }
 
+func transitionEventInterface(ctx *rt.Ctx, i *rt.Interface) {
+	rt.Attribute(i, "propertyName", func(impl TransitionEvent) goja.Value {
+		return ctx.WrapString(impl.PropertyNameAttr())
+	}, nil)
+	rt.Attribute(i, "elapsedTime", func(impl TransitionEvent) goja.Value {
+		return ctx.VM().ToValue(impl.ElapsedTimeAttr())
+	}, nil)
+	rt.Attribute(i, "pseudoElement", func(impl TransitionEvent) goja.Value {
+		return ctx.WrapString(impl.PseudoElementAttr())
+	}, nil)
+	rt.Attribute(i, "pseudoTarget", func(impl TransitionEvent) goja.Value {
+		return rt.WrapAs[CSSPseudoElement](ctx, impl.PseudoTargetAttr())
+	}, nil)
+	rt.Attribute(i, "animation", func(impl TransitionEvent) goja.Value {
+		return rt.WrapAs[Animation](ctx, impl.AnimationAttr())
+	}, nil)
+	i.Constructor(1, func(call goja.FunctionCall) any {
+		ctx.RequireArgs(len(call.Arguments), 1, "TransitionEvent constructor")
+		return ctx.Environment().Construct("TransitionEvent", []any{rt.ToDOMString[string](ctx, call.Argument(0)), transitionEventInitFromJS(ctx, call.Argument(1))})
+	})
+}
+
+// transitionEventInitFromJS converts v to the dictionary TransitionEventInit, member by member: see
+// rt.DictionaryObject.
+func transitionEventInitFromJS(c *rt.Ctx, v goja.Value) (d TransitionEventInit) {
+	obj := rt.DictionaryObject(c, v, "TransitionEventInit")
+	d.EventInit = eventInitFromJS(c, v)
+	d.Animation = rt.MemberOr(c, obj, "animation", rt.Nilable(rt.ToObject), nil)
+	d.ElapsedTime = rt.MemberOr(c, obj, "elapsedTime", rt.ToFloat[float64], 0.0)
+	d.PropertyName = rt.MemberOr(c, obj, "propertyName", rt.ToDOMString[string], "")
+	d.PseudoElement = rt.MemberOr(c, obj, "pseudoElement", rt.ToDOMString[string], "")
+	return d
+}
+
 func Register(vm *goja.Runtime, env rt.Env) *rt.Ctx {
 	ctx := rt.NewCtx(vm, env)
 	ctx.Expose(ExposedBindings)
@@ -320,10 +388,12 @@ func Register(vm *goja.Runtime, env rt.Env) *rt.Ctx {
 }
 
 var ExposedBindings = []rt.ExposedBinding{
+	{Name: "AnimationEvent", Parent: "Event", Globals: []string{"Window"}, Type: reflect.TypeFor[AnimationEvent](), Define: animationEventInterface},
 	{Name: "CustomEvent", Parent: "Event", Globals: []string{"Window"}, Type: reflect.TypeFor[CustomEvent](), Define: customEventInterface},
 	{Name: "DOMTokenList", Indexed: true, Globals: []string{"Window"}, Type: reflect.TypeFor[DOMTokenList](), Define: dOMTokenListInterface},
 	{Name: "Event", Globals: []string{"Window"}, Type: reflect.TypeFor[Event](), Define: eventInterface},
 	{Name: "MessageEvent", Parent: "Event", Globals: []string{"Window"}, Type: reflect.TypeFor[MessageEvent](), Define: messageEventInterface},
 	{Name: "ProgressEvent", Parent: "Event", Globals: []string{"Window"}, Type: reflect.TypeFor[ProgressEvent](), Define: progressEventInterface},
 	{Name: "ToggleEvent", Parent: "Event", Globals: []string{"Window"}, Type: reflect.TypeFor[ToggleEvent](), Define: toggleEventInterface},
+	{Name: "TransitionEvent", Parent: "Event", Globals: []string{"Window"}, Type: reflect.TypeFor[TransitionEvent](), Define: transitionEventInterface},
 }

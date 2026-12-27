@@ -9,4 +9,4 @@
 // `go generate ./pkg/js/bindings`, and implement the Go interface in pkg/js.
 package bindings
 
-//go:generate go run github.com/iansmith/catherine/cmd/webidl codegen -strict -pkg bindings -bindings dom_token_list.idl event.idl custom_event.idl message_event.idl toggle_event.idl progress_event.idl
+//go:generate go run github.com/iansmith/catherine/cmd/webidl codegen -strict -pkg bindings -bindings dom_token_list.idl event.idl custom_event.idl message_event.idl toggle_event.idl progress_event.idl transition_event.idl animation_event.idl

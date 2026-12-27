@@ -748,11 +748,12 @@ type TransitionEvent struct {
 	// Target is the element the event is dispatched at: the originating
 	// element for a pseudo-element's transition.
 	Target *Node
-	// PropertyName, ElapsedTime (seconds) and PseudoElement are the
-	// attributes propertyName, elapsedTime and pseudoElement.
+	// PropertyName, ElapsedTime (seconds), PseudoElement and Animation are the
+	// attributes propertyName, elapsedTime, pseudoElement and animation.
 	PropertyName  string
 	ElapsedTime   AnimationTimeDelta
 	PseudoElement string
+	Animation     *Animation
 }
 
 // EventType and EventTarget make a TransitionEvent an AnimationFrameEvent.
@@ -769,11 +770,12 @@ type AnimationEvent struct {
 	// Target is the element the event is dispatched at: the originating
 	// element for a pseudo-element's animation.
 	Target *Node
-	// AnimationName, ElapsedTime (seconds) and PseudoElement are the
-	// attributes animationName, elapsedTime and pseudoElement.
+	// AnimationName, ElapsedTime (seconds), PseudoElement and Animation are
+	// the attributes animationName, elapsedTime, pseudoElement and animation.
 	AnimationName string
 	ElapsedTime   AnimationTimeDelta
 	PseudoElement string
+	Animation     *Animation
 }
 
 // EventType and EventTarget make an AnimationEvent an AnimationFrameEvent.

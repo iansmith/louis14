@@ -25,6 +25,15 @@ func TestToggleAndProgressEvent(t *testing.T) {
 	runChrome159Scenario(t, "toggle_progress_event", eventBindingMessages...)
 }
 
+// The interfaces TransitionEvent and AnimationEvent (core/events/
+// transition_event.idl, animation_event.idl), and that the events of the
+// page's transitions and animations are objects of the two.
+func TestTransitionAndAnimationEvent(t *testing.T) {
+	if err := runChrome159Page(t, "transition_animation_event", eventBindingMessages...); err != nil {
+		t.Error(err)
+	}
+}
+
 // EventTarget::dispatchEventForBindings (core/dom/events/event_target.cc:858)
 // and the dispatch of EventDispatcher (core/dom/events/event_dispatcher.cc)
 // of an event of script's.
@@ -71,6 +80,14 @@ var eventBindingMessages = func() []string {
 	member := func(name string) string { return memberOf("MessageEvent", name) }
 	loaded, total := memberOf("ProgressEvent", "loaded"), memberOf("ProgressEvent", "total")
 	const nonFinite, notFinite = "The provided double value is non-finite.", " is not a finite floating-point value"
+	for _, iface := range []string{"TransitionEvent", "AnimationEvent"} {
+		messages = append(messages,
+			"0 TypeError: "+memberOf(iface, "elapsedTime")+nonFinite, "0 TypeError: NaN"+notFinite,
+			"1 TypeError: "+memberOf(iface, "elapsedTime")+nonFinite, "1 TypeError: Infinity"+notFinite,
+			"2 TypeError: "+memberOf(iface, "animation")+"Failed to convert value to 'Animation'.", "2 TypeError: "+notAnObject,
+			memberOf(iface, "pseudoElement")+"Cannot convert a Symbol value to a string", notAString,
+		)
+	}
 	return append(messages,
 		"Failed to execute 'initMessageEvent' on 'MessageEvent': parameter 7 is not of type 'EventTarget'.", notAnObject,
 		member("ports")+"The provided value cannot be converted to a sequence.", "the value is not a sequence: it is not an object that can be iterated",

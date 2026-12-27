@@ -378,31 +378,31 @@ func (d *transitionEventDelegate) onEventCondition(effect *TransitionEffect, cur
 
 	if d.hasListenerType(eventTypeTransitionRun) {
 		if d.previousPhase == PhaseNone {
-			d.enqueueEvent(eventTypeTransitionRun, startTimeFromDelay(timing.StartDelay))
+			d.enqueueEvent(eventTypeTransitionRun, startTimeFromDelay(timing.StartDelay), effect.owner)
 		}
 	}
 
 	if d.hasListenerType(eventTypeTransitionStart) {
 		if (currentPhase == PhaseActive || currentPhase == PhaseAfter) &&
 			(d.previousPhase == PhaseNone || d.previousPhase == PhaseBefore) {
-			d.enqueueEvent(eventTypeTransitionStart, startTimeFromDelay(timing.StartDelay))
+			d.enqueueEvent(eventTypeTransitionStart, startTimeFromDelay(timing.StartDelay), effect.owner)
 		} else if (currentPhase == PhaseActive || currentPhase == PhaseBefore) &&
 			d.previousPhase == PhaseAfter {
 			// If the transition is progressing backwards it is considered to
 			// have started at the end position.
-			d.enqueueEvent(eventTypeTransitionStart, timing.IterationDuration)
+			d.enqueueEvent(eventTypeTransitionStart, timing.IterationDuration, effect.owner)
 		}
 	}
 
 	if d.hasListenerType(eventTypeTransitionEnd) {
 		if currentPhase == PhaseAfter &&
 			(d.previousPhase == PhaseActive || d.previousPhase == PhaseBefore || d.previousPhase == PhaseNone) {
-			d.enqueueEvent(eventTypeTransitionEnd, timing.IterationDuration)
+			d.enqueueEvent(eventTypeTransitionEnd, timing.IterationDuration, effect.owner)
 		} else if currentPhase == PhaseBefore &&
 			(d.previousPhase == PhaseActive || d.previousPhase == PhaseAfter) {
 			// If the transition is progressing backwards it is considered to
 			// have ended at the start position.
-			d.enqueueEvent(eventTypeTransitionEnd, startTimeFromDelay(timing.StartDelay))
+			d.enqueueEvent(eventTypeTransitionEnd, startTimeFromDelay(timing.StartDelay), effect.owner)
 		}
 	}
 
@@ -414,7 +414,7 @@ func (d *transitionEventDelegate) onEventCondition(effect *TransitionEffect, cur
 			both := timing
 			both.Fill = FillBoth
 			cancelActiveTime, _ := both.computeActiveTime(effect.calculatedLocalTime, d.previousPhase)
-			d.enqueueEvent(eventTypeTransitionCancel, cancelActiveTime)
+			d.enqueueEvent(eventTypeTransitionCancel, cancelActiveTime, effect.owner)
 		}
 	}
 
@@ -425,7 +425,7 @@ func (d *transitionEventDelegate) onEventCondition(effect *TransitionEffect, cur
 // (core/animation/css/css_animations.cc:3674-3688): the event targets the
 // transition target's originating element (GetEventTarget →
 // EventPath::EventTargetRespectingTargetRules) and names the pseudo-element.
-func (d *transitionEventDelegate) enqueueEvent(eventType string, elapsedTime float64) {
+func (d *transitionEventDelegate) enqueueEvent(eventType string, elapsedTime float64, animation *html.Animation) {
 	target := d.transitionTarget.OriginatingElement()
 	if target == nil {
 		// The pseudo-element was disposed of: Blink's event target is then
@@ -438,6 +438,7 @@ func (d *transitionEventDelegate) enqueueEvent(eventType string, elapsedTime flo
 		PropertyName:  d.property,
 		ElapsedTime:   html.AnimationTimeDelta(elapsedTime),
 		PseudoElement: d.transitionTarget.PseudoElementNameForEvents(),
+		Animation:     animation,
 	})
 }
 

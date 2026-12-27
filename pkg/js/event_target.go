@@ -374,16 +374,6 @@ func (ctx *domContext) dispatchEvent(target *html.Node, typ string, bubbles bool
 	ctx.dispatchDOMEvent(target, ctx.newDOMEvent(typ, bubbles, false))
 }
 
-// dispatchEventWithInit is dispatchEvent for an event of an interface with
-// attributes of its own: init sets them on the event object before the
-// dispatch. bubbles and cancelable are what the interface's constructor in
-// Blink gives its events.
-func (ctx *domContext) dispatchEventWithInit(target *html.Node, typ string, bubbles, cancelable bool, init func(event *goja.Object)) {
-	ev := ctx.newDOMEvent(typ, bubbles, cancelable)
-	init(ctx.eventObject(ev))
-	ctx.dispatchDOMEvent(target, ev)
-}
-
 // dispatchDOMEvent dispatches ev, an event of the engine's own, at target
 // (EventTarget::DispatchEvent, core/dom/events/event_target.cc:883-888 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).

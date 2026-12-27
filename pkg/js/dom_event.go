@@ -225,6 +225,10 @@ func (ctx *domContext) constructEvent(arguments []any) event {
 			domEvent:         ctx.makeDOMEventOf(typ, init.EventInit),
 			lengthComputable: *init.LengthComputable, loaded: *init.Loaded, total: *init.Total,
 		}
+	case bindings.TransitionEventInit:
+		return &transitionEvent{ctx.makeAnimationFrameEvent("TransitionEvent", typ, init.EventInit, *init.PropertyName, *init.ElapsedTime, *init.PseudoElement, *init.Animation)}
+	case bindings.AnimationEventInit:
+		return &animationEvent{ctx.makeAnimationFrameEvent("AnimationEvent", typ, init.EventInit, *init.AnimationName, *init.ElapsedTime, *init.PseudoElement, *init.Animation)}
 	}
 	panic(fmt.Sprintf("js: no event interface is constructed with a %T", arguments[1]))
 }
@@ -233,8 +237,8 @@ func (ctx *domContext) constructEvent(arguments []any) event {
 // document.cc:6856-6878): an event of the interface with that name, which may
 // be a legacy one (EventFactory, bindings/core/v8/event_factory.cc, whose
 // names are in events/event_type_names.json5 and event_aliases), that is not
-// initialized. Of the interfaces louis14 has, ToggleEvent and ProgressEvent
-// have no such name, and no other name is valid.
+// initialized. Of the interfaces louis14 has, only the four here have such a
+// name, and no other name is valid.
 func (ctx *domContext) createEvent(call goja.FunctionCall) goja.Value {
 	context := failedToExecute("createEvent", "Document")
 	requireArgumentCount(ctx.vm, context, call.Arguments, 1)
@@ -249,6 +253,8 @@ func (ctx *domContext) createEvent(call goja.FunctionCall) goja.Value {
 		ev = &customEvent{domEvent: base}
 	case "messageevent":
 		ev = &messageEvent{domEvent: base}
+	case "transitionevent":
+		ev = &transitionEvent{animationFrameEvent{domEvent: base}}
 	default:
 		ctx.throwNamedError("NotSupportedError", context+"The provided event type ('"+name+"') is invalid.")
 	}
