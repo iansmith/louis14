@@ -41,6 +41,10 @@ type Font struct {
 	// not in the shaper's FontDescription because the fonts text is shaped
 	// with depend on it, so it is part of cacheKeyID.
 	variantEmoji css.FontVariantEmoji
+	// textSpacingTrim is FontDescription::TextSpacingTrim. It is on the Font
+	// for the callers that shape with a Font alone (Shape, ShapeUprightVertical).
+	// It is empty for the initial value, normal.
+	textSpacingTrim css.TextSpacingTrim
 }
 
 // NewFont returns the Font of a font-family value and the style's font
@@ -76,6 +80,25 @@ func (f *Font) WithVariantEmoji(variantEmoji css.FontVariantEmoji) *Font {
 	return &with
 }
 
+// WithTextSpacingTrim returns f with the text-spacing-trim value trim
+// (FontDescription::SetTextSpacingTrim, font_description.h @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (f *Font) WithTextSpacingTrim(trim css.TextSpacingTrim) *Font {
+	if trim == css.TextSpacingTrimNormal {
+		trim = ""
+	}
+	if f.textSpacingTrim == trim {
+		return f
+	}
+	with := *f
+	with.textSpacingTrim, with.keyID = trim, 0
+	return &with
+}
+
+// TextSpacingTrim is the text-spacing-trim value of f, the initial one,
+// normal, if it is empty (FontDescription::GetTextSpacingTrim).
+func (f *Font) TextSpacingTrim() css.TextSpacingTrim { return f.textSpacingTrim }
+
 // PrimaryFontPath is the path of the first font of the list, whatever
 // characters it has: FontPathForFamilyWithSynthesis. The primary font line
 // metrics and paint use is FontPathForCharacter(' ').
@@ -97,9 +120,9 @@ var (
 
 // cacheKeyID stands for every font the shaper can reach from f, in caches
 // of shaping results: the fonts of the whole list with their ranges, and
-// what the fallback and last resort fonts after it and the choice among
-// them all (font-variant-emoji) depend on. Two Fonts with one id shape
-// alike.
+// what the fallback and last resort fonts after it, the choice among them
+// all (font-variant-emoji) and the widths of full-width punctuation
+// (text-spacing-trim) depend on. Two Fonts with one id shape alike.
 //
 // no Blink analog: Blink caches a ShapeResult on the Font's FontFallbackList
 // (ShapeCache), which louis14 makes anew for each Font.
@@ -128,7 +151,7 @@ func (f *Font) cacheKeyID() uint32 {
 	// system fallback reads only the language's row. The language selects
 	// glyphs of a font too.
 	bold, italic := l.lastFontFace()
-	fmt.Fprintf(&b, "%t%t%d|%d", bold, italic, l.genericFamily, f.variantEmoji)
+	fmt.Fprintf(&b, "%t%t%d|%d|%s|", bold, italic, l.genericFamily, f.variantEmoji, f.textSpacingTrim)
 	b.WriteString(f.locale())
 	key := b.String()
 	id, ok := fontListKeyIDs.Load(key)

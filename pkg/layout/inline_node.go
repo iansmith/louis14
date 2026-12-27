@@ -238,15 +238,14 @@ type styleFont struct {
 	letterSpacing, wordSpacing float64
 }
 
-// newStyleFont is the font of style, and the features, size, orientation,
-// text-spacing-trim and spacing it shapes text with.
+// newStyleFont is the font of style, and the features, size, orientation and
+// spacing it shapes text with.
 func newStyleFont(style *css.Style, fonts text.FontConfig) styleFont {
 	f := styleFont{font: resolveFont(style, fonts)}
 	f.description.Size, _, _, _, _ = fontPropsFromStyle(style)
 	if style != nil {
 		f.description.Features = text.GetFontFeatures(style)
 		f.description.Orientation = style.ComputeFontOrientation()
-		f.description.TextSpacingTrim = style.GetTextSpacingTrim()
 		f.letterSpacing, f.wordSpacing = style.GetLetterSpacing(), style.GetWordSpacing()
 	}
 	return f
@@ -353,7 +352,7 @@ func (s *itemShaper) shapeUnspaced(item *InlineItem, itemIndex, start, end int, 
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (s *itemShaper) paragraphStartOptions(style *css.Style, start int) text.ShapeOptions {
 	options := text.ShapeOptions{IsLineStart: true}
-	if s.fontOf(style).description.TextSpacingTrim.ShouldTrimStartOfParagraph() {
+	if s.fontOf(style).font.TextSpacingTrim().ShouldTrimStartOfParagraph() {
 		first, _ := utf8.DecodeRuneInString(s.content[start:])
 		options.HanKerningStart = text.MaybeHanKerningOpen(first)
 	}

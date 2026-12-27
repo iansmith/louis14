@@ -136,14 +136,14 @@ func GetFontFeatures(s *css.Style) []textshape.FontFeature {
 
 // appendContextualSpacingFeature returns the description's features with the one
 // that makes a font trim adjacent full-width punctuation itself: chws, or vchw
-// in text that has upright characters. It is not there with space-all, nor if
+// in text that has upright characters. It is not there with trim space-all, nor if
 // the author sets it or halves the widths otherwise (FromFontDescription,
 // platform/fonts/shaping/font_features.cc:197-228 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). The description's list is not
 // changed.
-func appendContextualSpacingFeature(description FontDescription) []textshape.FontFeature {
+func appendContextualSpacingFeature(description FontDescription, trim css.TextSpacingTrim) []textshape.FontFeature {
 	features := description.Features
-	if !description.TextSpacingTrim.ShouldTrimAdjacent() {
+	if !trim.ShouldTrimAdjacent() {
 		return features
 	}
 	isHorizontal := description.Orientation != css.FontOrientationVerticalMixed && description.Orientation != css.FontOrientationVerticalUpright

@@ -448,6 +448,10 @@ func (r *Renderer) openFont(fontPath string, fontSize float64) int32 {
 //
 // uprightVertical is set for an upright character of a vertical line
 // (uprightVerticalFeatureInputs).
+//
+// shaped is the shape result the text is a part of, or nil: the full-width
+// punctuation that is halved in it is halved (stringInputs). The text's left
+// end is at start of the result's: where it starts, or with visualOrder ends.
 type fontFeatureInputs struct {
 	features        []textshape.FontFeature
 	settings        []textshape.FontFeature
@@ -455,9 +459,12 @@ type fontFeatureInputs struct {
 	layer           *PaintLayer
 	visualOrder     bool
 	uprightVertical bool
+	shaped          *text.ShapeResult
+	start           int
 }
 
-// featureInputs returns the layer's fontFeatureInputs.
+// featureInputs returns the layer's fontFeatureInputs, for a text that is not
+// its fragment's.
 func (layer *PaintLayer) featureInputs() fontFeatureInputs {
 	return fontFeatureInputs{
 		features:    layer.FontFeatures,
@@ -466,6 +473,30 @@ func (layer *PaintLayer) featureInputs() fontFeatureInputs {
 		layer:       layer,
 		visualOrder: layer.isRightToLeft(),
 	}
+}
+
+// stringInputs returns the layer's fontFeatureInputs for str, the text of its
+// fragment as a string is drawn (drawnText). A first-line text-transform that
+// changes how long the text is leaves nothing to tell its characters by.
+func (layer *PaintLayer) stringInputs(str string) fontFeatureInputs {
+	in := layer.featureInputs()
+	if box := layer.Box; box != nil && len(str) == len(box.Text) {
+		in.shaped, in.start = box.TextShapeResult, layer.textStart
+		if in.visualOrder {
+			in.start += len(str)
+		}
+	}
+	return in
+}
+
+// from returns in for a part of its text that starts at offset of it, as it is
+// drawn.
+func (in fontFeatureInputs) from(offset int) fontFeatureInputs {
+	if in.visualOrder {
+		offset = -offset
+	}
+	in.start += offset
+	return in
 }
 
 // uprightVerticalFeatureInputs returns the layer's fontFeatureInputs for
@@ -524,6 +555,16 @@ func (r *Renderer) shapeFeatures(fontID int32, in fontFeatureInputs) []textshape
 	next = append(next, memo[:min(len(memo), shapeFeaturesMemoSize-1)]...)
 	r.shapeFeaturesMemo.Store(&next)
 	return result
+}
+
+// runFeatures is shapeFeatures of run, a text of in, with the features that
+// halve its full-width punctuation.
+func (r *Renderer) runFeatures(run string, fontID int32, in fontFeatureInputs) []textshape.FontFeature {
+	features := r.shapeFeatures(fontID, in)
+	if in.shaped == nil {
+		return features
+	}
+	return in.shaped.AppendHanKerningFeatures(features, run, in.start, in.visualOrder)
 }
 
 // shapeFeaturesMemoSize bounds shapeFeaturesMemo: enough for a run's font
@@ -4655,14 +4696,14 @@ func (r *Renderer) drawTextStr(text string, fontID int32, x, y float64, in fontF
 // of the fragment's shape result instead, for the text shapeResultToDraw
 // gives it.
 func (r *Renderer) drawTextRuns(dc textshape.DrawContext, content string, fontID int32, x, y float64, in fontFeatureInputs) {
-	draw := func(run string, fontID int32, x float64) {
+	draw := func(run string, fontID int32, x float64, in fontFeatureInputs) {
 		run = text.SeparatorsAsSpaces(run)
 		if skewX := r.syntheticItalicSkewX(fontID, in.layer); skewX != 0 {
 			dc.Push()
 			defer dc.Pop()
 			slantAboutBaseline(dc, skewX, y)
 		}
-		if features := r.shapeFeatures(fontID, in); len(features) > 0 {
+		if features := r.runFeatures(run, fontID, in); len(features) > 0 {
 			dc.DrawTextWithFeatures(run, fontID, x, y, features)
 		} else {
 			dc.DrawText(run, fontID, x, y)
@@ -4670,12 +4711,12 @@ func (r *Renderer) drawTextRuns(dc textshape.DrawContext, content string, fontID
 	}
 	runs := r.fontRuns(content, fontID, in)
 	if len(runs) == 0 {
-		draw(content, fontID, x)
+		draw(content, fontID, x, in)
 		return
 	}
 	for i, run := range runs {
-		sub := content[run.start:run.end]
-		draw(sub, run.fontID, x)
+		sub, in := content[run.start:run.end], in.from(run.start)
+		draw(sub, run.fontID, x, in)
 		if i < len(runs)-1 {
 			x += r.measureInFont(sub, run.fontID, in)
 		}
@@ -4761,7 +4802,7 @@ func (r *Renderer) measureTextStr(text string, fontID int32, in fontFeatureInput
 	}
 	var w float64
 	for _, run := range runs {
-		w += r.measureInFont(text[run.start:run.end], run.fontID, in)
+		w += r.measureInFont(text[run.start:run.end], run.fontID, in.from(run.start))
 	}
 	return w
 }
@@ -4770,7 +4811,7 @@ func (r *Renderer) measureTextStr(text string, fontID int32, in fontFeatureInput
 // it.
 func (r *Renderer) measureInFont(run string, fontID int32, in fontFeatureInputs) float64 {
 	run = text.SeparatorsAsSpaces(run)
-	if features := r.shapeFeatures(fontID, in); len(features) > 0 {
+	if features := r.runFeatures(run, fontID, in); len(features) > 0 {
 		return r.dc.MeasureTextWithFeatures(run, fontID, features)
 	}
 	return r.dc.MeasureText(run, fontID)
@@ -4867,11 +4908,14 @@ type fontRun struct {
 func (r *Renderer) fontOfLayer(layer *PaintLayer) *text.Font {
 	if layer.font == nil {
 		fonts := r.fonts.WithLocale(layer.FontLocale)
+		trim := css.TextSpacingTrimNormal
 		if layer.Box != nil && layer.Box.Style != nil {
+			trim = layer.Box.Style.GetTextSpacingTrim()
 			fonts = fonts.WithFontSizeAdjust(layer.Box.Style.GetFontSizeAdjust(), layer.Box.Style.GetFontSize(), layer.Box.Style.UsedFontSize, layer.Box.Style.ComputeFontOrientation())
 		}
 		layer.font = fonts.NewFont(
-			layer.FontFamily, layer.FontSelection, layer.FontMono, layer.FontAhem, layer.FontSynthesisWeight, layer.FontSynthesisStyle)
+			layer.FontFamily, layer.FontSelection, layer.FontMono, layer.FontAhem, layer.FontSynthesisWeight, layer.FontSynthesisStyle).
+			WithTextSpacingTrim(trim)
 	}
 	return layer.font
 }
@@ -5626,9 +5670,9 @@ func (r *Renderer) usedFontUnderlineThickness(layer *PaintLayer) func(decorating
 func (r *Renderer) drawTextRunsWithSpacing(dc textshape.DrawContext, str string, fontID int32, x, baselineY float64, layer *PaintLayer) {
 	pieces := layer.spacedPieces(str)
 	for i, piece := range pieces {
-		r.drawTextRuns(dc, piece.text, fontID, x, baselineY, layer.featureInputs())
+		r.drawTextRuns(dc, piece.text, fontID, x, baselineY, piece.inputs)
 		if i < len(pieces)-1 {
-			x += r.measureTextStr(piece.text, fontID, layer.featureInputs()) + piece.spacing
+			x += r.measureTextStr(piece.text, fontID, piece.inputs) + piece.spacing
 		}
 	}
 }
@@ -5648,7 +5692,7 @@ func (r *Renderer) measureSegmentAdvance(str string, fontID int32, layer *PaintL
 	}
 	var total float64
 	for _, piece := range layer.spacedPieces(str) {
-		total += r.measureTextStr(piece.text, fontID, layer.featureInputs()) + piece.spacing
+		total += r.measureTextStr(piece.text, fontID, piece.inputs) + piece.spacing
 	}
 	return total
 }
@@ -5681,11 +5725,11 @@ type uprightCluster struct {
 }
 
 // uprightVerticalClusters returns the cells drawUprightClusters draws str
-// in, from the top of the line: the
-// clusters of the top-to-bottom shape layout measured
-// (text.Font.ShapeUprightVertical with the features layout shaped with),
-// each advancing by its glyphs' vertical advances — those of the shape
-// result Blink paints (HarfBuzzGetGlyphVerticalAdvance,
+// in, from the top of the line: the clusters of the fragment's shape result
+// or, for a text that is not the result's (shapeResultOf), of one made here as
+// layout does (text.Font.ShapeUprightVertical). Each advances by its glyphs'
+// vertical advances — those of the shape result Blink paints
+// (HarfBuzzGetGlyphVerticalAdvance,
 // platform/fonts/shaping/harfbuzz_face.cc:359-372 @
 // 5992657f556bcd9d207a4aca187488462f027cab) — and the letter-spacing and
 // word-spacing after it (spacingOf). A cluster is one cell whatever its
@@ -5705,11 +5749,18 @@ type uprightCluster struct {
 // layout ceils only the sum of the same advances
 // (text.Font.MeasureTextVertical), the glyphs never paint past the layout box.
 func uprightVerticalClusters(layer *PaintLayer, str string, font *text.Font) []uprightCluster {
-	logical, spacing := layer.spacingOf(str)
-	shaped := font.ShapeUprightVertical(logical, layer.FontSize, layer.FontFeatures).Clusters()
-	clusters := make([]uprightCluster, len(shaped))
-	for i, c := range shaped {
-		clusters[i] = uprightCluster{text: logical[c.Start:c.End], advance: c.Advance + spacing(c.Start, c.End), offsetY: c.OffsetY, fontPath: c.FontPath}
+	logical := layer.logicalText(str)
+	shaped, textStart := layer.shapeResultOf(str), layer.textStart
+	spacing := func(int, int) float64 { return 0 } // in the result's advances already
+	if shaped == nil || !shaped.HasVerticalOffsets() {
+		_, spacing = layer.spacingOf(str)
+		shaped, textStart = font.ShapeUprightVertical(logical, layer.FontSize, layer.FontFeatures), 0
+	}
+	var clusters []uprightCluster
+	for _, c := range shaped.Clusters() {
+		if start, end := c.Start-textStart, c.End-textStart; start >= 0 && end <= len(str) {
+			clusters = append(clusters, uprightCluster{text: logical[start:end], advance: c.Advance + spacing(start, end), offsetY: c.OffsetY, fontPath: c.FontPath})
+		}
 	}
 	if layer.isRightToLeft() {
 		slices.Reverse(clusters)
@@ -6147,7 +6198,7 @@ func (r *Renderer) emphasizedCharacters(layer *PaintLayer, info textFragmentPain
 		return characters
 	}
 	for _, c := range layer.spacedClusters(str) {
-		characters = append(characters, emphasizedCharacter{first: c.first, advance: r.measureTextStr(c.text, fontID, layer.featureInputs()) + c.spacing})
+		characters = append(characters, emphasizedCharacter{first: c.first, advance: r.measureTextStr(c.text, fontID, c.inputs) + c.spacing})
 	}
 	return characters
 }
@@ -6385,8 +6436,8 @@ func (r *Renderer) drawTextSmallCaps(dc textshape.DrawContext, layer *PaintLayer
 			c.text = strings.ToUpper(c.text)
 			clusterFontID, y = smallFontID, baselineY+smallShift
 		}
-		r.drawTextRuns(dc, c.text, clusterFontID, x, y, layer.featureInputs())
-		x += r.measureTextStr(c.text, clusterFontID, layer.featureInputs()) + c.spacing
+		r.drawTextRuns(dc, c.text, clusterFontID, x, y, c.inputs)
+		x += r.measureTextStr(c.text, clusterFontID, c.inputs) + c.spacing
 	}
 }
 

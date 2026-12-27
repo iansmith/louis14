@@ -23,6 +23,7 @@ type hanKernedShape struct {
 	text        string
 	fonts       []simpleFontData
 	description FontDescription
+	trim        css.TextSpacingTrim
 	direction   geometry.Direction
 	options     ShapeOptions
 }
@@ -43,7 +44,7 @@ func (s hanKernedShape) shape() (*ShapeResult, string) {
 	description.Size = testFontSize
 	shaper := NewHarfBuzzShaper(text)
 	segments := shaper.segments(description.Orientation, start, end)
-	return shaper.ShapeSegments(&Font{fontFallbackList: listOf(fonts...)}, description, s.direction, start, end, segments, s.options), text
+	return shaper.ShapeSegments(&Font{fontFallbackList: listOf(fonts...), textSpacingTrim: s.trim}, description, s.direction, start, end, segments, s.options), text
 }
 
 // halved returns the shaped characters, each with a "*" after it if it is half
@@ -70,7 +71,7 @@ func (s hanKernedShape) halved(t *testing.T) string {
 func (s hanKernedShape) check(t *testing.T, want string) {
 	t.Helper()
 	if got := s.halved(t); got != want {
-		t.Errorf("%q, %+v, %+v: %s, want %s", s.text, s.description, s.options, got, want)
+		t.Errorf("%q, %+v, %q, %+v: %s, want %s", s.text, s.description, s.trim, s.options, got, want)
 	}
 }
 
@@ -86,12 +87,12 @@ func TestHarfBuzzShaper_HanKerningPairs(t *testing.T) {
 			shape := hanKernedShape{text: strings.ReplaceAll(want, "*", ""), fonts: font}
 			shape.description.Orientation = orientation
 			for _, trim := range []css.TextSpacingTrim{"", css.TextSpacingTrimNormal, css.TextSpacingTrimSpaceFirst, css.TextSpacingTrimTrimStart} {
-				shape.description.TextSpacingTrim = trim
+				shape.trim = trim
 				shape.check(t, want)
 			}
 			shape.direction = geometry.DirectionRTL
 			shape.check(t, want)
-			shape.description.TextSpacingTrim = css.TextSpacingTrimSpaceAll
+			shape.trim = css.TextSpacingTrimSpaceAll
 			shape.check(t, shape.text)
 		}
 	}
@@ -227,8 +228,8 @@ func TestHarfBuzzShaper_ContextualSpacing(t *testing.T) {
 		if tc.orientation == css.FontOrientationHorizontal || tc.orientation == css.FontOrientationVerticalRotated {
 			font = horizontal
 		}
-		hanKernedShape{text: text, fonts: []simpleFontData{font}, description: FontDescription{
-			Orientation: tc.orientation, TextSpacingTrim: tc.trim, Features: tc.features,
+		hanKernedShape{text: text, fonts: []simpleFontData{font}, trim: tc.trim, description: FontDescription{
+			Orientation: tc.orientation, Features: tc.features,
 		}}.check(t, tc.want)
 	}
 }
@@ -280,7 +281,7 @@ func TestHarfBuzzShaper_HanKerningUnsafeToBreak(t *testing.T) {
 		// The offsets are those of the whole text, in the parts of all segments.
 		{"国国|（国）（国A国）（国|国", css.TextSpacingTrimNormal, "（国）•（国A国）•（国"},
 	} {
-		result, text := hanKernedShape{text: tc.text, fonts: font, description: FontDescription{TextSpacingTrim: tc.trim}}.shape()
+		result, text := hanKernedShape{text: tc.text, fonts: font, trim: tc.trim}.shape()
 		start := result.StartIndex()
 		var unsafe []int
 		for offset := range text[start:result.EndIndex()] {

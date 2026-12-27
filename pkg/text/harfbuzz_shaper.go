@@ -195,8 +195,6 @@ type FontDescription struct {
 	// name other characters.
 	Features    []textshape.FontFeature
 	Orientation css.FontOrientation
-	// TextSpacingTrim is the initial value, normal, when it is empty.
-	TextSpacingTrim css.TextSpacingTrim
 }
 
 // HarfBuzzShaper shapes a text, or ranges of it. The characters around a
@@ -263,7 +261,7 @@ func (s *HarfBuzzShaper) segments(orientation css.FontOrientation, start, end in
 // newRangeContext returns the context to shape with font in; the range and
 // the direction are the caller's to set.
 func (s *HarfBuzzShaper) newRangeContext(font *Font, description FontDescription) *rangeContext {
-	description.Features = appendContextualSpacingFeature(description)
+	description.Features = appendContextualSpacingFeature(description, font.textSpacingTrim)
 	var upright glyphShaper
 	if description.Orientation != css.FontOrientationHorizontal {
 		upright = uprightVerticalGlyphShaper(description.Size, description.Features)
@@ -307,7 +305,7 @@ func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRang
 	)
 	canvasRotation := canvasRotationForRun(rc.description.Orientation, segment.RenderOrientation)
 	direction := rc.harfBuzzDirection(canvasRotation, segment.Script)
-	hanKerning := NewHanKerning(s.text, segment.Start, segment.End, rc.description.TextSpacingTrim)
+	hanKerning := NewHanKerning(s.text, segment.Start, segment.End, rc.font.textSpacingTrim)
 	fontCycleQueued := false
 	var fallbackCharsHint []rune
 	var currentFontDataForRangeSet FontDataForRangeSet
@@ -354,6 +352,7 @@ func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRang
 			}, rc.description.Features)
 		}
 		glyphs := rc.shapeRange(currentFontDataForRangeSet, shapeStart, shapeEnd, direction, segment.Script, mode, hanKerningFeatures)
+		markHanKerned(glyphs, hanKerningFeatures)
 		s.extractShapeResults(rc, &fontCycleQueued, shapeEnd, currentFontDataForRangeSet, glyphs, segment.Script, canvasRotation, &stage, result)
 		if isHanKerned {
 			if unsafeToBreakBefore := hanKerning.UnsafeToBreakBefore(); len(unsafeToBreakBefore) > 0 {
@@ -364,6 +363,18 @@ func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRang
 				hanKerning.PrepareFallback()
 			}
 		}
+	}
+}
+
+// markHanKerned marks the glyphs of the characters that features, which are of
+// one character each and sorted, set at half their widths.
+func markHanKerned(glyphs []ShapeResultGlyph, features []FontFeatureRange) {
+	if len(features) == 0 {
+		return
+	}
+	for i := range glyphs {
+		_, glyphs[i].isHanKerned = slices.BinarySearchFunc(features, glyphs[i].CharacterIndex,
+			func(f FontFeatureRange, index int) int { return f.Start - index })
 	}
 }
 
