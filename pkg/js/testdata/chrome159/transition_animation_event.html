@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<style>
+@keyframes grow { from { width: 100px } to { width: 200px } }
+#a.on, #p.on::before { animation: grow 100ms linear 2 }
+#t, #p::after { width: 100px; transition: width 100ms linear }
+#t.on, #p.on::after { width: 200px }
+#p::before, #p::after { content: "x"; display: block }
+#c.on { animation: grow 100s -50s linear }
+</style>
+<div id="log"></div>
+<div id="a"></div><div id="t"></div><div id="p"></div><div id="c"></div>
+<script>
+// TransitionEvent and AnimationEvent: what script constructs, and the events
+// of the page's own transitions and animations.
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+function attempt(f) { try { return String(f()); } catch (e) { return e.name + ": " + e.message; } }
+function show(value) { return typeof value === "string" ? JSON.stringify(value) : value === null || typeof value !== "object" ? typeof value + " " + value : value.id || Object.prototype.toString.call(value); }
+[[TransitionEvent, ["propertyName", "elapsedTime", "pseudoElement", "animation"]], [AnimationEvent, ["animationName", "elapsedTime", "pseudoElement", "animation"]]].forEach(function (pair) {
+  var I = pair[0], members = pair[1];
+  function describe(e) { return members.map(function (name) { return show(e[name]); }).join("|"); }
+  log("# " + I.name);
+  log([typeof I, I.length, Object.getPrototypeOf(I) === Event, Object.getPrototypeOf(I.prototype) === Event.prototype, Object.prototype.toString.call(I.prototype)].join(" "));
+  members.concat("pseudoTarget").forEach(function (name) {
+    var d = Object.getOwnPropertyDescriptor(I.prototype, name);
+    log([name, d ? [typeof d.get, d.set, d.enumerable, d.configurable].join(" ") : "none"].join(" "));
+    var e = new I("x");
+    e[name] = 5;
+    log(describe(e) + " " + show(e.pseudoTarget));
+  });
+  [undefined, null, {}, {propertyName: "width", animationName: null, elapsedTime: 1.23456789, pseudoElement: "::before"}, {elapsedTime: "7", animation: null},
+    {propertyName: "\ud800", animationName: "\ud800", elapsedTime: -1, pseudoElement: "\udc00"}, {elapsedTime: 2e20, animation: undefined}, {elapsedTime: 1e-9}].forEach(function (init, i) {
+    log(i + " " + attempt(function () { return describe(new I("x", init)); }));
+  });
+  [{elapsedTime: NaN}, {elapsedTime: Infinity}, {animation: 5}, {animation: {}}, {animation: document.body}, {pseudoElement: Symbol()}].forEach(function (init, i) {
+    log(i + " " + attempt(function () { return describe(new I("x", init)); }));
+  });
+  var read = [], getters = {};
+  ["bubbles", "cancelable", "composed", "pseudoTarget"].concat(members).forEach(function (name) {
+    Object.defineProperty(getters, name, {get: function () { read.push(name); }});
+  });
+  new I("x", getters);
+  log("reads " + read);
+  var e = new I("x", {bubbles: true});
+  log([e instanceof I, e instanceof Event, e.bubbles, e.cancelable, e.isTrusted, Object.getOwnPropertyNames(e), String(e)].join(" "));
+  class Sub extends I { get mine() { return this.elapsedTime + this.pseudoElement; } }
+  log(new Sub("s", {elapsedTime: 2, pseudoElement: "::after"}).mine);
+  log(attempt(function () { return I("x"); }).replace(/:.*/, "") + " " + attempt(function () { return new I; }).replace(/:.*/, ""));
+});
+var heard = {}, started = {};
+["transitionrun", "transitionstart", "transitionend", "transitioncancel", "animationstart", "animationiteration", "animationend", "animationcancel"].forEach(function (type) {
+  document.addEventListener(type, function (e) {
+    var I = type.startsWith("transition") ? TransitionEvent : AnimationEvent, id = e.target.id + e.pseudoElement;
+    if (e.animation) started[id] = started[id] || e.animation;
+    (heard[id] = heard[id] || []).push([type, e instanceof I, Object.getPrototypeOf(e) === I.prototype, e, Object.getOwnPropertyNames(e), e.propertyName, e.animationName, type.endsWith("cancel") ? "" : e.elapsedTime, JSON.stringify(e.pseudoElement),
+      typeof e.animation, e.animation === started[id], e.animation && (e.animation.transitionProperty || e.animation.animationName), e.pseudoTarget === null, e.bubbles, e.cancelable, e.composed, e.isTrusted].join(" "));
+  });
+});
+onload = function () {
+  setTimeout(function () {
+    var a = document.getElementById("a"), t = document.getElementById("t"), p = document.getElementById("p"), c = document.getElementById("c");
+    getComputedStyle(t).width; getComputedStyle(p, "::after").width;
+    a.className = t.className = p.className = c.className = "on";
+    var all = document.getAnimations();
+    setTimeout(function () { c.className = ""; getComputedStyle(c).width; }, 100);
+    setTimeout(function () {
+      log("# the page's");
+      Object.keys(heard).sort().forEach(function (id) {
+        heard[id].forEach(function (line) { log(id + " " + line); });
+        log(id + " is one of getAnimations() " + all.includes(started[id]));
+      });
+      document.documentElement.className = "";
+    }, 1000);
+  }, 50);
+};
+</script>
