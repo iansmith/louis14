@@ -26,8 +26,12 @@ import (
 // halt and vhal. The file "chws" is the same as "halt", without chws.
 func notoCJKData(t *testing.T, name string, size float64) simpleFontData {
 	t.Helper()
-	font := wptFont(t, "Noto Sans CJK", "noto/cjk/NotoSansCJKjp-Regular-subset-"+name+".otf")
-	return fontDataAt(font.PrimaryFontPath(), size)
+	return fontDataAt(notoCJKFont(t, name).PrimaryFontPath(), size)
+}
+
+func notoCJKFont(t *testing.T, name string) *Font {
+	t.Helper()
+	return wptFont(t, "Noto Sans CJK", "noto/cjk/NotoSansCJKjp-Regular-subset-"+name+".otf")
 }
 
 // patchedHaltFontPath is the path of the font "halt" after patch changed it.

@@ -199,8 +199,12 @@ func (s *TextFitScale) StyleLetterSpacing(style *css.Style) float64 {
 // divided by divisor: by infinity, only the spacing that scales with the text
 // is left (PercentageSpacingDescription, :141).
 func withFixedSpacingDividedBy(style *css.Style, divisor float64) *css.Style {
+	properties := fixedSpacing(style)
+	if len(properties) == 0 {
+		return style
+	}
 	divided := style.Clone()
-	for _, property := range fixedSpacing(style) {
+	for _, property := range properties {
 		used := style.GetLetterSpacing()
 		if property == "word-spacing" {
 			used = style.GetWordSpacing()
@@ -659,16 +663,21 @@ func (f LineFitter) fitLineWithFixedSpacing(perBlockScale ParagraphScale) {
 		flexible := f.itemsData.flexibleInlineSize(r)
 		_, size := r.textSpan()
 		switch {
-		case !r.hasFixedSpacing():
+		case r.shapeResult == nil:
 			r.InlineSize = size
 		case fontScale == minimumFontScale:
 			r.InlineSize = max(size-flexible, 0) / fontScale
 		default:
+			// Every text is shaped again (:501-515), which undoes the halving
+			// of punctuation at the edges of a wrapped line.
 			r.Style = withFixedSpacingDividedBy(r.EffectiveStyle(), fontScale)
 			shaped := f.itemsData.shapeInStyle(r, r.Style, r.isStartOfParagraph)
 			// apply scales the size: rounded here, its error would be too.
 			shaped.size = shaped.result.Width()
 			r.setText(shaped)
+			if !r.hasFixedSpacing() {
+				flexible = r.InlineSize
+			}
 		}
 		// The hyphen keeps its size, in the font of the scaled size.
 		r.hyphen.inlineSize /= fontScale

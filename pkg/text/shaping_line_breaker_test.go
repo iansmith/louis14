@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/geometry/layoutunit"
 )
@@ -32,7 +33,11 @@ type breakerCall struct {
 	options    ShapeOptions
 }
 
-var lineStartOptions = ShapeOptions{IsLineStart: true}
+var (
+	lineStartOptions = ShapeOptions{IsLineStart: true}
+	halfStartOptions = ShapeOptions{IsLineStart: true, HanKerningStart: true}
+	halfEndOptions   = ShapeOptions{HanKerningEnd: true}
+)
 
 // testBreaker is a breaker that records the calls of its shape function.
 type testBreaker struct {
@@ -44,12 +49,25 @@ type testBreaker struct {
 
 // newTestBreaker returns a breaker of shape's result of start to end.
 func newTestBreaker(t *testing.T, shape func(start, end int) *ShapeResult, iterator *LazyLineBreakIterator, hyphenation *Hyphenation, start, end int) *testBreaker {
-	b := &testBreaker{t: t, result: shape(start, end)}
-	b.ShapingLineBreaker = NewShapingLineBreaker(b.result, iterator, hyphenation, latinFont(), breakerDescription, func(start, end int, options ShapeOptions) *ShapeResult {
+	return newTestBreakerOfResult(t, shape(start, end), iterator, hyphenation, latinFont(), withoutOptions(shape))
+}
+
+// newTestBreakerOfResult returns a breaker of result, whose text is set in font.
+func newTestBreakerOfResult(t *testing.T, result *ShapeResult, iterator *LazyLineBreakIterator, hyphenation *Hyphenation, font *Font, shape shapeFunc) *testBreaker {
+	b := &testBreaker{t: t, result: result}
+	b.ShapingLineBreaker = NewShapingLineBreaker(result, iterator, hyphenation, font, breakerDescription, func(start, end int, options ShapeOptions) *ShapeResult {
 		b.calls = append(b.calls, breakerCall{start, end, options})
-		return shape(start, end)
+		return shape(start, end, options)
 	})
 	return b
+}
+
+// shapeFunc is the shape function of a breaker.
+type shapeFunc = func(start, end int, options ShapeOptions) *ShapeResult
+
+// withoutOptions is shape for a text that the options change nothing of.
+func withoutOptions(shape func(start, end int) *ShapeResult) shapeFunc {
+	return func(start, end int, _ ShapeOptions) *ShapeResult { return shape(start, end) }
 }
 
 // line is ShapeLine where it must give a line. It leaves the calls of the
@@ -108,9 +126,15 @@ func (b *testBreaker) checkGlyphs(name string, line *ShapeResultView, want *Shap
 
 // fontShaper is the shape function of text set in font.
 func fontShaper(font *Font, text string, direction geometry.Direction) func(start, end int) *ShapeResult {
+	shape := optionsShaper(font, text, direction)
+	return func(start, end int) *ShapeResult { return shape(start, end, ShapeOptions{}) }
+}
+
+// optionsShaper is fontShaper with the options.
+func optionsShaper(font *Font, text string, direction geometry.Direction) shapeFunc {
 	shaper := NewHarfBuzzShaper(text)
-	return func(start, end int) *ShapeResult {
-		return shaper.Shape(font, breakerDescription, direction, start, end)
+	return func(start, end int, options ShapeOptions) *ShapeResult {
+		return shaper.ShapeSegments(font, breakerDescription, direction, start, end, shaper.segments(breakerDescription.Orientation, start, end), options)
 	}
 }
 
@@ -567,6 +591,201 @@ func TestShapingLineBreakerUnsafeResultStart(t *testing.T) {
 	}
 }
 
+// trimFont is a font whose full-width punctuation can be halved, with trim.
+func trimFont(t *testing.T, trim css.TextSpacingTrim) *Font {
+	t.Helper()
+	return notoCJKFont(t, "halt").WithTextSpacingTrim(trim)
+}
+
+// trimBreaker is a breaker of result, which shape gives for text in font, with
+// the characters at offsets marked as unsafe to break before.
+func trimBreaker(t *testing.T, font *Font, text string, result *ShapeResult, shape shapeFunc, offsets ...int) *testBreaker {
+	if len(offsets) > 0 {
+		result.AddUnsafeToBreak(offsets)
+	}
+	return newTestBreakerOfResult(t, result, NewLazyLineBreakIterator(text, "", LineBreakNormal), nil, font, shape)
+}
+
+// HanKerningCloseUnsafe: the closing punctuation the line can end with is not
+// safe to break before. The font without it cannot halve it.
+func TestShapingLineBreakerHanKerningCloseUnsafe(t *testing.T) {
+	for _, font := range []*Font{latinFont(), trimFont(t, css.TextSpacingTrimNormal)} {
+		for _, text := range []string{"x）あ", "x）"} {
+			const start, end = 1, len("x）")
+			shape := optionsShaper(font, text, geometry.DirectionLTR)
+			result := shape(0, len(text), ShapeOptions{})
+			result.AddUnsafeToBreak([]int{start})
+			// Blink adds the offset to this one too, where it is the start.
+			part := result.SubRange(start, len(text))
+			part.AddUnsafeToBreak([]int{start})
+			part.EnsurePositionData()
+			available := part.CachedPositionForOffset(end - start).Sub(layoutunit.New(1))
+			for _, result := range []*ShapeResult{result, part} {
+				b := trimBreaker(t, font, text, result, shape)
+				line, got := b.line(start, available)
+				if got.BreakOffset != end || line.StartIndex() != start || line.EndIndex() != end || line.NumCharacters() != end-start {
+					t.Errorf("%q, a result from %d: result %+v, line %d-%d of %d bytes, want %d-%d", text, result.StartIndex(), got, line.StartIndex(), line.EndIndex(), line.NumCharacters(), start, end)
+				}
+				if !slices.Contains(b.calls, breakerCall{start, end, halfEndOptions}) {
+					t.Errorf("%q, a result from %d: shaped %+v, which does not try to halve the end", text, result.StartIndex(), b.calls)
+				}
+			}
+		}
+	}
+}
+
+// HanKerningEndAtUnsafeStart.
+func TestShapingLineBreakerHanKerningEndAtUnsafeStart(t *testing.T) {
+	font := trimFont(t, css.TextSpacingTrimNormal)
+	for _, text := range []string{"。）", "。）国"} {
+		const start, end = len("。"), len("。）")
+		shape := optionsShaper(font, text, geometry.DirectionLTR)
+		for _, lineStart := range []int{0, start} {
+			b := trimBreaker(t, font, text, shape(0, len(text), ShapeOptions{}), shape)
+			b.SetLineStart(lineStart)
+			line, got := b.line(start, layoutunit.New(breakerFontSize/2))
+			if want := (ShapingLineBreakerResult{BreakOffset: end}); got != want || line.NumCharacters() != end-start || line.Width() != breakerFontSize/2 {
+				t.Errorf("%q, line start %d: result %+v, %d bytes of width %v, want %+v, %d and %v", text, lineStart, got, line.NumCharacters(), line.Width(), want, end-start, breakerFontSize/2)
+			}
+		}
+	}
+}
+
+// Full-width punctuation is halved at the start of a wrapped line and at the end
+// of a line that would not have room for it otherwise (:93-111, :284-388,
+// :511-526). The lines are those of the pages in Chrome 159 with the same
+// widths, in units of the font size, and with the same characters unsafe to
+// break before, by a font that kerns them.
+func TestShapingLineBreakerHanKerning(t *testing.T) {
+	const (
+		normal     = css.TextSpacingTrimNormal
+		spaceFirst = css.TextSpacingTrimSpaceFirst
+		trimStart  = css.TextSpacingTrimTrimStart
+		spaceAll   = css.TextSpacingTrimSpaceAll
+		c          = len("国")
+	)
+	halfBoth := ShapeOptions{IsLineStart: true, HanKerningStart: true, HanKerningEnd: true}
+	for _, tc := range []struct {
+		name  string
+		text  string
+		trims []css.TextSpacingTrim
+		// The offsets are of characters.
+		start      int
+		wrapped    bool // a line starts at start, after another one
+		afterForce bool // that is after a forced break
+		part       bool // the breaker has the result from start on only
+		unsafe     []int
+		available  float64
+		want       string
+		overflow   bool
+		calls      []breakerCall
+	}{
+		{name: "end", text: "国国国）国", trims: []css.TextSpacingTrim{normal, spaceFirst, trimStart},
+			available: 3.5, want: "国国国）*", calls: []breakerCall{{3 * c, 4 * c, halfEndOptions}}},
+		{name: "end, too wide by a pixel", text: "国国国）国", trims: []css.TextSpacingTrim{normal, spaceFirst, trimStart},
+			available: 3.5 - 1.0/breakerFontSize, want: "国国", calls: []breakerCall{{3 * c, 4 * c, halfEndOptions}}},
+		{name: "end that fits as it is", text: "国国国）国", trims: []css.TextSpacingTrim{normal}, available: 4, want: "国国国）"},
+		{name: "end, space-all", text: "国国国）国", trims: []css.TextSpacingTrim{spaceAll}, available: 3.5, want: "国国"},
+		{name: "no end after a full stop", text: "国国国。国", trims: []css.TextSpacingTrim{normal}, available: 3.5, want: "国国"},
+		{name: "no end after an opening one", text: "国国国（国", trims: []css.TextSpacingTrim{normal}, available: 3.5, want: "国国国"},
+		{name: "end of the text", text: "国国国）", trims: []css.TextSpacingTrim{normal},
+			available: 3.5, want: "国国国）*", calls: []breakerCall{{3 * c, 4 * c, halfEndOptions}}},
+		{name: "end where no break is allowed", text: "国国国）、国", trims: []css.TextSpacingTrim{normal}, available: 3.5, want: "国国"},
+		{name: "end after another closing one", text: "国国国））国", trims: []css.TextSpacingTrim{normal},
+			available: 4, want: "国国国）*）*", calls: []breakerCall{{3 * c, 5 * c, halfEndOptions}}},
+
+		{name: "start", text: "国（国国国国", trims: []css.TextSpacingTrim{spaceFirst, trimStart}, start: 1, wrapped: true,
+			available: 3.5, want: "（*国国国", calls: []breakerCall{{1 * c, 2 * c, halfStartOptions}}},
+		{name: "start, too wide by a pixel", text: "国（国国国国", trims: []css.TextSpacingTrim{spaceFirst, trimStart}, start: 1, wrapped: true,
+			available: 3.5 - 1.0/breakerFontSize, want: "（*国国", calls: []breakerCall{{1 * c, 2 * c, halfStartOptions}}},
+		{name: "start, normal", text: "国（国国国国", trims: []css.TextSpacingTrim{normal, spaceAll}, start: 1, wrapped: true,
+			available: 3.5, want: "（国国"},
+		{name: "start after a forced break", text: "国（国国国国", trims: []css.TextSpacingTrim{spaceFirst, trimStart}, start: 1, wrapped: true, afterForce: true,
+			available: 3.5, want: "（国国"},
+		{name: "start of an item in the line", text: "国（国国国国", trims: []css.TextSpacingTrim{spaceFirst, trimStart}, start: 1,
+			available: 3.5, want: "（国国"},
+		{name: "start, to the end of the text", text: "国（国国国", trims: []css.TextSpacingTrim{trimStart}, start: 1, wrapped: true,
+			available: 3.5, want: "（*国国国", calls: []breakerCall{{1 * c, 2 * c, halfStartOptions}}},
+		{name: "start of a result that fits", text: "国（国", trims: []css.TextSpacingTrim{trimStart}, start: 1, wrapped: true, part: true,
+			available: 9, want: "（*国", calls: []breakerCall{{1 * c, 2 * c, halfStartOptions}}},
+		{name: "start, the only character", text: "国（", trims: []css.TextSpacingTrim{trimStart}, start: 1, wrapped: true, part: true,
+			available: 0.5, want: "（*", calls: []breakerCall{{1 * c, 2 * c, halfStartOptions}}},
+		{name: "start, two of them", text: "国（（国国", trims: []css.TextSpacingTrim{trimStart}, start: 1, wrapped: true,
+			available: 2, want: "（*（*国", calls: []breakerCall{{1 * c, 3 * c, halfStartOptions}}},
+
+		{name: "start and end", text: "国（国国）国国", trims: []css.TextSpacingTrim{trimStart}, start: 1, wrapped: true,
+			available: 3, want: "（*国国）*", calls: []breakerCall{{1 * c, 2 * c, halfStartOptions}, {4 * c, 5 * c, halfEndOptions}}},
+		{name: "end, shaped from the start on", text: "国（国）国国", trims: []css.TextSpacingTrim{normal}, start: 1, wrapped: true, unsafe: []int{1, 2, 3},
+			available: 2.5, want: "（国）*", calls: []breakerCall{{1 * c, 4 * c, lineStartOptions}, {1 * c, 4 * c, ShapeOptions{IsLineStart: true, HanKerningEnd: true}}}},
+		// The end is held against the space that halving the start left, though
+		// it is shaped with the start here: the line is too wide.
+		{name: "start and end, shaped as one", text: "国（国）国国", trims: []css.TextSpacingTrim{trimStart}, start: 1, wrapped: true, unsafe: []int{2, 3},
+			available: 1.5, want: "（*国）*", calls: []breakerCall{{1 * c, 4 * c, halfStartOptions}, {1 * c, 4 * c, halfBoth}}},
+		{name: "start and end, shaped as one, to the end of the text", text: "国（国）", trims: []css.TextSpacingTrim{trimStart}, start: 1, wrapped: true, unsafe: []int{2, 3},
+			available: 1.5, want: "（*国）*", calls: []breakerCall{{1 * c, 4 * c, halfStartOptions}, {1 * c, 4 * c, halfBoth}}},
+		// The start of a paragraph is not halved again with the end, so the
+		// line has no room for it.
+		{name: "the start of the paragraph and the end, shaped as one", text: "（国）国国", trims: []css.TextSpacingTrim{trimStart}, unsafe: []int{1, 2},
+			available: 2.25, want: "（*国）", overflow: true, calls: []breakerCall{{0, 3 * c, halfEndOptions}}},
+	} {
+		for _, trim := range tc.trims {
+			t.Run(fmt.Sprintf("%s/%s", tc.name, trim), func(t *testing.T) {
+				font := trimFont(t, trim)
+				shape := optionsShaper(font, tc.text, geometry.DirectionLTR)
+				start, from := tc.start*c, 0
+				if tc.part {
+					from = start
+				}
+				result := shape(from, len(tc.text), ShapeOptions{IsLineStart: from == 0, HanKerningStart: from == 0 && trim == trimStart && strings.HasPrefix(tc.text, "（")})
+				unsafe := make([]int, len(tc.unsafe))
+				for i, character := range tc.unsafe {
+					unsafe[i] = character * c
+				}
+				b := trimBreaker(t, font, tc.text, result, shape, unsafe...)
+				if tc.wrapped {
+					b.SetLineStart(start)
+					b.SetIsAfterForcedBreak(tc.afterForce)
+				}
+				line, got := b.line(start, layoutunit.FromFloat64Floor(tc.available*breakerFontSize))
+				if halved := halvedCharacters(line.CreateShapeResult(), tc.text, breakerFontSize); halved != tc.want {
+					t.Errorf("line %s, want %s", halved, tc.want)
+				}
+				end := start + len(strings.ReplaceAll(tc.want, "*", ""))
+				if want := (ShapingLineBreakerResult{BreakOffset: end, IsOverflow: tc.overflow}); got != want {
+					t.Errorf("result %+v, want %+v", got, want)
+				}
+				if !slices.Equal(b.calls, tc.calls) {
+					t.Errorf("shaped %+v, want %+v", b.calls, tc.calls)
+				}
+			})
+		}
+	}
+}
+
+// ShapeLineAt halves the start of a wrapped line, and not the end (:696-728).
+func TestShapingLineBreakerHanKerningShapeLineAt(t *testing.T) {
+	const text = "国（国国）国"
+	const c = len("国")
+	for _, tc := range []struct {
+		trim   css.TextSpacingTrim
+		unsafe []int
+		want   string
+		calls  []breakerCall
+	}{
+		{css.TextSpacingTrimTrimStart, nil, "（*国国）", []breakerCall{{c, 2 * c, halfStartOptions}}},
+		{css.TextSpacingTrimSpaceFirst, []int{2 * c, 3 * c, 4 * c, 5 * c}, "（*国国）", []breakerCall{{c, 5 * c, halfStartOptions}}},
+		{css.TextSpacingTrimNormal, nil, "（国国）", nil},
+	} {
+		font := trimFont(t, tc.trim)
+		shape := optionsShaper(font, text, geometry.DirectionLTR)
+		b := trimBreaker(t, font, text, shape(0, len(text), ShapeOptions{}), shape, tc.unsafe...)
+		b.SetLineStart(c)
+		if got := halvedCharacters(b.lineAt(c, 5*c).CreateShapeResult(), text, breakerFontSize); got != tc.want || !slices.Equal(b.calls, tc.calls) {
+			t.Errorf("%s: line %s, shaped %+v, want %s and %+v", tc.trim, got, b.calls, tc.want, tc.calls)
+		}
+	}
+}
+
 // A break before the first safe offset has the line shaped whole, without the
 // reshaped line start. When that does not fit either, the overflowing line
 // breaks after the first safe offset again and needs the reshaped line start
@@ -936,26 +1155,28 @@ func TestShapingLineBreakerFitsByRoundedPositions(t *testing.T) {
 func TestShapingLineBreakerInvariants(t *testing.T) {
 	random := rand.New(rand.NewPCG(1, 2))
 	english := hyphenationOf(t, "en-us")
-	ofFont := func(font *Font) func(string, geometry.Direction) func(int, int) *ShapeResult {
-		return func(text string, direction geometry.Direction) func(int, int) *ShapeResult {
-			return fontShaper(font, text, direction)
-		}
+	sticky := func(_ *Font, text string, direction geometry.Direction) shapeFunc {
+		return withoutOptions(stickyShaper(text, direction))
 	}
+	punctuation := []string{"国", "国", "（", "「", "）", "」", "。", "、", "・", "a", " ", "\u3000"}
 	rightToLeft := []geometry.Direction{geometry.DirectionRTL}
 	font := latinFont()
 	for _, source := range []struct {
 		name       string
 		tokens     []string
 		directions []geometry.Direction
-		shaper     func(string, geometry.Direction) func(int, int) *ShapeResult
+		font       *Font
+		shaper     func(*Font, string, geometry.Direction) shapeFunc
 		rounds     int
 	}{
 		{"sticky", []string{"a", "b", "C", "D", "E", " ", " ", "é", "a\u0301", "\u00AD", "-", "あ", "\u3000", ")", "example", "hyphenation"},
-			bothDirections, stickyShaper, 3000},
+			bothDirections, font, sticky, 3000},
 		{"Latin", []string{"A", "V", "T", "o", "W", "e", "f", "i", " ", " ", "é", "\u00AD", "-", "office", "hyphenation"},
-			[]geometry.Direction{geometry.DirectionLTR}, ofFont(font), 200},
-		{"Hebrew", []string{"ש", "ל", "ו", "ם", "ע", "ט", "ב", " ", " "}, rightToLeft, ofFont(font), 100},
-		{"Arabic", []string{"ع", "ا", "ئ", "ل", "ة", "ك", "ب", "ي", "ر", "ج", "د", " ", " "}, rightToLeft, ofFont(naskhFont(t)), 200},
+			[]geometry.Direction{geometry.DirectionLTR}, font, optionsShaper, 200},
+		{"Hebrew", []string{"ש", "ל", "ו", "ם", "ע", "ט", "ב", " ", " "}, rightToLeft, font, optionsShaper, 100},
+		{"Arabic", []string{"ع", "ا", "ئ", "ل", "ة", "ك", "ب", "ي", "ر", "ج", "د", " ", " "}, rightToLeft, naskhFont(t), optionsShaper, 200},
+		{"punctuation", punctuation, bothDirections, trimFont(t, css.TextSpacingTrimNormal), optionsShaper, 1000},
+		{"punctuation, trim-start", punctuation, bothDirections, trimFont(t, css.TextSpacingTrimTrimStart), optionsShaper, 1000},
 	} {
 		for round := range source.rounds {
 			var builder strings.Builder
@@ -996,15 +1217,15 @@ func TestShapingLineBreakerInvariants(t *testing.T) {
 				c, _ := utf8.DecodeRuneInString(text[offset:])
 				return utf8.RuneStart(text[offset]) && !unicode.Is(unicode.Mn, c)
 			}
-			shapeRange := source.shaper(text, direction)
-			result := shapeRange(rangeStart, rangeEnd)
+			shapeRange := source.shaper(source.font, text, direction)
+			result := shapeRange(rangeStart, rangeEnd, ShapeOptions{})
 			start, startReshaped := rangeStart, false
-			breaker := NewShapingLineBreaker(result, iterator, hyphenation, font, breakerDescription, func(from, to int, options ShapeOptions) *ShapeResult {
+			breaker := NewShapingLineBreaker(result, iterator, hyphenation, source.font, breakerDescription, func(from, to int, options ShapeOptions) *ShapeResult {
 				if from < start || to > rangeEnd || from >= to || !isBoundary(from) || !isBoundary(to) {
 					t.Fatalf("%s: line from %d: shapes %d-%d", name, start, from, to)
 				}
 				startReshaped = startReshaped || options.IsLineStart
-				return shapeRange(from, to)
+				return shapeRange(from, to, options)
 			})
 			if afterForcedBreak {
 				breaker.SetIsAfterForcedBreak(true)
