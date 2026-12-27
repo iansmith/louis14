@@ -237,9 +237,18 @@ func isFrameDocumentRoot(box *layout.Box) bool {
 // document element's layer; callers invoke it where the root's effects are
 // active and before its transform is applied.
 func (r *Renderer) paintViewBackground(layer *PaintLayer) {
-	if r.view != nil && layer == r.view.rootLayer {
+	if r.paintsViewBackground(layer) {
 		r.view.PaintRootElementGroup(r)
 	}
+}
+
+// paintsViewBackground reports whether a view background is painted with
+// layer: it is the layer of the view's document element, and the view has a
+// background (should_paint_background, view_painter.cc:162-164 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *Renderer) paintsViewBackground(layer *PaintLayer) bool {
+	return r.view != nil && layer == r.view.rootLayer &&
+		(r.view.style.BackgroundColor.A > 0 || r.view.style.BackgroundLayers != nil)
 }
 
 // PaintRootElementGroup paints the view background: the propagated
