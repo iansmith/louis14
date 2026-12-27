@@ -555,3 +555,44 @@ test("removed and back",
 			p.style.height='200px'; at();
 		}
 	});
+
+// An area without a height or a width still has a place; one without both is
+// at the minimum scroll offset.
+for (const direction of ["ltr", "rtl"]) {
+	for (const size of ["20px,0", "0,20px", "0,0"]) {
+		const [width, height] = size.split(",");
+		test("area of " + size + " " + direction,
+			"#c{scroll-snap-type:both mandatory;direction:" + direction + "}" + room +
+				" #i{width:" + width + ";height:" + height + ";margin:200px;scroll-snap-align:start}",
+			oneArea,
+			({ c }) => {
+				const s = direction == "rtl" ? -1 : 1;
+				c.scrollTo(s*100,100); at();
+				c.scrollTo(s*400,400); at();
+			});
+	}
+}
+test("area without a height in a transform",
+	"#c{scroll-snap-type:y mandatory}" + room + " #w{transform:translateY(30px)} #i{margin:200px 0;scroll-snap-align:start}",
+	oneArea,
+	({ c }) => { c.scrollTop=100; at(); });
+
+// An area or a scrollport is not smaller than nothing.
+for (const align of ["start", "center", "end"]) {
+	for (const margin of ["-30px", "-10px -30px -50px -25px"]) {
+		test("scroll-margin " + margin + " " + align,
+			"#c{scroll-snap-type:both mandatory}" + room +
+				" #i{width:40px;height:40px;margin:200px;scroll-margin:" + margin + ";scroll-snap-align:" + align + "}",
+			oneArea,
+			({ c }) => { c.scrollTo(150,150); at(); });
+	}
+	for (const strictness of ["mandatory", "proximity"]) {
+		test("scroll-padding larger than the scrollport " + strictness + " " + align,
+			"#c{scroll-snap-type:both " + strictness + ";scroll-padding:80px 90px 50px 40px}" + room +
+				" #i{width:40px;height:40px;margin:200px;scroll-snap-align:" + align + "}",
+			oneArea,
+			({ c }) => {
+				for (const v of [100,120,130,150,160,170]) { c.scrollTo(v,v); at(); }
+			});
+	}
+}
