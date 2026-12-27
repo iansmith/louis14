@@ -233,22 +233,13 @@ type Renderer struct {
 	// final style may be a per-node UA-default bake.
 	highlightChainStyleCaches map[string]map[*html.Node]*css.Style
 
-	// selectionTextConsumed tracks, per DOM text node, how many UTF-16
-	// code units of that node's text content have already been painted by
-	// prior text fragments in this Render call. A single DOM text node can
-	// produce multiple Box/PhysicalFragment text runs (line wraps, bidi
-	// splits, justify-expansion splits — see inline_layout.go's
-	// emitTextFragment) but pkg/render only sees the flattened Box tree
-	// (Box.Node is the PARENT ELEMENT for text fragments, not the text
-	// node itself — see fragmentToBox/emitTextFragment), so this is how
-	// drawText recovers "which node-local character range does THIS
-	// fragment cover" without new plumbing through pkg/layout: walk
-	// box.Node's children in order, and for each text-node child consume
-	// len(fragment text) code units starting at the running counter.
-	selectionTextConsumed map[*html.Node]int
-	// selectionCreditedText is, for an element, the text node that
-	// findOriginatingTextNode gave its latest fragment to.
-	selectionCreditedText map[*html.Node]*html.Node
+	// highlightTexts has, by the root of a box tree, the text fragments of its
+	// text nodes, for the offsets that highlights are painted at
+	// (highlightOffsetMappingOf).
+	highlightTexts map[*layout.Box]*highlightTexts
+	// paintedTextEnds has where the latest fragment painted of a DOM text node
+	// ends in what its fragments show (hyphenSelectionSegments).
+	paintedTextEnds map[*html.Node]int
 }
 
 // newProvider returns the shared GlyphProvider used by both layout-time
@@ -769,23 +760,17 @@ func (r *Renderer) buildNodeBoxIndex(boxes []*layout.Box) {
 // [RenderEmbedded]. The base background fill (white, or none for an SVG image) is the caller's responsibility; the
 // view background is painted from the root layer (paintViewBackground).
 func (r *Renderer) paintBoxes(boxes []*layout.Box) {
-	// LOU-344: reset the per-render ::selection bookkeeping. Both maps are
+	// LOU-344: reset the per-render ::selection bookkeeping. The maps are
 	// populated lazily by drawText, so a fresh nil map here is enough —
-	// avoids stale per-node consumed-offset counts or cached pseudo-styles
+	// avoids stale text fragments or cached pseudo-styles
 	// leaking from a prior Render call on the same *Renderer (the test
 	// harness's two-pass JS-mutation re-layout in RenderHTMLToFileWithBase
 	// constructs a fresh Renderer per pass, so this mainly guards reuse by
 	// other callers, e.g. mancini's WebInteractor).
 	r.selectionStyleCache = nil
-	r.selectionTextConsumed = nil
-	r.selectionCreditedText = nil
-	// LOU-349: same reset for ::target-text's parallel per-render
-	// bookkeeping. targetTextStyleCache is its own map (see that field's
-	// doc comment), but findOriginatingTextNode's consumed-offset tracking
-	// (selectionTextConsumed) is intentionally SHARED with ::selection —
-	// both pseudo-elements resolve the same fragment's originating text
-	// node via the same per-box call in drawText, so a second independent
-	// counter would double-consume and desync node-local offsets.
+	r.highlightTexts = nil
+	r.paintedTextEnds = nil
+	// LOU-349: same reset for ::target-text's per-render style cache.
 	r.targetTextStyleCache = nil
 	// LOU-354: same reset for ::highlight(name)'s per-render style cache.
 	r.customHighlightStyleCaches = nil
