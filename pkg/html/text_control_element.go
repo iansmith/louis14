@@ -1,6 +1,7 @@
 package html
 
 import (
+	"slices"
 	"strings"
 
 	"louis14/pkg/wtf"
@@ -117,10 +118,13 @@ func isFocusableFormControl(control *Node) bool {
 // feb46ee808abee961e9321277b70b55697d3f8ad). louis14 keeps the value as the
 // textarea's children, as it has no inner editor; the dirty flag and the
 // cached range are not ported. A selection still in an unfocused control
-// stands for the cache: it moves to the end too.
+// stands for the cache: it moves to the end too. The value getter in pkg/js
+// reads all descendants, so a textarea holding an element never has the value
+// already.
 func (d *Document) SetTextAreaValue(textarea *Node, value string) {
 	value = wtf.NormalizeLineEndingsToLF(value)
-	if value == textarea.TextFromChildren() {
+	isElement := func(n *Node) bool { return n.Type == ElementNode }
+	if value == textarea.TextFromChildren() && !slices.ContainsFunc(textarea.Children, isElement) {
 		return
 	}
 	d.SetTextContent(textarea, value)
