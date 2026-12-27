@@ -1,6 +1,7 @@
 package js
 
 import (
+	"slices"
 	"testing"
 
 	"louis14/pkg/weborigin"
@@ -31,7 +32,11 @@ func TestPostMessageTransfer(t *testing.T) { runChrome159Scenario(t, "post_messa
 
 // MessageEvent: its constructor, the event postMessage dispatches at the
 // window, window.onmessage.
-func TestMessageEvent(t *testing.T) { runChrome159Scenario(t, "message_event") }
+func TestMessageEvent(t *testing.T) {
+	runChrome159Scenario(t, "message_event", slices.Concat([]string{
+		"Failed to construct 'MessageEvent': Failed to read the 'source' property from 'MessageEventInit': Failed to convert value to 'EventTarget'.", "the value is not an object",
+	}, eventBindingMessages)...)
+}
 
 // The source of a script's MessageEvent is a window: another EventTarget is
 // refused, and an object that only looks like one is none.

@@ -87,7 +87,7 @@ func firstBaseHref(n *Node) (string, bool) {
 // @ feb46ee808abee961e9321277b70b55697d3f8ad, :816 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (n *Node) documentInTree() *Document {
-	if root := n.treeRoot(); root.isDocumentNode() {
+	if root := n.TreeRoot(); root.isDocumentNode() {
 		return root.treeScope.document
 	}
 	return nil

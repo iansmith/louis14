@@ -1,0 +1,50 @@
+// https://dom.spec.whatwg.org/#interface-event (Blink:
+// core/dom/events/event.idl and event_init.idl @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+[Exposed=Window]
+interface Event {
+  constructor(DOMString type, optional EventInit eventInitDict = {});
+  readonly attribute DOMString type;
+  readonly attribute EventTarget? target;
+  readonly attribute EventTarget? currentTarget;
+  sequence<EventTarget> composedPath();
+
+  const unsigned short NONE = 0;
+  const unsigned short CAPTURING_PHASE = 1;
+  const unsigned short AT_TARGET = 2;
+  const unsigned short BUBBLING_PHASE = 3;
+  readonly attribute unsigned short eventPhase;
+
+  undefined stopPropagation();
+  undefined stopImmediatePropagation();
+
+  readonly attribute boolean bubbles;
+  readonly attribute boolean cancelable;
+  undefined preventDefault();
+  readonly attribute boolean defaultPrevented;
+
+  readonly attribute boolean composed;
+
+  [LegacyUnforgeable] readonly attribute boolean isTrusted;
+
+  readonly attribute DOMHighResTimeStamp timeStamp;
+
+  undefined initEvent(DOMString type, optional boolean bubbles = false, optional boolean cancelable = false);
+
+  readonly attribute EventTarget? srcElement;
+  attribute boolean returnValue;
+  attribute boolean cancelBubble;
+};
+
+dictionary EventInit {
+  boolean bubbles = false;
+  boolean cancelable = false;
+  boolean composed = false;
+};
+
+// core/timing/dom_high_res_time_stamp.idl.
+typedef double DOMHighResTimeStamp;
+
+// The windows, documents and nodes of pkg/js are no generated interfaces: an
+// event target is the object script has for it.
+typedef object EventTarget;

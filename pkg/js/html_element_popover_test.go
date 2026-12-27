@@ -33,6 +33,14 @@ func TestPopoverEvents(t *testing.T) {
 	runChrome159Scenario(t, "popover_events")
 }
 
+// The path of an event with a source ends where a listener would see the
+// source and the target as one node (ToggleEvent::DispatchEvent, core/events/
+// toggle_event.cc:82-89 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A source
+// in the popover's own shadow tree does not end it
+// (EventPath::AdjustForReferenceTarget, core/dom/events/event_path.cc:292-307 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestToggleEventPath(t *testing.T) { runChrome159Scenario(t, "toggle_event_path") }
+
 // The open popovers are the document's (Document::PopoverAutoStack and the
 // rest, core/dom/document.h:3080-3104 @
 // feb46ee808abee961e9321277b70b55697d3f8ad), whichever window's script opened
