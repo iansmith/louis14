@@ -1,0 +1,39 @@
+// https://html.spec.whatwg.org/C/#the-messageevent-interface (Blink:
+// core/events/message_event.idl and message_event_init.idl @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+[Exposed=Window]
+interface MessageEvent : Event {
+  constructor(DOMString type, optional MessageEventInit eventInitDict = {});
+  readonly attribute any data;
+  readonly attribute DOMString origin;
+  readonly attribute DOMString lastEventId;
+  readonly attribute EventTarget? source;
+  // FrozenArray<MessagePort>, which catherine does not freeze: the engine makes
+  // the array.
+  readonly attribute object ports;
+  readonly attribute UserActivation? userActivation;
+
+  undefined initMessageEvent(
+      DOMString type,
+      optional boolean bubbles = false,
+      optional boolean cancelable = false,
+      optional any data = null,
+      optional USVString origin = "",
+      optional DOMString lastEventId = "",
+      optional EventTarget? source = null,
+      optional sequence<MessagePort> ports = []);
+};
+
+dictionary MessageEventInit : EventInit {
+  any data = null;
+  DOMString origin = "";
+  DOMString lastEventId = "";
+  EventTarget? source = null;
+  sequence<MessagePort> ports = [];
+  UserActivation? userActivation = null;
+};
+
+// louis14 has no object of these two interfaces, and none for their names:
+// the engine takes no object for one.
+typedef object MessagePort;
+typedef object UserActivation;

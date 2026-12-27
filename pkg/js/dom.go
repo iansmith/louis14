@@ -34,7 +34,7 @@ type domContext struct {
 	// window is the Window as an event target: the key of the window's
 	// listeners in eventListeners. It is a node of no tree; Blink's
 	// LocalDOMWindow is an EventTarget that is not a Node, and it follows
-	// the document in an event's path (dispatchDOMEvent).
+	// the document in an event's path (newEventPath).
 	window *html.Node
 
 	// documentProxies / windowProxies cache nested-document and
@@ -109,10 +109,6 @@ type domContext struct {
 	// name (html_element_popover.go).
 	popoverOperations map[string]*goja.Object
 
-	// eventType makes the objects of the events the engine dispatches
-	// (event_target.go).
-	eventType *wrapperTypeInfo[domEvent]
-
 	// ranges maps each JS Range proxy (from document.createRange() or `new
 	// Range()`) back to its Go-side *html.Range, the same
 	// proxy-identity-to-Go-state pattern the node cache above uses (and
@@ -159,8 +155,6 @@ func newDOMContext(vm *goja.Runtime, doc *html.Document) *domContext {
 		computedStyleMaps: make(map[*html.Node]*goja.Object),
 
 		popoverOperations: make(map[string]*goja.Object),
-
-		eventType: newEventTypeInfo(vm),
 
 		url:    documentURL(doc),
 		window: &html.Node{TagName: "#window"},
@@ -240,33 +234,19 @@ func (e *elementAccessor) urlAttribute(name string) string {
 func registerDocument(vm *goja.Runtime, doc *html.Document, bindings *jsbinding.Ctx) *domContext {
 	ctx := newDOMContext(vm, doc)
 	ctx.bindings = bindings
+	bindings.Environment().(*bindingsEnv).ctx = ctx
 	ctx.registerPopoverOperations()
 
 	docObj := vm.NewObject()
 	registerDocumentNodeMethods(ctx, docObj, doc)
 
-	// document.addEventListener / removeEventListener (event_target.go).
-	// Only the events the engine dispatches ever fire: louis14 renders once,
-	// with no user interaction.
-	docObj.Set("addEventListener", func(call goja.FunctionCall) goja.Value {
-		ctx.addEventListener(doc.Root, call)
-		return goja.Undefined()
-	})
-	docObj.Set("removeEventListener", func(call goja.FunctionCall) goja.Value {
-		ctx.removeEventListener(doc.Root, call)
-		return goja.Undefined()
-	})
-
-	// window.addEventListener / bare addEventListener (window IS the global
-	// object): the window's own listeners.
-	vm.Set("addEventListener", func(call goja.FunctionCall) goja.Value {
-		ctx.addEventListener(ctx.window, call)
-		return goja.Undefined()
-	})
-	vm.Set("removeEventListener", func(call goja.FunctionCall) goja.Value {
-		ctx.removeEventListener(ctx.window, call)
-		return goja.Undefined()
-	})
+	// EventTarget's operations on the document, and as globals on the window,
+	// which is the global object. louis14 renders once, with no user
+	// interaction: the events that fire are the engine's own and script's.
+	for _, op := range eventTargetOperations() {
+		docObj.Set(op.name, op.function(ctx, doc.Root))
+		vm.Set(op.name, op.function(ctx, ctx.window))
+	}
 
 	// document.readyState (setReadyState).
 	docObj.Set("readyState", readyStateLoading)
@@ -333,7 +313,7 @@ func registerDocument(vm *goja.Runtime, doc *html.Document, bindings *jsbinding.
 // factory methods shared by the top-level document and nested
 // (contentDocument) documents: getElementById / getElementsByTagName /
 // getElementsByClassName and createElement / createElementNS /
-// createTextNode / createDocumentFragment (core/dom/document.idl @
+// createTextNode / createDocumentFragment / createEvent (core/dom/document.idl @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html.Document) {
 	vm := ctx.vm
@@ -354,6 +334,8 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 	docObj.Set("getElementsByClassName", func(call goja.FunctionCall) goja.Value {
 		return ctx.getElementsByClassName(call, doc.Root)
 	})
+
+	docObj.Set("createEvent", newFunction(vm, "createEvent", 1, ctx.createEvent))
 
 	// nodeProxy is what a factory method returns for node, which it has made.
 	nodeProxy := func(node *html.Node) goja.Value {
@@ -677,18 +659,12 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 			media, _ := e.node.GetAttribute("media")
 			return vm.ToValue(media)
 		}
-	case "addEventListener":
-		// EventTarget::addEventListener / removeEventListener
-		// (event_target.go).
-		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			e.ctx.addEventListener(e.node, call)
-			return goja.Undefined()
-		})
-	case "removeEventListener":
-		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			e.ctx.removeEventListener(e.node, call)
-			return goja.Undefined()
-		})
+	case "addEventListener", "removeEventListener", "dispatchEvent":
+		for _, op := range eventTargetOperations() {
+			if op.name == key {
+				return op.function(e.ctx, e.node)
+			}
+		}
 	case "nodeType":
 		switch e.node.Type {
 		case html.TextNode:
@@ -1659,7 +1635,7 @@ func (e *elementAccessor) Has(key string) bool {
 		"focus", "blur",
 		"scrollLeft", "scrollTop", "scroll", "scrollTo", "scrollBy", "scrollIntoView", "scrollIntoViewIfNeeded", "scrollWidth", "scrollHeight",
 		"getBoundingClientRect", "getClientRects",
-		"animate", "getAnimations", "addEventListener", "removeEventListener":
+		"animate", "getAnimations", "addEventListener", "removeEventListener", "dispatchEvent":
 		return true
 	}
 	return false
@@ -1965,7 +1941,7 @@ func (e *elementAccessor) Keys() []string {
 		"getElementsByTagName", "getElementsByClassName",
 		"focus", "blur",
 		"getBoundingClientRect", "getClientRects",
-		"animate", "getAnimations", "addEventListener", "removeEventListener",
+		"animate", "getAnimations", "addEventListener", "removeEventListener", "dispatchEvent",
 	}
 	keys = append(keys, shadowMembers(e.node)...)
 	// The members Has reports for one interface only.

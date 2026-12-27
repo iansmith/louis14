@@ -51,10 +51,8 @@ type Engine struct {
 	// publicURLs holds the blob: URLs script registered
 	// (URL.createObjectURL).
 	publicURLs publicURLManager
-	// messageEvents is the MessageEvent interface (registerMessageEvent),
-	// and cloneIntrinsics the built-in functions a structured clone uses in
-	// this runtime.
-	messageEvents   *wrapperTypeInfo[messageEvent]
+	// cloneIntrinsics is the built-in functions a structured clone uses in this
+	// runtime.
 	cloneIntrinsics *cloneIntrinsics
 
 	// Layout snapshot from the most recent layout pass, used to back
@@ -567,7 +565,6 @@ func (e *Engine) load(doc *html.Document) {
 	registerWindowScroll(ctx, e.vm.GlobalObject(), doc)
 	registerNamedFrames(ctx)
 	registerDOMWindow(ctx, e.vm.GlobalObject(), doc)
-	registerMessageEvent(ctx)
 	registerOnMessage(ctx)
 
 	// The caller's first layout pass was frame 0: the animations its style

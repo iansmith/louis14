@@ -1763,7 +1763,7 @@ func (p *Parser) associateWithFormElement(node, target *Node) {
 			p.formElement = node
 		}
 	case node.HasHTMLTagName("input") && p.formElement != nil:
-		if _, named := node.Attributes["form"]; !named && target.treeRoot() == p.formElement.treeRoot() {
+		if _, named := node.Attributes["form"]; !named && target.TreeRoot() == p.formElement.TreeRoot() {
 			node.parserForm = p.formElement
 			p.formElement.parserInputs = append(p.formElement.parserInputs, node)
 		}

@@ -1,0 +1,14 @@
+// https://dom.spec.whatwg.org/#interface-customevent (Blink:
+// core/dom/events/custom_event.idl and custom_event_init.idl @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+[Exposed=Window]
+interface CustomEvent : Event {
+  constructor(DOMString type, optional CustomEventInit eventInitDict = {});
+  readonly attribute any detail;
+
+  undefined initCustomEvent(DOMString type, optional boolean bubbles = false, optional boolean cancelable = false, optional any detail = null);
+};
+
+dictionary CustomEventInit : EventInit {
+  any detail = null;
+};

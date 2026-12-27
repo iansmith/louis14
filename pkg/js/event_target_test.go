@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
 )
 
 // runEventLog runs script in an empty page and returns the window global
@@ -169,7 +168,9 @@ func TestEventTarget_BooleanObjectOptionsIsADictionary(t *testing.T) {
 // FireEventListeners, core/dom/events/event_target.cc:1091), and the value an
 // event handler returns (JSEventHandler::InvokeInternal, bindings/core/v8/
 // js_event_handler.cc:54-209 @ feb46ee808abee961e9321277b70b55697d3f8ad).
-func TestEventListenersCancel(t *testing.T) { runChrome159Scenario(t, "event_listeners") }
+func TestEventListenersCancel(t *testing.T) {
+	runChrome159Scenario(t, "event_listeners", eventBindingMessages...)
+}
 
 // Script can cancel the events of transitions and animations (TransitionEvent's
 // and AnimationEvent's constructors, core/events/transition_event.cc:42 and

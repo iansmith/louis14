@@ -24,14 +24,22 @@ const maxCallStackSize = 20_000
 // made with, which script can replace. It sets the runtime's
 // maxCallStackSize, in place of the one catherine sets.
 func registerBindings(vm *goja.Runtime) *jsbinding.Ctx {
-	ctx := bindings.Register(vm, bindingsEnv{})
+	ctx := bindings.Register(vm, &bindingsEnv{})
 	vm.SetMaxCallStackSize(maxCallStackSize)
 	return ctx
 }
 
-// bindingsEnv is what the generated interfaces ask of the engine: nothing,
-// while none has a constructor.
-type bindingsEnv struct{}
+// bindingsEnv is what the generated interfaces ask of the engine: the objects
+// their constructors make.
+type bindingsEnv struct {
+	// ctx is the context of the document script runs in (registerDocument).
+	ctx *domContext
+}
 
-func (bindingsEnv) Root() any                   { return nil }
-func (bindingsEnv) Construct(string, []any) any { return nil }
+func (*bindingsEnv) Root() any { return nil }
+
+// Construct is `new` of the interface name. Those that have a constructor are
+// the event interfaces.
+func (env *bindingsEnv) Construct(name string, arguments []any) any {
+	return env.ctx.constructEvent(arguments)
+}

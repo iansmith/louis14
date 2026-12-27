@@ -85,7 +85,7 @@ func (t *TreeScope) GetElementByID(id string) *Node {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (t *TreeScope) AncestorInThisScope(node *Node) *Node {
 	for node != nil {
-		root := node.treeRoot()
+		root := node.TreeRoot()
 		if root.treeScope == t {
 			return node
 		}
@@ -114,7 +114,7 @@ func (d *Document) TreeScope() *TreeScope {
 // Node::GetTreeScope (core/dom/node.h:798-801 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) reports the document's: html.Node
 // has no pointer to its document.
-func (n *Node) TreeScope() *TreeScope { return n.treeRoot().treeScope }
+func (n *Node) TreeScope() *TreeScope { return n.TreeRoot().treeScope }
 
 // OriginatingTreeScope returns the scope whose style rules apply to n.
 // Mirrors Node::OriginatingTreeScope (core/dom/node.cc:2172-2180 @
@@ -128,10 +128,10 @@ func (n *Node) OriginatingTreeScope() *TreeScope {
 	return n.TreeScope()
 }
 
-// treeRoot returns the root of the tree n is in: the node its Parent chain
+// TreeRoot returns the root of the tree n is in: the node its Parent chain
 // ends at. Mirrors Node::TreeRoot (core/dom/node.cc:699-707 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (n *Node) treeRoot() *Node {
+func (n *Node) TreeRoot() *Node {
 	for n.Parent != nil {
 		n = n.Parent
 	}
@@ -145,9 +145,9 @@ func (n *Node) treeRoot() *Node {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), for the nodes that
 // SetNodeDocument and the removal of a child have set it on.
 func (n *Node) NodeDocument() *Node {
-	root := n.treeRoot()
+	root := n.TreeRoot()
 	for host := root.ParentOrShadowHostNode(); host != nil; host = root.ParentOrShadowHostNode() {
-		root = host.treeRoot()
+		root = host.TreeRoot()
 	}
 	if root.isDocumentNode() || root.templateHost != nil {
 		return root

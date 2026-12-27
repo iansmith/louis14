@@ -255,8 +255,6 @@ func (ctx *domContext) attributeEventListener(target *html.Node, typ string) goj
 
 // registerFileReader defines the FileReader interface
 // (core/fileapi/file_reader.idl at both SHAs). It runs after registerBlob.
-//
-// Not ported: dispatchEvent, which no event target of louis14 has yet.
 func registerFileReader(ctx *domContext) {
 	vm := ctx.vm
 	info := newWrapperTypeInfo(vm, fileReaderInterface, 0, func([]goja.Value) *fileReader { return ctx.newFileReader() })
@@ -305,12 +303,9 @@ func registerFileReader(ctx *domContext) {
 			func(r *fileReader, value goja.Value) { ctx.setAttributeEventListener(r.target, typ, value) })
 	}
 	// EventTarget, which FileReader inherits.
-	info.method("addEventListener", 2, func(r *fileReader, call goja.FunctionCall) goja.Value {
-		ctx.addEventListener(r.target, call)
-		return goja.Undefined()
-	})
-	info.method("removeEventListener", 2, func(r *fileReader, call goja.FunctionCall) goja.Value {
-		ctx.removeEventListener(r.target, call)
-		return goja.Undefined()
-	})
+	for _, op := range eventTargetOperations() {
+		info.method(op.name, op.length, func(r *fileReader, call goja.FunctionCall) goja.Value {
+			return op.run(ctx, r.target, call)
+		})
+	}
 }
