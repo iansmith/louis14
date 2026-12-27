@@ -338,3 +338,45 @@ func TestMarkContextuallySpaced_WholePixels(t *testing.T) {
 		}
 	}
 }
+
+// Without subpixel positioning the box of a glyph is that of the size its
+// advance has: whole pixels to the em in a font whose head table asks for that
+// (Skia has both from the one FreeType size), and the size itself in another.
+func TestBoundsForGlyph_SizeOfTheAdvance(t *testing.T) {
+	for _, tc := range []struct {
+		font        string
+		size, boxAt float64
+	}{
+		{"LiberationSerif-Regular.ttf", 200.4, 200},
+		{"LiberationSerif-Regular.ttf", 199.6, 200},
+		{"AtkinsonHyperlegible-Regular.ttf", 200.4, 200.4},
+	} {
+		box := func(on bool, size float64) textshape.RectF {
+			setSubpixelPositioning(t, on)
+			g, _ := glyphAdvance(bundled(tc.font), size, 'W')
+			return fontDataAt(bundled(tc.font), size).BoundsForGlyph(g)
+		}
+		if box(true, tc.size) == box(true, 200) {
+			t.Fatalf("test premise: %s has one box at %vpx and 200px", tc.font, tc.size)
+		}
+		if got, want := box(false, tc.size), box(true, tc.boxAt); got != want {
+			t.Errorf("%s %vpx: the box is %+v, want %+v", tc.font, tc.size, got, want)
+		}
+	}
+}
+
+// A text whose font cannot be opened measures what the glyphs louis14 makes for it
+// are wide.
+func TestMeasureText_UnopenedFontWholePixels(t *testing.T) {
+	const fontPath = "/nonexistent/LOU662.ttf"
+	setSubpixelPositioning(t, false)
+	for _, text := range []string{"abc", "aéb人"} {
+		for _, size := range []float64{16, 17, 20.4} {
+			shape := shapeRangeWith(text, defaultLocale, nil, horizontalGlyphShaper(size, nil), uprightVerticalGlyphShaper(size, nil), nil)
+			want := sumAdvances(shape(FontDataForRangeSet{fontPath: fontPath}, 0, len(text), textshape.LTR, language.Latin, kUseSpecifiedVariationSelector, nil))
+			if got, _ := MeasureText(text, size, fontPath, nil); got.Float64() != want {
+				t.Errorf("%q %vpx: MeasureText gives %v, want the glyphs' %v", text, size, got.Float64(), want)
+			}
+		}
+	}
+}

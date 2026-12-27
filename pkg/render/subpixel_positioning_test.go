@@ -1,6 +1,7 @@
 package render
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 
 	"mazarin/textshape"
 
+	"louis14/pkg/css"
 	"louis14/pkg/text"
 )
 
@@ -137,4 +139,81 @@ func TestDrawUprightClusters_WholePixels(t *testing.T) {
 			}
 		})
 	}
+}
+
+// What the font's positioning moves an upright glyph by counts once, where the
+// features of the @font-face rule, which layout does not shape with, make paint
+// draw strings: halt moves the horizontal form of an opening bracket half an em
+// to the left.
+func TestDrawUprightClusters_PositionedOnce(t *testing.T) {
+	setSubpixelPositioning(t, false)
+	const x, y = 60, 8
+	for _, size := range []string{"20px", "20.6px"} {
+		r, rec, _ := recordingRenderer(t)
+		useFacesFrom(r, repoFontFetcher, faceOf(css.FontFaceRule{Family: "LOU662-Halt", FeatureSettings: `"halt" 1, "vert" 0`}, halvingFont))
+		layer := verticalTextLayer(r, map[string]string{"font-family": "LOU662-Halt", "font-size": size, "writing-mode": "vertical-rl", "text-orientation": "upright"}, false, "（")
+		content := layer.Box.Text
+		plain := layer.Box.TextShapeResult.Runs[0].Glyphs[0].OffsetX
+		halt := []textshape.FontFeature{{Tag: [4]byte{'h', 'a', 'l', 't'}, Value: 1}, {Tag: [4]byte{'v', 'e', 'r', 't'}, Value: 0}}
+		layer.Box.TextShapeResult = r.fontOfLayer(layer).ShapeUprightVertical(content, layer.FontSize, halt)
+		if moved := layer.Box.TextShapeResult.Runs[0].Glyphs[0].OffsetX - plain; moved > -10 {
+			t.Fatalf("test premise: at %s halt moves the glyph by %v", size, moved)
+		}
+		drawWholeResult(r, layer, x, y)
+		r.drawUprightClusters(r.dc, layer, uprightVerticalClusters(layer, content, r.fontOfLayer(layer)), r.fontIDForLayer(layer), x, y, textshape.Point{})
+		if len(rec.placed) != 2 {
+			t.Fatalf("%d glyphs drawn, want one from the shape result and one from the string", len(rec.placed))
+		}
+		if want, got := rec.placed[0], rec.placed[1]; got.glyph != want.glyph || got.at.X != want.at.X {
+			t.Errorf("%s: the string's glyph is %+v, want %+v", size, got, want)
+		}
+	}
+}
+
+// Text in a font that font-size-adjust sizes has the advances of its own size
+// when the renderer has opened the same font at that size in whole pixels for
+// other text, which gives the two one font ID.
+func TestFontSizeAdjustFallbackFont_WholePixelsOfItsSize(t *testing.T) {
+	setSubpixelPositioning(t, false)
+	const size, content = 50, "AVAVAVAVAV"
+	r, layers, fonts := fontFacePage(t, fmt.Sprintf(`<!DOCTYPE html><style>
+@font-face { font-family: LOU662-Adjust; src: url(ahem-ex-500.otf); unicode-range: U+20; }
+</style><div style="font: %vpx LOU662-Adjust, serif; font-size-adjust: 0.25">%s</div>`, size, content))
+	serif, layer := serifFont(fonts), layers[content]
+	ownSize := sizeForXHeight(serif, size, 0.25)
+	if wide := serif.Shape(content, nil, math.Round(ownSize), nil).Width; wide == layer.Box.Width {
+		t.Fatalf("test premise: the text is %v wide at %vpx and at the size rounded", wide, ownSize)
+	}
+	r.openFont(serif.PrimaryFontPath(), math.Round(ownSize))
+	if got, want := paintedWidth(r, layer, content), layer.Box.Width; got != want {
+		t.Errorf("the text is painted %v wide, want layout's %v", got, want)
+	}
+}
+
+// unshapingLayout is a TextLayout that cannot shape.
+type unshapingLayout struct{ textshape.TextLayout }
+
+func (unshapingLayout) ShapeText(textshape.ShapingParams) (textshape.ShapedRun, error) {
+	return textshape.ShapedRun{}, errors.New("no shaping")
+}
+
+// A string that cannot be shaped is left to the rasterizer, as with subpixel
+// positioning: it does not disappear.
+func TestDrawTextRuns_StringThatDoesNotShape(t *testing.T) {
+	inBothSettings(t, func(t *testing.T, on bool) {
+		r, rec, _ := recordingRenderer(t)
+		layer := shapedTextLayer(r, serifAt("16px"), "World")
+		fontID, in := r.fontIDForLayer(layer), layer.featureInputs()
+		want := r.dc.MeasureText("World", fontID)
+		shared := text.SharedTextLayout()
+		defer text.SetTextLayout(shared)
+		text.SetTextLayout(unshapingLayout{shared})
+		r.drawTextRuns(r.dc, "World", fontID, 10, 30, in)
+		if !slices.Equal(rec.strings, []string{"World"}) {
+			t.Errorf("drawn as strings %q and glyphs %+v, want one string", rec.strings, rec.glyphRuns)
+		}
+		if got := r.measureTextStr("World", fontID, in); got != want {
+			t.Errorf("the text is %v wide, want %v", got, want)
+		}
+	})
 }
