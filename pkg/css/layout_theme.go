@@ -156,7 +156,7 @@ var formControlTextStyle = []struct{ property, value string }{
 func applyFormControlTextStyles(style *Style) {
 	for _, longhand := range shorthandLonghands["font"] {
 		switch longhand {
-		case "font-family", "font-size", "font-style", "font-weight": // applyUserAgentStyles has them
+		case "font-family", "font-size", "font-style", "font-weight", "font-language-override": // applyUserAgentStyles has them
 		default:
 			applyInitialOrUnset(style, longhand, "initial")
 		}

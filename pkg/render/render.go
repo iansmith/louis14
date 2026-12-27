@@ -4905,13 +4905,6 @@ func (r *Renderer) shapeResultToDraw(layer *PaintLayer) *text.ShapeResultView {
 		// font-variant-alternates, which paint adds (shapeFeatures). The
 		// feature half of PR 1 gives them to layout.
 		return nil
-	case box.Style != nil && box.Style.GetFontLanguageOverride() != "":
-		// Neither path applies font-language-override: layout shaped the
-		// text in the content language, and a string is shaped in no
-		// language, which keeps what was drawn before where the content
-		// language's forms are not the override's. LOU-1314 (PR 5)
-		// shapes with the override.
-		return nil
 	}
 	for i := range result.Runs {
 		run := &result.Runs[i]
@@ -4946,14 +4939,16 @@ type fontRun struct {
 func (r *Renderer) fontOfLayer(layer *PaintLayer) *text.Font {
 	if layer.font == nil {
 		fonts := r.fonts.WithLocale(layer.FontLocale)
-		trim := css.TextSpacingTrimNormal
-		if layer.Box != nil && layer.Box.Style != nil {
-			trim = layer.Box.Style.GetTextSpacingTrim()
-			fonts = fonts.WithStyle(layer.Box.Style)
+		var style *css.Style
+		if layer.Box != nil {
+			style = layer.Box.Style
+		}
+		if style != nil {
+			fonts = fonts.WithStyle(style)
 		}
 		layer.font = fonts.NewFont(
 			layer.FontFamily, layer.FontSelection, layer.FontMono, layer.FontAhem, layer.FontSynthesisWeight, layer.FontSynthesisStyle).
-			WithTextSpacingTrim(trim)
+			WithStyle(style)
 	}
 	return layer.font
 }

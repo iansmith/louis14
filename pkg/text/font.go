@@ -46,6 +46,9 @@ type Font struct {
 	// on the Font for the callers that shape with a Font alone (Shape,
 	// ShapeUprightVertical). It is empty for the initial value, normal.
 	textSpacingTrim css.TextSpacingTrim
+	// languageOverride is FontDescription::FontLanguageOverride, "" for
+	// normal. It selects glyphs, so it is part of cacheKeyID.
+	languageOverride string
 }
 
 // NewFont returns the Font of a font-family value and the style's font
@@ -101,6 +104,32 @@ func (f *Font) WithTextSpacingTrim(trim css.TextSpacingTrim) *Font {
 // font_description.h:262 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (f *Font) TextSpacingTrim() css.TextSpacingTrim { return f.textSpacingTrim }
 
+// WithLanguageOverride returns f with the font-language-override value
+// override, an OpenType language system tag or "" for normal
+// (FontDescription::SetFontLanguageOverride, platform/fonts/
+// font_description.h:456 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (f *Font) WithLanguageOverride(override string) *Font {
+	if f.languageOverride == override {
+		return f
+	}
+	with := *f
+	with.languageOverride, with.keyID = override, 0
+	return &with
+}
+
+// WithStyle returns f with what the FontDescription of style s has besides
+// the arguments of NewFont: font-variant-emoji, text-spacing-trim and
+// font-language-override. FontConfig.WithStyle is the same for what the fonts
+// of the list are made with. A nil style leaves f as it is.
+func (f *Font) WithStyle(s *css.Style) *Font {
+	if s == nil {
+		return f
+	}
+	return f.WithVariantEmoji(s.GetFontVariantEmoji()).
+		WithTextSpacingTrim(s.GetTextSpacingTrim()).
+		WithLanguageOverride(s.GetFontLanguageOverride())
+}
+
 // PrimaryFontPath is the path of the first font of the list, whatever
 // characters it has: FontPathForFamilyWithSynthesis. The primary font line
 // metrics and paint use is FontPathForCharacter(' ').
@@ -155,6 +184,8 @@ func (f *Font) cacheKeyID() uint32 {
 	bold, italic := l.lastFontFace()
 	fmt.Fprintf(&b, "%t%t%d|%d|%s|", bold, italic, l.genericFamily, f.variantEmoji, f.textSpacingTrim)
 	b.WriteString(f.locale())
+	b.WriteByte('\x03')
+	b.WriteString(f.languageOverride)
 	key := b.String()
 	id, ok := fontListKeyIDs.Load(key)
 	if !ok {

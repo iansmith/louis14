@@ -421,9 +421,12 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		style.Set("display", "none")
 	}
 
-	// Form controls take no style, weight or size from their parent: html.css
-	// gives them `font: -webkit-small-control` (:424-437 @
+	// Form controls take no style, weight, size or language override from their
+	// parent: html.css gives them `font: -webkit-small-control` (:424-437 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad, :427-440 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the `font` shorthand
+	// resets every longhand it has, font-language-override among them
+	// (core/css/css_properties.json5:9641-9651 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The family stays the
 	// inherited one, but for textarea's monospace below.
 	switch node.TagName {
@@ -431,6 +434,7 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		style.Set("font-style", "normal")
 		style.Set("font-weight", "normal")
 		style.Set("font-size", "13.3333px")
+		style.Set("font-language-override", "normal")
 	}
 
 	// Default styles for form elements — rendered as simple boxes.
@@ -2800,6 +2804,22 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 			// against the same inheritance parent as above.
 			resolvePseudoInheritKeyword(finalStyle, inheritParents)
 		}
+		// A ::first-letter, ::first-line or ::marker has the
+		// font-language-override it inherits, whatever its own rules do to the
+		// property: declare it, reset it with the font or all shorthand, or
+		// animate it. It has no valid_for_* flag
+		// (core/css/css_properties.json5:1806-1816), and those rules'
+		// declarations pass only the properties that have the pseudo-element's
+		// flag (DetermineValidPropertyFilter, core/css/rule_set.cc:88-118, and
+		// AddValidPropertiesFilter,
+		// core/css/resolver/cascade_expansion.cc:17-37 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if isMarker || pseudoElement == "first-letter" || pseudoElement == "first-line" {
+			delete(finalStyle.Properties, "font-language-override")
+			if pendingParent != nil {
+				inheritProperty(finalStyle, pendingParent, "font-language-override")
+			}
+		}
 		// Logical longhands onto their physical sides, as for an element, once
 		// the animations have applied theirs.
 		if resolveDirectionAwareProperties(finalStyle) {
@@ -2933,9 +2953,14 @@ func seedHighlightInheritance(finalStyle, highlightParent *Style, parentStyles [
 // line-height, text-shadow, text-transform, and the animation-*/transition-*
 // properties. Custom properties (--*) and the internal viewport tracking
 // keys are always allowed (custom props inherit; var() must resolve).
+// font-language-override, though a font-* longhand, is not allowed (see
+// computePseudoElementStyle).
 func markerAllowedProperty(name string) bool {
 	if isCustomProperty(name) {
 		return true
+	}
+	if name == "font-language-override" {
+		return false
 	}
 	if strings.HasPrefix(name, "font-") ||
 		strings.HasPrefix(name, "animation-") ||

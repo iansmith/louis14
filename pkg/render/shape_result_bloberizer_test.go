@@ -461,7 +461,6 @@ func TestDrawTextSegment_StringPath(t *testing.T) {
 		}},
 		{"a face with feature settings", map[string]string{"font-family": featuresFace}, "abcd", nil},
 		{"a fallback face with feature settings", map[string]string{"font-family": "serif, " + featuresFace}, twoFonts, nil},
-		{"font-language-override", map[string]string{"font-language-override": `"DEU"`}, "abcd", nil},
 		{"a run whose face cannot be opened", nil, twoFonts, func(_ *Renderer, layer *PaintLayer) {
 			layer.Box.TextShapeResult.Runs[1].FontPath = "LOU1438-NoSuchFace.ttf"
 		}},
@@ -482,6 +481,39 @@ func TestDrawTextSegment_StringPath(t *testing.T) {
 				t.Error("no string was drawn")
 			}
 		})
+	}
+}
+
+// A text with font-language-override is painted from the shape result layout
+// made with it: Linux Libertine draws "fi" as two glyphs in the Turkish
+// language system, not as the ligature of its "en" text
+// (css-fonts/font-language-override-01.html). No string is drawn, which the
+// rasterizer would shape again without the override.
+func TestDrawTextSegment_FontLanguageOverride(t *testing.T) {
+	const family = "LOU1314-Paint"
+	glyphs := func(override string) int {
+		r, rec, _ := recordingRenderer(t)
+		useFace(r, css.FontFaceRule{Family: family}, "../pkg/visualtest/testdata/wpt-css3/css-fonts/support/fonts/LinLibertine_Re-4.7.5.woff")
+		style := map[string]string{"font-family": family, "font-size": "32px"}
+		if override != "" {
+			style["font-language-override"] = override
+		}
+		layer := shapedTextLayer(r, style, "fi")
+		r.drawTextSegment(layer, bothShadowsAndTextProper, spaceSkipWidths{})
+		if len(rec.strings) != 0 {
+			t.Errorf("override %s: strings drawn: %q, want none", override, rec.strings)
+		}
+		n := 0
+		for _, call := range rec.glyphRuns {
+			n += len(call.glyphs)
+		}
+		return n
+	}
+	if got := glyphs(""); got != 1 {
+		t.Fatalf("test premise: fi paints %d glyphs, want the ligature", got)
+	}
+	if got := glyphs(`"TRK"`); got != 2 {
+		t.Errorf(`font-language-override: "TRK" paints fi as %d glyphs, want 2`, got)
 	}
 }
 
@@ -521,5 +553,25 @@ func TestSpaceWidthsAtEnds_AreTheShapeResults(t *testing.T) {
 				t.Errorf("widths = %v, %v, want %v, %v", start, end, wantStart, wantEnd)
 			}
 		})
+	}
+}
+
+// Paint shapes a part of a fragment with a Font of its own, which has the
+// style's font-variant-emoji as layout's has: a digit comes from the colour
+// emoji font with emoji, not from the text's first font
+// (css-fonts/font-variant-emoji-5.html).
+func TestFontRuns_FontVariantEmoji(t *testing.T) {
+	for _, emoji := range []bool{false, true} {
+		style := maps.Clone(serif20)
+		if emoji {
+			style["font-variant-emoji"] = "emoji"
+		}
+		r, _, _ := recordingRenderer(t)
+		layer := layerWithStyle(style)
+		fontID := r.fontIDForLayer(layer)
+		runs := r.fontRuns("1", fontID, layer.featureInputs())
+		if inAnotherFont := len(runs) == 1 && runs[0].fontID != fontID; inAnotherFont != emoji {
+			t.Errorf("%v: runs of \"1\" = %+v with first font %d, want another font: %t", style, runs, fontID, emoji)
+		}
 	}
 }
