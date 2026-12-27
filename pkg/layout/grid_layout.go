@@ -2068,10 +2068,10 @@ func (gla *GridLayoutAlgorithm) itemAvailableInlineSize(item *gridItem, itemInli
 }
 
 // itemSpaceBuilder starts an in-flow item's constraint space: available is
-// the room for it, and percentage what its percentages resolve against: the
-// grid area, whose block size itemAreaSpaceBuilder gives without the item's
-// margins. Mirrors GridLayoutAlgorithm::CreateConstraintSpace (grid_layout_algorithm.cc:
-// 1405-1455 @ feb46ee808abee961e9321277b70b55697d3f8ad; :1358-1408 @
+// the room for it, and percentage, the grid area, what its percentages resolve
+// against. Mirrors GridLayoutAlgorithm::CreateConstraintSpace
+// (grid_layout_algorithm.cc:1405-1455 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1358-1408 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); its fragmentation setup is the
 // caller's (PlaceGridItemsForFragmentation).
 func (gla *GridLayoutAlgorithm) itemSpaceBuilder(item *gridItem, available, percentage LogicalSize) *ConstraintSpaceBuilder {
@@ -2110,20 +2110,18 @@ func (gla *GridLayoutAlgorithm) itemSpaceBuilder(item *gridItem, available, perc
 }
 
 // itemAreaSpaceBuilder starts the constraint space of an item laid out in
-// its final grid area: one whose block size is a percentage or stretches.
-// It is nil for any other item, which keeps its layout at its columns'
-// size. unavailableBlockSize is what the area lost to the fragments before
-// (CreateConstraintSpaceForLayout's unavailable_block_size,
+// its final grid area: one that stretches there, or whose block size, or its
+// min or max, is a percentage. It is nil for any other item, which keeps its
+// layout at its columns' size. unavailableBlockSize is what the area lost to
+// the fragments before (CreateConstraintSpaceForLayout's unavailable_block_size,
 // grid_layout_algorithm.cc:1480-1483 @
 // feb46ee808abee961e9321277b70b55697d3f8ad; :1433-1436 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (gla *GridLayoutAlgorithm) itemAreaSpaceBuilder(item *gridItem, layoutData *gridTrackGeometry, unavailableBlockSize float64) *ConstraintSpaceBuilder {
 	wdm := gla.space.WritingDirection
 	itemBlock := layoutData.rows.calculateSetSpanSize(item.rowStart, item.rowEnd)
-	// The item needs its full block size when that is a percentage or it
-	// stretches.
 	stretchBlock := gla.shouldStretchBlock(item)
-	if !(stretchBlock || propertyHasPercent(item.style, logicalBlockSizeProperty(wdm))) {
+	if !(stretchBlock || gridItemHasPercentageSize(item.style, logicalBlockSizeProperty(wdm))) {
 		return nil
 	}
 	// An area of no block size is as definite as any other. Only the items of
@@ -2133,7 +2131,8 @@ func (gla *GridLayoutAlgorithm) itemAreaSpaceBuilder(item *gridItem, layoutData 
 		return nil
 	}
 	itemInline := layoutData.columns.calculateSetSpanSize(item.colStart, item.colEnd)
-	availBlock := max(0, itemBlock-unavailableBlockSize-item.margins.BlockStart-item.margins.BlockEnd)
+	areaBlock := max(0, itemBlock-unavailableBlockSize)
+	availBlock := max(0, areaBlock-item.margins.BlockSum())
 	// For orthogonal items, availBlock becomes the child's available InlineSize
 	// (after axis swap in NewConstraintSpaceBuilder). Use the grid container's
 	// explicit block-size when available so the child's inline is capped to the
@@ -2150,7 +2149,7 @@ func (gla *GridLayoutAlgorithm) itemAreaSpaceBuilder(item *gridItem, layoutData 
 	// unless it stretches): the item sizes itself, as on the first pass.
 	return gla.itemSpaceBuilder(item,
 		LogicalSize{InlineSize: gla.itemAvailableInlineSize(item, itemInline), BlockSize: reLayoutBlock},
-		LogicalSize{InlineSize: itemInline, BlockSize: availBlock}).
+		LogicalSize{InlineSize: itemInline, BlockSize: areaBlock}).
 		SetBlockAutoBehavior(gridItemAutoBehavior(item.rows, stretchBlock)).
 		SetIsFixedBlockSize(stretchBlock)
 }

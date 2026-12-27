@@ -3502,27 +3502,23 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 		v, _ := style.Get(minProp)
 		v = strings.ToLower(strings.TrimSpace(v))
 		switch {
-		case !isBareSizingKeyword(v):
-			if mainIsItemInline {
-				return ResolveMinInlineSize(style, childWDM, space, childGeom).Float64()
-			}
-			return ResolveMinBlockSize(style, childWDM, space, childGeom).Float64()
-		case v != "min-content" || mainIsItemInline:
+		case isBareSizingKeyword(v):
 			return fla.keywordMainLimit(v, child, style, childWDM, childGeom, space,
 				isRow, contentInlineSize, containerCrossSize, hasDefiniteCross)
+		case mainIsItemInline:
+			return ResolveMinInlineSize(style, childWDM, space, childGeom).Float64()
 		}
-		// Per CSS Sizing 3 §5.1, min-content in the block axis is equivalent
-		// to auto. For flex items, auto triggers the §4.5 automatic minimum
-		// size algorithm, so it falls through to that code below.
+		return ResolveMinBlockSize(style, childWDM, space, childGeom).Float64()
 	}
 
 	// §4.5: min-size is auto (default). The automatic minimum size is the
-	// content-based minimum size, unless the item's overflow is scrollable
-	// in the main axis (CSSWG issue #7714; overflow:clip is not):
-	// FlexLayoutAlgorithm::ShouldApplyAutoMinSize,
+	// content-based minimum size, unless the item is size-contained or its
+	// overflow is scrollable in the main axis (CSSWG issue #7714;
+	// overflow:clip is not): FlexLayoutAlgorithm::ShouldApplyAutoMinSize,
 	// flex/flex_layout_algorithm.cc:422-440 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
-	if isOverflowValueScrollableAlong(style, isRow == fla.space.WritingDirection.IsHorizontal()) {
+	if style.ShouldApplySizeContainment() ||
+		isOverflowValueScrollableAlong(style, isRow == fla.space.WritingDirection.IsHorizontal()) {
 		return 0
 	}
 
