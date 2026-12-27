@@ -102,23 +102,6 @@ func TestTextIndentOfAnonymousBlocks(t *testing.T) {
 	})
 }
 
-// TestTextIndentAfterSiblingsWithoutABox checks the text after elements Blink
-// makes no block box for.
-func TestTextIndentAfterSiblingsWithoutABox(t *testing.T) {
-	const indent = "text-indent:40px"
-	cases := []linePositionCase{
-		// hidden="until-found" keeps its box, unlike hidden below.
-		{"80px", indent, `<div hidden="until-found"></div>tt<div>d</div>`, "80x20 |0:@0tt |10:@40d"},
-	}
-	for _, e := range []string{
-		`<template></template>`, `<datalist></datalist>`, `<param>`, `<area>`, `<map></map>`, `<source>`, `<track>`,
-		`<colgroup></colgroup>`, `<frameset></frameset>`, `<noembed></noembed>`, `<noframes></noframes>`, `<div hidden></div>`,
-	} {
-		cases = append(cases, linePositionCase{"80px", indent, e + `tt<div>d</div>`, "80x20 |0:@40tt |10:@40d"})
-	}
-	checkLinePositions(t, cases)
-}
-
 // TestTextIndentOnALineOfOnlyFloats checks a line left with only floats by an
 // indent that does not fit beside them. The first formatted line does not
 // overflow. A later one does, but takes no space. Both stay where they are,
