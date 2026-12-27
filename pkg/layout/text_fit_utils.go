@@ -217,12 +217,24 @@ func (r *InlineItemResult) hasFixedSpacing() bool {
 }
 
 // shapeInStyle is the text of r shaped in style (ShapeForFit, :71, with the
-// spacing).
+// spacing), with a gap of text-autospace where the item has one (:99-116).
 func (data *InlineItemsData) shapeInStyle(r *InlineItemResult, style *css.Style) shapedText {
 	item := *r.Item
 	item.Style = style
 	result := data.shaper.shape(&item, r.ItemIndex, r.TextStart, r.TextEnd)
-	return shapedText{result: result.View(), size: result.SnappedWidth().Float64()}
+	if original := item.TextShapeResult; original != nil {
+		var offsets []text.OffsetWithSpacing
+		spacing := data.shaper.textAutoSpaceInlineSize(style)
+		for i := r.TextStart; i < r.TextEnd; i++ {
+			if original.HasAutoSpacingAfter(i) {
+				offsets = append(offsets, text.OffsetWithSpacing{Offset: i + 1, Spacing: spacing})
+			}
+		}
+		if len(offsets) > 0 {
+			result.ApplyTextAutoSpacing(offsets)
+		}
+	}
+	return newShapedText(result.View())
 }
 
 // flexibleInlineSize is the part of the inline size of a text, without its

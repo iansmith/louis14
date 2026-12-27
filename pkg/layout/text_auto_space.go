@@ -230,8 +230,7 @@ func (a *spacingApplier) applyIfNeeded(item *InlineItem) {
 	}
 	spacing, ok := a.spacings[item.Style]
 	if !ok {
-		f := a.shaper.fontOf(item.Style)
-		spacing = f.font.TextAutoSpaceInlineSize(f.description)
+		spacing = a.shaper.textAutoSpaceInlineSize(item.Style)
 		a.spacings[item.Style] = spacing
 	}
 	for i := range a.offsetsWithSpacing {
@@ -272,4 +271,10 @@ func (a *spacingApplier) didChangeItem() {
 			a.style.ComputeFontOrientation() == css.FontOrientationVerticalUpright
 	}
 	a.isDisabled = a.isDisabledByStyle
+}
+
+// textAutoSpaceInlineSize is the width of a gap in style.
+func (s *itemShaper) textAutoSpaceInlineSize(style *css.Style) float64 {
+	f := s.fontOf(style)
+	return f.font.TextAutoSpaceInlineSize(f.description)
 }
