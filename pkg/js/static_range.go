@@ -9,9 +9,9 @@ import (
 // registerStaticRange defines the interface StaticRange: a range whose
 // boundary points stay where they were made, whatever happens to the tree
 // (core/dom/static_range.{idl,cc} @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-// It is an html.Range that is not one of the document's LiveRanges. Not
-// ported: AbstractRange, which it inherits from, as an interface object of its
-// own.
+// It is an html.Range that has Static and is not one of the document's
+// LiveRanges. Not ported: AbstractRange, which it inherits from, as an
+// interface object of its own.
 func registerStaticRange(ctx *domContext) *wrapperTypeInfo[html.Range] {
 	vm := ctx.vm
 	const name = "StaticRange"
@@ -39,6 +39,7 @@ func registerStaticRange(ctx *domContext) *wrapperTypeInfo[html.Range] {
 		r.EndOffset = int(toUint32(required("endOffset")))
 		r.StartContainer = node("startContainer")
 		r.StartOffset = int(toUint32(required("startOffset")))
+		r.Static = staticRange{r}
 		return r
 	})
 	node := func(name string, of func(r *html.Range) *html.Node) {
@@ -57,10 +58,11 @@ func registerStaticRange(ctx *domContext) *wrapperTypeInfo[html.Range] {
 	return info
 }
 
-// isValidStaticRange reports whether r's boundary points are positions of one
-// tree, start first (StaticRange::IsValid, core/dom/static_range.cc:66-88 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func isValidStaticRange(r *html.Range) bool {
+// staticRange is what html.Range.Static asks of the StaticRange r.
+type staticRange struct{ r *html.Range }
+
+func (s staticRange) IsValid() bool {
+	r := s.r
 	return r.StartOffset <= lengthOfContents(r.StartContainer) &&
 		r.EndOffset <= lengthOfContents(r.EndContainer) &&
 		inOrder(r)

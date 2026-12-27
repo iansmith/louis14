@@ -292,6 +292,10 @@ func appendEntries(offsetMap *wtf.TextOffsetMap, entries []wtf.TextOffsetMapEntr
 func mapToShownText(domText string, transformed *wtf.TextOffsetMap, shown string, unshown map[int]int) *wtf.TextOffsetMap {
 	const spaceAndControls = documentWhiteSpace + bidiControls
 	transformed = withoutCharacters(domText, transformed, bidiControls)
+	// laidOutSize is the size as laid out of the byte of domText at an offset.
+	laidOutSize := func(at int) int {
+		return transformedTextOffset(transformed, at+1) - transformedTextOffset(transformed, at)
+	}
 	var offsetMap wtf.TextOffsetMap
 	// shift is what to add to an offset of the transformed text.
 	entries, shift := transformed.Entries(), 0
@@ -304,14 +308,23 @@ func mapToShownText(domText string, transformed *wtf.TextOffsetMap, shown string
 		entries = appendEntries(&offsetMap, entries, start, shift)
 		end = len(domText) - len(strings.TrimLeft(domText[start:], spaceAndControls))
 		laidOut := transformed.MapOffset(end) - transformed.MapOffset(start)
+		// text-transform: full-width makes U+3000 of preserved spaces, not of
+		// the other characters.
+		fullWidth := false
+		for at := start; at < end && !fullWidth && !transformed.IsEmpty(); at++ {
+			fullWidth = laidOutSize(at) == len("\u3000")
+		}
 		shownSpace := documentWhiteSpace
-		if transformed.MapOffset(end)-transformed.MapOffset(end-1) == len("\u3000") {
-			// text-transform: full-width
+		if fullWidth {
 			shownSpace += "\u3000"
 		}
 		shownStart := transformed.MapOffset(start) + shift
 		after := shown[min(shownStart, len(shown)):]
 		length := len(after) - len(strings.TrimLeft(after, shownSpace))
+		if fullWidth && strings.HasPrefix(domText[end:], "\u3000") {
+			// The text's own U+3000 is not of the run.
+			length = min(length, laidOut)
+		}
 		missing := 0
 		for at := shownStart; at <= shownStart+length; at++ {
 			missing += unshown[at]
@@ -319,12 +332,21 @@ func mapToShownText(domText string, transformed *wtf.TextOffsetMap, shown string
 		switch {
 		case laidOut == length && missing == 0:
 			entries = appendEntries(&offsetMap, entries, end, shift)
-		case laidOut == length+missing && laidOut == end-start:
-			source := start
-			for at := range length + 1 {
-				if n := unshown[shownStart+at]; n > 0 {
-					source += n
-					offsetMap.Append(source+at, shownStart+at)
+		case laidOut == length+missing:
+			// before is how much of what is not shown at at is still to come.
+			at, before := shownStart, unshown[shownStart]
+			runShift := shownStart - start
+			for source := start + 1; source <= end; source++ {
+				size := laidOutSize(source - 1)
+				if size <= before {
+					before -= size
+				} else {
+					at += size
+					before = unshown[at]
+				}
+				if at-source != runShift {
+					runShift = at - source
+					offsetMap.Append(source, at)
 				}
 			}
 		case length > laidOut:

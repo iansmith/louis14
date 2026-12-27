@@ -1,8 +1,6 @@
 package js
 
 import (
-	"slices"
-
 	"louis14/pkg/html"
 
 	"github.com/dop251/goja"
@@ -93,12 +91,7 @@ func registerHighlightAPI(ctx *domContext) {
 		if _, exists := ctx.doc.CustomHighlights[name]; !exists {
 			ctx.doc.CustomHighlightOrder = append(ctx.doc.CustomHighlightOrder, name)
 		}
-		// A StaticRange that is not valid is not painted. In Blink that follows
-		// the tree (StaticRange::IsValid's dom_tree_version_for_is_valid_); here
-		// the tree at this call decides.
-		ctx.doc.CustomHighlights[name] = slices.DeleteFunc(slices.Clone(ranges), func(r *html.Range) bool {
-			return !slices.Contains(ctx.doc.LiveRanges, r) && !isValidStaticRange(r)
-		})
+		ctx.doc.CustomHighlights[name] = ranges
 		return highlightsObj
 	})
 

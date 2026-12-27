@@ -772,7 +772,9 @@ type highlightEdgeInfo struct {
 	// ShapeResult::CaretPositionForOffset (platform/fonts/shaping/
 	// shape_result.cc:855-861 @ feb46ee808abee961e9321277b70b55697d3f8ad,
 	// :734 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), at the scale text-fit
-	// paints the text at (FragmentItem::CaretInlinePositionForOffset).
+	// paints the text at (FragmentItem::CaretInlinePositionForOffset,
+	// core/layout/inline/fragment_item.cc:1136-1167 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	x float64
 	// unscaledX is x without that scale, which HighlightPainter's own edges do
 	// not have (HighlightEdgeInfo::x, core/paint/highlight_painter.cc:516-548 @

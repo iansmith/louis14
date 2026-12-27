@@ -2,8 +2,6 @@ package js
 
 import (
 	"testing"
-
-	"louis14/pkg/html"
 )
 
 func TestStaticRange(t *testing.T) {
@@ -32,17 +30,33 @@ func TestHighlightOfStaticRanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := doc.Root.ElementByID("t").Children[0]
-	want := []html.Range{
-		{StartContainer: text, StartOffset: 1, EndContainer: text, EndOffset: 3},
-		{StartContainer: text, StartOffset: 0, EndContainer: text, EndOffset: 1},
+	const live, valid, invalid = "live", "valid", "invalid"
+	want := []struct {
+		start, end int
+		endsInText bool
+		validity   string
+	}{
+		{1, 3, true, valid},
+		{0, 1, true, live},
+		{1, 4, true, invalid},
+		{2, 1, true, invalid},
+		{0, 0, false, invalid},
 	}
 	got := doc.CustomHighlights["h"]
 	if len(got) != len(want) {
 		t.Fatalf("%d ranges, want %d", len(got), len(want))
 	}
 	for i := range want {
-		if *got[i] != want[i] {
-			t.Errorf("range %d = %+v, want %+v", i, *got[i], want[i])
+		r, validity := got[i], live
+		if r.Static != nil {
+			validity = invalid
+			if r.Static.IsValid() {
+				validity = valid
+			}
+		}
+		if r.StartContainer != text || r.StartOffset != want[i].start ||
+			r.EndOffset != want[i].end || (r.EndContainer == text) != want[i].endsInText || validity != want[i].validity {
+			t.Errorf("range %d = [%d, %d) from %p to %p, %s, want %+v from %p", i, r.StartOffset, r.EndOffset, r.StartContainer, r.EndContainer, validity, want[i], text)
 		}
 	}
 }

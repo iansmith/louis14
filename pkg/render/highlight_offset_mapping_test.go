@@ -39,6 +39,7 @@ func TestHighlightAfterUnpaintedText(t *testing.T) {
 			{"full-width space before a line break", "", pre + "text-transform:full-width;", "X \nXXX", 0, 4, 5, image.Rect(30, 40, 50, 60)},
 			{"full-width space alone", "", pre + "text-transform:full-width;", "X \nXXX", 0, 1, 2, image.Rect(30, 20, 50, 40)},
 			{"full-width space and bidi control", "", pre + "text-transform:full-width;", "X &#x202e;\nXXX", 0, 5, 6, image.Rect(30, 40, 50, 60)},
+			{"full-width space before the full-width character", "", pre + "text-transform:full-width;", "X \u3000X \nX", 0, 6, 7, image.Rect(10, 40, 30, 60)},
 			{"right to left", "", wrapped + "direction:rtl;unicode-bidi:bidi-override;", "XX XXX", 0, 5, 6, image.Rect(10, 40, 30, 60)},
 			{"bidi control", "", "", "X&#x202e;XXX", 0, 3, 4, image.Rect(50, 20, 70, 40)},
 			{"space and bidi control", "", "", "X &#x202e;XX&#x202c; X", 0, 7, 8, image.Rect(110, 20, 130, 40)},

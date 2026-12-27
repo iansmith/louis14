@@ -345,8 +345,16 @@ func (r *Renderer) SetTargetTextRanges(ranges []*html.Range) {
 // then skipped entirely) plus their first-registration order. Stylesheets/
 // viewport dimensions are NOT separate parameters here, for the same reason
 // SetTargetTextRanges doesn't take them — see that method's doc comment.
+//
+// Of highlights' ranges it takes those that are valid in the tree as it is at
+// this call (html.Range.Static), so call it when the page is painted.
 func (r *Renderer) SetCustomHighlights(highlights map[string][]*html.Range, order []string) {
-	r.customHighlights = highlights
+	r.customHighlights = make(map[string][]*html.Range, len(highlights))
+	for name, ranges := range highlights {
+		r.customHighlights[name] = slices.DeleteFunc(slices.Clone(ranges), func(rng *html.Range) bool {
+			return rng.Static != nil && !rng.Static.IsValid()
+		})
+	}
 	r.customHighlightOrder = order
 }
 
@@ -5216,7 +5224,8 @@ func (p *highlightPainter) unscaledDecorations(part PaintLayer, lineLeft, lineRi
 	layer.Box, layer.segmentInlineSize = unscaled.Box, unscaled.segmentInlineSize
 	layer.segmentTextOffset = lineLeft.x - left
 	// Each part has its lines to itself, where the decorating box, which is
-	// scaled, would cut them.
+	// scaled, would cut them, and text-decoration-inset, which Blink does not
+	// have, would inset every part.
 	layer.AppliedTextDecorations = slices.Clone(part.AppliedTextDecorations)
 	for i := range layer.AppliedTextDecorations {
 		layer.AppliedTextDecorations[i].HasDecoratingBox = false
@@ -5291,6 +5300,14 @@ func fastSelectionSegment(layer *PaintLayer, segs []selectionSegment, selectionO
 //     selection's style inside it.
 //
 // The fragment's ink is textInkOverflowRect.
+//
+// Under text-fit Chrome 159 clips the third step to the wrong rect: the
+// selection's rect has the text's scale already, and is given to a canvas that
+// has it too (SelectionPaintState::PaintSelectedText, core/paint/
+// highlight_painter.cc:373-385 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// TextPainter::ApplyTextFitScale, core/paint/text_painter.cc:801-815 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). So the selection's style is on what
+// is inside the rect scaled again about the text's origin, as here.
 func (r *Renderer) drawFastSelection(p *highlightPainter, segs []selectionSegment, selected int) {
 	layer, seg := p.layer, &segs[selected]
 	// Slices of the fragment's text, each holding the clusters that start
@@ -5329,11 +5346,16 @@ func (r *Renderer) drawFastSelection(p *highlightPainter, segs []selectionSegmen
 	originating := p.rangeLayer(p.lineLeftAndRightForOffsets(seg.start, seg.end))
 	info := p.info.sliceWithPartialGlyphs(seg.start, seg.end)
 	selectedText := styled(originating)
+	scale := p.paintScale()
+	if scale != 1 {
+		originX, originY := textOrigin(layer, layer.textPaintBox(layer.Box), r.textFitAscent(layer, layer.Box.TextFitScale))
+		x, y, w, h = originX+(x-originX)*scale, originY+(y-originY)*scale, w*scale, h*scale
+	}
 	if len(selectedText.TextShadows) > 0 {
 		// ShadowList::AdjustRectForShadow.
 		top, right, bottom, left := layer.lineRelativeOutsetsToPhysical(textShadowOutsets(selectedText.TextShadows))
 		r.dc.Push()
-		r.clip(x-left, y-top, w+left+right, h+top+bottom)
+		r.clip(x-left*scale, y-top*scale, w+(left+right)*scale, h+(top+bottom)*scale)
 		p.drawRange(selectedText, info, shadowsOnly, spaceSkipWidths{})
 		r.dc.Pop()
 	}
@@ -5538,10 +5560,8 @@ func (r *Renderer) fillHighlightBackground(c css.Color, x, y, w, h float64) {
 // letter-spacing is missing here.
 func (p *highlightPainter) widenForSoftLineBreak(origin, extent float64) (float64, float64) {
 	space := p.r.dc.MeasureText(" ", p.fontID)
-	if fit := p.layer.Box.TextFitScale; fit != nil {
-		if line := containingLineBox(p.layer.Box); line != nil && !line.HasSoftWrapToNextLine && !isLastLineInBlock(line) {
-			space = fit.ScalePosition(space + p.layer.LetterSpacing)
-		}
+	if fit := p.layer.Box.TextFitScale; fit != nil && containingLineBox(p.layer.Box).HasForcedBreak {
+		space = fit.ScalePosition(space + p.layer.LetterSpacing)
 	}
 	if p.layer.isRightToLeft() {
 		origin -= space
@@ -5710,11 +5730,16 @@ func (p *highlightPainter) scaledTextEnd(lineLeft, lineRight highlightEdgeInfo) 
 	}
 	end := layoutunit.FromFloat64Floor(lineLeft.unscaledX).Float64() + inkRight
 	if min(lineLeft.offset, lineRight.offset) == 0 {
-		end += inkLeft // AdjustLineStartToInkOverflow
+		// LineRelativeRect::AdjustLineStartToInkOverflow (core/paint/
+		// line_relative_rect.cc:107-128 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		end += inkLeft
 	}
-	// EnclosingLineRelativeRect, of the rect from the box's place: its left is
-	// the line-left in every writing mode (LineRelativeOffset::
-	// CreateFromBoxOrigin).
+	// LineRelativeRect::EnclosingLineRelativeRect, of the rect from the box's
+	// place: its left is the line-left in every writing mode
+	// (LineRelativeOffset::CreateFromBoxOrigin; core/paint/
+	// line_relative_rect.cc:77-84, line_relative_rect.h:52-54 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	return (math.Ceil(box.X+end) - box.X) * p.paintScale()
 }
 
@@ -6167,18 +6192,14 @@ func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer,
 		defer dc.Pop()
 		roundScaledGlyphs(dc)
 	}
-	x, y, lineStart := box.X, roundHalfUp(box.Y+ascent), lineStartX(box)
-	switch {
-	case layer.isSideways():
+	x, y := textOrigin(layer, box, ascent)
+	lineStart := lineStartX(box)
+	if layer.isSideways() {
 		dc.Push()
 		defer dc.Pop()
 		rotated := concatRelativeToPhysical(dc, box, layer.IsSidewaysLR)
 		x, y = rotated.X, rotated.Y+math.Round(ascent)
 		lineStart = x
-	case layer.IsVerticalText:
-		// Upright glyphs go down the page from the top of the box, off the
-		// line's alphabetic baseline.
-		x, y = box.X+box.Width-math.Round(ascent), box.Y
 	}
 	if scale != 1 {
 		dc.Push()
@@ -6212,7 +6233,7 @@ func roundScaledGlyphs(dc textshape.DrawContext) {
 
 // applyTextFitScale scales the canvas about (x, y), the origin of a text
 // (TextPainter::ApplyTextFitScale and ComputeTextFitTransform,
-// core/paint/text_painter.cc:801-816, :361-369 @
+// core/paint/text_painter.cc:801-815, :361-369 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func applyTextFitScale(dc textshape.DrawContext, scale, x, y float64) {
 	dc.MultiplyMatrix(scale, 0, 0, scale, x*(1-scale), y*(1-scale))
@@ -6228,10 +6249,24 @@ func (r *Renderer) textFitAscent(layer *PaintLayer, scale *layout.TextFitScale) 
 	return ascent * scale.Scale
 }
 
+// textOrigin is the origin on the page of layer's text, which is painted from
+// box, with its alphabetic baseline ascent from the line-over side of the box.
+// Vertical text goes down the page from the top of the box, or in sideways-lr up
+// it from the bottom.
+func textOrigin(layer *PaintLayer, box *layout.Box, ascent float64) (x, y float64) {
+	switch {
+	case !layer.IsVerticalText:
+		return box.X, roundHalfUp(box.Y + ascent)
+	case layer.IsSidewaysLR:
+		return box.X + math.Round(ascent), box.Y + box.Height
+	}
+	return box.X + box.Width - math.Round(ascent), box.Y
+}
+
 // scaleEmphasis scales the canvas about the origin of layer's text, which
 // text-fit scales, for the text's emphasis marks: Blink places them by the font
 // of the scaled size and paints them with the text (TextPainter::SetEmphasisMark
-// and ApplyTextFitScale, core/paint/text_painter.cc:510-550, :801-816 @
+// and ApplyTextFitScale, core/paint/text_painter.cc:510-550, :801-815 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It returns the layer and the box
 // the text has on that canvas, and sets the advances of characters to those of
 // that font.
@@ -6250,17 +6285,14 @@ func (r *Renderer) scaleEmphasis(layer *PaintLayer, characters []emphasizedChara
 	unscaled := *box
 	unscaled.AnnotationMetrics = fit.UnscaledAnnotationMetrics(box.AnnotationMetrics, metricsAscent, metricsDescent)
 
-	// The origin of the text on the page, as in drawFragmentText.
-	x, y := box.X, roundHalfUp(box.Y+ascent*fit.Scale)
+	x, y := textOrigin(layer, box, ascent*fit.Scale)
 	switch {
 	case !layer.IsVerticalText:
 		unscaled.Y, unscaled.Width, unscaled.Height = y-ascent, box.Width/fit.Scale, ascent+descent
 	case layer.IsSidewaysLR:
-		x, y = box.X+math.Round(ascent*fit.Scale), box.Y+box.Height
 		unscaled.X, unscaled.Width, unscaled.Height = x-ascent, ascent+descent, box.Height/fit.Scale
 		unscaled.Y = y - unscaled.Height
 	default:
-		x, y = box.X+box.Width-math.Round(ascent*fit.Scale), box.Y
 		unscaled.X, unscaled.Width, unscaled.Height = x-descent, ascent+descent, box.Height/fit.Scale
 	}
 	roundScaledGlyphs(r.dc)

@@ -818,6 +818,14 @@ type Range struct {
 	EndContainer   *Node
 	EndOffset      int
 
+	// Static is set for a StaticRange, and nil for a live range. IsValid reports
+	// whether the range's boundary points are, as the tree is now, positions of
+	// one tree, start first; a range that is not valid is not painted
+	// (StaticRange::IsValid, core/dom/static_range.cc:66-88 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is asked through an
+	// interface because what orders two positions in the tree is in pkg/js.
+	Static interface{ IsValid() bool }
+
 	// TextControl is the text control whose inner editor holds the range,
 	// or nil for a range in the document's tree. louis14 has no inner
 	// editor element: a range select() makes covers the control's own

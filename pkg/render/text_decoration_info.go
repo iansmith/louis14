@@ -413,7 +413,9 @@ func (t textDecorationInfo) computeLineThroughPerpX() float64 {
 
 // lineThroughRectLeft is the left X edge of that line-through. Under text-fit
 // it is at a whole pixel from the top of the text, which is a fraction where
-// the used font's ascent is (DecorationLinePainter::DrawLineAsRect).
+// the used font's ascent is (DrawLineAsRect, core/paint/
+// decoration_line_painter.cc:104-124 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (t textDecorationInfo) lineThroughRectLeft(thickness float64) float64 {
 	left := t.computeLineThroughPerpX() - thickness/2
 	if t.isTextFit {
