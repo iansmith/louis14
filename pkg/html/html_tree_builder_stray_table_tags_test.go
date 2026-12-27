@@ -176,6 +176,48 @@ func TestHTMLTreeBuilder_TableTagsInFragment(t *testing.T) {
 	}
 }
 
+// Only an HTML element is in scope (HTMLElementStack's InScopeCommon,
+// html_element_stack.cc:420-431 @ feb46ee808abee961e9321277b70b55697d3f8ad): a
+// foreign one of the same name neither lets a table tag close anything nor
+// matches an end tag that arrives in the HTML content of an integration point.
+func TestHTMLTreeBuilder_ForeignElementsAreNotInScope(t *testing.T) {
+	for _, foreign := range []*strings.Replacer{
+		strings.NewReplacer("ROOT", "svg", "POINT", "foreignobject", "F:", "s:"),
+		strings.NewReplacer("ROOT", "math", "POINT", "mi", "F:", ""),
+	} {
+		named := func(rows []parsedTree) []parsedTree {
+			for i, row := range rows {
+				rows[i] = parsedTree{foreign.Replace(row.src), foreign.Replace(row.want)}
+			}
+			return rows
+		}
+		for context, rows := range map[string][]parsedTree{
+			"tr": {{`<ROOT><tr><POINT><tr></POINT></tr></ROOT><td>a`, `F:ROOT(F:tr(F:POINT)) td('a')`}},
+			"tbody": {
+				{`<ROOT><tbody><POINT><tbody></POINT></tbody></ROOT><tr><td>a`, `F:ROOT(F:tbody(F:POINT)) tr(td('a'))`},
+				{`<ROOT><tbody><POINT><tbody><ROOT><POINT><th>`, `F:ROOT(F:tbody(F:POINT(F:ROOT(F:POINT)))) tr(th)`},
+			},
+			"td":       {{`<ROOT><td><POINT><tr>x</POINT></td></ROOT>y`, `F:ROOT(F:td(F:POINT('x'))) 'y'`}},
+			"caption":  {{`<ROOT><caption><POINT><td>x</POINT></caption></ROOT>y`, `F:ROOT(F:caption(F:POINT('x'))) 'y'`}},
+			"colgroup": {{`<ROOT><colgroup>a</colgroup></ROOT><col>b`, `col`}},
+		} {
+			checkFragments(t, context, named(rows))
+		}
+		checkBodies(t, named([]parsedTree{
+			{`<template><td></td><ROOT><tr><POINT><tr>x</template>y`, `template({td F:ROOT(F:tr(F:POINT('x')))}) 'y'`},
+			{`<template><tr></tr><ROOT><tbody><POINT><tbody>x</template>y`, `template({tr F:ROOT(F:tbody(F:POINT('x')))}) 'y'`},
+			{`<template><col><ROOT><colgroup>x</colgroup></ROOT><col></template>y`, `template({col col}) 'y'`},
+			{`<table><tr><td><ROOT><tr><POINT><tr><td>x`, `table(tbody(tr(td(F:ROOT(F:tr(F:POINT)))) tr(td('x'))))`},
+			{`<table><tr><td><ROOT><td><POINT><td>x`, `table(tbody(tr(td(F:ROOT(F:td(F:POINT))) td('x'))))`},
+			{`<table><tr><td><ROOT><tbody><POINT><tbody><tr><td>x`, `table(tbody(tr(td(F:ROOT(F:tbody(F:POINT))))) tbody(tr(td('x'))))`},
+			{`<table><caption><ROOT><caption><POINT><caption>x`, `table(caption(F:ROOT(F:caption(F:POINT))) caption('x'))`},
+			{`<table><tr><td><ROOT><tr><POINT></table>x`, `table(tbody(tr(td(F:ROOT(F:tr(F:POINT)))))) 'x'`},
+			{`<ROOT><POINT><p>a</ROOT>b`, `F:ROOT(F:POINT(p('ab')))`},
+			{`<ROOT><g><POINT><b>a</g>b</b></POINT></g></ROOT>c`, `F:ROOT(F:g(F:POINT(b('ab')))) 'c'`},
+		}))
+	}
+}
+
 // </br> is a <br> without attributes, except where the insertion mode ignores
 // it, and it leaves foreign content (HTMLTreeBuilder::ProcessEndTagForInBody
 // and ProcessTokenInForeignContent, html_tree_builder.cc:2374-2377, :3202 @
