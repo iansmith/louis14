@@ -6,7 +6,7 @@ import "testing"
 // that give the rects of a and t alone, and their quirks value is the
 // limited-quirks one too: Chrome 159 lays these pages out alike in the two
 // modes.
-const lineHeightQuirkHead = `<style>body{margin:0}#t,.t{font:20px/40px Ahem}.s{font-size:10px;line-height:10px}</style><body>`
+const lineHeightQuirkHead = `<style>body{margin:0}#t,.t{font:20px/40px Ahem}.s{font-size:10px;line-height:10px}.o{position:absolute;width:3px;height:3px}</style><body>`
 
 // lineHeightQuirkTextRows: a line without the strut of its block is as
 // high as the boxes that hold its text, of which each has the metrics of
@@ -299,6 +299,85 @@ var lineHeightQuirkInlineBoxRows = []quirksRow{
 	{`<div id=t>x<span style="vertical-align:50px"><b></b></span><canvas width=10 height=10 style="vertical-align:top"></canvas></div>`,
 		`t=0,0 800x90`,
 		`t=0,0 800x90`},
+	{`<div id=t contenteditable><span style="margin-left:5px;line-height:90px"></span></div>`,
+		`t=0,0 800x40`,
+		`t=0,0 800x90`},
+	{`<div contenteditable><div id=t><span style="margin-left:5px"></span></div></div>`,
+		`t=0,0 800x0`,
+		`t=0,0 800x40`},
+	{`<div id=t contenteditable><span style="margin-left:5px"></span><div id=a style="height:3px"></div></div>`,
+		`a=0,0 800x3 t=0,0 800x3`,
+		`a=0,40 800x3 t=0,0 800x43`},
+}
+
+// lineHeightQuirkOutOfFlowRows: under the quirk a line of nothing but
+// margins is empty. An inline-level out-of-flow box on it is still where it
+// would be in flow, and a block-level one is at the block's inline start,
+// below the line only where that is not empty
+// (InlineLayoutAlgorithm::PlaceOutOfFlowObjects,
+// core/layout/inline/inline_layout_algorithm.cc:769-844 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+var lineHeightQuirkOutOfFlowRows = []quirksRow{
+	{`<div id=t><span style="margin:0 5px 0 15px"><i id=a class=o></i></span></div>`,
+		`a=15,0 3x3 t=0,0 800x0`,
+		`a=15,0 3x3 t=0,0 800x40`},
+	{`<div id=t><span style="margin:0 5px 0 15px"></span><i id=a class=o></i></div>`,
+		`a=20,0 3x3 t=0,0 800x0`,
+		`a=20,0 3x3 t=0,0 800x40`},
+	{`<div id=t style="direction:rtl"><span style="margin:0 5px 0 15px"><i id=a class=o></i></span></div>`,
+		`a=792,0 3x3 t=0,0 800x0`,
+		`a=792,0 3x3 t=0,0 800x40`},
+	{`<div id=t style="direction:rtl"><span style="margin:0 5px 0 15px"></span><i id=a class=o></i></div>`,
+		`a=777,0 3x3 t=0,0 800x0`,
+		`a=777,0 3x3 t=0,0 800x40`},
+	{`<div id=t style="text-align:right"><span style="margin:0 5px 0 15px"><i id=a class=o></i></span></div>`,
+		`a=795,0 3x3 t=0,0 800x0`,
+		`a=795,0 3x3 t=0,0 800x40`},
+	{`<div id=t style="text-align:right"><span style="margin:0 5px 0 15px"></span><i id=a class=o></i></div>`,
+		`a=800,0 3x3 t=0,0 800x0`,
+		`a=800,0 3x3 t=0,0 800x40`},
+	{`<div id=t style="text-align:center"><span style="margin:0 5px 0 15px"><i id=a class=o></i></span></div>`,
+		`a=405,0 3x3 t=0,0 800x0`,
+		`a=405,0 3x3 t=0,0 800x40`},
+	{`<div id=t style="text-align:center"><span style="margin:0 5px 0 15px"></span><i id=a class=o></i></div>`,
+		`a=410,0 3x3 t=0,0 800x0`,
+		`a=410,0 3x3 t=0,0 800x40`},
+	{`<div id=t style="direction:rtl;text-align:left"><span style="margin:0 5px 0 15px"><i id=a class=o></i></span></div>`,
+		`a=12,0 3x3 t=0,0 800x0`,
+		`a=12,0 3x3 t=0,0 800x40`},
+	{`<div id=t style="direction:rtl;text-align:left"><span style="margin:0 5px 0 15px"></span><i id=a class=o></i></div>`,
+		`a=-3,0 3x3 t=0,0 800x0`,
+		`a=-3,0 3x3 t=0,0 800x40`},
+	{`<div id=t style="text-indent:7px"><span style="margin:0 5px 0 15px"><i id=a class=o></i></span></div>`,
+		`a=22,0 3x3 t=0,0 800x0`,
+		`a=22,0 3x3 t=0,0 800x40`},
+	{`<div id=t style="text-indent:7px"><span style="margin:0 5px 0 15px"></span><i id=a class=o></i></div>`,
+		`a=27,0 3x3 t=0,0 800x0`,
+		`a=27,0 3x3 t=0,0 800x40`},
+	{`<div id=t style="direction:rtl"><i id=a class=o></i><span style="margin:0 5px 0 15px"></span></div>`,
+		`a=797,0 3x3 t=0,0 800x0`,
+		`a=797,0 3x3 t=0,0 800x40`},
+	{`<div id=t><span dir=rtl style="margin:0 5px 0 15px"><i id=a class=o></i></span></div>`,
+		`a=12,0 3x3 t=0,0 800x0`,
+		`a=12,0 3x3 t=0,0 800x40`},
+	{`<div id=t style="direction:rtl"><span dir=ltr style="margin:0 5px 0 15px"><i id=a class=o></i></span></div>`,
+		`a=795,0 3x3 t=0,0 800x0`,
+		`a=795,0 3x3 t=0,0 800x40`},
+	{`<div id=t style="unicode-bidi:plaintext;direction:rtl"><span style="margin:0 5px 0 15px"><i id=a class=o></i></span></div>`,
+		`a=15,0 3x3 t=0,0 800x0`,
+		`a=15,0 3x3 t=0,0 800x40`},
+	{`<div id=t><span style="margin:0 5px 0 15px"><i id=a class=o style="display:block"></i></span></div>`,
+		`a=0,0 3x3 t=0,0 800x0`,
+		`a=0,40 3x3 t=0,0 800x40`},
+	{`<div id=t><div style="float:left;width:30px;height:5px"></div><span style="margin:0 5px 0 15px"><i id=a class=o></i></span></div>`,
+		`a=45,0 3x3 t=0,0 800x0`,
+		`a=45,0 3x3 t=0,0 800x40`},
+	{`<div id=t style="writing-mode:vertical-rl;height:200px;float:left"><span style="margin:15px 0 5px"><i id=a class=o></i></span></div>`,
+		`a=-3,15 3x3 t=0,0 0x200`,
+		`a=37,15 3x3 t=0,0 40x200`},
+	{`<div id=t><span style="margin:0 -9px 0 -4px"><i id=a class=o></i></span></div>`,
+		`a=-4,0 3x3 t=0,0 800x0`,
+		`a=-4,0 3x3 t=0,0 800x40`},
 }
 
 // lineHeightQuirkListItemRows: a list item keeps the strut on every line
@@ -439,6 +518,24 @@ func TestLineHeightQuirkControl(t *testing.T) {
 
 func TestLineHeightQuirkInlineBox(t *testing.T) {
 	testLineHeightQuirkRows(t, lineHeightQuirkInlineBoxRows)
+}
+
+func TestLineHeightQuirkOutOfFlow(t *testing.T) {
+	testLineHeightQuirkRows(t, lineHeightQuirkOutOfFlowRows)
+}
+
+// A line whose margins add up to less than nothing has no inline size
+// (InlineLayoutAlgorithm::CreateLine,
+// core/layout/inline/inline_layout_algorithm.cc:479-481 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), which shows where the line's
+// start is on the right. No-quirks mode is not checked: the line is not empty
+// there, and louis14 does not do this yet for such a line.
+func TestLineHeightQuirkNegativeLineInlineSize(t *testing.T) {
+	const page = lineHeightQuirkHead + `<div id=t style="direction:rtl"><span style="margin:0 -9px 0 -4px"><i id=a class=o></i></span></div>`
+	elements := []string{"a", "t"}
+	const want = `a=806,0 3x3 t=0,0 800x0`
+	checkQuirksPage(t, "quirks", "", page, elements, want)
+	checkQuirksPage(t, "limited-quirks", limitedQuirksDoctype, page, elements, want)
 }
 
 func TestLineHeightQuirkListItem(t *testing.T) {
