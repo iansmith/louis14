@@ -142,6 +142,7 @@ const (
 func emphasisMarkPage(font, mark string) string {
 	return `<!DOCTYPE html><meta charset="utf-8"><style>
 	@font-face { font-family: half; src: url("Ahem.ttf"); size-adjust: 50% }
+	@font-face { font-family: spaces; src: url("LiberationSerif-Regular.ttf"); unicode-range: U+20 }
 	body { margin: 0 }
 	div { position: absolute; top: 0; left: 0; font: ` + font + `; color: transparent;
 		font-variant-caps: small-caps; text-emphasis: '` + mark + `' black }
@@ -182,8 +183,10 @@ func TestSmallCaps_EmphasisMark(t *testing.T) {
 // descent of the font they are drawn in (Font::EmphasisMarkAscent and
 // EmphasisMarkDescent, platform/fonts/font.cc:334-348 @
 // feb46ee808abee961e9321277b70b55697d3f8ad), which the face's size-adjust does not
-// make smaller. want is where Chrome 159 paints the marks and the line's box.
-func TestSmallCaps_EmphasisMarkMetricsWithSizeAdjust(t *testing.T) {
+// make smaller and which need not be the primary font of the text. The rectangles
+// are where Chrome 159 paints the marks and the line's box.
+func TestSmallCaps_EmphasisMarkMetrics(t *testing.T) {
+	const otherPrimaryFont = "font-family: spaces, Ahem; " // the marks are in Ahem
 	for _, tt := range []struct {
 		style      string
 		marks, box image.Rectangle
@@ -193,6 +196,8 @@ func TestSmallCaps_EmphasisMarkMetricsWithSizeAdjust(t *testing.T) {
 		{sidewaysText, image.Rect(60, 0, 100, 120), image.Rect(0, 0, 100, 120)},
 		{sidewaysText + "text-emphasis-position: under left; ", image.Rect(0, 0, 40, 120), image.Rect(0, 0, 100, 120)},
 		{uprightText, image.Rect(60, 0, 100, 120), image.Rect(0, 0, 100, 120)},
+		{sidewaysText + otherPrimaryFont, image.Rect(80, 20, 120, 160), image.Rect(0, 0, 120, 180)},
+		{uprightText + otherPrimaryFont, image.Rect(80, 20, 120, 228), image.Rect(0, 0, 120, 248)},
 	} {
 		img := render.RenderPage(t, emphasisMarkPage("80px/80px half; background: yellow; "+tt.style, "1"), 400, 300)
 		if got := pixelBounds(img, func(c color.RGBA) bool { return c.R < 128 }); got != tt.marks {
