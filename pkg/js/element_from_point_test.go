@@ -2,8 +2,10 @@ package js
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"louis14/pkg/layout"
 	"louis14/pkg/render"
@@ -80,6 +82,74 @@ var elementFromPointGaps = map[string]string{
 	"polygon() with evenodd": "d d",
 	// The clip of a positioned box does not clip the fixed boxes in it.
 	"fixed box in a clip": "f f",
+	// The transform property of a <clipPath> does not apply, only its attribute.
+	"clipPath with a CSS transform": "d body",
+	// A <clipPath> with a display attribute of none still clips.
+	`clipPath with display="none"`: "body",
+	// The parser drops the shapes xywh(), rect() and path(), and the reference
+	// boxes such as padding-box.
+	"clip-path xywh()": "d d",
+	// A negative center of a circle() or an ellipse() counts as not set, and
+	// their side keywords and the edge offsets of their centers are not
+	// implemented.
+	"clip-path circle() with a negative center": "body d",
+	"clip-path circle(farthest-side)":           "body",
+	// The boxes of flex items are in the order of the document, not in that of
+	// their order properties.
+	"overlapping flex items with order": "a",
+	// The clip-path of a box in columns applies to each fragment by itself.
+	"clip-path of a box in two columns": "m",
+	// The parser keeps a declaration of clip-rule with an invalid value.
+	"invalid clip-rule": "d",
+	// Only clip-path references count for a cycle of <clipPath>s, not one through
+	// a pattern, a mask, a marker or a filter.
+	"cycle through a pattern": "d d body d e body body e",
+}
+
+// elementsFromPoints returns the names of what document.elementFromPoint
+// returns for the points of c.
+func elementsFromPoints(t *testing.T, c elementFromPointCase) []string {
+	t.Helper()
+	page := elementFromPointStyle + c.HTML
+	if !c.Quirks {
+		page = "<!DOCTYPE html>" + page
+	}
+	points, err := json.Marshal(c.Points)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := parseHTMLAt(t, scenarioDocumentURL, page)
+	doc.Scripts = append(doc.Scripts, strings.Replace(elementFromPointScript, "POINTS", string(points), 1))
+
+	layoutPass := func() *layout.LayoutEngine {
+		le := layout.NewLayoutEngine(800, 600)
+		le.SetHideScrollbars(true)
+		le.Layout(doc)
+		return le
+	}
+	engine := New()
+	engine.SetHitTest(render.HitTest)
+	engine.setLayoutPasses(layoutPass(), layoutPass)
+	if err := executeWithin(t, engine, doc, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	names := strings.Fields(documentElement(doc.Root).Attributes["data-names"])
+	if len(names) != len(c.Points) {
+		t.Fatalf("got the elements %q for %d points", names, len(c.Points))
+	}
+	return names
+}
+
+// check compares names, what document.elementFromPoint returned for the points of
+// c, with what Chrome 159 returns.
+func (c *elementFromPointCase) check(t *testing.T, names []string) {
+	t.Helper()
+	for i, p := range c.Points {
+		if names[i] != p[2] {
+			t.Errorf("elementFromPoint(%v, %v) = %s, Chrome 159 has %s", p[0], p[1], names[i], p[2])
+		}
+	}
 }
 
 // document.elementFromPoint returns the element Chrome 159 returns, for boxes
@@ -92,45 +162,53 @@ func TestElementFromPoint(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
-			page := elementFromPointStyle + c.HTML
-			if !c.Quirks {
-				page = "<!DOCTYPE html>" + page
-			}
-			points, err := json.Marshal(c.Points)
-			if err != nil {
-				t.Fatal(err)
-			}
-			doc := parseHTMLAt(t, scenarioDocumentURL, page)
-			doc.Scripts = append(doc.Scripts, strings.Replace(elementFromPointScript, "POINTS", string(points), 1))
-
-			newEngine := func() *layout.LayoutEngine {
-				le := layout.NewLayoutEngine(800, 600)
-				le.SetHideScrollbars(true)
-				return le
-			}
-			first := newEngine()
-			first.Layout(doc)
-			engine := New()
-			engine.SetHitTest(render.HitTest)
-			if _, err := engine.ExecuteWithLayout(doc, first, newEngine); err != nil {
-				t.Fatal(err)
-			}
-
-			names := strings.Fields(documentElement(doc.Root).Attributes["data-names"])
-			if len(names) != len(c.Points) {
-				t.Fatalf("got the elements %q for %d points", names, len(c.Points))
-			}
+			names := elementsFromPoints(t, c)
 			if gap, ok := elementFromPointGaps[c.Name]; ok {
 				if got := strings.Join(names, " "); got != gap {
 					t.Errorf("got the elements %q, want the %q of elementFromPointGaps, or Chrome 159's and no entry there", got, gap)
 				}
 				return
 			}
-			for i, p := range c.Points {
-				if names[i] != p[2] {
-					t.Errorf("elementFromPoint(%v, %v) = %s, Chrome 159 has %s", p[0], p[1], names[i], p[2])
-				}
+			c.check(t, names)
+		})
+	}
+}
+
+// The time to test a point against <clipPath>s that refer to each other does not
+// grow with the number of paths through them. The points are from Chrome 159,
+// those of the second page from one with 12 links: Chrome's time doubles with
+// each link.
+func TestElementFromPointManyClipPaths(t *testing.T) {
+	const box = `<div id=d style="clip-path:url(#c0);width:100px;height:100px"></div>`
+	var all, chain strings.Builder
+	const n, links = 12, 32
+	for i := range n {
+		fmt.Fprintf(&all, `<clipPath id=c%d>`, i)
+		for j := range n {
+			if j != i {
+				fmt.Fprintf(&all, `<rect width=%d height=5 clip-path="url(#c%d)"></rect>`, 100-i, j)
 			}
+		}
+		fmt.Fprintf(&all, `<rect y=10 width=%d height=40 clip-path="url(#c%d)"></rect></clipPath>`, 100-i, (i+1)%n)
+	}
+	for i := range links {
+		link := fmt.Sprintf(`<rect width=100 height=50 clip-path="url(#c%d)"></rect>`, i+1)
+		fmt.Fprintf(&chain, `<clipPath id=c%d>%s%s</clipPath>`, i, link, link)
+	}
+	fmt.Fprintf(&chain, `<clipPath id=c%d><rect width=50 height=50></rect></clipPath>`, links)
+
+	for _, c := range []elementFromPointCase{{
+		Name:   "12 clipPaths that all refer to each other",
+		HTML:   all.String(),
+		Points: [][3]any{{50, 2, "d"}, {50, 20, "d"}, {95, 20, "body"}, {89, 20, "d"}, {88, 20, "d"}, {87, 20, "d"}},
+	}, {
+		Name:   "32 clipPaths that each refer to the next twice",
+		HTML:   chain.String(),
+		Points: [][3]any{{25, 20, "d"}, {75, 20, "body"}, {50, 20, "d"}},
+	}} {
+		t.Run(c.Name, func(t *testing.T) {
+			c.HTML = `<svg width=0 height=0 style="position:absolute">` + c.HTML + `</svg>` + box
+			c.check(t, elementsFromPoints(t, c))
 		})
 	}
 }
