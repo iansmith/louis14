@@ -33,16 +33,18 @@ type InlineItemResult struct {
 	// (InlineItemResult::has_only_pre_wrap_trailing_spaces,
 	// core/layout/inline/inline_item_result.h:171 @ a9f50e52 and @ feb46ee8).
 	hasOnlyPreWrapTrailingSpaces bool
-	// expansions is where justification widened the text, in the order it was
-	// given out (LineInfo.justify); InlineSize includes it.
-	expansions []textExpansion
+	// spacingBefore is the space justification put on the line-left side of an
+	// atomic inline or a ruby column; InlineSize includes it (InlineItemResult::
+	// spacing_before, set by justifyResults).
+	spacingBefore float64
 	// TextStart and TextEnd are the portion of text used (may be a
 	// sub-range of the InlineItem if broken mid-item).
 	TextStart int
 	TextEnd   int
 	// shapeResult is the shape result of the text from TextStart to TextEnd,
-	// with its letter-spacing and word-spacing and without its hyphen; nil for tabs and on a
-	// line that is broken quickly to size its block to min-content
+	// with its letter-spacing and word-spacing and, once the line is justified,
+	// its expansion, without its hyphen; nil on a line that is broken quickly to
+	// size its block to min-content
 	// (InlineItemResult::shape_result, core/layout/inline/
 	// inline_item_result.h:130 @ a9f50e52 and @ feb46ee8).
 	shapeResult *text.ShapeResultView
@@ -172,36 +174,33 @@ func (r *InlineItemResult) advance() float64 {
 // shape_result_view.cc:383 @ a9f50e52, :397 @ feb46ee8); tabs and line breaks
 // have none.
 func (r *InlineItemResult) usedFonts() []string {
-	if r.shapeResult == nil {
+	if r.shapeResult == nil || r.Item.isTab() {
 		return nil
 	}
 	return r.shapeResult.UsedFonts()
 }
 
-// fragmentShapeResult is the shape result a text fragment keeps of the text
-// of r from offset start to end: the part of r's result, which a fragment
-// shows with no soft hyphens, at offsets from 0. Blink's fragment has r's
-// ShapeResultView itself, at the offsets of the text content
-// (LogicalLineItem::shape_result, core/layout/inline/logical_line_item.h:233 @
-// a9f50e52 and @ feb46ee8); louis14's fragments are cut into pieces that have
-// their own text (TextContent). Tabs have no result in r and are shaped here.
-func (r *InlineItemResult) fragmentShapeResult(textContent string, start, end int, fonts text.FontConfig) *text.ShapeResult {
-	laid := textContent[start:end]
-	if r.shapeResult == nil {
-		return textShapeResult(shownText(laid), r.EffectiveStyle(), r.Item.BidiLevel, fonts)
-	}
-	segments := []text.ShapeResultViewSegment{{Result: text.CreateEmptyShapeResult(r.Item.TextShapeResult)}}
+// fragmentShapeResult is the shape result the text fragment of r keeps: r's,
+// without the soft hyphens, which a fragment does not show (shown is its text),
+// at offsets from 0.
+// Blink's fragment has r's ShapeResultView itself, at the offsets of the text
+// content (LogicalLineItem::shape_result, core/layout/inline/
+// logical_line_item.h:233 @ a9f50e52 and @ feb46ee8); louis14's fragments have
+// their own text (TextContent).
+func (r *InlineItemResult) fragmentShapeResult(textContent, shown string, fonts text.FontConfig) *text.ShapeResult {
+	start, end := r.TextStart, r.TextEnd
+	segments := []text.ShapeResultViewSegment{{Result: text.CreateEmptyShapeResult(r.shapeResult)}}
 	for start < end {
-		shown := strings.IndexRune(textContent[start:end], text.SoftHyphen)
-		if shown < 0 {
-			shown = end - start
+		n := strings.IndexRune(textContent[start:end], text.SoftHyphen)
+		if n < 0 {
+			n = end - start
 		}
-		if shown > 0 {
-			segments = append(segments, text.ShapeResultViewSegment{Result: r.shapeResult, StartIndex: start, EndIndex: start + shown})
+		if n > 0 {
+			segments = append(segments, text.ShapeResultViewSegment{Result: r.shapeResult, StartIndex: start, EndIndex: start + n})
 		}
-		start += shown + utf8.RuneLen(text.SoftHyphen)
+		start += n + utf8.RuneLen(text.SoftHyphen)
 	}
-	return coverText(text.NewShapeResultView(segments...).CreateShapeResult(), shownText(laid), r.EffectiveStyle(), fonts)
+	return coverText(text.NewShapeResultView(segments...).CreateShapeResult(), shown, r.EffectiveStyle(), fonts)
 }
 
 // shapeResultPart is the part of result, that of a text fragment, for content,
@@ -254,7 +253,9 @@ func coverText(result *text.ShapeResult, content string, style *css.Style, fonts
 }
 
 // widthInResult is the inline size of the text from offset start to end in
-// result.
+// result, by the positions of its characters, whether the edges are safe to
+// break or not (ShapeResult::CachedWidth, platform/fonts/shaping/
+// shape_result.cc:2364 @ a9f50e52, :2649 @ feb46ee8).
 func widthInResult(result *text.ShapeResult, start, end int) float64 {
 	result.EnsurePositionData()
 	return result.CachedWidth(start, end).Float64()

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/geometry/layoutunit"
 
@@ -46,11 +47,14 @@ type ShapeResultGlyph struct {
 	// OffsetY is the distance down the line from the top of the glyph's cell
 	// to its baseline. Where ApplyTextAutoSpacing puts a spacing before the
 	// first character, the offset of its glyphs along the line is that spacing
-	// instead, which mazarin does not know, and the other one is 0.
+	// instead, and the other one is 0; expansion before the glyph (spacingBefore)
+	// is added to it. mazarin knows of neither.
 	OffsetX, OffsetY float64
-	// spacing is how much of Advance is letter-spacing and word-spacing
-	// (ApplySpacing). No Blink analog: nothing there needs the two apart.
-	spacing float64
+	// spacing is how much of Advance is space after the glyph: letter-spacing,
+	// word-spacing and the expansion of a justified line. spacingBefore is how
+	// much of it is expansion before the glyph. No Blink analog: nothing there
+	// needs them apart.
+	spacing, spacingBefore float64
 }
 
 // ShapeResultRun is a stretch of text shaped with one font: Blink's
@@ -114,8 +118,8 @@ func newShapeResult(startIndex, numCharacters int, direction geometry.Direction)
 // CreateEmptyShapeResult returns a result of other's direction with no
 // characters, to copy ranges of other to (ShapeResult::CreateEmpty, shaping/
 // shape_result.h:141-143 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func CreateEmptyShapeResult(other *ShapeResult) *ShapeResult {
-	return newShapeResult(0, 0, other.direction)
+func CreateEmptyShapeResult(other ShapeResultSource) *ShapeResult {
+	return newShapeResult(0, 0, other.Direction())
 }
 
 // computeGlyphPositions sets the run's width and whether each of its glyphs
@@ -174,40 +178,165 @@ func isCursiveScript(script language.Script) bool {
 // IsCursiveScriptCharacter reports whether c is a letter of a script whose
 // letters letter-spacing does not part.
 func IsCursiveScriptCharacter(c rune) bool {
-	return isCursiveScript(language.LookupScript(c))
+	// Below the Arabic block is likely a common case.
+	return c >= 0x600 && isCursiveScript(language.LookupScript(c))
 }
 
-// ApplySpacing adds spacing to the advance of the last glyph of each
-// cluster, in visual order, and adds up the widths again. The spacing's
-// text has a glyph's character at its CharacterIndex plus textStartOffset.
-// It drops the position data: the Cached functions need EnsurePositionData
-// again. A result, and a sub-range of it, is spaced only once; as in Blink,
-// the result of a view (ShapeResultView.CreateShapeResult) does not keep
-// that mark (ShapeResult::ApplySpacing and ApplySpacingOrExpansion,
-// shaping/shape_result.cc:1171 and :1116 @
+// applySpacingOrExpansion adds to the advance of the last glyph of each
+// cluster, in visual order, what spacing has for it, and adds up the widths
+// again: the expansion of a line of text-justify method, or without one the
+// letter-spacing and word-spacing. The spacing's text has a glyph's character
+// at its CharacterIndex plus textStartOffset. What goes before the character
+// also moves the glyph. It returns what the last cluster has after it, and
+// drops the position data: the Cached functions need EnsurePositionData again.
+//
+// A result, and a sub-range of it, is spaced only once; as in Blink, the result
+// of a view (ShapeResultView.CreateShapeResult) does not keep that mark
+// (ShapeResult::ApplySpacingOrExpansion, shaping/shape_result.cc:1116-1169 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func (r *ShapeResult) ApplySpacing(spacing *ShapeResultSpacing, textStartOffset int) {
+func (r *ShapeResult) applySpacingOrExpansion(spacing *ShapeResultSpacing, method *css.TextJustify, textStartOffset int) (after float64) {
 	if r.isAppliedSpacing {
 		panic("text: spacing applied twice to a shape result")
 	}
 	r.isAppliedSpacing = true
 	total := 0.0
 	for i := range r.Runs {
-		run := &r.Runs[i]
+		run := r.visualRun(i)
 		cursive := isCursiveScript(run.script)
 		for j := range run.Glyphs {
-			g := &run.Glyphs[j]
-			if j+1 < len(run.Glyphs) && run.Glyphs[j+1].CharacterIndex == g.CharacterIndex {
+			if !run.isLastGlyphOfCluster(j) {
 				continue
 			}
-			g.spacing = spacing.ComputeSpacing(g.CharacterIndex+textStartOffset, cursive)
-			g.Advance += g.spacing
+			index := run.Glyphs[j].CharacterIndex + textStartOffset
+			before := 0.0
+			if method != nil {
+				before, after = spacing.ComputeExpansion(*method, index)
+			} else {
+				after = spacing.ComputeSpacing(index, cursive)
+			}
+			run.addSpacingAfter(j, after)
+			if before != 0 {
+				r.addSpacingBefore(run, j, before)
+			}
 		}
 		run.Width = sumAdvances(run.Glyphs)
 		total += run.Width
 	}
 	r.Width = total
 	r.characterPosition = nil
+	return after
+}
+
+// isLastGlyphOfCluster reports whether glyph i is the rightmost of its cluster.
+func (r *ShapeResultRun) isLastGlyphOfCluster(i int) bool {
+	return i+1 == len(r.Glyphs) || r.Glyphs[i+1].CharacterIndex != r.Glyphs[i].CharacterIndex
+}
+
+// addSpacingAfter adds spacing to the advance of glyph i, after the glyph.
+func (r *ShapeResultRun) addSpacingAfter(i int, spacing float64) {
+	r.Glyphs[i].spacing += spacing
+	r.Glyphs[i].Advance += spacing
+}
+
+// addSpacingBefore adds spacing to the advance of glyph i of run, before the
+// glyph.
+func (r *ShapeResult) addSpacingBefore(run *ShapeResultRun, i int, spacing float64) {
+	g := &run.Glyphs[i]
+	g.spacingBefore += spacing
+	g.Advance += spacing
+	if run.isHorizontal() {
+		g.OffsetX += spacing
+	} else {
+		g.OffsetY += spacing
+		r.hasVerticalOffsets = true
+	}
+}
+
+// ApplySpacing adds the letter-spacing and word-spacing of spacing to the result
+// (ShapeResult::ApplySpacing, shaping/shape_result.cc:1171-1179 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (r *ShapeResult) ApplySpacing(spacing *ShapeResultSpacing, textStartOffset int) {
+	r.applySpacingOrExpansion(spacing, nil, textStartOffset)
+}
+
+// ApplyExpansion adds the expansion of spacing for the result's characters, in a
+// line of text-justify method, and returns what is after the last one
+// (ShapeResult::ApplyExpansion, shaping/shape_result.cc:1181-1189 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (r *ShapeResult) ApplyExpansion(method css.TextJustify, spacing *ShapeResultSpacing, textStartOffset int) (after float64) {
+	return r.applySpacingOrExpansion(spacing, &method, textStartOffset)
+}
+
+// ApplyLeadingExpansion adds expansion at the left of the result, before its
+// first glyph (ShapeResult::ApplyLeadingExpansion, shaping/shape_result.cc:
+// 1191-1226 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (r *ShapeResult) ApplyLeadingExpansion(expansion float64) {
+	if expansion <= 0 {
+		return
+	}
+	for i := range r.Runs {
+		run := r.visualRun(i)
+		for j := range run.Glyphs {
+			if run.isLastGlyphOfCluster(j) {
+				r.addSpacingBefore(run, j, expansion)
+				r.widen(run, expansion)
+				return
+			}
+		}
+	}
+}
+
+// ApplyTrailingExpansion adds expansion at the right of the result, after its
+// last glyph (ShapeResult::ApplyTrailingExpansion, shaping/shape_result.cc:
+// 1228-1249 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (r *ShapeResult) ApplyTrailingExpansion(expansion float64) {
+	if expansion <= 0 {
+		return
+	}
+	for i := len(r.Runs) - 1; i >= 0; i-- {
+		if run := r.visualRun(i); len(run.Glyphs) > 0 {
+			run.addSpacingAfter(len(run.Glyphs)-1, expansion)
+			r.widen(run, expansion)
+			return
+		}
+	}
+}
+
+// widen makes run, and so the result, wider by the expansion of a glyph.
+func (r *ShapeResult) widen(run *ShapeResultRun, expansion float64) {
+	run.Width += expansion
+	r.Width += expansion
+	r.characterPosition = nil
+}
+
+// CreateForTabulationCharacters returns the shape result of length tabs from
+// startIndex: one goes to its tab stop, first wide, which is the leftmost, and
+// each of the others is as wide as the stops are apart, interval. Their glyph is
+// the first one of space, the result of a space in the font of the tabs
+// (ShapeResult::CreateForTabulationCharacters, shaping/shape_result.cc:1897-1943
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2093-2139 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, which works the widths out itself).
+func CreateForTabulationCharacters(space *ShapeResult, direction geometry.Direction, first, interval float64, startIndex, length int) *ShapeResult {
+	r := newShapeResult(startIndex, length, direction)
+	run := ShapeResultRun{StartIndex: startIndex, NumCharacters: length, RTL: r.isRTL(), Glyphs: make([]ShapeResultGlyph, length), script: language.Common}
+	glyph := uint32(0)
+	if space.NumGlyphs() > 0 {
+		run.FontPath, glyph = space.Runs[0].FontPath, space.Runs[0].Glyphs[0].Glyph
+	}
+	advance := inlineLayoutUnitFromFloatRound(first)
+	for i := range run.Glyphs {
+		if i == 1 {
+			advance = inlineLayoutUnitFromFloatRound(interval)
+		}
+		index := startIndex + i
+		if run.RTL {
+			index = startIndex + length - 1 - i
+		}
+		run.Glyphs[i] = ShapeResultGlyph{Glyph: glyph, CharacterIndex: index, Advance: advance}
+		run.Width += advance
+	}
+	r.Runs, r.Width = []ShapeResultRun{run}, run.Width
+	return r
 }
 
 // SnappedWidth is the result's width as layout uses it
@@ -285,15 +414,17 @@ var emphasisMarkFontPaths sync.Map
 // ShapeResultCluster is a cluster of a shape result: the smallest group of
 // characters and glyphs that shaping does not break down further. Start and
 // End are byte offsets of the shaped text, Advance the sum of the glyphs'
-// advances, Spacing how much of that is letter-spacing and word-spacing
-// (ShapeResult.ApplySpacing), OffsetY the first glyph's
-// (ShapeResultGlyph.OffsetY), FontPath the font of the run the cluster is in.
+// advances, Spacing and SpacingBefore how much of that is space on the right and
+// on the left of the glyphs (ShapeResult.ApplySpacing and ApplyExpansion),
+// OffsetY the first glyph's (ShapeResultGlyph.OffsetY), FontPath the font of the
+// run the cluster is in.
 type ShapeResultCluster struct {
-	Start, End int
-	Advance    float64
-	Spacing    float64
-	OffsetY    float64
-	FontPath   string
+	Start, End    int
+	Advance       float64
+	Spacing       float64
+	SpacingBefore float64
+	OffsetY       float64
+	FontPath      string
 }
 
 // Clusters returns the result's clusters in the text's order, whatever the
@@ -323,11 +454,12 @@ func (r *ShapeResultRun) appendClusters(clusters []ShapeResultCluster) []ShapeRe
 			if clusters[n-1].Start == g.CharacterIndex {
 				clusters[n-1].Advance += g.Advance
 				clusters[n-1].Spacing += g.spacing
+				clusters[n-1].SpacingBefore += g.spacingBefore
 				continue
 			}
 			clusters[n-1].End = g.CharacterIndex
 		}
-		clusters = append(clusters, ShapeResultCluster{Start: g.CharacterIndex, End: r.EndIndex(), Advance: g.Advance, Spacing: g.spacing, OffsetY: g.OffsetY, FontPath: r.FontPath})
+		clusters = append(clusters, ShapeResultCluster{Start: g.CharacterIndex, End: r.EndIndex(), Advance: g.Advance, Spacing: g.spacing, SpacingBefore: g.spacingBefore, OffsetY: g.OffsetY, FontPath: r.FontPath})
 	}
 	return clusters
 }

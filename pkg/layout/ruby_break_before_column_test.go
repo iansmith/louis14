@@ -23,7 +23,8 @@ const wideAnnotationRuby = `<ruby><span id="a">X</span><rt style="font-size:0"><
 //
 // Each case is in a `font: 16px/1 Ahem` block. The ruby column is 336 wide
 // (its annotation holds a 336px block) in an 80px block, and #a, its
-// 16px base, is centered in it: 160 from the column's start.
+// 16px base, is centered in it. Its text has the insets with it
+// (applyLeftAndRightExpansion), so its box starts where the column does.
 func TestRubyColumn_NoBreakAfterOpeningPunctuation(t *testing.T) {
 	const ruby = wideAnnotationRuby
 	for _, tc := range []struct {
@@ -32,21 +33,21 @@ func TestRubyColumn_NoBreakAfterOpeningPunctuation(t *testing.T) {
 	}{
 		// "XX" / "(" and the column: the line breaks at the space, and the
 		// column starts after the bracket.
-		{"bracket before the ruby", `<div style="width:80px">XX (` + ruby + `)</div>`, 16 + 160},
+		{"bracket before the ruby", `<div style="width:80px">XX (` + ruby + `)</div>`, 16},
 		// No opportunity between a letter and the bracket either (LB30).
-		{"bracket glued to a word", `<div style="width:80px">XX(` + ruby + `)</div>`, 48 + 160},
+		{"bracket glued to a word", `<div style="width:80px">XX(` + ruby + `)</div>`, 48},
 		// Nothing on the line can break: all of it overflows on one line.
-		{"bracket glued to the line's text", `<div style="width:80px">(` + ruby + `</div>`, 16 + 160},
+		{"bracket glued to the line's text", `<div style="width:80px">(` + ruby + `</div>`, 16},
 		// After a column with ruby-text, the text before the next column
 		// is the first one's base, not its annotation: after a hyphen the
 		// column starts a line (CanBreakAfterRubyColumn,
 		// line_breaker.cc:3640-3665 @ a9f50e52).
-		{"bracket ends the annotation before", `<div style="width:80px"><ruby>X-<rt>(</rt></ruby>` + ruby + `</div>`, 160},
+		{"bracket ends the annotation before", `<div style="width:80px"><ruby>X-<rt>(</rt></ruby>` + ruby + `</div>`, 0},
 		// Two bases that are letters have no opportunity between them, as
 		// the letters of one word: the second column stays on the line.
-		{"letters end the base before", `<div style="width:80px"><ruby>XX<rt>x</rt></ruby>` + ruby + `</div>`, 32 + 160},
+		{"letters end the base before", `<div style="width:80px"><ruby>XX<rt>x</rt></ruby>` + ruby + `</div>`, 32},
 		// A space before the ruby is an opportunity: the column starts a line.
-		{"space before the ruby", `<div style="width:80px">XX ` + ruby + `</div>`, 160},
+		{"space before the ruby", `<div style="width:80px">XX ` + ruby + `</div>`, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := rubyPageRects(t, tc.body)

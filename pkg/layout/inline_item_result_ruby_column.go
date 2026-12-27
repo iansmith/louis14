@@ -85,6 +85,18 @@ type InlineItemResultRubyColumn struct {
 	// them: the column's InlineItemResult is resultInlineSize(InlineSize)
 	// wide, and its content starts baseInlineStartMargin before it.
 	baseInlineStartMargin, baseInlineEndMargin float64
+
+	// lastBaseGlyphSpacing is the space justification left on the right of the
+	// base's last glyph, which the annotation is not centred over
+	// (InlineItemResultRubyColumn::last_base_glyph_spacing, set by
+	// justifyResults).
+	lastBaseGlyphSpacing float64
+	// baseInsets is the space ruby-align leaves on the left and the right of
+	// the base in the column, for expandRubyBases (LogicalRubyColumn::
+	// base_insets, set by PlaceRubyColumn, core/layout/inline/
+	// logical_line_builder.cc:630-633 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	baseInsets struct{ left, right float64 }
 }
 
 // resultInlineSize is the inline size of the InlineItemResult of a column

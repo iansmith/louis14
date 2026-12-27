@@ -34,14 +34,14 @@ func TestFirstLineStyle_RubyColumn(t *testing.T) {
 		colors map[string]string
 	}{
 		{"first and second line", ruby("1", "") + `<br>` + ruby("2", ""),
-			map[string]fragRect{"b1": {0, 0, 16, 16}, "t1": {4, 16, 8, 8}, "t2": {4, 24, 8, 8}, "b2": {0, 32, 16, 16}},
+			map[string]fragRect{"b1": {0, 0, 16, 16}, "t1": {0, 16, 16, 8}, "t2": {0, 24, 16, 8}, "b2": {0, 32, 16, 16}},
 			map[string]string{"b1": "orange", "t1": "orange", "b2": "green", "t2": "green"}},
 		// The ruby's own declaration outranks the value it would inherit
 		// from the ::first-line (LayoutObject::FirstLineStyleWithoutFallback,
 		// third_party/blink/renderer/core/layout/layout_object.cc:4386-4404
 		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		{"declared on the ruby", ruby("1", "ruby-position:over;color:blue"),
-			map[string]fragRect{"t1": {4, 0, 8, 8}, "b1": {0, 8, 16, 16}},
+			map[string]fragRect{"t1": {0, 0, 16, 8}, "b1": {0, 8, 16, 16}},
 			map[string]string{"b1": "blue", "t1": "blue"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

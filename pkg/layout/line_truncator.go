@@ -452,22 +452,10 @@ func (t *LineTruncator) keptRange(child *LogicalLineItem, clusters []int, n int)
 
 // keptInlineSize is the inline size of the text truncating child to n clusters
 // keeps, in the shape result of child, which is without the scale text-fit
-// paints child at (see TruncateText). Tabs keep the widths their place on the
-// line gave them: only the leftmost of them, in either direction of the text,
-// can have another width than the tab stops are apart (see
-// LineBreaker.tabsSize), and a left-to-right line keeps the left end of child.
+// paints child at (see TruncateText).
 func (t *LineTruncator) keptInlineSize(child *LogicalLineItem, clusters []int, n int) float64 {
-	interval := child.Fragment.TabStopInterval
-	switch {
-	case !child.InlineItem.isTab():
-		from, to := t.keptRange(child, clusters, n)
-		return child.Fragment.TextFitScale.withoutPaintTimeScale().apply(widthInResult(child.Fragment.TextShapeResult, from, to))
-	case n == 0:
-		return 0
-	case t.lineDirection == DirectionLTR || n == len(clusters):
-		return child.InlineSize - float64(len(clusters)-n)*interval
-	}
-	return float64(n) * interval
+	from, to := t.keptRange(child, clusters, n)
+	return child.Fragment.TextFitScale.withoutPaintTimeScale().apply(widthInResult(child.Fragment.TextShapeResult, from, to))
 }
 
 // OffsetToFit returns how many clusters of child, counted from the line's start

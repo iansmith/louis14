@@ -159,7 +159,7 @@ func TestTextOnLineEndsWithHyphenString(t *testing.T) {
 // them.
 func TestDecorationsOfJustifiedHyphenatedLine(t *testing.T) {
 	root := layoutRootTestHTML(t, ahemBlockPage(`width:100px;text-align:justify;text-decoration:underline`,
-		"x x&shy;yyyyyyyy"))
+		"x <b>x</b>&shy;yyyyyyyy"))
 	parts := 0
 	for _, b := range collectTextBoxes(root, nil) {
 		if b.Y != 0 {

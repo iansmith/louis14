@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"louis14/pkg/html"
 	"louis14/pkg/text"
@@ -76,11 +77,12 @@ func rounded(v, parts float64) string {
 	return strconv.FormatFloat(math.Round(v*parts)/parts+0, 'f', -1, 64)
 }
 
-// characterExtent is a character, its line's position across the lines, and where
-// it is along the line.
+// characterExtent is a character with the marks after it, its line's position
+// across the lines, and where it is along the line. Its glyph is before past
+// start, and glyph wide without any spacing.
 type characterExtent struct {
-	text                string
-	line, start, extent float64
+	text                               string
+	line, start, extent, before, glyph float64
 }
 
 // charactersIn returns the characters of the text boxes in m, from m's own
@@ -95,6 +97,11 @@ func charactersIn(m *Box) []characterExtent {
 			line, start = -b.X, b.Y-m.Y
 		}
 		for _, c := range charactersOf(b, vertical) {
+			if c.extent == 0 || c.text[0] >= '0' && c.text[0] <= '9' {
+				continue
+			}
+			first, _ := utf8.DecodeRuneInString(c.text)
+			c.text = characterNotation.Replace(string(first))
 			c.line, c.start = line, start+c.start
 			characters = append(characters, c)
 		}
@@ -115,20 +122,23 @@ func charactersOf(b *Box, vertical bool) []characterExtent {
 		if vertical {
 			extent = b.Height
 		}
-		return []characterExtent{{text: b.Text, extent: extent}}
+		return []characterExtent{{text: b.Text, extent: extent, glyph: extent}}
 	}
+	scale := b.TextFitScale.Factor()
 	ends := text.GraphemeClusterEnds(b.Text)
 	positions := b.TextShapeResult.CaretPositionsForOffsets(append([]int{0}, ends...), ends)
-	var characters []characterExtent
+	before, spacing := map[int]float64{}, map[int]float64{}
+	for _, c := range b.TextShapeResult.Clusters() {
+		before[c.Start] = c.SpacingBefore * scale
+		spacing[c.Start] = (c.SpacingBefore + c.Spacing) * scale
+	}
+	characters := make([]characterExtent, len(ends))
 	start := 0
 	for i, end := range ends {
-		first := []rune(b.Text[start:end])[0]
+		from, to := positions[i]*scale, positions[i+1]*scale
+		extent := math.Abs(to - from)
+		characters[i] = characterExtent{text: b.Text[start:end], start: min(from, to), extent: extent, before: before[start], glyph: extent - spacing[start]}
 		start = end
-		from, to := positions[i]*b.TextFitScale.Factor(), positions[i+1]*b.TextFitScale.Factor()
-		if from == to || first >= '0' && first <= '9' {
-			continue
-		}
-		characters = append(characters, characterExtent{text: characterNotation.Replace(string(first)), start: min(from, to), extent: math.Abs(to - from)})
 	}
 	return characters
 }
@@ -331,6 +341,7 @@ func TestJustification_Ruby(t *testing.T) {
 		{"width:400px", `<r>xxxx|字字</r>`, "字@0+50 字@50+30 | x@0+20 x@20+20 x@40+20 x@60+20"},
 		{"width:400px", `<r>xxxxxxxx|字字</r>`, "字@0+120 字@120+40 | x@0+20 x@20+20 x@40+20 x@60+20 x@80+20 x@100+20 x@120+20 x@140+20"},
 		{"width:400px", `<r>xxxx|x x</r>`, "x@0+25 _@25+30 x@55+25 | x@0+20 x@20+20 x@40+20 x@60+20"},
+		{"width:400px;white-space:pre-wrap", `<r>xxxxxx|x x </r>`, "x@0+30 _@30+40 x@70+20 _@90+30 | x@0+20 x@20+20 x@40+20 x@60+20 x@80+20 x@100+20"},
 		{"width:400px", `<r ruby-align:space-between>字字|xxxx</r>`, "x@0+20 x@20+20 x@40+20 x@60+20 | 字@0+60 字@60+20"},
 		{"width:400px", `<r ruby-align:start>字字|xxxx</r>`, "x@0+20 x@20+20 x@40+20 x@60+20 | 字@0+20 字@20+60"},
 		{"width:400px", `<r ruby-align:center>字字|xxxx</r>`, "x@0+20 x@20+20 x@40+20 x@60+20 | 字@0+40 字@40+40"},

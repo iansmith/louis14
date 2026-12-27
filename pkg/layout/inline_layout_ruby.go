@@ -2,7 +2,6 @@ package layout
 
 import (
 	"math"
-	"strings"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -71,6 +70,85 @@ func surfaceSubLineOOFCandidates(
 	}
 }
 
+// alignRubyColumns aligns the base and annotation lines of the ruby columns of
+// line in their columns, in the order of its text: the base by insets that
+// expandRubyBases applies, as its results are reordered with the line's first
+// (LogicalLineBuilder::PlaceRubyColumn and PlaceRubyAnnotation, core/layout/
+// inline/logical_line_builder.cc:555-680 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). blockTextAlign is the block's
+// text-align, isBidiEnabled its InlineItemsData's, and availableInline the size
+// of the line.
+func (line *LineInfo) alignRubyColumns(textContent, blockTextAlign string, isBidiEnabled bool, availableInline float64) {
+	mayBeOnEdge := !isBidiEnabled &&
+		(line.TextAlign == "justify" || line.IsLastLine && blockTextAlign == "justify")
+	line.Width += line.alignRubyColumnsIn(line.Results, textContent, mayBeOnEdge, availableInline)
+}
+
+// alignRubyColumnsIn is alignRubyColumns for results, those of the line or of a
+// ruby base or annotation of it. mayBeOnEdge is false for the results of an
+// annotation. It returns by how much it widened them.
+func (line *LineInfo) alignRubyColumnsIn(results []InlineItemResult, textContent string, mayBeOnEdge bool, availableInline float64) (added float64) {
+	for i := range results {
+		r := &results[i]
+		column := r.RubyColumn
+		if column == nil {
+			continue
+		}
+		base := column.BaseLine
+		onStartEdge, onEndEdge := false, false
+		available := column.InlineSize - r.spacingBefore
+		annotationAvailable := available - column.lastBaseGlyphSpacing
+		if mayBeOnEdge {
+			lineStart, _ := line.inflowStartOffset()
+			start, ok := base.inflowStartOffset()
+			onStartEdge = ok && start == lineStart
+			if line.TextAlign == "justify" {
+				lineEnd, ok := line.inflowEndOffset(true)
+				onEndEdge = ok && base.endTextOffset == lineEnd
+				if onStartEdge && onEndEdge && column.InlineSize > base.Width {
+					// The only item of the line is a base-shorter ruby, which
+					// ApplyJustification does not widen.
+					grown := availableInline - column.InlineSize
+					r.growRubyColumn(grown)
+					added += grown
+					available, annotationAvailable = availableInline, availableInline
+				}
+			}
+		}
+		insets := &column.baseInsets
+		insets.left, insets.right = ApplyRubyAlign(available, onStartEdge, onEndEdge, base, textContent)
+		insets.left += r.spacingBefore
+
+		base.Width += line.alignRubyColumnsIn(base.Results, textContent, mayBeOnEdge, availableInline)
+		if grown := base.Width - column.InlineSize; grown > 0 {
+			r.growRubyColumn(grown)
+			added += grown
+		}
+
+		for _, annotation := range column.AnnotationLines {
+			left, right := ApplyRubyAlign(annotationAvailable, false, false, annotation, textContent)
+			annotation.Width += annotation.alignRubyColumnsIn(annotation.Results, textContent, false, 0)
+			expandRubyBases(annotation.Results)
+			applyLeftAndRightExpansion(left, right, annotation)
+		}
+	}
+	return added
+}
+
+// expandRubyBases widens the first and the last item of the base of each ruby
+// column in results by its insets, once they are in visual order; the columns
+// of a base come after the one they are in (LogicalLineBuilder::CreateLine,
+// core/layout/inline/logical_line_builder.cc:187-203 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func expandRubyBases(results []InlineItemResult) {
+	for i := range results {
+		if column := results[i].RubyColumn; column != nil {
+			applyLeftAndRightExpansion(column.baseInsets.left, column.baseInsets.right, column.BaseLine)
+			expandRubyBases(column.BaseLine.Results)
+		}
+	}
+}
+
 // rubyColumnEmitter is what emitting the ruby columns of a line needs from
 // the line: where its ruby lines are, its size and baseline, and the line
 // box the fragments go in. no Blink analog: Blink's LogicalLineBuilder adds
@@ -89,9 +167,7 @@ type rubyColumnEmitter struct {
 	// TextStart/TextEnd offsets index directly into it.
 	textContent string
 	// textOffsets gives where each item of a text node starts in its text.
-	textOffsets nodeTextOffsets
-	// blockStyle is the outer InlineItemsData.ContainerStyle.
-	blockStyle      *css.Style
+	textOffsets     nodeTextOffsets
 	wdm             WritingDirectionMode
 	fonts           text.FontConfig
 	centralBaseline bool
@@ -162,8 +238,10 @@ func (p subLinePlacement) paintGroup(g *InlineItem) *InlineItem {
 // ruby text too: its ruby line is placed from the line's base baseline like
 // the others (RubyBlockPositionCalculator.PlaceLines).
 //
-// A sub-line narrower than the column is aligned in it by ApplyRubyAlign,
-// each with its own line style.
+// A sub-line narrower than the column is aligned in it already
+// (LineInfo.alignRubyColumns): its first and last items are wider by the space
+// beside it. spacingBefore is the space justification put before the column,
+// which its annotations start after and its base has in its insets.
 //
 // emphasisColumn is the column the text-emphasis marks of the items around
 // this column clear (RubyBlockPositionCalculator.matchedColumn), nil for a
@@ -173,33 +251,23 @@ func (p subLinePlacement) paintGroup(g *InlineItem) *InlineItem {
 // RubyBlockPositionCalculator step for the Blink flow).
 func (c rubyColumnEmitter) emitRubyColumnFragments(
 	column *InlineItemResultRubyColumn,
-	columnInlineOffset float64,
+	columnInlineOffset, spacingBefore float64,
 	base subLinePlacement,
 	relativeOffset LogicalOffset,
 	emphasisColumn *LogicalRubyColumn,
 ) (firstItemRelativeOffset LogicalOffset) {
-	// The base line is aligned in the column by its ruby-align
-	// (blink::LogicalLineBuilder::PlaceRubyColumn, third_party/blink/
-	// renderer/core/layout/inline/logical_line_builder.cc:582-585 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 never treats it as
-	// on a line edge: PlaceRubyColumn sets on_start_edge / on_end_edge only
-	// for a justified outer line (:556-580), which is not ported, and never
-	// for a column in a ruby line.
-	//
 	// relativeOffset is that of the inline boxes the column is in. The
 	// annotation lines start with the offset at the base's first item
 	// (emitSubLineTextFragments), which is the result: the first item of
 	// this base is that of a base it starts too.
 	firstItemRelativeOffset = relativeOffset
 	if column.BaseLine != nil {
-		lineLeft, _, expansion := ApplyRubyAlign(column.InlineSize, false, false, column.BaseLine, c.textContent)
 		firstItemRelativeOffset = subLineEmitter{
 			rubyColumnEmitter: c,
 			subLinePlacement:  base,
-			justifyExpansion:  expansion,
 			relativeOffset:    relativeOffset,
 			emphasisColumn:    c.rbpc.matchedColumn(emphasisColumn, column),
-		}.emitSubLineTextFragments(column.BaseLine, columnInlineOffset+lineLeft)
+		}.emitSubLineTextFragments(column.BaseLine, columnInlineOffset)
 	}
 
 	for i, anno := range column.AnnotationLines {
@@ -219,11 +287,6 @@ func (c rubyColumnEmitter) emitRubyColumnFragments(
 		// The ruby line's metrics toward the block-start, which is
 		// line-under in flipped lines.
 		annotationAscent, _ := c.wdm.lineToBlock(rubyLine.metrics.Ascent, rubyLine.metrics.Descent)
-		// Each annotation line is aligned in the column by its own style
-		// (blink::LogicalLineBuilder::PlaceRubyAnnotation,
-		// logical_line_builder.cc:643-649, :667-668 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), never on a line edge.
-		lineLeft, _, expansion := ApplyRubyAlign(column.InlineSize, false, false, anno, c.textContent)
 		// The line's first item is the ruby-text box's open tag.
 		var outerGroup *InlineItem
 		if len(anno.Results) > 0 {
@@ -253,9 +316,8 @@ func (c rubyColumnEmitter) emitRubyColumnFragments(
 				atomicBaseline:     annotationBlockTop + annotationAscent,
 				rubyTextOuterGroup: outerGroup,
 			},
-			justifyExpansion: expansion,
-			relativeOffset:   firstItemRelativeOffset,
-		}.emitSubLineTextFragments(anno, columnInlineOffset+lineLeft)
+			relativeOffset: firstItemRelativeOffset,
+		}.emitSubLineTextFragments(anno, columnInlineOffset+spacingBefore)
 	}
 	return firstItemRelativeOffset
 }
@@ -281,9 +343,6 @@ type openSubLineBox struct {
 type subLineEmitter struct {
 	rubyColumnEmitter
 	subLinePlacement
-	// justifyExpansion is the per-space-character inline expansion applied
-	// for ruby-align: space-between / space-around.
-	justifyExpansion float64
 	// relativeOffset is the sum of the relative offsets of the inline boxes
 	// open at the current item, the ones the sub-line starts in included:
 	// createLineBoxEx's relativeOffset for a ruby line.
@@ -388,8 +447,6 @@ func (e subLineEmitter) emitSubLineTextFragments(subLine *LineInfo, inlineOrigin
 				e.relativeOffset = outer
 			}
 			inlinePos += r.InlineSize
-		case InlineItemRubyLinePlaceholder, InlineItemCloseRubyColumn:
-			// Zero-width markers — no glyph contribution, no advance.
 		case InlineItemOpenRubyColumn:
 			// A ruby in this ruby line: its base's items are items of this
 			// line, placed as this line's are, and its annotations go on
@@ -405,6 +462,7 @@ func (e subLineEmitter) emitSubLineTextFragments(subLine *LineInfo, inlineOrigin
 				columnRelativeOffset := e.emitRubyColumnFragments(
 					r.RubyColumn,
 					inlinePos+r.RubyColumn.lineLeftMargin(subLine.BaseDirection),
+					r.spacingBefore,
 					e.subLinePlacement,
 					e.relativeOffset,
 					e.emphasisColumn,
@@ -418,7 +476,7 @@ func (e subLineEmitter) emitSubLineTextFragments(subLine *LineInfo, inlineOrigin
 			// Floats and out-of-flow boxes in a ruby line are not rendered
 			// here, but their inline size is already in the column width,
 			// so advance the cursor to keep later fragments correctly
-			// placed.
+			// placed. A placeholder has the size ruby-align gave it.
 			inlinePos += r.InlineSize
 		}
 	}
@@ -449,7 +507,9 @@ func (e subLineEmitter) emitSubLineTextFragments(subLine *LineInfo, inlineOrigin
 // reordering.
 func (e subLineEmitter) placeAtomicInline(r *InlineItemResult, inlinePos float64) float64 {
 	// Ruby lines are placed in logical order (they are not bidi-reordered),
-	// so the inline-start margin always leads.
+	// so the inline-start margin always leads. Justification's space comes
+	// after it (LogicalLineBuilder::PlaceAtomicInline, inline/
+	// logical_line_builder.cc:487-489 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 	inlinePos += r.Margins.InlineStart
 	if r.LayoutResult != nil {
 		var blockPos float64
@@ -461,7 +521,7 @@ func (e subLineEmitter) placeAtomicInline(r *InlineItemResult, inlinePos float64
 		relativeOffset := e.relativeOffsetIn(r.Item.Style)
 		r.LayoutResult.Fragment.PaintGroup = r.Item.EnclosingPaintGroup
 		r.LayoutResult.Fragment.itemResult = r
-		offset := LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos}
+		offset := LogicalOffset{InlineOffset: inlinePos + r.spacingBefore, BlockOffset: blockPos}
 		e.lineBox.AddChild(LogicalLineItem{
 			Fragment:       r.LayoutResult.Fragment,
 			InlineItem:     e.lineItem(r.Item),
@@ -476,8 +536,8 @@ func (e subLineEmitter) placeAtomicInline(r *InlineItemResult, inlinePos float64
 	return inlinePos + r.InlineSize + r.Margins.InlineEnd
 }
 
-// emitTextItem emits the fragment(s) for one InlineItemText result and returns
-// the advanced inline cursor.
+// emitTextItem emits the fragment of one InlineItemText result, or one for each
+// of its orientation segments, and returns the advanced inline cursor.
 func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) float64 {
 	laid := e.textContent[r.TextStart:r.TextEnd]
 	if len(laid) == 0 {
@@ -505,29 +565,12 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 		return inlinePos + r.InlineSize
 	}
 
-	shown := r.fragmentShapeResult(e.textContent, r.TextStart, r.TextEnd, e.fonts)
+	shown := r.fragmentShapeResult(e.textContent, content, e.fonts)
 
-	// ruby-align space-between/space-around: split at spaces, expand each.
-	if e.justifyExpansion > 0 && strings.Contains(content, " ") {
-		return e.emitJustifiedText(r, shown, content, inlinePos, blockPos, textHeight, parentNode)
-	}
-
-	e.addText(r, shown, content, 0, r.InlineSize, textHeight, parentNode, LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos})
-	return inlinePos + r.InlineSize
-}
-
-// addText adds the fragment of content, a part of what the text item result r
-// shows, whose shape result is shown, that starts at its offset from, or one
-// for each of its orientation segments.
-func (e subLineEmitter) addText(r InlineItemResult, shown *text.ShapeResult, content string, from int, size, textHeight float64, parentNode *html.Node, offset LogicalOffset) {
-	laid := e.textContent[r.TextStart:r.TextEnd]
+	offset := LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos}
 	offsets := e.textOffsets.of(r.Item, r.TextStart, r.TextEnd)
-	style := r.EffectiveStyle()
-	// Those of the whole item, whichever part content is.
 	annotationMetrics := textEmphasisAnnotationMetrics(&r, e.wdm, e.fonts, e.emphasisColumn)
-	tabInterval := tabStopInterval(&r, e.blockStyle, e.fonts)
-	shapeResult := shapeResultPart(shown, content, from, style, e.fonts)
-	for _, segment := range segmentFontOrientation(content, size, style, shapeResult, r.Item.BidiLevel, e.fonts) {
+	for _, segment := range segmentFontOrientation(content, r.InlineSize, style, shown, r.Item.BidiLevel, e.fonts) {
 		frag := &PhysicalFragment{
 			Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
 				InlineSize: segment.size,
@@ -543,59 +586,11 @@ func (e subLineEmitter) addText(r InlineItemResult, shown *text.ShapeResult, con
 			Style:             segment.style,
 			WritingDirection:  e.wdm,
 			AnnotationMetrics: annotationMetrics,
-			TabStopInterval:   tabInterval,
 		}
-		frag.setTextRange(offsets, laid, from+segment.start, from+segment.start+len(segment.text))
+		frag.setTextRange(offsets, laid, segment.start, segment.start+len(segment.text))
 		e.lineBox.AddChild(LogicalLineItem{Fragment: frag, InlineItem: e.lineItem(r.Item), Offset: LogicalOffset{InlineOffset: offset.InlineOffset + segment.offset, BlockOffset: offset.BlockOffset}, RelativeOffset: e.relativeOffset, InlineSize: segment.size})
 	}
-}
-
-// emitJustifiedText emits one text run split at spaces, expanding each space by
-// justifyExpansion (ruby-align space-between/space-around). Mirrors the
-// justify-expansion path in createLineBoxEx applied to ruby sub-lines.
-//
-// The run keeps the width the column was sized from: the pieces and spaces
-// are placed at the offsets their text has within the unexpanded run and
-// together span r.InlineSize, so the run grows by its expansion and nothing
-// else. Blink likewise adds the expansion to the item's shape result and
-// inline size and shapes nothing again (blink::JustifyResults,
-// third_party/blink/renderer/core/layout/inline/justification_utils.cc:
-// 115-178 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; text items :122-132).
-func (e subLineEmitter) emitJustifiedText(r InlineItemResult, shown *text.ShapeResult, content string, inlinePos, blockPos, textHeight float64, parentNode *html.Node) float64 {
-	// offsetAt is where byte k of content starts in the unexpanded run.
-	offsetAt := func(k int) float64 {
-		if k <= 0 {
-			return 0
-		}
-		if k >= len(content) {
-			return r.InlineSize
-		}
-		return min(widthInResult(shown, 0, k), r.InlineSize)
-	}
-	// pos is the unexpanded offset of the next fragment, expanded the
-	// expansion of the spaces emitted so far. emit adds content up to byte
-	// end as one fragment.
-	pos, expanded := 0.0, 0.0
-	emit := func(fragmentText string, end int, expansion float64) {
-		next := offsetAt(end)
-		size := next - pos + expansion
-		e.addText(r, shown, fragmentText, end-len(fragmentText), size, textHeight, parentNode, LogicalOffset{InlineOffset: inlinePos + pos + expanded, BlockOffset: blockPos})
-		pos, expanded = next, expanded+expansion
-	}
-	for start := 0; start < len(content); {
-		space := strings.IndexByte(content[start:], ' ')
-		if space < 0 {
-			emit(content[start:], len(content), 0)
-			break
-		}
-		space += start
-		if space > start {
-			emit(content[start:space], space, 0)
-		}
-		emit(" ", space+1, e.justifyExpansion)
-		start = space + 1
-	}
-	return inlinePos + r.InlineSize + expanded
+	return inlinePos + r.InlineSize
 }
 
 // emitInlineBox pops the innermost open box and, if inlineBoxPaintsOrContains,

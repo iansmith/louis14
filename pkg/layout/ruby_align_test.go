@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"louis14/pkg/css"
+	"louis14/pkg/geometry/layoutunit"
 )
 
 // rubyAlignMarks is an annotation of three 10px inline-blocks separated by
@@ -137,23 +137,25 @@ func TestRubyBaseLine_RubyAlignIgnoresRubyText(t *testing.T) {
 	}
 }
 
-// TestApplyRubyAlign_LineEdges covers the branches of ApplyRubyAlign that
-// inline layout does not reach yet, because it never reports a ruby line as
-// on a line edge and does not reorder ruby lines for bidi: the line-edge
-// insets (https://drafts.csswg.org/css-ruby/#line-edge) and `start` in a
+// TestApplyRubyAlign_LineEdges covers the insets of a ruby line on an edge of a
+// justified line (https://drafts.csswg.org/css-ruby/#line-edge) and `start` in a
 // right-to-left line. Expected values follow blink::ApplyRubyAlign
 // (third_party/blink/renderer/core/layout/inline/ruby_utils.cc:629-718 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) as read, not measured in Chrome.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) as read; TestJustification_Ruby has
+// such lines as Chrome lays them out.
 //
 // The line is "a b": 60px wide in a 160px column, one opportunity, so a ruby
 // base's inset is 100 / 2 and the space takes the other 50.
 func TestApplyRubyAlign_LineEdges(t *testing.T) {
 	const textContent = "a b"
+	fonts := notoSerifFonts(t)
+	registerTestFont(t, fonts, "Ahem", "Ahem.ttf")
 	line := func(rubyAlign string, dir Direction) *LineInfo {
-		style := css.NewStyle()
-		style.Set("ruby-align", rubyAlign)
+		style := newFontTestStyle(fonts, map[string]string{"font-family": "Ahem", "font-size": "20px", "ruby-align": rubyAlign})
 		l := &LineInfo{
-			Results:             []InlineItemResult{{Item: &InlineItem{Type: InlineItemText, Style: style}, TextStart: 0, TextEnd: len(textContent)}},
+			Results: []InlineItemResult{{Item: &InlineItem{Type: InlineItemText, Style: style}, TextStart: 0, TextEnd: len(textContent),
+				InlineSize: 60, shapeResult: textShapeResult(textContent, style, 0, fonts).View()}},
+			HasContent:          true,
 			Width:               60,
 			LineStyle:           style,
 			IsRubyBase:          true,
@@ -178,9 +180,10 @@ func TestApplyRubyAlign_LineEdges(t *testing.T) {
 		{"start, rtl", line("start", DirectionRTL), false, false, 100, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			left, right, expands := ApplyRubyAlign(160, tc.onStart, tc.onEnd, tc.line, textContent)
-			if left != tc.left || right != tc.right || expands != tc.expands {
-				t.Errorf("got (%v, %v, %v), want (%v, %v, %v)", left, right, expands, tc.left, tc.right, tc.expands)
+			left, right := ApplyRubyAlign(160, tc.onStart, tc.onEnd, tc.line, textContent)
+			expands := tc.line.Results[0].InlineSize - 60
+			if left != tc.left || right != tc.right || expands != tc.expands || tc.line.Width != 60+expands {
+				t.Errorf("got (%v, %v), widened by %v to %v, want (%v, %v), widened by %v", left, right, expands, tc.line.Width, tc.left, tc.right, tc.expands)
 			}
 		})
 	}
@@ -226,7 +229,9 @@ func TestRubyBaseLine_RubyAlignReadsOnlyTheRuby(t *testing.T) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); it does not measure the text
 // again. With the initial ruby-align the line is inset equally on both
 // sides, so the marks before and after the text are equally far from the
-// column's edges.
+// column's edges, but for the 1/64px that the LayoutUnits of the line's items
+// can lack: Chrome 159 has the line with letter-spacing 6.65625px from the start
+// and 6.671875px from the end.
 func TestRubyAnnotationLine_JustifiedTextKeepsItsWidth(t *testing.T) {
 	marks := func(text string) string { return rubyIB("p", 10, 10, "") + text + rubyIB("q", 10, 10, "") }
 	for _, tc := range []struct {
@@ -250,7 +255,7 @@ func TestRubyAnnotationLine_JustifiedTextKeepsItsWidth(t *testing.T) {
 				t.Fatalf("want one box each for #p and #q, got %v and %v", r["p"], r["q"])
 			}
 			before, after := tc.start(r["p"][0]), 160-tc.end(r["q"][0])
-			if before <= 0 || math.Abs(before-after) > 1e-6 {
+			if before <= 0 || math.Abs(before-after) > layoutunit.Epsilon {
 				t.Errorf("inset before the line %v, after it %v: want them equal and positive", before, after)
 			}
 		})

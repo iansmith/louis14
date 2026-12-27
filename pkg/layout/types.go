@@ -225,10 +225,10 @@ type Box struct {
 	// when non-nil. Forwarded from PhysicalFragment.AppliedTextDecorations.
 	AppliedTextDecorations []css.AppliedTextDecoration
 
-	// IsFirstTextOnLine, IsLastTextOnLine and TabStopInterval are forwarded
-	// from PhysicalFragment.
+	// IsFirstTextOnLine and IsLastTextOnLine are forwarded from
+	// PhysicalFragment.
 	IsFirstTextOnLine, IsLastTextOnLine bool
-	TabStopInterval                     float64
+	TabStopInterval                     float64 // to go with its last reader
 
 	// HasCollapsedBorders is forwarded from PhysicalFragment.HasCollapsedBorders.
 	HasCollapsedBorders bool

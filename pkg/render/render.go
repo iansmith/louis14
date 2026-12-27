@@ -4823,8 +4823,8 @@ func shapeResultCovers(result *text.ShapeResult, n int) bool {
 
 // shapeResultHasAdvances reports whether box's shape result has the advances of
 // box's text as they are painted. It has not when it is no result of this text,
-// that of a box which is not a fragment's, or when there is a tab in it, whose
-// glyph has no tab stop (drawTextWithTabs; T6 shapes tabs).
+// that of a box which is not a fragment's, or when there is a tab in it: tabs
+// draw nothing, and are as wide as layout made them (measureTextPart).
 func shapeResultHasAdvances(box *layout.Box) bool {
 	return box.TextShapeResult != nil && shapeResultCovers(box.TextShapeResult, len(box.Text)) && !strings.Contains(box.Text, "\t")
 }
@@ -5100,8 +5100,11 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 	segs, selectionOnly := r.computeSelectionSegments(box)
 	// Flow controls need only selection painting (TextFragmentPainter::Paint,
 	// core/paint/text_fragment_painter.cc:399-407 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if isFlowControl(box) && !slices.ContainsFunc(segs, selectionSegment.selected) {
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and tabs that take no room
+	// have no ink to be in the cull rect (BoxFragmentPainter::PaintTextItem,
+	// core/paint/box_fragment_painter.cc:2183-2191 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	if isFlowControl(box) && (layer.decorationInlineSize() <= 0 || !slices.ContainsFunc(segs, selectionSegment.selected)) {
 		return
 	}
 	if len(segs) == 1 && !segs[0].highlighted() {
@@ -5838,11 +5841,12 @@ func (r *Renderer) usedFontUnderlineThickness(layer *PaintLayer) func(decorating
 }
 
 // drawTextRunsWithSpacing draws str on dc with its baseline origin at (x,
-// baselineY) and layer's letter-spacing and word-spacing in it (spacedPieces);
+// baselineY) and the space between its characters in it (spacedPieces);
 // measureSegmentAdvance is its advance.
 func (r *Renderer) drawTextRunsWithSpacing(dc textshape.DrawContext, str string, fontID int32, x, baselineY float64, layer *PaintLayer) {
 	pieces := layer.spacedPieces(str)
 	for i, piece := range pieces {
+		x += piece.before
 		r.drawTextRuns(dc, piece.text, fontID, x, baselineY, piece.inputs)
 		if i < len(pieces)-1 {
 			x += r.measureTextStr(piece.text, fontID, piece.inputs) + piece.spacing
@@ -5851,8 +5855,7 @@ func (r *Renderer) drawTextRunsWithSpacing(dc textshape.DrawContext, str string,
 }
 
 // measureSegmentAdvance is the advance of str along its line as the string paths
-// draw it, the letter-spacing and word-spacing after its last character
-// included.
+// draw it, the space before its first character and after its last included.
 func (r *Renderer) measureSegmentAdvance(str string, fontID int32, layer *PaintLayer) float64 {
 	if str == "" {
 		return 0
@@ -5865,13 +5868,22 @@ func (r *Renderer) measureSegmentAdvance(str string, fontID int32, layer *PaintL
 	}
 	var total float64
 	for _, piece := range layer.spacedPieces(str) {
-		total += r.measureTextStr(piece.text, fontID, piece.inputs) + piece.spacing
+		total += piece.before + r.measureTextStr(piece.text, fontID, piece.inputs) + piece.spacing
 	}
 	return total
 }
 
-// measureTextPart is measureSegmentAdvance of the text of part (textPart).
+// measureTextPart is measureSegmentAdvance of the text of part (textPart). Tabs
+// are as wide as layout made them.
 func (r *Renderer) measureTextPart(part PaintLayer, fontID int32) float64 {
+	if box := part.Box; isFlowControl(box) && box.TextShapeResult != nil {
+		var width float64
+		tabs, _ := clustersBetween(box.TextShapeResult, part.textStart, part.textStart+len(box.Text))
+		for _, c := range tabs {
+			width += c.Advance
+		}
+		return width
+	}
 	return r.measureSegmentAdvance(part.visualText(part.Box.Text), fontID, &part)
 }
 
@@ -5905,8 +5917,8 @@ type uprightCluster struct {
 // advances — those of the shape result Blink paints
 // (HarfBuzzGetGlyphVerticalAdvance,
 // platform/fonts/shaping/harfbuzz_face.cc:359-372 @
-// 5992657f556bcd9d207a4aca187488462f027cab) — and the letter-spacing and
-// word-spacing after it (spacingOf). A cluster is one cell whatever its
+// 5992657f556bcd9d207a4aca187488462f027cab) — and the space at
+// its sides (sidesSpacingOf). A cluster is one cell whatever its
 // characters: a ligature, or a letter with its combining marks.
 //
 // str is the fragment's text or a part of it as the string path draws it
@@ -5924,7 +5936,7 @@ type uprightCluster struct {
 // (text.Font.MeasureTextVertical), the glyphs never paint past the layout box.
 func uprightVerticalClusters(layer *PaintLayer, str string, font *text.Font) []uprightCluster {
 	logical, textStart := layer.logicalText(str), layer.textStart
-	spacing := func(int, int) float64 { return 0 } // in the result's advances already
+	var sides func(start, end int) (before, after float64) // nil for the result's, whose advances have it already
 	var cells []text.ShapeResultCluster
 	ok := false
 	if shaped := layer.shapeResultOf(str); shaped != nil && shaped.HasVerticalOffsets() {
@@ -5935,13 +5947,18 @@ func uprightVerticalClusters(layer *PaintLayer, str string, font *text.Font) []u
 		if in := layer.stringInputs(str); in.shaped != nil {
 			features = in.shaped.AppendHanKerningFeatures(features, logical, textStart, false, false)
 		}
-		_, spacing = layer.spacingOf(str)
+		sides = layer.sidesSpacingOf(str, logical)
 		cells, textStart = font.ShapeUprightVertical(logical, layer.FontSize, features).Clusters(), 0
 	}
 	clusters := make([]uprightCluster, len(cells))
 	for i, c := range cells {
 		start, end := c.Start-textStart, c.End-textStart
-		clusters[i] = uprightCluster{text: logical[start:end], advance: c.Advance + spacing(start, end), offsetY: c.OffsetY, fontPath: c.FontPath}
+		clusters[i] = uprightCluster{text: logical[start:end], advance: c.Advance, offsetY: c.OffsetY, fontPath: c.FontPath}
+		if sides != nil {
+			before, after := sides(start, end)
+			clusters[i].advance += before + after
+			clusters[i].offsetY += before
+		}
 	}
 	if layer.isRightToLeft() {
 		slices.Reverse(clusters)
@@ -6686,6 +6703,7 @@ func (r *Renderer) drawTextSmallCaps(dc textshape.DrawContext, layer *PaintLayer
 	smallShift := math.Round(float64(r.dc.GetFontMetrics(fontID).Ascent-r.dc.GetFontMetrics(smallFontID).Ascent) / 64)
 
 	for _, c := range layer.spacedClusters(str) {
+		x += c.before
 		// A tab advances to its stop, as drawTextWithTabs has it.
 		if c.first == '\t' {
 			x += tabAdvance(x-lineStart, r.tabStopIntervalPx(layer, fontID))
@@ -6708,7 +6726,7 @@ func (r *Renderer) drawTextSmallCaps(dc textshape.DrawContext, layer *PaintLayer
 // tab-size as an explicit length uses that length directly; tab-size as a
 // bare number is that many space-character widths (CSS Text 3 §4.2).
 // Only an ellipsis is drawn with it: other tabs are fragments of their own, as
-// wide as layout made them (Box.TabStopInterval).
+// wide as layout made them (Box.TextShapeResult).
 func (r *Renderer) tabStopIntervalPx(layer *PaintLayer, fontID int32) float64 {
 	tabSizeVal := layer.TabSize
 	var tabStopPx float64

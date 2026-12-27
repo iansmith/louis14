@@ -70,7 +70,19 @@ func IsDefaultIgnorable(c rune) bool {
 // TreatAsZeroWidthSpaceInComplexScript it calls (platform/text/character.h:
 // 194-197 and :169-175 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func TreatAsZeroWidthSpace(c rune) bool {
-	return c == '\f' || c == '\r' || c == '\uFFFC' || IsDefaultIgnorable(c)
+	return c == '\f' || c == '\r' || c == objectReplacementCharacter || IsDefaultIgnorable(c)
+}
+
+// objectReplacementCharacter stands for an atomic inline in the text of a line.
+const objectReplacementCharacter = '\uFFFC'
+
+// IsCjkIdeographOrSymbol reports whether c is an ideograph, a kana or a symbol
+// of East Asian text, on both sides of which a justified line can be expanded.
+// Mirrors unicode::IsCjkIdeographOrSymbol (platform/text/character.h:110-113 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func IsCjkIdeographOrSymbol(c rune) bool {
+	// Below U+02C7 is likely a common case.
+	return c >= 0x2C7 && unicode.Is(cjkIdeographOrSymbol, c)
 }
 
 // isUnicodeVariationSelector reports whether c is a variation selector: one

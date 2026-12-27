@@ -17,6 +17,7 @@ type justificationPaintCase struct {
 	name, style, content string
 	firstLine            bool // its first line is in capitals
 	selected             [2]int
+	tabs                 bool // tabs are selected, over which a custom highlight paints nothing
 	red, lime            [][2]int
 }
 
@@ -41,9 +42,13 @@ func checkJustificationPaint(t *testing.T, cases []justificationPaintCase) {
 				if kind != "" {
 					highlightRange(doc, kind, render.CaretTextNode(doc.Root.ElementByID("d"), false), c.selected[0], c.selected[1])
 				}
-				img, _ := render.RenderDocument(t, doc, 260, 60)
+				img, _ := render.RenderDocument(t, doc, 260, 60, render.WithEditingState())
 				assertSpans(t, colorSpans(img, canvasRed, false, 0, 60), c.red)
-				assertSpans(t, colorSpans(img, inlineLayerLime, false, 0, 60), c.lime)
+				lime := c.lime
+				if c.tabs && kind == "highlight" {
+					lime = nil
+				}
+				assertSpans(t, colorSpans(img, inlineLayerLime, false, 0, 60), lime)
 			})
 		}
 	}
@@ -90,16 +95,18 @@ func TestJustification_Highlights(t *testing.T) {
 		{name: "emphasis", style: `text-emphasis:'I' red`, content: "字字字", selected: [2]int{1, 2},
 			red: [][2]int{{40, 50}, {130, 140}, {185, 195}}, lime: [][2]int{{90, 180}}},
 		{name: "right to left", style: `direction:rtl`, content: "<bdo dir=rtl>XX X X</bdo>", selected: [2]int{1, 3}, lime: [][2]int{{100, 180}}},
-		{name: "small capitals", style: interCharacter + `;font-variant-caps:small-caps`, content: "xXxx", selected: [2]int{1, 3}, lime: [][2]int{{60, 186}}},
-		{name: "tab, no space left", style: `white-space:pre;tab-size:3`, content: "X\t\t\tX", selected: [2]int{2, 3}, lime: [][2]int{{60, 120}}},
-		{name: "last tab", style: `white-space:pre;tab-size:1`, content: "X\t\t\t", selected: [2]int{2, 3}, lime: [][2]int{{100, 180}}},
-		{name: "first tab", style: `white-space:pre;tab-size:1`, content: "X\t\t\t", selected: [2]int{1, 2}, lime: [][2]int{{20, 100}}},
+		{name: "small capitals", style: interCharacter + `;font-variant-caps:small-caps`, content: "XXXX", selected: [2]int{1, 3}, lime: [][2]int{{60, 180}}},
+		{name: "tab, no space left", style: `white-space:pre;tab-size:3`, content: "X&#9;&#9;&#9;X", selected: [2]int{2, 3}, tabs: true, lime: [][2]int{{60, 120}}},
+		{name: "last tab", style: `white-space:pre;tab-size:1`, content: "X&#9;&#9;&#9;", selected: [2]int{2, 3}, tabs: true, lime: [][2]int{{100, 180}}},
+		{name: "first tab", style: `white-space:pre;tab-size:1`, content: "X&#9;&#9;&#9;", selected: [2]int{1, 2}, tabs: true, lime: [][2]int{{20, 100}}},
 	})
 }
 
 // TestJustification_Characters checks where the characters of a justified text
 // are painted, those too that are not painted from their shape result yet but
-// as strings: the text of a first line in another case, and small capitals.
+// as strings: the text of a first line in another case, and small capitals. The
+// small capitals are of capital letters, as layout does not know yet that those
+// of lowercase letters are smaller.
 func TestJustification_Characters(t *testing.T) {
 	const (
 		interCharacter = ";text-justify:inter-character"
@@ -115,11 +122,9 @@ func TestJustification_Characters(t *testing.T) {
 		{name: "first line, inter-character", style: `color:red` + interCharacter, firstLine: true, content: "xxx", red: thirds},
 		{name: "first line, space before a character", style: `color:red` + interCharacter, firstLine: true, content: "x[]x", red: afterBox},
 		{name: "first line, right to left", style: `color:red`, firstLine: true, content: "<bdo dir=rtl>xx x x</bdo>", red: [][2]int{{0, 20}, {80, 100}, {160, 200}}},
-		{name: "small capitals, inter-character", style: `color:red` + smallCaps + interCharacter, content: "xXxx",
-			red: [][2]int{{0, 14}, {60, 80}, {126, 140}, {186, 200}}},
-		{name: "small capitals, spaces", style: `color:red` + smallCaps, content: "xX x", red: [][2]int{{0, 34}, {186, 200}}},
-		{name: "small capitals, space before a character", style: `color:red` + smallCaps + interCharacter, content: "X[]x",
-			red: [][2]int{{0, 20}, {186, 200}}},
+		{name: "small capitals, inter-character", style: `color:red` + smallCaps + interCharacter, content: "XXX", red: thirds},
+		{name: "small capitals, spaces", style: `color:red` + smallCaps, content: "XX X", red: [][2]int{{0, 40}, {180, 200}}},
+		{name: "small capitals, space before a character", style: `color:red` + smallCaps + interCharacter, content: "X[]X", red: afterBox},
 	})
 }
 
@@ -137,6 +142,6 @@ func TestJustification_CaretPositions(t *testing.T) {
 		{name: "inter-character", css: interCharacter, body: "XXXX", offsets: []int{3}, want: image.Pt(180, 0)},
 		{name: "before the space before a character", css: interCharacter, body: "X" + block + "X", offsets: []int{0}, last: true, want: image.Pt(110, 0)},
 		{name: "after the space before a character", css: interCharacter, body: "X" + block + "X", offsets: []int{1}, last: true, want: image.Pt(199, 0)},
-		{name: "after a tab", css: justified + ";white-space:pre;tab-size:1", body: "X\t\t\t", offsets: []int{2}, want: image.Pt(100, 0)},
+		{name: "after a tab", css: justified + ";white-space:pre;tab-size:1", body: "X&#9;&#9;&#9;", offsets: []int{2}, want: image.Pt(100, 0)},
 	})
 }

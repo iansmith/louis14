@@ -122,7 +122,7 @@ func TestLineTruncator_TruncateLine(t *testing.T) {
 		{
 			name: "a ruby base is a child the ellipsis can follow",
 			body: `pp<ruby>X<rt>Y</rt></ruby>pp`,
-			want: `"pp"@0+200 "X"@200+100 "Y"@225+50 "…"@300+100 ellipsis`,
+			want: `"pp"@0+200 "X"@200+100 "Y"@200+100 "…"@300+100 ellipsis`,
 		},
 		{
 			name: "the ellipsis is placed after the last child that fits",

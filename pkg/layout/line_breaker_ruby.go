@@ -40,9 +40,16 @@ func (lb *LineBreaker) CreateSubLineInfo(startIdx, endIdx int, disableTrailingWh
 	// (LineBreaker::PrepareNextLine, core/layout/inline/line_breaker.cc:
 	// 815-822 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	subLB.useFirstLineStyle = lb.useFirstLineStyle
+	// Tabs go to the stops of the block (:3606-3612 @ feb46ee8, which is not in
+	// a9f50e52).
+	subLB.tabStopOffset = lb.position + lb.appliedTextIndent + lb.tabStopOffset
 	subLB.disableTrailingWhitespaceCollapsing = disableTrailingWhitespaceCollapsing
 	sub := &LineInfo{}
 	subLB.NextLine(sub)
+	sub.endTextOffset = len(lb.itemsData.TextContent)
+	if endIdx < len(lb.itemsData.Items) {
+		sub.endTextOffset = lb.itemsData.Items[endIdx].StartOffset
+	}
 	return sub
 }
 

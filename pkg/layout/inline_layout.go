@@ -13,7 +13,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"unicode/utf8"
 )
 
 // atomicInlineBaseline returns the baseline (distance from the border-box
@@ -1330,11 +1329,23 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 				inflowTags[r.Item] = true
 			}
 		}
+		// The line is justified in logical order (InlineLayoutAlgorithm::
+		// ApplyTextAlign, inline/inline_layout_algorithm.cc:949-976 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad), and then its ruby
+		// columns are placed.
+		if line.TextAlign == "justify" {
+			space := lineAvailableInline - line.widthForAlignment()
+			_, line.isJustified = ApplyJustification(space, JustificationTargetNormal, &line, itemsData.TextContent)
+		}
+		if len(line.RubyColumns) > 0 {
+			line.alignRubyColumns(itemsData.TextContent, textAlign, itemsData.isBidiEnabled(), lineAvailableInline)
+		}
 		// Reorder line results from logical to visual order (UAX#9 L2)
 		// before positioning. Mirrors Blink's BidiReorder step in
 		// InlineLayoutAlgorithm::CreateLine.
 		ReorderLineVisual(line.Results, line.BaseDirection.level())
 		line.reorderRubyBases()
+		expandRubyBases(line.Results)
 		// In visual order, as PlaceFloatingObjects goes through line_box after
 		// BidiReorder: right to left, the last float pushed is placed first
 		// (inline/inline_layout_algorithm.cc:875-886 @ a9f50e52, :886-897 @
@@ -1351,9 +1362,6 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			}
 		}
 		placeInlineBoxEdges(line.Results, len(openInlineStack))
-		if line.TextAlign == "justify" {
-			line.justify(lineAvailableInline, itemsData.TextContent)
-		}
 		hasInflowOnLine := false
 		for i := range line.Results {
 			r := line.Results[i]
@@ -3144,8 +3152,7 @@ func createLineBoxEx(
 			// A text item of the line is the base of no ruby column with an
 			// annotation (emitRubyColumnFragments emits those).
 			annotationMetrics := textEmphasisAnnotationMetrics(r, wdm, fonts, nil)
-			tabInterval := tabStopInterval(r, itemsData.ContainerStyle, fonts)
-			emitSegment := func(segment orientationSegment, bidiLevel int, tds []css.AppliedTextDecoration, pieceInline, pieceOffset float64) *PhysicalFragment {
+			emitSegment := func(segment orientationSegment, bidiLevel int, tds []css.AppliedTextDecoration, size, offset float64) *PhysicalFragment {
 				inlineSize := scale.apply(segment.size)
 				frag := &PhysicalFragment{
 					Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
@@ -3163,31 +3170,24 @@ func createLineBoxEx(
 					WritingDirection:  wdm,
 					PaintGroup:        flPaintGroup(r.Item.EnclosingPaintGroup),
 					AnnotationMetrics: annotationMetrics,
-					TabStopInterval:   tabInterval,
 					itemResult:        r,
 				}
 				// LOU-149 Phase 4: stamp per-fragment decorating-box metadata so
 				// the painter draws a continuous line across bidi-split, line-
 				// wrapped, and nested-inline fragments instead of restarting at
 				// each fragment boundary.
-				frag.AppliedTextDecorations = segment.decorations(tds, pieceInline)
+				frag.AppliedTextDecorations = segment.decorations(tds, size)
 
 				lineBox.AddChild(LogicalLineItem{
 					Fragment:       frag,
 					InlineItem:     r.Item,
-					Offset:         LogicalOffset{InlineOffset: pieceOffset + scale.apply(segment.offset), BlockOffset: blockPos},
+					Offset:         LogicalOffset{InlineOffset: offset + scale.apply(segment.offset), BlockOffset: blockPos},
 					RelativeOffset: textRelativeOffset,
 					InlineSize:     inlineSize,
 				})
 				return frag
 			}
 			decorations := decoratingBoxMetadata[r.Item]
-
-			// Blink widens the glyphs' advances within the line's one shape
-			// result (JustifyResults, core/layout/inline/
-			// justification_utils.cc:115-178 @ a9f50e52, :116-179 @
-			// feb46ee8); louis14 draws each text fragment as it is shaped,
-			// so a justified item is a fragment for each piece.
 
 			// addUnshown adds a fragment of the text that shows nothing.
 			addUnshown := func(fragment PhysicalFragment, offset float64) {
@@ -3217,22 +3217,19 @@ func createLineBoxEx(
 			if r.hyphenLeft() {
 				emitHyphen()
 			}
-			for _, piece := range r.textPieces() {
-				// CSS Text 3 §5.2: a soft hyphen (U+00AD) does not show
-				// itself; where the line breaks at it, the hyphen follows.
-				laid := itemsData.TextContent[piece.start:piece.end]
-				offsets := textOffsets.of(r.Item, piece.start, piece.end)
-				content := shownText(laid)
-				if content == "" {
-					if laid != "" {
-						addUnshown(PhysicalFragment{TextNode: r.Item.Node, TextOffset: offsets}, inlinePos+scale.apply(piece.inlineOffset))
-					}
-					continue
-				}
-				tds := r.partDecorations(decorations, rStyle, piece.inlineOffset, piece.inlineSize)
-				shapeResult := r.fragmentShapeResult(itemsData.TextContent, piece.start, piece.end, fonts)
-				for _, segment := range segmentFontOrientation(content, piece.inlineSize, rStyle, shapeResult, r.Item.BidiLevel, fonts) {
-					frag := emitSegment(segment, r.Item.BidiLevel, tds, piece.inlineSize, inlinePos+scale.apply(piece.inlineOffset))
+			// CSS Text 3 §5.2: a soft hyphen (U+00AD) does not show itself;
+			// where the line breaks at it, the hyphen follows.
+			laid := itemsData.TextContent[r.TextStart:r.TextEnd]
+			offsets := textOffsets.of(r.Item, r.TextStart, r.TextEnd)
+			textOffset, textSize := r.textSpan()
+			textPos := inlinePos + scale.apply(textOffset)
+			if content := shownText(laid); content == "" {
+				addUnshown(PhysicalFragment{TextNode: r.Item.Node, TextOffset: offsets}, textPos)
+			} else {
+				tds := r.partDecorations(decorations, rStyle, textOffset, textSize)
+				shapeResult := r.fragmentShapeResult(itemsData.TextContent, content, fonts)
+				for _, segment := range segmentFontOrientation(content, textSize, rStyle, shapeResult, r.Item.BidiLevel, fonts) {
+					frag := emitSegment(segment, r.Item.BidiLevel, tds, textSize, textPos)
 					frag.setTextRange(offsets, laid, segment.start, segment.start+len(segment.text))
 				}
 			}
@@ -3247,7 +3244,6 @@ func createLineBoxEx(
 			// annotation contribution on each side (RubyBlockPositionCalculator
 			// adjusted it above in Step 1). See inline_layout_ruby.go.
 			if r.RubyColumn != nil {
-				r.RubyColumn.BaseLine.cutJustifiedText()
 				// The line's annotations of one level are one ruby line and
 				// share one baseline. The first level of a side sits on the
 				// em height of the base items of its ruby columns, measured
@@ -3264,7 +3260,6 @@ func createLineBoxEx(
 					maxAscent:       maxAscent,
 					textContent:     itemsData.TextContent,
 					textOffsets:     textOffsets,
-					blockStyle:      itemsData.ContainerStyle,
 					wdm:             wdm,
 					fonts:           fonts,
 					centralBaseline: centralBaseline,
@@ -3278,6 +3273,7 @@ func createLineBoxEx(
 				}.emitRubyColumnFragments(
 					r.RubyColumn,
 					inlinePos+r.RubyColumn.lineLeftMargin(line.BaseDirection),
+					r.spacingBefore,
 					subLinePlacement{
 						blockBaseline:  baseBlockBaseline,
 						atomicBaseline: baseBlockBaseline,
@@ -3313,6 +3309,11 @@ func createLineBoxEx(
 				// (InlineLayoutStateStack::ApplyBaselineShift). CSS 2.1 §10.8.1.
 				ascent := atomicInlineAscent(r, blockSize, wdm, centralBaseline)
 				blockPos := maxAscent - ascent + baselineShifts.result(i)
+				// Justification's space before the box comes after its
+				// margin (LogicalLineBuilder::PlaceAtomicInline, inline/
+				// logical_line_builder.cc:487-489 @
+				// feb46ee808abee961e9321277b70b55697d3f8ad).
+				offset := LogicalOffset{InlineOffset: inlinePos + r.spacingBefore, BlockOffset: blockPos}
 				// Atomic inlines composite inside the paint group of their
 				// nearest enclosing group inline, like text runs and floats.
 				// On a ::first-line with group opacity, the synthetic first-line
@@ -3330,12 +3331,11 @@ func createLineBoxEx(
 					Fragment:       r.LayoutResult.Fragment,
 					InlineItem:     r.Item,
 					LayoutResult:   r.LayoutResult,
-					Offset:         LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos},
+					Offset:         offset,
 					RelativeOffset: atomicRelativeOffset,
 					InlineSize:     r.InlineSize,
 				})
-				propagateAtomicInlineOOFCandidates(r, wdm,
-					LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos}.Add(atomicRelativeOffset),
+				propagateAtomicInlineOOFCandidates(r, wdm, offset.Add(atomicRelativeOffset),
 					atomicInlineContainers, &lineOOFCandidates)
 			}
 			// Advance past content + trailing margin, skip default advance.
@@ -3972,341 +3972,6 @@ func finiteOrZero(v float64) float64 {
 	return v
 }
 
-// textExpansion is the space justification adds at a character of a line:
-// before it, after it, or both.
-type textExpansion struct {
-	// start and end are the character's offsets in the text content.
-	start, end int
-	inlineSize float64
-}
-
-// justify widens the text of a line narrower than availableInline to fill it:
-// it spreads the space left among the line's opportunities, and adds it to its
-// results and its width. A line without an opportunity stays as it is, aligned
-// to its start. The line's results are in visual order (ReorderLineVisual).
-// Mirrors blink::ApplyJustification for JustificationTarget::kNormal
-// (ApplyJustificationInternal and JustifyResults, core/layout/inline/
-// justification_utils.cc:237-311 and :115-178 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :238-312 and :116-179 @
-// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
-//
-// The opportunities are those of text-justify: auto; an atomic inline is not
-// one (the other values: LOU-1291). The base line of a ruby column as wide as
-// the column is justified with the line; any other column is as an atomic
-// inline.
-func (line *LineInfo) justify(availableInline float64, textContent string) {
-	space := availableInline - line.widthForAlignment()
-	if space <= 0 {
-		return
-	}
-	j := lineJustification{textContent: textContent, endOffset: line.endOffsetForJustify}
-
-	// ShapeResultSpacing::ExpansionSetup (platform/fonts/shaping/
-	// shape_result_spacing.cc:35-60 @ feb46ee8): the line's edges are no
-	// opportunities.
-	j.context.isAfterOpportunity = true
-	j.count(line)
-	if j.context.isAfterOpportunity {
-		j.opportunities--
-	}
-	if j.opportunities <= 0 {
-		return
-	}
-
-	j.expansion = space / float64(j.opportunities)
-	j.context.isAfterOpportunity = true
-	j.widen(line)
-	line.Width += space
-}
-
-// lineJustification is the state of LineInfo.justify as it goes through a line
-// and the base lines of its ruby columns.
-type lineJustification struct {
-	textContent string
-	// endOffset is where in the text the part to justify ends.
-	endOffset int
-	context   justificationContext
-	// opportunities is the number of opportunities counted, and then of those
-	// that have not been widened yet.
-	opportunities int
-	// expansion is the space each opportunity gets.
-	expansion float64
-}
-
-// visitCharacters calls visit with each character of r's text up to
-// endOffset, from the last if backwards.
-func (j *lineJustification) visitCharacters(r *InlineItemResult, backwards bool, visit func(offset int, c rune)) {
-	end := min(r.TextEnd, j.endOffset)
-	if backwards {
-		for end > r.TextStart {
-			c, size := utf8.DecodeLastRuneInString(j.textContent[r.TextStart:end])
-			end -= size
-			visit(end, c)
-		}
-		return
-	}
-	for offset := r.TextStart; offset < end; {
-		c, size := utf8.DecodeRuneInString(j.textContent[offset:end])
-		visit(offset, c)
-		offset += size
-	}
-}
-
-// count adds the opportunities of line. An RTL line's items and characters are
-// counted from the last (SetupJustificationOpportunity and
-// SetupItemJustificationOpportunity, justification_utils.cc:80-111 and :37-77
-// @ a9f50e52, :81-112 and :38-78 @ feb46ee8).
-func (j *lineJustification) count(line *LineInfo) {
-	order := logicalOrder(line.Results)
-	if len(order) == 0 {
-		return
-	}
-	last := &line.Results[order[len(order)-1]]
-	rtl := line.BaseDirection == DirectionRTL
-	if rtl {
-		slices.Reverse(order)
-		j.countHyphen(last, true)
-	}
-	for _, i := range order {
-		r := &line.Results[i]
-		if r.TextStart >= j.endOffset {
-			continue
-		}
-		switch {
-		case r.Item.hasTextFragment():
-			j.visitCharacters(r, rtl, func(_ int, c rune) { j.opportunities += j.context.countOpportunities(c) })
-		case r.isJustifiedRubyColumn():
-			j.count(r.RubyColumn.BaseLine)
-		case r.Item.Type == InlineItemAtomicInline || r.RubyColumn != nil:
-			j.opportunities += j.context.countOpportunities(objectReplacementCharacter)
-		}
-	}
-	if !rtl {
-		j.countHyphen(last, false)
-	}
-}
-
-// countHyphen counts the opportunities of the hyphen string of last, the last
-// result of a line, which come after the line's text (before it in an RTL
-// line). widen gives the hyphen none: its share of the space is left at the
-// line's end (SetupJustificationOpportunity and JustifyResults,
-// justification_utils.cc:92-95, :106-110 and :131-133 @ feb46ee8).
-func (j *lineJustification) countHyphen(last *InlineItemResult, backwards bool) {
-	characters := []rune(last.hyphen.text)
-	if backwards {
-		slices.Reverse(characters)
-	}
-	for _, c := range characters {
-		j.opportunities += j.context.countOpportunities(c)
-	}
-}
-
-// widen gives the expansions out in logical order, from the left of each item,
-// until none are left, and returns how much wider line's results are
-// (JustifyResults, ShapeResult::ApplySpacingOrExpansion, platform/fonts/
-// shaping/shape_result.cc:1116-1169 @ feb46ee8, and ShapeResultSpacing::
-// FinalizeComputeExpansion, shape_result_spacing.cc:181-197 @ feb46ee8).
-func (j *lineJustification) widen(line *LineInfo) (added float64) {
-	for _, i := range logicalOrder(line.Results) {
-		r := &line.Results[i]
-		size := r.InlineSize
-		switch {
-		case r.Item.hasTextFragment():
-			j.visitCharacters(r, r.Item.Direction() == DirectionRTL, func(offset int, c rune) {
-				n := min(j.context.countOpportunities(c), j.opportunities)
-				if n == 0 {
-					return
-				}
-				j.opportunities -= n
-				r.expansions = append(r.expansions, textExpansion{offset, offset + utf8.RuneLen(c), float64(n) * j.expansion})
-				r.InlineSize += float64(n) * j.expansion
-			})
-		case r.isJustifiedRubyColumn():
-			baseAdded := j.widen(r.RubyColumn.BaseLine)
-			r.RubyColumn.BaseLine.Width += baseAdded
-			r.RubyColumn.InlineSize += baseAdded
-			r.InlineSize += baseAdded
-		case r.Item.Type == InlineItemAtomicInline || r.RubyColumn != nil:
-			j.context.countOpportunities(objectReplacementCharacter)
-		}
-		added += r.InlineSize - size
-	}
-	return added
-}
-
-// isJustifiedRubyColumn reports whether r is a ruby column whose base line is
-// justified with the line it is in: one that is not narrower than the column
-// (SetupItemJustificationOpportunity and JustifyResults, justification_utils.
-// cc:57-70 and :149-160 @ a9f50e52, :58-71 and :150-161 @ feb46ee8).
-func (r *InlineItemResult) isJustifiedRubyColumn() bool {
-	return r.RubyColumn != nil && r.RubyColumn.InlineSize <= r.RubyColumn.BaseLine.Width
-}
-
-// justificationContext is blink::JustificationContext (platform/text/
-// justification_opportunity.h, .cc:39-133 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and
-// feb46ee808abee961e9321277b70b55697d3f8ad) for text-justify: auto.
-type justificationContext struct {
-	// isAfterOpportunity is true right after an opportunity.
-	isAfterOpportunity bool
-}
-
-// countOpportunities is how many opportunities c adds
-// (JustificationContext::CheckOpportunity, platform/text/
-// justification_opportunity.cc:39-133 @ a9f50e52): one after a space, and one
-// after and, unless it follows another, one before an ideograph or CJK symbol.
-// U+3000 is the only one of these known here (IsCjkIdeographOrSymbol:
-// LOU-1291).
-func (context *justificationContext) countOpportunities(c rune) int {
-	if text.IsDefaultIgnorable(c) {
-		return 0
-	}
-	wasAfterOpportunity := context.isAfterOpportunity
-	isIdeographOrSymbol := text.IsOtherSpaceSeparator(c)
-	context.isAfterOpportunity = isIdeographOrSymbol || text.TreatAsSpace(c)
-	switch {
-	case !context.isAfterOpportunity:
-		return 0
-	case isIdeographOrSymbol && !wasAfterOpportunity:
-		return 2
-	}
-	return 1
-}
-
-// textPiece is a part of a text item result that is one text fragment.
-type textPiece struct {
-	// start and end are its offsets in the text content.
-	start, end int
-	// inlineOffset is where it starts, from the result's line-left edge.
-	inlineOffset, inlineSize float64
-}
-
-// textPieces cuts the text of r, without its hyphen, at the characters
-// justification widens: such a character is a piece, with the space added to
-// it, and so is the text between two of them. The positions are those in the
-// shape result of r, as in ShapeResult::ApplySpacingOrExpansion (platform/
-// fonts/shaping/shape_result.cc:992 @ a9f50e52, :1116 @ feb46ee8): the pieces
-// keep the widths they had in the text.
-func (r *InlineItemResult) textPieces() []textPiece {
-	offset, unexpanded := r.textSpan()
-	if len(r.expansions) == 0 {
-		return []textPiece{{r.TextStart, r.TextEnd, offset, unexpanded}}
-	}
-	for _, e := range r.expansions {
-		unexpanded -= e.inlineSize
-	}
-	var shaped *text.ShapeResult
-	if r.shapeResult != nil {
-		shaped = r.shapeResult.CreateShapeResult()
-		countLineWork(shaped.NumCharacters())
-	}
-	// offsetAt is the advance of the text before offset.
-	offsetAt := func(offset int) float64 {
-		if offset == r.TextEnd {
-			return unexpanded
-		}
-		if shaped == nil {
-			// Tabs are as wide as their place on the line made them, which
-			// r does not know: they share the width.
-			return unexpanded * float64(offset-r.TextStart) / float64(r.TextEnd-r.TextStart)
-		}
-		return min(widthInResult(shaped, r.TextStart, offset), unexpanded)
-	}
-	var pieces []textPiece
-	start, startOffset, inlineOffset := r.TextStart, 0.0, 0.0
-	add := func(end int, added float64) {
-		if end == start {
-			return
-		}
-		endOffset := offsetAt(end)
-		size := endOffset - startOffset + added
-		pieces = append(pieces, textPiece{start, end, inlineOffset, size})
-		start, startOffset, inlineOffset = end, endOffset, inlineOffset+size
-	}
-	rtl := r.Item.Direction() == DirectionRTL
-	for i := range r.expansions {
-		if rtl {
-			// They were given out from the text's end.
-			i = len(r.expansions) - 1 - i
-		}
-		e := r.expansions[i]
-		add(e.start, 0)
-		add(e.end, e.inlineSize)
-	}
-	add(r.TextEnd, 0)
-	if rtl {
-		for i := range pieces {
-			pieces[i].inlineOffset = r.InlineSize - pieces[i].inlineOffset - pieces[i].inlineSize
-		}
-	}
-	return pieces
-}
-
-// cutJustifiedText replaces each text of a ruby base line that justification
-// widened by a result for each of its pieces (textPieces), in visual
-// order, in the base lines of the line's own ruby columns too.
-func (line *LineInfo) cutJustifiedText() {
-	widened := false
-	for i := range line.Results {
-		r := &line.Results[i]
-		if r.RubyColumn != nil {
-			r.RubyColumn.BaseLine.cutJustifiedText()
-		}
-		widened = widened || len(r.expansions) > 0
-	}
-	if !widened {
-		return
-	}
-	var results []InlineItemResult
-	for i := range line.Results {
-		r := &line.Results[i]
-		if len(r.expansions) == 0 {
-			results = append(results, *r)
-			continue
-		}
-		first := len(results)
-		for _, piece := range r.textPieces() {
-			part := *r
-			part.expansions = nil
-			part.TextStart, part.TextEnd, part.InlineSize = piece.start, piece.end, piece.inlineSize
-			if part.shapeResult != nil {
-				part.shapeResult = subView(part.shapeResult, piece.start, piece.end)
-			}
-			if piece.end == r.TextEnd {
-				part.InlineSize += part.hyphen.inlineSize
-			} else {
-				part.hyphen = hyphenResult{}
-			}
-			results = append(results, part)
-		}
-		if r.Item.Direction() == DirectionRTL {
-			slices.Reverse(results[first:])
-		}
-	}
-	line.Results = results
-}
-
-// countJustifyOpportunities counts the opportunities of a ruby line that
-// ApplyJustification widens: its ASCII spaces, which are where
-// subLineEmitter.emitJustifiedText cuts the text.
-func countJustifyOpportunities(line *LineInfo, textContent string) int {
-	if line == nil {
-		return 0
-	}
-	n := 0
-	for i := range line.Results {
-		r := &line.Results[i]
-		if r.Item == nil || !r.Item.hasTextFragment() {
-			continue
-		}
-		if r.TextEnd <= r.TextStart || r.TextEnd > len(textContent) {
-			continue
-		}
-		n += strings.Count(textContent[r.TextStart:max(r.TextStart, min(r.TextEnd, line.endOffsetForJustify))], " ")
-	}
-	return n
-}
-
 // computeTextAlignOffset computes the starting inline offset for text-align.
 // CSS Text §7.1: "start" and "end" are direction-relative; "left" and "right"
 // are physical and independent of direction. Mirrors Blink's
@@ -4322,9 +3987,11 @@ func computeTextAlignOffset(line *LineInfo, availableInline float64, wdm Writing
 	isLTR := !wdm.IsRTL()
 
 	align := line.TextAlign
+	if line.isJustified {
+		return 0
+	}
 	if align == "justify" {
-		// A justified line fills its box (LineInfo.justify), and one that
-		// cannot be justified falls back to start (ApplyTextAlign).
+		// A line that cannot be justified falls back to start.
 		align = "start"
 	}
 	switch align {

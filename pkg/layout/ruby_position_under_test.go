@@ -39,24 +39,24 @@ func TestRubyPositionUnder(t *testing.T) {
 		want       map[string]fragRect
 	}{
 		{"over", column(""), map[string]fragRect{
-			"c": {0, 0, 400, 24}, "b": {0, 8, 16, 16}, "t": {4, 0, 8, 8},
+			"c": {0, 0, 400, 24}, "b": {0, 8, 16, 16}, "t": {0, 0, 16, 8},
 		}},
 		{"under", under, map[string]fragRect{
-			"c": {0, 0, 400, 24}, "b": {0, 0, 16, 16}, "t": {4, 16, 8, 8},
+			"c": {0, 0, 400, 24}, "b": {0, 0, 16, 16}, "t": {0, 16, 16, 8},
 		}},
 		// The position inherits from the block.
 		{"under, inherited", `<div style="ruby-position:under">` + column("") + `</div>`, map[string]fragRect{
-			"b": {0, 0, 16, 16}, "t": {4, 16, 8, 8},
+			"b": {0, 0, 16, 16}, "t": {0, 16, 16, 8},
 		}},
 		// Over and under annotations of one line are separate ruby lines.
 		{"over and under", `<ruby>X<rt id="o">X</rt></ruby>` + under, map[string]fragRect{
-			"c": {0, 0, 400, 32}, "o": {4, 0, 8, 8}, "b": {16, 8, 16, 16}, "t": {20, 24, 8, 8},
+			"c": {0, 0, 400, 32}, "o": {0, 0, 16, 8}, "b": {16, 8, 16, 16}, "t": {16, 24, 16, 8},
 		}},
 		{"vertical-rl", `<div id="v" style="writing-mode:vertical-rl;height:100px">` + under + `</div>`, map[string]fragRect{
-			"v": {0, 0, 24, 100}, "b": {8, 0, 16, 16}, "t": {0, 4, 8, 8},
+			"v": {0, 0, 24, 100}, "b": {8, 0, 16, 16}, "t": {0, 0, 8, 16},
 		}},
 		{"vertical-lr", `<div id="v" style="writing-mode:vertical-lr;height:100px">` + under + `</div>`, map[string]fragRect{
-			"v": {0, 0, 24, 100}, "b": {8, 0, 16, 16}, "t": {0, 4, 8, 8},
+			"v": {0, 0, 24, 100}, "b": {8, 0, 16, 16}, "t": {0, 0, 8, 16},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { expectRubyRects(t, tc.body, tc.want) })
