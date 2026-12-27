@@ -754,9 +754,8 @@ func (gla *GridLayoutAlgorithm) PlaceGridItems(builder *BoxFragmentBuilder, geom
 				data.MainGaps[row-1].hasBlockedRange = true
 			}
 		} else {
-			builder.AddResult(item.node, item.result, offset, relativeOffset)
+			gla.addItemResult(builder, item, item.result, offset, relativeOffset)
 			baselines.accumulate(item, item.result, contentStart+blockOffset)
-			builder.PropagateOOFPositionedInfo(item.result, item.style, offset, relativeOffset)
 		}
 
 		// The break value before a row is the strongest of its items'
@@ -1235,8 +1234,7 @@ func (gla *GridLayoutAlgorithm) PlaceGridItemsForFragmentation(builder *BoxFragm
 	fragmentContentStart := builder.BorderScrollbarPadding().BlockStart
 	for _, f := range resultAndOffsets {
 		offset := LogicalOffset{InlineOffset: f.offset.InlineOffset, BlockOffset: f.offset.BlockOffset - fragmentContentStart}
-		builder.AddResult(f.item.node, f.result, offset, f.relativeOffset)
-		builder.PropagateOOFPositionedInfo(f.result, f.item.style, offset, f.relativeOffset)
+		gla.addItemResult(builder, f.item, f.result, offset, f.relativeOffset)
 	}
 
 	// Propagate the baselines.
@@ -2038,6 +2036,15 @@ func (gla *GridLayoutAlgorithm) layoutItemAtColumns(item *gridItem, itemInline, 
 	item.result = layoutElement(gla.ctx, item.node, gla.itemColumnsSpaceBuilder(item, size).Build())
 	resumeKeeping()
 	item.margins = ResolveMargins(item.style, gla.space.WritingDirection, itemInline)
+}
+
+// addItemResult adds an item's result at its place to the builder. The
+// fragment records the margins the grid resolved against the grid area: the
+// item's own layout may have seen less than that (itemAvailableInlineSize).
+func (gla *GridLayoutAlgorithm) addItemResult(builder *BoxFragmentBuilder, item *gridItem, result *LayoutResult, offset, relativeOffset LogicalOffset) {
+	setFragmentMargins(result.Fragment, item.margins, gla.space.WritingDirection)
+	builder.AddResult(item.node, result, offset, relativeOffset)
+	builder.PropagateOOFPositionedInfo(result, item.style, offset, relativeOffset)
 }
 
 // itemColumnsSpaceBuilder is itemSpaceBuilder for an item in area, whose block

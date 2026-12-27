@@ -2384,8 +2384,7 @@ func (b *LayoutTreeBuilder) computePseudoStyleForScan(n *html.Node, parentSt *cs
 		return nil
 	}
 	style := css.ComputePseudoElementStyle(n, pseudo, b.stylesheets, b.viewportWidth, b.viewportHeight, parentSt)
-	layoutParentStyle := b.layoutParentObjectStyle(n)
-	if !adjustPseudoElementStyle(style, layoutParentStyle, layoutParentStyle) {
+	if !adjustPseudoElementStyle(style, css.LayoutParentStyle(n, b.styles), b.layoutParentObjectStyle(n)) {
 		return nil
 	}
 	return style
