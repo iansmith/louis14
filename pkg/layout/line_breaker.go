@@ -14,19 +14,6 @@ import (
 	"louis14/pkg/text"
 )
 
-// isBreakableSpaceOrOtherSeparator reports whether r, ending a run of text,
-// is left out of the text that has to fit the line: a space, tab or LF,
-// which the line then drops where white space collapses, or the other
-// space separator (U+3000), which hangs. Mirrors ShapingLineBreaker's
-// IsBreakableSpace, which FindNonHangableEnd walks back over
-// (platform/fonts/shaping/shaping_line_breaker.cc:37-40 and :69-82 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the same set but for LF is
-// IsBreakableSpaceOrOtherSeparator, core/layout/inline/line_breaker.cc:
-// 190-192 @ same SHA).
-func isBreakableSpaceOrOtherSeparator(r rune) bool {
-	return text.IsBreakableSpace(r) || text.IsOtherSpaceSeparator(r)
-}
-
 // cssPreservesWhitespace returns true when the style's white-space value
 // mandates that spaces at line start and end must not be stripped.
 // CSS 2.1 §16.6.1: 'pre' and 'pre-wrap' preserve all whitespace verbatim.
@@ -103,11 +90,18 @@ type LineBreaker struct {
 	currentTextOffset int
 	// lineStartOffset is where the line's text starts in the text content.
 	lineStartOffset int
-	// reshapedLineStart is the last start of a line that shapeLineAt shaped
-	// again.
-	reshapedLineStart reshapedLineStart
-	// lineStartMarksEnd is where the combining marks that start the line end.
-	lineStartMarksEnd int
+	// breakStartOffset is the text offset that the break iterators start at,
+	// for the line and what follows it (see updateBreakStartOffset), and
+	// lineStartMarksEnd is where the combining marks from there end.
+	breakStartOffset, lineStartMarksEnd int
+	// isForcedBreak is set when the line being broken ends with a forced break,
+	// and previousLineHadForcedBreak when the line before it did
+	// (LineBreaker::is_forced_break_ and previous_line_had_forced_break_, core/
+	// layout/inline/line_breaker.h:417-418 @ feb46ee8).
+	isForcedBreak, previousLineHadForcedBreak bool
+	// lineNeedsAccurateEnd is lineNeedsAccurateEndPosition of the container's
+	// style, which is the same for every line.
+	lineNeedsAccurateEnd bool
 	// Current inline position on the line being built.
 	position float64
 	// Whether we've finished all items.
@@ -416,6 +410,8 @@ func NewLineBreaker(
 		containerInlineSize: space.AvailableSize.InlineSize.Float64(),
 		baseDirection:       space.WritingDirection.Dir,
 		beforeLastControl:   itemBeforeLastControl(itemsData),
+
+		lineNeedsAccurateEnd: lineNeedsAccurateEndPosition(itemsData.ContainerStyle),
 	}
 }
 
@@ -515,10 +511,11 @@ type breakIteratorKey struct {
 // its breakIteratorKey, and whether it breaks between phrases, which are other
 // rules too (LazyLineBreakIterator.SetBreakType drops the table to and from
 // text.LineBreakPhrase). A line that overflows is broken again without the
-// phrases (handleOverflow), and the next line with them.
+// phrases (handleOverflow), and the next line with them. startsAtMarks is for
+// one that does not start with the text (LineBreaker.breakStartOffset).
 type breakIteratorCacheKey struct {
 	breakIteratorKey
-	isPhrase bool
+	isPhrase, startsAtMarks bool
 }
 
 // lineBreakSettings is how the lines of text in one style break: what
@@ -537,19 +534,8 @@ type lineBreakSettings struct {
 	// breakAnywhereIfOverflow lets a line that would overflow break at any
 	// character (Blink's break_anywhere_if_overflow_).
 	breakAnywhereIfOverflow bool
-}
-
-// withoutHangingSpaces returns the part of segment, which ends at a break
-// opportunity, that has to fit for the line to end there: the text up to
-// ShapeLine's non_hangable_run_end. Under white-space: break-spaces no space
-// hangs, whatever it follows, and that is all of segment
-// (is_break_after_any_space, platform/fonts/shaping/shaping_line_breaker.cc:
-// 383-388 and :485-488 @ a9f50e52, :403-408 and :505-508 @ feb46ee8).
-func (s lineBreakSettings) withoutHangingSpaces(segment string) string {
-	if s.breakSpace == text.BreakAfterEverySpace {
-		return segment
-	}
-	return strings.TrimRightFunc(segment, isBreakableSpaceOrOtherSeparator)
+	// needsAccurateEnd is what needsAccurateEndPosition says of the style.
+	needsAccurateEnd bool
 }
 
 // withoutBreakableSpaces returns the part of segment, which ends at a break
@@ -568,16 +554,6 @@ func (s lineBreakSettings) withoutBreakableSpaces(segment string) string {
 // shaping_line_breaker.cc:210-224 @ a9f50e52, :214-228 @ feb46ee8).
 func endsInSoftHyphen(segment string) bool {
 	return strings.HasSuffix(segment, string(text.SoftHyphen))
-}
-
-// endsWordsBeforeSpaces reports whether the break opportunity after a word is
-// before its spaces, which then start the next line when they do not fit: with
-// hyphenation it is the end Hyphenate finds for the word (word_end,
-// platform/fonts/shaping/shaping_line_breaker.cc:147-149 @ a9f50e52, :150-152 @
-// feb46ee8). Only under break-spaces: spaces that hang go on the line all the
-// same (handleTrailingSpaces).
-func (s lineBreakSettings) endsWordsBeforeSpaces() bool {
-	return s.hyphenation != nil && s.breakSpace == text.BreakAfterEverySpace
 }
 
 // newBreakIterator returns a break iterator over content with settings.
@@ -621,6 +597,7 @@ func (lb *LineBreaker) newLineBreakSettings(style *css.Style) lineBreakSettings 
 		wordBreak = style.GetWordBreak()
 		overflowWrap = style.GetOverflowWrap()
 		hyphens = style.GetHyphens()
+		settings.needsAccurateEnd = hasBoxDecorationBackground(style) || len(style.GetAppliedTextDecorations()) > 0
 		if style.GetWhiteSpace() == css.WhiteSpaceBreakSpaces {
 			settings.breakSpace = text.BreakAfterEverySpace
 		}
@@ -698,9 +675,23 @@ func (lb *LineBreaker) newLineBreakSettings(style *css.Style) lineBreakSettings 
 // with each (line_breaker.cc:1922 @ a9f50e52, :1963 @ feb46ee8). Here it
 // starts with each line then too, and for phrases with each word
 // (handleTextForFastMinContent).
+//
+// Only the marks that start a line are told apart by where the iterator starts
+// (updateBreakStartOffset), so for a line that starts with them it does start
+// there.
 func (lb *LineBreaker) breakIterator(settings lineBreakSettings) *text.LazyLineBreakIterator {
+	return lb.breakIteratorFrom(settings, lb.breakStartOffset)
+}
+
+// breakIteratorFrom is breakIterator that starts at offset start: 0, or
+// breakStartOffset.
+func (lb *LineBreaker) breakIteratorFrom(settings lineBreakSettings, start int) *text.LazyLineBreakIterator {
+	if settings.breakType == text.LineBreakBreakCharacter {
+		// It breaks between any two characters, but never before a mark.
+		start = 0
+	}
 	root := lb.root()
-	key := breakIteratorCacheKey{settings.breakIteratorKey, settings.breakType == text.LineBreakPhrase}
+	key := breakIteratorCacheKey{settings.breakIteratorKey, settings.breakType == text.LineBreakPhrase, start > 0}
 	it := root.breakIterators[key]
 	if it == nil {
 		it = newBreakIterator(root.itemsData.TextContent, settings)
@@ -713,48 +704,56 @@ func (lb *LineBreaker) breakIterator(settings lineBreakSettings) *text.LazyLineB
 		it.SetBreakSpace(settings.breakSpace)
 		it.EnableSoftHyphen(settings.softHyphen)
 	}
+	if it.StartOffset() != start {
+		it.SetStartOffset(start)
+	}
 	it.SetPhraseStartOffset(lb.lineStartOffset)
 	return it
+}
+
+// updateBreakStartOffset sets breakStartOffset for the line that starts at
+// lineStartOffset: 0, but for one that starts with combining marks. Blink's
+// iterator starts with the line (break_iterator_.SetStartOffset, core/layout/
+// inline/line_breaker.cc:550 @ a9f50e52, :557 @ feb46ee8), where marks stand
+// for an alphabetic (UAX #14 LB10), and one that starts with the text joins
+// them to the character before the line. After a space, a forced break or
+// U+200B they stand for an alphabetic too.
+//
+// The lines that start among the same marks keep the iterator, whose start
+// changes nothing for the later ones: a table of breaks for each would take
+// time in the square of the marks.
+func (lb *LineBreaker) updateBreakStartOffset() {
+	content, start := lb.itemsData.TextContent, lb.lineStartOffset
+	if start >= lb.breakStartOffset && start < lb.lineStartMarksEnd {
+		return
+	}
+	lb.breakStartOffset, lb.lineStartMarksEnd = 0, start
+	for _, r := range content[start:] {
+		countLineWork(1)
+		if !text.IsLineBreakCombiningMark(r) {
+			break
+		}
+		lb.lineStartMarksEnd += utf8.RuneLen(r)
+	}
+	if lb.lineStartMarksEnd == start || start == 0 {
+		return
+	}
+	if before, _ := utf8.DecodeLastRuneInString(content[:start]); before != ' ' && before != '\n' && before != '\u200B' {
+		lb.breakStartOffset = start
+	}
 }
 
 // nextBreakOpportunity returns the first break opportunity it gives after
 // the character at start and before textEnd, and textEnd when there is
 // none. A space run stays with the text before it, as the opportunity
-// comes after the run (BreakAfterSpaceRun), unless settings end words before
-// their spaces. That is not for min-content, which HandleTextForFastMinContent
-// sizes from the iterator's opportunities (core/layout/inline/line_breaker.cc:
-// 1924-1925 @ a9f50e52, :1965-1966 @ feb46ee8).
-func (lb *LineBreaker) nextBreakOpportunity(it *text.LazyLineBreakIterator, settings lineBreakSettings, start, textEnd int) int {
-	content := lb.itemsData.TextContent
-	_, size := utf8.DecodeRuneInString(content[start:])
+// comes after the run (BreakAfterSpaceRun).
+func (lb *LineBreaker) nextBreakOpportunity(it *text.LazyLineBreakIterator, start, textEnd int) int {
+	_, size := utf8.DecodeRuneInString(lb.itemsData.TextContent[start:])
 	if start+size >= textEnd {
 		return textEnd
 	}
 	// LineBreakBreakCharacter does not look at the length.
-	end := min(it.NextBreakOpportunityUpTo(start+size, textEnd), textEnd)
-	if end < textEnd && lb.joinsMarksAtLineStart(end, settings) {
-		end = min(it.NextBreakOpportunityUpTo(end+1, textEnd), textEnd)
-	}
-	if settings.endsWordsBeforeSpaces() && lb.mode != LineBreakerMinContent {
-		word := strings.TrimRightFunc(content[start+size:end], isBreakableSpaceOrOtherSeparator)
-		end = start + size + len(word)
-	}
-	return end
-}
-
-// joinsMarksAtLineStart reports whether the text before offset is only
-// combining marks that start the line, and the line may not break after them.
-// Blink's iterator starts with the line (break_iterator_.SetStartOffset,
-// core/layout/inline/line_breaker.cc:550 @ a9f50e52, :557 @ feb46ee8), where
-// marks stand for an alphabetic (UAX #14 LB10); the one here starts with the
-// text, and joins them to the character before the line.
-func (lb *LineBreaker) joinsMarksAtLineStart(offset int, settings lineBreakSettings) bool {
-	content := lb.itemsData.TextContent
-	if lb.lineStartOffset == 0 || offset <= lb.lineStartOffset || offset > lb.lineStartMarksEnd || settings.breakType == text.LineBreakBreakCharacter {
-		return false
-	}
-	before := lastBreakContext(content[lb.lineStartOffset:offset])
-	return !newBreakIterator(before+firstBreakContext(content[offset:]), settings).IsBreakable(len(before))
+	return min(it.NextBreakOpportunityUpTo(start+size, textEnd), textEnd)
 }
 
 // isLineEdgeItem reports whether an item of type t takes its place at the end
@@ -843,10 +842,12 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 		return newBreakIterator(content[textStart-size:textStart]+string(firstStrongIsolate), settings).IsBreakable(size)
 	}
 	if !inColumn {
-		if lb.joinsMarksAtLineStart(textStart, settings) {
-			return false
+		start := lb.breakStartOffset
+		if textStart <= lb.lineStartOffset {
+			// Before the line, where its iterator has no answer.
+			start = 0
 		}
-		it := lb.breakIterator(settings)
+		it := lb.breakIteratorFrom(settings, start)
 		// HandleBidiControlItem asks again after the control an element's
 		// start or end wrote (line_breaker.cc:3034-3081 @ feb46ee8;
 		// :3000-3041 @ a9f50e52 does so only at an element's end).
@@ -1156,6 +1157,13 @@ func (lb *LineBreaker) setDisablePhrase(disablePhrase bool) {
 // prepareNextLine resets what is kept per line (LineBreaker::PrepareNextLine,
 // core/layout/inline/line_breaker.cc:810-891 @ a9f50e52, :814-895 @ feb46ee8).
 func (lb *LineBreaker) prepareNextLine(line *LineInfo) {
+	if lb.parent != nil {
+		lb.previousLineHadForcedBreak = lb.parent.previousLineHadForcedBreak
+		lb.isForcedBreak = lb.parent.isForcedBreak
+	} else if lb.currentItemIndex > 0 || lb.currentTextOffset > 0 {
+		lb.previousLineHadForcedBreak = lb.isForcedBreak
+		lb.isForcedBreak = false
+	}
 	line.Results = line.Results[:0]
 	line.HasOverflow = false
 	line.Width = 0
@@ -1175,22 +1183,11 @@ func (lb *LineBreaker) prepareNextLine(line *LineInfo) {
 	line.RubyColumns = line.RubyColumns[:0]
 	lb.position = 0
 	lb.lineStartItem = lb.currentItemIndex
-	previousStart := lb.lineStartOffset
 	lb.lineStartOffset = lb.currentTextOffset
 	if lb.currentItemIndex < len(lb.itemsData.Items) {
 		lb.lineStartOffset = max(lb.lineStartOffset, lb.itemsData.Items[lb.currentItemIndex].StartOffset)
 	}
-	// The marks a line starts among end where they did for the last line.
-	if lb.lineStartOffset < previousStart || lb.lineStartOffset >= lb.lineStartMarksEnd {
-		lb.lineStartMarksEnd = lb.lineStartOffset
-		for _, r := range lb.itemsData.TextContent[lb.lineStartOffset:] {
-			countLineWork(1)
-			if !text.IsLineBreakCombiningMark(r) {
-				break
-			}
-			lb.lineStartMarksEnd += utf8.RuneLen(r)
-		}
-	}
+	lb.updateBreakStartOffset()
 	lb.known.reset()
 	lb.setDisablePhrase(false)
 	lb.overrideBreakAnywhere = false
@@ -1362,7 +1359,7 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) {
 
 	// A ruby column before this text may overhang it.
 	if lb.maybeHaveEndOverhang {
-		lb.position -= lb.commitPendingEndOverhang(item, start, end, lb.shapeTextAt(item, shapedAt, start, end).size, line)
+		lb.position -= lb.commitPendingEndOverhang(item, start, end, lb.itemTextAt(item, shapedAt, start, end).size, line)
 	}
 
 	i := len(line.Results)
@@ -1371,7 +1368,7 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) {
 	if !autoWrap {
 		// Text whose style does not wrap is never broken inside. Overflow is
 		// found at the next item.
-		r.setText(lb.shapeTextAt(item, shapedAt, start, end))
+		r.setText(lb.itemTextAt(item, shapedAt, start, end))
 		lb.position += r.InlineSize
 		lb.trailingWhitespace = whitespaceUnknown
 		lb.moveToNextOf(r)
@@ -1509,7 +1506,12 @@ func (lb *LineBreaker) breakTextAt(line *LineInfo, i int, position float64) bool
 		r.TextEnd = max(r.TextStart, lb.breakAt.end.TextOffset)
 	}
 	if r.TextStart < r.TextEnd {
-		r.setText(lb.shapeTextAt(r.Item, position, r.TextStart, r.TextEnd))
+		if r.Item.isTab() {
+			r.setText(lb.itemTextAt(r.Item, position, r.TextStart, r.TextEnd))
+		} else {
+			breaker := lb.newShapingLineBreaker(r.Item, lb.lineBreakSettingsFor(r.Item.Style))
+			r.setText(newShapedText(breaker.ShapeLineAt(r.TextStart, r.TextEnd)))
+		}
 		if lb.breakAt.hyphenated {
 			lb.addHyphen(line, i)
 		}
@@ -1519,31 +1521,77 @@ func (lb *LineBreaker) breakTextAt(line *LineInfo, i int, position float64) bool
 	return breaksHere
 }
 
+// newShapingLineBreaker returns the breaker of the text of item, no tab, for
+// the line (the ShapingLineBreakerImpl of LineBreaker::BreakText, core/layout/
+// inline/line_breaker.cc:1623-1659 @ a9f50e52, :1659-1695 @ feb46ee8).
+func (lb *LineBreaker) newShapingLineBreaker(item *InlineItem, settings lineBreakSettings) *text.ShapingLineBreaker {
+	item = item.onLine(lb.useFirstLineStyle)
+	shaper := lb.itemsData.shaper
+	font := shaper.fontOf(item.Style)
+	breaker := text.NewShapingLineBreaker(item.TextShapeResult, lb.breakIterator(settings), settings.hyphenation, font.font, font.description,
+		func(start, end int, _ text.ShapeOptions) *text.ShapeResult { return shaper.shape(item, 0, start, end) })
+	// S7 (closing punctuation): SetTextSpacingTrim (:1687 @ feb46ee8).
+	breaker.SetLineStart(lb.lineStartOffset)
+	breaker.SetIsAfterForcedBreak(lb.previousLineHadForcedBreak)
+	// "Reshaping between the last character and trailing spaces is needed only
+	// when we need accurate end position, because kerning between trailing
+	// spaces is not visible."
+	if !lb.needsAccurateEndPosition(item) {
+		breaker.SetDontReshapeEndIfAtSpace()
+	}
+	return breaker
+}
+
 // breakText ends the text of result i, which starts at position on the line,
 // where it fits in available, and with its hyphen in availableWithHyphens
 // (LineBreaker::BreakText, core/layout/inline/line_breaker.cc:1603-1759 @
 // a9f50e52, :1639-1800 @ feb46ee8). It reports whether it fits.
 func (lb *LineBreaker) breakText(line *LineInfo, i int, position, available, availableWithHyphens float64) bool {
+	countLineWork(1)
 	r := &line.Results[i]
 	settings := lb.lineBreakSettingsFor(r.Item.Style)
 	lb.known.cut(i)
 	r.CanBreakAfter, r.breakAfterKnown = false, false
 	r.hyphenated, r.hyphen = false, hyphenResult{}
-	var shaped shapedLine
+
+	// "The overflowing ShapeResult is not needed" where the line is broken
+	// again at any character then (kNoResultIfOverflow, :1668-1672 @ a9f50e52,
+	// :1704-1708 @ feb46ee8).
+	noResultIfOverflow := settings.breakAnywhereIfOverflow && !lb.overrideBreakAnywhere && lb.mode != LineBreakerMinContent
+	var breaker *text.ShapingLineBreaker
+	if !r.Item.isTab() {
+		breaker = lb.newShapingLineBreaker(r.Item, settings)
+		if noResultIfOverflow {
+			breaker.SetNoResultIfOverflow()
+		}
+	}
+	var result text.ShapingLineBreakerResult
 	for {
-		shaped = lb.shapeLine(r.Item, settings, r.TextStart, position, max(available, 0))
-		r.noShapeResult = shaped.end == r.TextStart
+		// Rounded down: sizes are whole LayoutUnits, so what fits is the same.
+		space := layoutunit.FromFloat64Floor(max(available, 0))
+		if breaker == nil {
+			result = lb.breakTabs(r.Item, settings, r.TextStart, position, space, noResultIfOverflow)
+			r.noShapeResult = result.BreakOffset == r.TextStart
+			if !r.noShapeResult {
+				r.setText(lb.itemTextAt(r.Item, position, r.TextStart, result.BreakOffset))
+			}
+		} else {
+			view := breaker.ShapeLine(r.TextStart, space, &result)
+			r.noShapeResult = view == nil
+			if !r.noShapeResult {
+				r.setText(newShapedText(view))
+			}
+		}
 		if r.noShapeResult {
 			r.shapeResult = nil
 			r.TextEnd, r.InlineSize = r.Item.EndOffset, availableWithHyphens+1
 			r.hasOnlyPreWrapTrailingSpaces, r.mayBreakInside = false, false
 			return false
 		}
-		r.TextEnd = shaped.end
-		r.setText(shaped.shapedText)
-		if shaped.hyphenated {
+		r.TextEnd = result.BreakOffset
+		if result.IsHyphenated {
 			space := availableWithHyphens - r.InlineSize
-			fits := !shaped.overflow && r.InlineSize <= available
+			fits := !result.IsOverflow && r.InlineSize <= available
 			if hyphen := lb.addHyphen(line, i); fits && space >= 0 && hyphen > space {
 				available -= hyphen
 				lb.removeHyphen(line)
@@ -1553,7 +1601,7 @@ func (lb *LineBreaker) breakText(line *LineInfo, i int, position, available, ava
 		}
 		break
 	}
-	r.hasOnlyPreWrapTrailingSpaces = shaped.trailingSpaces
+	r.hasOnlyPreWrapTrailingSpaces = result.HasTrailingSpaces
 	lb.trailingWhitespace = whitespaceUnknown
 	if r.TextEnd < r.Item.EndOffset {
 		r.CanBreakAfter, r.breakAfterKnown = true, true
@@ -1561,208 +1609,38 @@ func (lb *LineBreaker) breakText(line *LineInfo, i int, position, available, ava
 			lb.trailingWhitespace = whitespaceNone
 		}
 	}
-	r.mayBreakInside = !shaped.overflow
+	r.mayBreakInside = !result.IsOverflow
 	return r.InlineSize <= availableWithHyphens
 }
 
-// shapedLine is what shapeLine found: where the text ends on the line, and its
-// shape result, without a hyphen. The text ends in a hyphen if hyphenated; no
-// opportunity fits if overflow; and it is only spaces that hang, and do not
-// fit, if trailingSpaces.
-type shapedLine struct {
-	shapedText
-	end                                  int
-	hyphenated, overflow, trailingSpaces bool
-}
-
-// shapeLine finds where to end the text of item that starts at offset start, at
-// position on the line, for it to fit in available
-// (ShapingLineBreaker::ShapeLine, platform/fonts/shaping/
-// shaping_line_breaker.cc:265-605 @ a9f50e52, :269-631 @ feb46ee8). The spaces
-// after the last word that fits hang, and are not part of the text. Where not
-// even the first word fits, the text ends after it, or at its start if it may
-// break anywhere instead (kNoResultIfOverflow).
+// breakTabs finds where to end the tabs of item from offset start on, which
+// are at position on the line, for them to fit in available: it is
+// ShapingLineBreaker.ShapeLine for text that is all tabs. The offset is start
+// where they overflow, if noResultIfOverflow.
 //
-// Blink finds the first character that does not fit in the shape result of the
-// whole item, and goes back from it to an opportunity that fits; this goes
-// through the opportunities up to it.
-func (lb *LineBreaker) shapeLine(item *InlineItem, settings lineBreakSettings, start int, position, available float64) shapedLine {
-	content, textEnd := lb.itemsData.TextContent, item.EndOffset
-	at := func(end int) shapedLine {
-		return shapedLine{shapedText: lb.shapeTextAt(item, position, start, end), end: end, hyphenated: endsInSoftHyphen(content[start:end])}
-	}
-	if lb.mode == LineBreakerMaxContent || lb.positionFits(item, start, textEnd, available) {
-		// Text can fit whole where a part of it does not: spacing may make
-		// words narrower than nothing.
-		if whole := at(textEnd); whole.size <= available || lb.mode == LineBreakerMaxContent {
-			return whole
-		}
-	}
-
-	it := lb.breakIterator(settings)
-	wordStart, wordEnd := start, start
-	fitsTo := func(end int) bool {
+// Blink breaks the ShapeResult it makes for tabs like any other
+// (LineBreaker::HandleControlItem, core/layout/inline/line_breaker.cc:2944-3000
+// @ a9f50e52, :2977-3035 @ feb46ee8); here tabs have none, only their size.
+func (lb *LineBreaker) breakTabs(item *InlineItem, settings lineBreakSettings, start int, position float64, available layoutunit.LayoutUnit, noResultIfOverflow bool) text.ShapingLineBreakerResult {
+	end := item.EndOffset
+	fitting := sort.Search(end-start, func(i int) bool {
 		countLineWork(1)
-		return lb.textFits(item, position, start, end, available)
+		return lb.tabsSize(item, position, start, start+i+1) > available.Float64()
+	})
+	candidate := start + fitting
+	switch {
+	case candidate == end:
+		return text.ShapingLineBreakerResult{BreakOffset: end}
+	case settings.hyphenation == nil && settings.breakSpace != text.BreakAfterEverySpace:
+		// All hang, up to an opportunity.
+		opportunity := lb.breakIterator(settings).NextBreakOpportunityUpTo(max(candidate, start+1), end)
+		return text.ShapingLineBreakerResult{BreakOffset: min(opportunity, end), HasTrailingSpaces: true}
+	case candidate > start:
+		return text.ShapingLineBreakerResult{BreakOffset: candidate}
+	case noResultIfOverflow:
+		return text.ShapingLineBreakerResult{BreakOffset: start, IsOverflow: true}
 	}
-	for previous, next := start, start; ; previous = next {
-		next = lb.nextBreakOpportunity(it, settings, previous, textEnd)
-		if fitsTo(next) {
-			if next == textEnd {
-				return at(textEnd)
-			}
-			wordStart = next
-			continue
-		}
-		if previous == wordStart {
-			wordEnd = next
-		} else if word := settings.withoutHangingSpaces(content[previous:next]); word != "" && previous+len(word) < next && fitsTo(previous+len(word)) {
-			wordStart, wordEnd = previous, next
-		}
-		// The text is wider if it ends inside a ligature over a space than if
-		// it goes on, so a later opportunity may fit where this one does not.
-		if next == textEnd || !lb.positionFits(item, start, next, available) {
-			break
-		}
-	}
-	if settings.hyphenation != nil {
-		return lb.shapeLineWithHyphenation(start, wordStart, wordEnd, at, fitsTo, settings)
-	}
-
-	// endAt ends the text at the opportunity, before the spaces that hang.
-	firstRune := func() int {
-		_, size := utf8.DecodeRuneInString(content[start:])
-		return start + size
-	}
-	endAt := func(opportunity int) shapedLine {
-		return at(max(start+len(settings.withoutHangingSpaces(content[start:opportunity])), firstRune()))
-	}
-	if word := settings.withoutHangingSpaces(content[wordStart:wordEnd]); wordStart+len(word) < wordEnd {
-		if word == "" {
-			// "If we are in the middle of a trailing space sequence, … we
-			// should look for breaking opportunities after the end of the
-			// sequence": from the first space that does not fit, which may
-			// itself follow an opportunity.
-			opportunity := wordEnd
-			if wordStart > start {
-				_, size := utf8.DecodeRuneInString(content[wordStart:])
-				if !fitsTo(wordStart + size) {
-					opportunity = wordStart
-				}
-			}
-			if settings.withoutHangingSpaces(content[start:opportunity]) == "" {
-				spaces := at(opportunity)
-				spaces.trailingSpaces = true
-				return spaces
-			}
-			return endAt(opportunity)
-		}
-		if fitsTo(wordStart + len(word)) {
-			return endAt(wordEnd)
-		}
-	}
-	if settings.breakType == text.LineBreakBreakAll && wordStart > start {
-		// Blink looks for the opportunity backwards, where word-break:
-		// break-all has none after a combining mark that it finds forwards
-		// (ShapingLineBreaker::PreviousBreakOpportunity, platform/fonts/shaping/
-		// shaping_line_breaker.cc:173-189 @ a9f50e52, :177-193 @ feb46ee8).
-		opportunity := it.PreviousBreakOpportunity(wordStart, start)
-		if opportunity <= start {
-			wordEnd = min(it.NextBreakOpportunityUpTo(wordStart, textEnd), textEnd)
-		}
-		wordStart = opportunity
-	}
-	if wordStart > start {
-		return endAt(wordStart)
-	}
-	if lb.noResultIfOverflow(settings) {
-		return shapedLine{end: start}
-	}
-	var shaped shapedLine
-	if wordEnd < textEnd {
-		shaped = endAt(wordEnd)
-	} else {
-		shaped = at(textEnd)
-	}
-	shaped.overflow = true
-	return shaped
-}
-
-// noResultIfOverflow reports whether text that has no opportunity that fits is
-// not to be shaped, for the line may be broken again at any character
-// (kNoResultIfOverflow in LineBreaker::BreakText, core/layout/inline/
-// line_breaker.cc:1668-1672 @ a9f50e52, :1704-1708 @ feb46ee8).
-func (lb *LineBreaker) noResultIfOverflow(settings lineBreakSettings) bool {
-	return settings.breakAnywhereIfOverflow && !lb.overrideBreakAnywhere && lb.mode != LineBreakerMinContent
-}
-
-// shapeLineWithHyphenation is shapeLine for text of hyphens: auto whose word
-// from wordStart to wordEnd is the first not to fit. The text may end inside
-// the word, and keeps the spaces that fit: they do not hang. The end is the
-// last place the word may be hyphenated at that fits, or, for a line that
-// overflows, the first that does not (both ShapingLineBreaker::Hyphenate,
-// platform/fonts/shaping/shaping_line_breaker.cc:110-140 and :142-189 @
-// a9f50e52, :113-143 and :145-193 @ feb46ee8).
-func (lb *LineBreaker) shapeLineWithHyphenation(start, wordStart, wordEnd int, at func(end int) shapedLine, fitsTo func(end int) bool, settings lineBreakSettings) shapedLine {
-	content := lb.itemsData.TextContent
-	// The word ends at the next opportunity, in this item or not, before the
-	// spaces there.
-	word := content[wordStart:lb.breakIterator(settings).NextBreakOpportunity(wordEnd)]
-	word = strings.TrimRightFunc(word, isBreakableSpaceOrOtherSeparator)
-	// The first character that does not fit.
-	var ends []int
-	for offset, r := range content[wordStart:wordEnd] {
-		ends = append(ends, wordStart+offset+utf8.RuneLen(r))
-	}
-	candidate := wordStart
-	if n := sort.Search(len(ends), func(i int) bool { return !fitsTo(ends[i]) }); n > 0 {
-		candidate = ends[n-1]
-	}
-	hyphenatedAt := func(end int) shapedLine {
-		shaped := at(end)
-		shaped.hyphenated = true
-		return shaped
-	}
-	if candidate >= wordStart+len(word) && candidate > start {
-		return at(candidate)
-	}
-	hyphenates := lb.shouldHyphenate(wordStart, wordStart+len(word), start)
-	if hyphenates {
-		if location := settings.hyphenation.LastHyphenLocation(word, candidate-wordStart+1); location > 0 {
-			return hyphenatedAt(wordStart + location)
-		}
-	}
-	if wordStart > start {
-		return at(wordStart)
-	}
-	if lb.noResultIfOverflow(settings) {
-		return shapedLine{end: start}
-	}
-	shaped := at(min(max(wordStart+len(word), ends[0]), wordEnd))
-	if hyphenates {
-		// The first location at or after the first character that does not
-		// fit, which is never the line's first: FirstHyphenLocation looks
-		// after an offset. A location at the item's end is no break inside it.
-		location := settings.hyphenation.FirstHyphenLocation(word, max(candidate-wordStart-1, 0))
-		if location > 0 && wordStart+location < wordEnd {
-			shaped = hyphenatedAt(wordStart + location)
-		}
-	}
-	shaped.overflow = true
-	return shaped
-}
-
-// shouldHyphenate reports whether the word from wordStart to wordEnd may be
-// hyphenated on a line whose text starts at lineStart: not the last word of a
-// paragraph, unless it is the only one or the first on the line
-// (ShouldHyphenate, platform/fonts/shaping/shaping_line_breaker.cc:47-60 @
-// a9f50e52, :48-61 @ feb46ee8).
-func (lb *LineBreaker) shouldHyphenate(wordStart, wordEnd, lineStart int) bool {
-	content := lb.itemsData.TextContent
-	allSpaces := func(s string) bool {
-		return strings.TrimLeftFunc(s, isBreakableSpaceOrOtherSeparator) == ""
-	}
-	return wordStart <= lineStart || !allSpaces(content[wordEnd:]) || allSpaces(content[:wordStart])
+	return text.ShapingLineBreakerResult{BreakOffset: start + 1, IsOverflow: true}
 }
 
 // breakTextAtPreviousBreakOpportunity ends the text of result i at the last
@@ -1782,11 +1660,7 @@ func (lb *LineBreaker) breakTextAtPreviousBreakOpportunity(line *LineInfo, i int
 	}
 	lb.known.cut(i)
 	r.TextEnd = end
-	if r.Item.isTab() {
-		r.setText(lb.shapeTextAt(r.Item, position, r.TextStart, end))
-	} else {
-		r.setText(lb.shapedTextOf(r.Item, r.TextStart, end))
-	}
+	r.setText(lb.itemTextAt(r.Item, position, r.TextStart, end))
 	r.CanBreakAfter, r.breakAfterKnown = true, true
 	return true
 }
@@ -1821,7 +1695,7 @@ func (lb *LineBreaker) handleTextForFastMinContent(r *InlineItemResult, settings
 	size, wordHyphen, end, wordEnd, canBreakAfter := 0.0, hyphenResult{}, r.TextStart, r.TextStart, true
 	for end < textEnd && !(firstOnly && end > r.TextStart) {
 		it.SetPhraseStartOffset(end)
-		next := lb.nextBreakOpportunity(it, settings, end, textEnd)
+		next := lb.nextBreakOpportunity(it, end, textEnd)
 		if next == textEnd && !canBreakAfterItem {
 			if end > r.TextStart && !forcedBreakFollows {
 				break
@@ -1984,22 +1858,28 @@ func (lb *LineBreaker) handleTrailingSpaces(item *InlineItem, line *LineInfo) {
 		}
 	} else if lb.lineBreakSettingsFor(item.Style).breakSpace != text.BreakAfterEverySpace {
 		// "Find the end of the run of space characters in this item."
-		end := item.EndOffset - len(strings.TrimLeftFunc(content[offset:item.EndOffset], isBreakableSpaceOrOtherSeparator))
+		end := item.EndOffset - len(strings.TrimLeftFunc(content[offset:item.EndOffset], text.IsBreakableSpaceOrOtherSeparator))
 		if end == offset {
-			if last, _ := utf8.DecodeLastRuneInString(content[:offset]); isBreakableSpaceOrOtherSeparator(last) {
+			if last, _ := utf8.DecodeLastRuneInString(content[:offset]); text.IsBreakableSpaceOrOtherSeparator(last) {
 				lb.trailingWhitespace = whitespacePreserved
 			}
 			lb.state = lineBreakDone
 			return
 		}
-		spaces := lb.shapeTextAt(item, lb.position, offset, end)
+		var spaces shapedText
+		if item.isTab() || end == item.EndOffset {
+			spaces = lb.itemTextAt(item, lb.position, offset, end)
+		} else {
+			// UpdateShapeResult (:2444-2453, :2542-2547 @ feb46ee8).
+			spaces = lb.truncateText(item, lb.shapeResultOf(item), offset, end)
+		}
 		if lb.mode == LineBreakerMinContent {
 			spaces.size = 0
 		}
 		r := lb.addText(item, line, offset, end, spaces)
 		r.hasOnlyPreWrapTrailingSpaces = true
 		next, _ := utf8.DecodeRuneInString(content[end:])
-		r.CanBreakAfter, r.breakAfterKnown = end < len(content) && !isBreakableSpaceOrOtherSeparator(next), true
+		r.CanBreakAfter, r.breakAfterKnown = end < len(content) && !text.IsBreakableSpaceOrOtherSeparator(next), true
 		lb.trailingWhitespace = whitespacePreserved
 		offset = end
 	}
@@ -2332,6 +2212,17 @@ func (lb *LineBreaker) rewind(line *LineInfo, newEnd int) {
 	line.Width = lb.position
 }
 
+// rewindForRetry is rewind for the line to be started again, in another line
+// opportunity: the line before it is still the same. Blink makes a new
+// LineBreaker from the break token of that line (InlineLayoutAlgorithm::Layout,
+// core/layout/inline/inline_layout_algorithm.cc:1246 @ feb46ee8, and
+// line_breaker.cc:558 @ feb46ee8).
+func (lb *LineBreaker) rewindForRetry(line *LineInfo, newEnd int) {
+	lb.rewind(line, newEnd)
+	// prepareNextLine makes it previousLineHadForcedBreak again.
+	lb.isForcedBreak = lb.previousLineHadForcedBreak
+}
+
 // indentOverflows reports whether the text-indent alone does not fit beside
 // the floats that start the line, which has nothing but spaces and box edges
 // otherwise. Such a line ends as it is, without overflowing
@@ -2350,7 +2241,7 @@ func (lb *LineBreaker) indentOverflows(line *LineInfo) bool {
 		case InlineItemOpenTag, InlineItemCloseTag, InlineItemOutOfFlow:
 		default:
 			// U+3000 goes on the line only after a space that wraps.
-			if !lb.isEmptyResult(r) && !(r.Item.hasTextFragment() && lb.isTrailableText(r, isBreakableSpaceOrOtherSeparator)) {
+			if !lb.isEmptyResult(r) && !(r.Item.hasTextFragment() && lb.isTrailableText(r, text.IsBreakableSpaceOrOtherSeparator)) {
 				return false
 			}
 		}
@@ -2635,6 +2526,7 @@ func (lb *LineBreaker) handleBlockInInline(item *InlineItem, line *LineInfo) {
 	lb.addItem(item, line, item.StartOffset, item.EndOffset)
 	line.IsBlockInInline = true
 	line.HasForcedBreak = true
+	lb.isForcedBreak = true
 	lb.state = lineBreakDone
 	lb.moveTo(lb.currentItemIndex+1, item.EndOffset)
 	if lb.currentItemIndex >= len(lb.itemsData.Items) {
@@ -2704,6 +2596,7 @@ func (lb *LineBreaker) handleForcedLineBreak(item *InlineItem, line *LineInfo) {
 	}
 	lb.position -= lb.removeHyphen(line)
 	line.HasForcedBreak = true
+	lb.isForcedBreak = true
 	lb.state = lineBreakDone
 }
 
@@ -3438,100 +3331,88 @@ func (r *InlineItemResult) setText(text shapedText) {
 	r.shapeResult, r.InlineSize = text.result, max(text.size, 0)
 }
 
-// subView is the part of view from offset start to end.
-func subView(view *text.ShapeResultView, start, end int) *text.ShapeResultView {
-	return text.NewShapeResultView(text.ShapeResultViewSegment{Result: view, StartIndex: start, EndIndex: end})
-}
-
-// reshapedLineStart is the text of item from offset start to end, shaped on
-// its own because the line starts where the item's shape result is not safe to
-// break.
-type reshapedLineStart struct {
-	item       *InlineItem
-	start, end int
-	result     *text.ShapeResult
-}
-
-// firstSafeOffset is the first offset from start on that result, of an item, is
-// safe to break at, or start itself if it is not the start of a wrapped line
-// (ShapingLineBreaker::FirstSafeOffset, platform/fonts/shaping/
-// shaping_line_breaker.cc:90-108 @ a9f50e52, :93-111 @ feb46ee8). A line after
-// a forced break starts with an item that is shaped without what is before it,
-// so it needs no exception.
-func (lb *LineBreaker) firstSafeOffset(result *text.ShapeResult, start int) int {
-	if start == 0 || start != lb.lineStartOffset {
-		return start
-	}
-	return result.CachedNextSafeToBreakOffset(start)
-}
-
-// lineStartResult is the text of item, as the line has it, from start to the
-// first safe offset, or to limit if that is before it. The result is nil if
-// there is no text to shape again.
-func (lb *LineBreaker) lineStartResult(item *InlineItem, start, limit int) (firstSafe int, result *text.ShapeResult) {
-	firstSafe = min(lb.firstSafeOffset(item.TextShapeResult, start), limit)
-	if firstSafe == start {
-		return start, nil
-	}
-	s := &lb.reshapedLineStart
-	if s.item != item || s.start != start || s.end != firstSafe {
-		*s = reshapedLineStart{item: item, start: start, end: firstSafe, result: lb.itemsData.shaper.shape(item, 0, start, firstSafe)}
-	}
-	return firstSafe, s.result
-}
-
-// shapeLineAt is the shape result of the text of item from offset start to
-// end: the item's result, but for an edge of the line that it is not safe to
-// break at, which is shaped on its own (ShapingLineBreaker::ShapeLineAt,
-// platform/fonts/shaping/shaping_line_breaker.cc:670-702 @ a9f50e52, :696-728
-// @ feb46ee8). S5 replaces this.
-//
-// Blink leaves an end after a space as it is where the text is aligned to the
-// start (SetDontReshapeEndIfAtSpace, core/layout/inline/line_breaker.cc:
-// 1655-1659 @ a9f50e52, :1691-1695 @ feb46ee8); here every end is exact.
-func (lb *LineBreaker) shapeLineAt(item *InlineItem, start, end int) *text.ShapeResultView {
-	item = item.onLine(lb.useFirstLineStyle)
-	result := item.TextShapeResult
-	result.EnsurePositionData()
-	firstSafe, lineStart := lb.lineStartResult(item, start, end)
-	if lineStart != nil && firstSafe == end {
-		return lineStart.View()
-	}
-	lastSafe := max(result.CachedPreviousSafeToBreakOffset(end), firstSafe)
-	segments := make([]text.ShapeResultViewSegment, 0, 3)
-	if lineStart != nil {
-		segments = append(segments, text.ShapeResultViewSegment{Result: lineStart, StartIndex: start, EndIndex: firstSafe})
-	}
-	if firstSafe < lastSafe || lastSafe == end {
-		segments = append(segments, text.ShapeResultViewSegment{Result: result, StartIndex: firstSafe, EndIndex: lastSafe})
-	}
-	if lastSafe < end {
-		lineEnd := lb.itemsData.shaper.shape(item, 0, lastSafe, end)
-		segments = append(segments, text.ShapeResultViewSegment{Result: lineEnd, StartIndex: lastSafe, EndIndex: end})
-	}
-	return text.NewShapeResultView(segments...)
+// subView is the part of source from offset start to end, whose glyphs it sums.
+func subView(source text.ShapeResultSource, start, end int) *text.ShapeResultView {
+	countLineWork(end - start)
+	return text.NewShapeResultView(text.ShapeResultViewSegment{Result: source, StartIndex: start, EndIndex: end})
 }
 
 // truncateLineEnd is the text of r up to the offset end, inside it, where it
-// is shaped again if it is not safe to break there
+// is shaped again if it is not safe to break there and that would show
 // (LineBreaker::TruncateLineEndResult, core/layout/inline/line_breaker.cc:
 // 2371-2405 @ a9f50e52, :2406-2440 @ feb46ee8).
 func (lb *LineBreaker) truncateLineEnd(r *InlineItemResult, end int) shapedText {
 	if r.shapeResult == nil {
 		return shapedText{}
 	}
-	item := r.Item.onLine(lb.useFirstLineStyle)
-	item.TextShapeResult.EnsurePositionData()
-	lastSafe := item.TextShapeResult.CachedPreviousSafeToBreakOffset(end)
-	var result *text.ShapeResultView
-	if lastSafe <= r.TextStart || end <= lastSafe {
-		result = subView(r.shapeResult, r.TextStart, end)
-	} else {
-		result = text.NewShapeResultView(
-			text.ShapeResultViewSegment{Result: r.shapeResult, StartIndex: r.TextStart, EndIndex: lastSafe},
-			text.ShapeResultViewSegment{Result: lb.itemsData.shaper.shape(item, 0, lastSafe, end), StartIndex: lastSafe, EndIndex: end})
+	return lb.truncateText(r.Item, r.shapeResult, r.TextStart, end)
+}
+
+// truncateText is truncateLineEnd of the text of item, no tab, that starts at
+// offset start and has the shape result source.
+func (lb *LineBreaker) truncateText(item *InlineItem, source text.ShapeResultSource, start, end int) shapedText {
+	item = item.onLine(lb.useFirstLineStyle)
+	if !lb.needsAccurateEndPosition(item) {
+		return newShapedText(subView(source, start, end))
 	}
-	return newShapedText(result)
+	lastSafe := source.PreviousSafeToBreakOffset(end)
+	if lastSafe <= start || end <= lastSafe {
+		return newShapedText(subView(source, start, end))
+	}
+	return newShapedText(text.NewShapeResultView(
+		text.ShapeResultViewSegment{Result: source, StartIndex: start, EndIndex: lastSafe},
+		text.ShapeResultViewSegment{Result: lb.itemsData.shaper.shape(item, 0, lastSafe, end), StartIndex: lastSafe, EndIndex: end}))
+}
+
+// needsAccurateEndPosition reports whether the position of the end of a line
+// shows that ends in the text of item, which is of the line: by its alignment,
+// or by what is painted around or along the text (NeedsAccurateEndPosition,
+// core/layout/inline/line_breaker.cc:256-269 @ feb46ee8).
+func (lb *LineBreaker) needsAccurateEndPosition(item *InlineItem) bool {
+	return lb.lineNeedsAccurateEnd || lb.lineBreakSettingsFor(item.Style).needsAccurateEnd
+}
+
+// lineNeedsAccurateEndPosition reports whether the alignment of the lines of a
+// block of style, or of its last ones, is by where they end
+// (LineInfo::ComputeNeedsAccurateEndPosition, core/layout/inline/
+// line_info.cc:127-187 @ a9f50e52). Left and right are those of a
+// left-to-right line, also in a right-to-left one: LineBreaker::
+// PrepareNextLine sets the line's style, and so asks, before its direction
+// (core/layout/inline/line_breaker.cc:842, :871 @ a9f50e52, :846, :875 @
+// feb46ee8), which LineInfo::Reset made left-to-right (line_info.cc:75 @
+// a9f50e52).
+func lineNeedsAccurateEndPosition(style *css.Style) bool {
+	if style == nil {
+		return false
+	}
+	switch align, _ := style.Get("text-align"); align {
+	case "end", "center", "-webkit-center", "justify", "match-parent", "right", "-webkit-right":
+		return true
+	}
+	switch style.GetTextAlignLast() {
+	case "end", "center", "justify", "right":
+		return true
+	}
+	return false
+}
+
+// hasBoxDecorationBackground reports whether style paints a background, a
+// border or a shadow of its box (ComputedStyle::HasBoxDecorationBackground,
+// core/style/computed_style.h:2436-2439 @ a9f50e52). Not ported: a native
+// appearance (HasEffectiveAppearance) and border-shape.
+func hasBoxDecorationBackground(style *css.Style) bool {
+	if style.HasBackground() {
+		return true
+	}
+	// HasBorderDecoration (computed_style.h:1446-1448 @ a9f50e52).
+	border := style.GetBorderWidth()
+	if border.Top > 0 || border.Right > 0 || border.Bottom > 0 || border.Left > 0 {
+		return true
+	}
+	if source := style.GetBorderImageSource(); source != "" && source != "none" {
+		return true
+	}
+	return len(style.GetBoxShadow()) > 0
 }
 
 // newShapedText is the text of result. Its size is the snapped width
@@ -3541,11 +3422,15 @@ func newShapedText(result *text.ShapeResultView) shapedText {
 	return shapedText{result, result.SnappedWidth().Float64()}
 }
 
+// shapeResultOf is the shape result of item, no tab, as the line has it.
+func (lb *LineBreaker) shapeResultOf(item *InlineItem) *text.ShapeResult {
+	return item.onLine(lb.useFirstLineStyle).TextShapeResult
+}
+
 // shapedTextOf is the text of item, no tab, from offset start to end as the
 // item's shape result has it, whether the edges are safe to break or not.
 func (lb *LineBreaker) shapedTextOf(item *InlineItem, start, end int) shapedText {
-	return newShapedText(text.NewShapeResultView(text.ShapeResultViewSegment{
-		Result: item.onLine(lb.useFirstLineStyle).TextShapeResult, StartIndex: start, EndIndex: end}))
+	return newShapedText(subView(lb.shapeResultOf(item), start, end))
 }
 
 // cachedTextSize is the size of the text of item, no tab, from offset start to
@@ -3553,58 +3438,25 @@ func (lb *LineBreaker) shapedTextOf(item *InlineItem, start, end int) shapedText
 // (ShapeResult::CachedWidth, platform/fonts/shaping/shape_result.cc:2364 @
 // a9f50e52, :2649 @ feb46ee8).
 func (lb *LineBreaker) cachedTextSize(item *InlineItem, start, end int) float64 {
-	return widthInResult(item.onLine(lb.useFirstLineStyle).TextShapeResult, start, end)
+	return widthInResult(lb.shapeResultOf(item), start, end)
 }
 
-// positionedResultOf is the shape result of item, no tab, as the line has it,
-// with the position data its Cached functions read.
+// positionedResultOf is shapeResultOf with the position data its Cached
+// functions read.
 func (lb *LineBreaker) positionedResultOf(item *InlineItem) *text.ShapeResult {
-	result := item.onLine(lb.useFirstLineStyle).TextShapeResult
+	result := lb.shapeResultOf(item)
 	result.EnsurePositionData()
 	return result
 }
 
-// textFits reports whether the text of item from offset start to end, at
-// position on the line, is no wider than available.
-func (lb *LineBreaker) textFits(item *InlineItem, position float64, start, end int, available float64) bool {
-	if !item.isTab() {
-		// Between offsets that are safe to break at, the shape of the line
-		// is only rounded otherwise, up to 1/64 px at each edge.
-		const rounding = 1.0 / 32
-		result := lb.positionedResultOf(item)
-		if lb.firstSafeOffset(result, start) == start && result.CachedPreviousSafeToBreakOffset(end) == end {
-			if room := available - lb.cachedTextSize(item, start, end); math.Abs(room) > rounding {
-				return room > 0
-			}
-		}
-	}
-	return lb.shapeTextAt(item, position, start, end).size <= available
-}
-
-// positionFits reports whether the offset end of item, no less than start, is
-// within available of start in the item's shape result, where the line's text
-// starts at start. The text may still not fit, for it is shaped again if end is
-// not safe to break at (the candidate_break of ShapingLineBreaker::ShapeLine,
-// platform/fonts/shaping/shaping_line_breaker.cc:303-332 @ a9f50e52, :307-336 @
-// feb46ee8). S5 replaces this.
-func (lb *LineBreaker) positionFits(item *InlineItem, start, end int, available float64) bool {
-	if item.isTab() {
-		return false
-	}
-	result := lb.positionedResultOf(item)
-	if firstSafe, lineStart := lb.lineStartResult(item.onLine(lb.useFirstLineStyle), start, item.EndOffset); lineStart != nil {
-		available += result.CachedWidth(start, firstSafe).Float64() - lineStart.SnappedWidth().Float64()
-	}
-	return lb.cachedTextSize(item, start, end) <= available
-}
-
-// shapeTextAt is the text of item from offset start to end, where the text the
-// line takes of item starts at position, which only tabs depend on.
-func (lb *LineBreaker) shapeTextAt(item *InlineItem, position float64, start, end int) shapedText {
+// itemTextAt is the text of item from offset start to end as the item has it,
+// where the text the line takes of item starts at position, which only tabs
+// depend on.
+func (lb *LineBreaker) itemTextAt(item *InlineItem, position float64, start, end int) shapedText {
 	if item.isTab() {
 		return shapedText{size: lb.tabsSize(item, position, start, end)}
 	}
-	return newShapedText(lb.shapeLineAt(item, start, end))
+	return lb.shapedTextOf(item, start, end)
 }
 
 // tabsSize is the inline size of the tabs of item from offset start to end,

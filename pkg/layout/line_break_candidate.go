@@ -201,7 +201,7 @@ func (c *lineBreakCandidateContext) appendText(lb *LineBreaker, r *InlineItemRes
 	for start < end {
 		next := end + 1
 		if c.autoWrap {
-			next = lb.nextBreakOpportunity(it, settings, start, end+nextRuneLen)
+			next = lb.nextBreakOpportunity(it, start, end+nextRuneLen)
 		}
 		if next > end && !canBreakAfter {
 			// The word goes on in the next item.

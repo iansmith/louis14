@@ -142,9 +142,14 @@ func flipRtl(rtl bool, value layoutunit.LayoutUnit) layoutunit.LayoutUnit {
 	return value
 }
 
-// isShapingBreakableSpace is the IsBreakableSpace of shaping_line_breaker.cc
-// (:38-41), which is wider than the iterator's.
-func isShapingBreakableSpace(c rune) bool {
+// IsBreakableSpaceOrOtherSeparator reports whether c, ending a run of text, is
+// left out of the text that has to fit the line: a space, tab or LF, which the
+// line then drops where white space collapses, or U+3000, which hangs. It is
+// the IsBreakableSpace of shaping_line_breaker.cc (:38-41), wider than the
+// iterator's, and but for LF the IsBreakableSpaceOrOtherSeparator of core/
+// layout/inline/line_breaker.cc (:190-192 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func IsBreakableSpaceOrOtherSeparator(c rune) bool {
 	return IsBreakableSpace(c) || IsOtherSpaceSeparator(c)
 }
 
@@ -181,7 +186,7 @@ func utf16Length(text string) int {
 // isAllSpaces is IsAllSpaces (:43-46).
 func isAllSpaces(text string, start, end int) bool {
 	for _, c := range text[start:end] {
-		if !isShapingBreakableSpace(c) {
+		if !IsBreakableSpaceOrOtherSeparator(c) {
 			return false
 		}
 	}
@@ -217,7 +222,7 @@ func checkBreakOffset(offset, start, end int) {
 // findNonHangableEnd returns the start of the spaces that the one at
 // candidate is in (FindNonHangableEnd, :74-85).
 func findNonHangableEnd(text string, candidate int) int {
-	return len(strings.TrimRightFunc(text[:candidate], isShapingBreakableSpace))
+	return len(strings.TrimRightFunc(text[:candidate], IsBreakableSpaceOrOtherSeparator))
 }
 
 // text is ShapingLineBreaker::GetText (:89-91).
@@ -272,7 +277,7 @@ func (b *ShapingLineBreaker) hyphenate(offset, start int, backwards bool) breakO
 	text := b.text()
 	wordEnd := b.breakIterator.NextBreakOpportunity(offset)
 	if wordEnd != offset {
-		if c, space := characterBefore(text, wordEnd); isShapingBreakableSpace(c) {
+		if c, space := characterBefore(text, wordEnd); IsBreakableSpaceOrOtherSeparator(c) {
 			wordEnd = max(offset, findNonHangableEnd(text, space))
 		}
 	}
@@ -304,7 +309,7 @@ func (b *ShapingLineBreaker) atBreakOffset(breakOffset int) breakOpportunity {
 	// of non-hangable character (i.e., start of the space run), which may be
 	// useful to avoid reshaping.
 	text := b.text()
-	if c, space := characterBefore(text, breakOffset); isShapingBreakableSpace(c) {
+	if c, space := characterBefore(text, breakOffset); IsBreakableSpaceOrOtherSeparator(c) {
 		return breakOpportunity{offset: breakOffset, nonHangableRunEnd: findNonHangableEnd(text, space), hasNonHangableRunEnd: true}
 	}
 	return breakOpportunity{offset: breakOffset}
@@ -447,7 +452,7 @@ func (b *ShapingLineBreaker) ShapeLine(start int, availableSpace layoutunit.Layo
 	// https://www.unicode.org/reports/tr14/#BA
 	var opportunity breakOpportunity
 	isBreakAfterAnySpace := b.breakIterator.BreakSpace() == BreakAfterEverySpace
-	usePreviousBreakOpportunity := !isShapingBreakableSpace(characterAt(text, candidateBreak)) || isBreakAfterAnySpace
+	usePreviousBreakOpportunity := !IsBreakableSpaceOrOtherSeparator(characterAt(text, candidateBreak)) || isBreakAfterAnySpace
 	if usePreviousBreakOpportunity {
 		opportunity = b.previousBreakOpportunity(candidateBreak, start)
 
@@ -511,7 +516,7 @@ func (b *ShapingLineBreaker) ShapeLine(start int, availableSpace layoutunit.Layo
 		if opportunity.hasNonHangableRunEnd && rangeEnd < opportunity.nonHangableRunEnd {
 			opportunity.hasNonHangableRunEnd = false
 		}
-		if c, space := characterBefore(text, rangeEnd); isShapingBreakableSpace(c) {
+		if c, space := characterBefore(text, rangeEnd); IsBreakableSpaceOrOtherSeparator(c) {
 			opportunity.nonHangableRunEnd = findNonHangableEnd(text, space)
 			opportunity.hasNonHangableRunEnd = true
 		}
@@ -524,7 +529,7 @@ func (b *ShapingLineBreaker) ShapeLine(start int, availableSpace layoutunit.Layo
 		// If the actual offset is in a breakable-space sequence, we may need
 		// to run the re-shape logic and consider the non-hangable-run-end.
 		c, _ := characterBefore(text, opportunity.offset)
-		reshapeLineEnd = !isShapingBreakableSpace(c)
+		reshapeLineEnd = !IsBreakableSpaceOrOtherSeparator(c)
 	}
 
 	// Use the non-hangable-run end as breaking offset (unless we break after
@@ -705,7 +710,7 @@ func (b *ShapingLineBreaker) ShapeLineAt(start, end int) *ShapeResultView {
 
 	var lastSafe int
 	var lineEndResult *ShapeResult
-	if c, _ := characterBefore(b.text(), end); b.dontReshapeEndIfAtSpace && isShapingBreakableSpace(c) {
+	if c, _ := characterBefore(b.text(), end); b.dontReshapeEndIfAtSpace && IsBreakableSpaceOrOtherSeparator(c) {
 		lastSafe = end
 	} else {
 		// A start that is not safe and not the line's can have no safe offset

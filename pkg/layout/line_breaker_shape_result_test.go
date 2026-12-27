@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"testing"
@@ -11,13 +12,17 @@ import (
 
 // The families of shapeResultFonts beside notoSerifFamily. The letters of the
 // first join, U+1038 has no advance of its own in the second after another, the
-// third has ligatures over spaces, and the fourth has other punctuation in
-// Japanese than in English, for some scripts.
+// third has ligatures over spaces, the fourth has other punctuation in Japanese
+// than in English, for some scripts, the fifth kerns an A with the space on
+// either side of it, by 11 of 200, and the last joins letters too, and is the
+// font of WPT's shaping tests.
 const (
 	kufiFamily     = "LOU1513Kufi"
 	myanmarFamily  = "LOU1513Myanmar"
 	ligatureFamily = "LOU1513Ligatures"
 	cjkFamily      = "LOU1513CJK"
+	kernedSpaces   = "LOU1564KernedSpaces"
+	naskhFamily    = "LOU1564Naskh"
 )
 
 func shapeResultFonts(t testing.TB) text.FontConfig {
@@ -27,6 +32,8 @@ func shapeResultFonts(t testing.TB) text.FontConfig {
 	registerTestFont(t, fonts, myanmarFamily, "NotoSansMyanmar-Regular.ttf")
 	registerTestFont(t, fonts, ligatureFamily, "../pkg/visualtest/testdata/wpt-css3/css-fonts/support/fonts/LigatureSymbolsWithSpaces.woff")
 	registerTestFont(t, fonts, cjkFamily, "NotoSansCJKsc-Regular.otf")
+	registerTestFont(t, fonts, kernedSpaces, "LiberationSerif-Regular.ttf")
+	registerTestFont(t, fonts, naskhFamily, "../pkg/visualtest/testdata/wpt-css3/fonts/noto/NotoNaskhArabic-regular.woff2")
 	return fonts
 }
 
@@ -200,6 +207,120 @@ func TestLineBreaker_ItemShapeResults(t *testing.T) {
 			block, texts := layoutTextBoxes(t, fonts, c.style, c.content)
 			checkTextLines(t, block, texts, c.block, c.lines)
 		})
+	}
+}
+
+// TestLineBreaker_AccurateEndPosition: a line that ends before a space keeps the
+// kerning of its last letter with the space, unless the end can be seen, for the
+// text is aligned to it, or its own element has a background, a border, a shadow
+// or a line (NeedsAccurateEndPosition, core/layout/inline/line_breaker.cc:
+// 256-269 and :1691-1695 @ feb46ee808abee961e9321277b70b55697d3f8ad). A line
+// that starts where the text is not safe to break is shaped again up to where it
+// is, which here is past the space that ends the line. The widths are Chrome
+// 159's.
+func TestLineBreaker_AccurateEndPosition(t *testing.T) {
+	fonts := shapeResultFonts(t)
+	const content = `A A A`
+	inSpan := func(style string) string { return `<span style="` + style + `">` + content + `</span>` }
+	kerned := [][]float64{{133}, {144}, {144}}
+	accurate := [][]float64{{144}, {144}, {144}}
+	for _, c := range []struct {
+		name, style, content string
+		lines                [][]float64
+	}{
+		{"start", "", content, kerned},
+		{"end", "text-align:end", content, accurate},
+		{"center", "text-align:center", content, accurate},
+		{"justify", "text-align:justify", content, accurate},
+		{"left", "text-align:left", content, kerned},
+		{"right", "text-align:right", content, accurate},
+		{"left, right to left", "direction:rtl;text-align:left", content, kerned},
+		{"right, right to left", "direction:rtl;text-align:right", content, accurate},
+		{"start, right to left", "direction:rtl", content, kerned},
+		{"match-parent", "text-align:match-parent", content, kerned},
+		{"last line centered", "text-align-last:center", content, accurate},
+		{"last line at the end", "text-align-last:end", content, accurate},
+		{"last line right", "text-align-last:right", content, accurate},
+		{"last line left", "text-align-last:left", content, kerned},
+
+		{"background", "", inSpan("background:red"), accurate},
+		{"transparent background", "", inSpan("background-color:transparent"), kerned},
+		{"border", "", inSpan("border:1px solid"), accurate},
+		{"border of no width", "", inSpan("border:0 solid"), kerned},
+		{"border image", "", inSpan("border-image:linear-gradient(red,red)"), accurate},
+		{"shadow", "", inSpan("box-shadow:0 0 1px red"), accurate},
+		{"underline", "", inSpan("text-decoration:underline"), accurate},
+		{"underline of the block", "text-decoration:underline", content, accurate},
+		{"outline", "", inSpan("outline:1px solid"), kerned},
+		{"background of an element around the text's", "", `<span style="background:red"><b style="font-weight:400">` + content + `</b></span>`, kerned},
+		{"background of the first line", firstLine("background:red"), content, accurate},
+
+		{"pre-wrap", "white-space:pre-wrap", content, [][]float64{{133, 39}, {144, 39}, {144}}},
+		{"pre-wrap, centered", "white-space:pre-wrap;text-align:center", content, [][]float64{{144, 39}, {144, 39}, {144}}},
+		{"break-spaces", "white-space:break-spaces", content, [][]float64{{172}, {183}, {144}}},
+		{"break-spaces, centered", "white-space:break-spaces;text-align:center", content, [][]float64{{183}, {183}, {144}}},
+		{"hyphens", "hyphens:auto", content, [][]float64{{133}, {133}, {144}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			block, texts := layoutTextBoxes(t, fonts, "font-family:"+kernedSpaces+";width:300px;"+c.style, c.content)
+			checkTextLines(t, block, texts, 300, c.lines)
+		})
+	}
+}
+
+// TestLineBreaker_JoinedLineEnd: a line that may break at any character ends
+// after the letters that fit as the line has them, where the last is joined to
+// the next only in the text (ShapingLineBreaker::ShapeLine, platform/fonts/
+// shaping/shaping_line_breaker.cc:269-631 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The block is as wide as the first
+// four letters are. The widths are Chrome 159's.
+func TestLineBreaker_JoinedLineEnd(t *testing.T) {
+	fonts := shapeResultFonts(t)
+	const naskh = "font-family:" + naskhFamily + ";"
+	reference, _ := layoutTextBoxes(t, fonts, naskh, "\uFECB\uFE8E\uFE8B\uFEE0")
+	width := fmt.Sprintf("width:%gpx;", reference.Width)
+	word := [][]float64{{256}, {93}}
+	for _, c := range []struct {
+		name, style, content string
+		lines                [][]float64
+	}{
+		{"line-break: anywhere", "line-break:anywhere", "عائلة", word},
+		{"line-break: anywhere, right to left", "line-break:anywhere;direction:rtl", "عائلة", word},
+		{"word-break: break-all", "word-break:break-all", "عائلة", word},
+		{"overflow-wrap: anywhere", "overflow-wrap:anywhere", "عائلة", word},
+		{"after a forced break", "line-break:anywhere", "ع<br>عائلة", [][]float64{{121}, {256}, {93}}},
+		{"on both sides of a forced break", "line-break:anywhere", "عائ<br>لة", [][]float64{{152}, {124}, {135}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			block, texts := layoutTextBoxes(t, fonts, naskh+width+c.style, c.content)
+			checkTextLines(t, block, texts, 256, c.lines)
+		})
+	}
+}
+
+// TestLineBreaker_RetriedLineStart: the second line starts inside the ligature
+// of "ffi", so its text is shaped again (ShapingLineBreaker::
+// IsStartOfWrappedLine, platform/fonts/shaping/shaping_line_breaker.h:105-107 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). It is too high to be between the
+// floats, and is broken again below them: a forced break that it ends with is
+// not one of the line before it. The numbers are Chrome 159's.
+func TestLineBreaker_RetriedLineStart(t *testing.T) {
+	fonts := shapeResultFonts(t)
+	const floats = `<div style="float:left;width:300px;height:300px"></div>` +
+		`<div style="float:left;clear:left;width:780px;height:100px"></div>`
+	for _, content := range []string{"mof&shy;fi", "mof&shy;fi<br>", "mof&shy;fi<br>x", "mof&shy;fi\nx"} {
+		_, texts := layoutTextBoxes(t, fonts, "width:780px;white-space:pre-wrap", floats+content)
+		if len(texts) < 3 {
+			t.Fatalf("%q: the text is %q, want 2 lines", content, textsOf(texts))
+		}
+		for i, want := range []struct{ x, width float64 }{{300, 378}, {678, 62}, {0, 133}} {
+			if got := texts[i]; !nearChrome(got.X, want.x) || !nearChrome(got.Width, want.width) {
+				t.Errorf("%q: %q is %.2f wide at %.2f, want %v at %v", content, got.Text, got.Width, got.X, want.width, want.x)
+			}
+		}
+		if top := texts[2].Y - texts[0].Y; top != 400 {
+			t.Errorf("%q: the second line is %v below the first, want 400", content, top)
+		}
 	}
 }
 

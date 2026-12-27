@@ -121,7 +121,7 @@ func ahemResult(text string, direction geometry.Direction) *ShapeResult {
 }
 
 // visualAdvances is the advances of visualGlyphs.
-func visualAdvances(r shapeResultSource) []float64 {
+func visualAdvances(r ShapeResultSource) []float64 {
 	var advances []float64
 	for _, g := range visualGlyphs(r) {
 		advances = append(advances, g.advance)

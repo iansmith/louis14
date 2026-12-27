@@ -71,7 +71,7 @@ func testGlyphOf(g ShapeResultGlyph) testGlyph {
 }
 
 // visualGlyphs is the glyphs of a result or a view from left to right.
-func visualGlyphs(r shapeResultSource) []testGlyph {
+func visualGlyphs(r ShapeResultSource) []testGlyph {
 	var glyphs []testGlyph
 	for i := range r.numParts() {
 		for _, g := range r.part(i).glyphs {
