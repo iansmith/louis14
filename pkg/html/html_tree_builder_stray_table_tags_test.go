@@ -95,6 +95,7 @@ func TestHTMLTreeBuilder_StrayTableTags(t *testing.T) {
 		// Foreign content keeps them, its integration points do not.
 		{`<svg><tr>a</svg>b`, `s:svg(s:tr('a')) 'b'`},
 		{`<svg><col>a</svg>b`, `s:svg(s:col('a')) 'b'`},
+		{`<svg><g><input>a</svg>b`, `s:svg(s:g(s:input('a'))) 'b'`},
 		{`<svg><frame>a</svg>b`, `s:svg(s:frame('a')) 'b'`},
 		{`<svg><foreignobject><p><td>a</p></svg>b`, `s:svg(s:foreignobject(p('a'))) 'b'`},
 		{`<math><mi><td>a</math>b`, `math(mi('a')) 'b'`},
@@ -213,6 +214,15 @@ func TestHTMLTreeBuilder_BrEndTag(t *testing.T) {
 	}
 }
 
+// Where a whole document keeps an HTML element in the foreign content it should
+// leave (LOU-437 decision L7), a void element in it still takes no children.
+func TestHTMLTreeBuilder_VoidElementUnderUnmodelledBreakout(t *testing.T) {
+	checkBodies(t, []parsedTree{
+		{`<svg><div>a<input>b<span><wbr>c</span></div></svg>d`,
+			`s:svg(s:div('a' s:input 'b' s:span(s:wbr 'c'))) 'd'`},
+	})
+}
+
 // A frameset start tag makes no element once the body holds anything that
 // shows (HTMLTreeBuilder::frameset_ok_ and the kFrameset case of
 // ProcessStartTagForInBody, html_tree_builder.cc:832-854 @
@@ -226,6 +236,7 @@ func TestHTMLTreeBuilder_LateFrameset(t *testing.T) {
 		{`<br>`, `br`},
 		{`<hr>`, `hr`},
 		{`<img>`, `img`},
+		{`<image>`, `img`},
 		{`<li></li>`, `li`},
 		{`<pre></pre>`, `pre`},
 		{`<table></table>`, `table`},
@@ -251,6 +262,14 @@ func TestHTMLTreeBuilder_LateFrameset(t *testing.T) {
 		{`<div><input type=HIDDEN></div>` + frameset, framesetDocument},
 		{`<svg></svg>` + frameset, framesetDocument},
 		{`<template></template>` + frameset, `html(head(template) frameset(frame))`},
+		// The body a tag implies starts over; what is in the head does not count.
+		{`<template>a<br></template><p></p>` + frameset, `html(head(template({'a' br})) frameset(frame))`},
+		{`<template></template><td>` + frameset, `html(head(template) frameset(frame))`},
+		{`<template></template><br>` + frameset, `html(head(template) body(br))`},
+		{`<template></template>a` + frameset, `html(head(template) body('a'))`},
+		{`<template></template><body>` + frameset, `html(head(template) body)`},
+		// A frameset stays open whatever its start tag ends with.
+		{`<frameset/><frameset/><frame></frameset><frame></frameset>`, `html(head frameset(frameset(frame) frame))`},
 		{`<frameset><frame><frame></frameset>`, `html(head frameset(frame frame))`},
 		{`<frameset><tr><div>a<frameset><frame></frameset><frame></frameset>`, `html(head frameset(frameset(frame) frame))`},
 		{`<frameset></br><frame></frameset>`, framesetDocument},
@@ -264,8 +283,9 @@ func TestHTMLTreeBuilder_LateFrameset(t *testing.T) {
 // The tree builder's rules are not those of an XML document or a fragment of
 // one, where every element stays where it is written.
 func TestHTMLTreeBuilder_TableTagsInXML(t *testing.T) {
-	const markup = `<div xmlns="http://www.w3.org/1999/xhtml">a<tr>b</tr><table><tr><td>c</td></tr></table><frame/></div>`
-	const want = `div('a' tr('b') table(tr(td('c'))) frame)`
+	const markup = `<div xmlns="http://www.w3.org/1999/xhtml">a<tr>b</tr><table><tr><td>c</td></tr></table>` +
+		`<frame/><frame>d</frame><noframes><p>e</p></noframes></div>`
+	const want = `div('a' tr('b') table(tr(td('c'))) frame frame('d') noframes(p('e')))`
 	doc, err := Parse(`<?xml version="1.0"?>` + markup)
 	if err != nil {
 		t.Fatal(err)
