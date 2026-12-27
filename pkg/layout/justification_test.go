@@ -367,5 +367,37 @@ func TestJustification_Ruby(t *testing.T) {
 		{justifyAll, `<r>字[]|x</r>字`, "x@0+110 | 字@0+90 字@110+90"},
 		{justifyAll + ";text-justify:inter-character", `<r>[]X|x</r>X`, "x@0+110 | X@20+160 X@180+20"},
 		{justifyAll + ";text-justify:inter-character", `[]<r>[]X|x</r>X`, "x@20+100 | X@40+140 X@180+20"},
+		{justifyAll + ";text-indent:20px", `<r>字|xxx</r>`, "x@20+90 x@110+20 x@130+90 | 字@20+200"},
+		{justifyAll + ";text-indent:-10px", `<r>字|xxx</r>`, "x@-10+90 x@80+20 x@100+90 | 字@-10+200"},
+		{justifyAll + ";text-indent:20px", `<r>字字|x</r>`, "x@20+180 | 字@20+160 字@180+20"},
+		{justifyAll + ";text-indent:20px", `字<r>字|xxx</r>`, "x@140+20 x@160+20 x@180+20 | 字@20+130 字@140+60"},
+		{justifyAll + ";direction:rtl;text-indent:20px", `<r>字|xxx</r>`, "x@120+20 x@140+20 x@160+20 | 字@120+60"},
+		{"text-align:justify", `<r>字字|xxxx</r>字`, "x@0+20 x@20+20 x@40+20 x@60+20 | 字@0+40 字@40+40 字@70+20"},
+		{"text-align:justify", `<r>字字|xxxx</r>字<br>X`, "x@0+20 x@20+20 x@40+20 x@60+20 | 字@0+40 字@40+40 字@70+20 | X@0+20"},
+		{"text-align:justify;text-align-last:right", `<r>字字|xxxx</r>字<br>X`, "x@110+20 x@130+20 x@150+20 x@170+20 | 字@110+40 字@150+40 字@180+20 | X@180+20"},
+	})
+}
+
+// TestJustification_RubyOverhang checks lines with a ruby whose annotation
+// overhangs the text beside it. The width of a line counts the overhang once
+// results are taken off its end again, or a space is off the end of a ruby base,
+// so such a line ends before the edge it is aligned to; so does the width of a
+// justified ruby base that holds such a ruby, which its annotation is centred
+// over (LineInfo::ComputeWidth in LineBreaker::Rewind and
+// RemoveTrailingCollapsibleSpace, core/layout/inline/line_breaker.cc:4552,
+// :2634-2645, and in JustifyResults, justification_utils.cc:155-156 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestJustification_RubyOverhang(t *testing.T) {
+	checkCharacterPositions(t, []characterPositionCase{
+		{"text-align:justify", `X<r>字|xxx</r>字<color:red>字</> <color:red>XXXXX</>`, "x@10+20 x@30+20 x@50+20 | X@0+20 字@10+60 字@60+100 字@160+20 | X@0+20 X@20+20 X@40+20 X@60+20 X@80+20"},
+		{"text-align:right", `X<r>字|xxx</r>字<color:red>字</> <color:red>XXXXX</>`, "x@90+20 x@110+20 x@130+20 | X@80+20 字@90+60 字@140+20 字@160+20 | X@100+20 X@120+20 X@140+20 X@160+20 X@180+20"},
+		{"text-align:center", `X<r>字|xxx</r>字<color:red>字</> <color:red>XXXXX</>`, "x@50+20 x@70+20 x@90+20 | X@40+20 字@50+60 字@100+20 字@120+20 | X@50+20 X@70+20 X@90+20 X@110+20 X@130+20"},
+		{"text-align:right", `X<r>字|xxx</r>字<color:red>字</><color:red>XXXXX</>`, "x@10+20 x@30+20 x@50+20 | X@0+20 字@10+60 字@60+20 字@80+20 X@100+20 X@120+20 X@140+20 X@160+20 X@180+20"},
+		{justifyAll, `X X<r>字|xxx</r><r>字 |x</r>`, "x@80+20 x@100+20 x@120+20 x@140+50 | X@0+20 _@20+50 X@70+20 字@80+60 字@140+50"},
+		{"text-align:right", `X X<r>字|xxx</r><r>字 |x</r>`, "x@110+20 x@130+20 x@150+20 x@170+20 | X@60+20 _@80+20 X@100+20 字@110+60 字@170+20"},
+		{"text-align:right", `<r>X<r>字|xxx</r>字 |x</r>`, "x@100+100 | x@110+20 x@130+20 x@150+20 | X@100+20 字@110+60 字@160+20"},
+		{justifyAll, `<r>X<r>字|xxx</r>字 |x</r>`, "x@0+200 | x@10+20 x@30+20 x@50+20 | X@0+20 字@10+60 字@60+120"},
+		{justifyAll, `<r>字<r>字|xxx</r>字|x</r>字`, "x@0+166.7 | x@43.3+20 x@63.3+20 x@83.3+20 | 字@0+53.3 字@43.3+60 字@93.3+86.7 字@180+20"},
+		{justifyAll, `字<r>字<r>字|xxx</r>字|x</r>字`, "x@40+140 | x@70+20 x@90+20 x@110+20 | 字@0+40 字@40+40 字@70+60 字@120+60 字@180+20"},
 	})
 }

@@ -37,8 +37,11 @@ func TestRubyBase_TrailingCollapsibleSpace(t *testing.T) {
 		// it, has the insets with it (applyLeftAndRightExpansion). The
 		// annotation overhangs "X " by 4px (blink::GetOverhang,
 		// ruby_utils.cc:259-308 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
-		// so the line is 76 wide: it starts at 4, and the column and #a at 32.
-		{"collapsed under a wider annotation", `<div style="width:80px;text-align:right">X <ruby><span id="a">n</span> <rt>nnnnnn</rt></ruby><ruby>hon<rt>h</rt></ruby></div>`, 32},
+		// which the width of the line counts once the space is removed
+		// (LineInfo::ComputeWidth, line_breaker.cc:2643-2645 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad): it is 80 wide, and the
+		// column and #a are at 28, as in Chrome 159.
+		{"collapsed under a wider annotation", `<div style="width:80px;text-align:right">X <ruby><span id="a">n</span> <rt>nnnnnn</rt></ruby><ruby>hon<rt>h</rt></ruby></div>`, 28},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := rubyPageRects(t, tc.body)
