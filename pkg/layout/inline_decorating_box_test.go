@@ -139,6 +139,12 @@ func TestFragmentIsStampedWithItsOffsetFromTheDecoratingBox(t *testing.T) {
 			map[string][]float64{"aa": {-3, 0}, "b": {-7, -4}}},
 		{"vertical writing mode", `<div style="writing-mode:vertical-rl"><u>aa<span style="vertical-align:-4px">b</span></u></div>`,
 			map[string][]float64{"aa": {0}, "b": {0}}},
+		{"ruby base in a shifted inline", `<div style="text-decoration:underline"><span style="vertical-align:3px"><ruby>aa<rt>b</rt></ruby></span></div>`,
+			map[string][]float64{"aa": {3}}},
+		{"ruby base in a ruby base in a shifted inline", `<div style="text-decoration:underline"><span style="vertical-align:3px"><ruby><ruby>aa<rt>b</rt></ruby><rt>c</rt></ruby></span></div>`,
+			map[string][]float64{"aa": {3}}},
+		{"<u> around and in the ruby base of a shifted inline", `<u><span style="vertical-align:3px"><ruby><u>aa</u><rt><u>b</u></rt></ruby></span></u>`,
+			map[string][]float64{"aa": {3, 0}, "b": {0}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fl := layoutFallbackHTML(t, `<!DOCTYPE html><body style="margin:0"><div style="font:10px/1 Ahem; width:400px">`+tc.html+`</div></body>`, nil)
@@ -183,6 +189,19 @@ func TestDecorationTakesTheStyleOfItsDecoratingBox(t *testing.T) {
 		{"inline on a first line", `<div class="first"><u>b</u></div>`, []float64{40}},
 		{"inline open from the first line", `<div class="first"><u>a<br>b</u></div>`, []float64{10}},
 		{"vertical writing mode", `<div class="u" style="writing-mode:vertical-rl"><i style="font-size:30px">b</i></div>`, []float64{30}},
+
+		// The base of a ruby is on the line, its annotation a line of its own.
+		{"ruby base", `<div class="u"><p><ruby>b<rt>x</rt></ruby></p></div>`, []float64{20}},
+		{"ruby base in the middle of a line", `<div class="u"><p>x<ruby>b<rt>x</rt></ruby>x</p></div>`, []float64{20}},
+		{"second ruby base", `<div class="u"><p><ruby>x<rt>x</rt>b<rt>x</rt></ruby></p></div>`, []float64{20}},
+		{"ruby base in a ruby base", `<div class="u"><p><ruby><ruby>b<rt>x</rt></ruby><rt>x</rt></ruby></p></div>`, []float64{20}},
+		{"inline in a ruby base", `<p><ruby><u style="font-size:15px"><i style="font-size:30px">b</i></u><rt>x</rt></ruby></p>`, []float64{15}},
+		{"inline in a ruby base on a first line", `<div class="first"><ruby><u>b</u><rt>x</rt></ruby></div>`, []float64{40}},
+		{"ruby text", `<div class="u"><ruby>x<rt>b</rt></ruby></div>`, nil},
+		{"inline in a ruby text on a first line", `<div class="first"><ruby>x<rt style="font-size:1em"><u>b</u></rt></ruby></div>`, []float64{40}},
+		{"decorated ruby text on a first line", `<div class="first"><ruby>x<rt class="u" style="font-size:1em">b</rt></ruby></div>`, []float64{40}},
+		{"ruby base in a vertical writing mode", `<div class="u" style="writing-mode:vertical-rl"><ruby style="font-size:30px">b<rt>x</rt></ruby></div>`, []float64{30}},
+		{"ruby text in a vertical writing mode", `<div style="writing-mode:vertical-rl"><ruby>x<rt class="u"><i style="font-size:30px">b</i></rt></ruby></div>`, []float64{30}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fl := layoutFallbackHTML(t, `<!DOCTYPE html><style>
