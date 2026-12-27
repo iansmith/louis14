@@ -28,6 +28,11 @@ func TestDispatchEvent(t *testing.T) { runChrome159Scenario(t, "dispatch_event")
 // tree_scope_event_context.cc).
 func TestDispatchEventInShadowTree(t *testing.T) { runChrome159Scenario(t, "dispatch_event_shadow") }
 
+// The strings of an event, its type and that of a listener for it among them,
+// are UTF-16: a surrogate that is not half of a pair is kept (AtomicString),
+// but in a USVString.
+func TestEventStrings(t *testing.T) { runChrome159Scenario(t, "event_strings") }
+
 // eventBindingMessages are the messages of the TypeErrors that Chrome's
 // bindings of the event interfaces throw, each followed by catherine's: pairs
 // of runChrome159Scenario's.

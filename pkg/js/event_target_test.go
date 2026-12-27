@@ -218,3 +218,26 @@ func TestWhichEventsCanBeCanceled(t *testing.T) {
 // LocalDOMWindow::DispatchEvent, core/frame/local_dom_window.cc:2342-2357 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestEventTargetOrder(t *testing.T) { runChrome159Scenario(t, "event_target_order") }
+
+// The arguments of addEventListener and removeEventListener (core/dom/events/
+// event_target.idl @ feb46ee808abee961e9321277b70b55697d3f8ad): a listener is
+// an object, or null, which does nothing once the others are converted.
+func TestEventListenerArguments(t *testing.T) { runChrome159Scenario(t, "event_listener_arguments") }
+
+// The document of a frame is an EventTarget as the page's is.
+func TestFrameDocumentIsAnEventTarget(t *testing.T) {
+	doc, _ := runPageWithFrames(t, `<!DOCTYPE html><body onload="
+		var d = document.getElementById('frame').contentDocument, log = [];
+		function listener(e) { log.push(e.type + ' ' + (this === d) + ' ' + (e.target === d.body)); }
+		d.addEventListener('x', listener);
+		var e = d.createEvent('Event');
+		e.initEvent('x', true, true);
+		log.push(d.body.dispatchEvent(e));
+		d.removeEventListener('x', listener);
+		log.push(d.dispatchEvent(new Event('x')));
+		document.body.setAttribute('data-log', log.join());
+	"><iframe id="frame" src="child.html"></iframe>`, map[string]string{"child.html": "<!DOCTYPE html><body>x"})
+	if got, want := bodyAttr(t, doc, "data-log"), "x true true,true,true"; got != want {
+		t.Errorf("log = %q, want %q", got, want)
+	}
+}
