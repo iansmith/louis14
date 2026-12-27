@@ -18,7 +18,7 @@ func TestModuleScript(t *testing.T) {
 }
 
 // Whatever ends a module, its exception is reported (V8ScriptRunner::
-// EvaluateModule, bindings/core/v8/v8_script_runner.cc:1027-1037 @
+// EvaluateModule, bindings/core/v8/v8_script_runner.cc:1027-1036 @
 // feb46ee808abee961e9321277b70b55697d3f8ad, for a rejected promise), with the
 // line it has in the module. louis14 loads no module's imports: a module with
 // a static import or an export is a syntax error, as before.

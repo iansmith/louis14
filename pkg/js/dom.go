@@ -2878,6 +2878,7 @@ func (ctx *domContext) setProgrammaticScrollOffset(node *html.Node, left, top *f
 // requested offset is stored.
 func (ctx *domContext) scrollWithSnap(node *html.Node, target func(html.ScrollOffset) html.ScrollOffset, strategy func(*layout.Box, html.ScrollOffset) input.SnapSelectionStrategy) {
 	if ctx.updateLayout == nil {
+		node = nodeForScrolling(node)
 		node.ScrollOffset = target(node.ScrollOffset)
 		return
 	}
@@ -2890,7 +2891,7 @@ func (ctx *domContext) scrollWithSnap(node *html.Node, target func(html.ScrollOf
 	if !ok {
 		snapped = box.ClampAndRoundScrollOffset(offset)
 	}
-	node.ScrollOffset = snapped
+	nodeForScrolling(node).ScrollOffset = snapped
 }
 
 // scrollingElementDocument returns the Document node of the document the
@@ -2906,8 +2907,21 @@ func (e *elementAccessor) scrollingElementDocument() *html.Node {
 	return nil
 }
 
-// layoutBoxForScrolling brings layout up to date and returns the box of
-// node, an element or the Document node (Element::
+// nodeForScrolling returns the node whose box and offset are those of node's
+// scrollable area: a text field's inner editor, or node itself
+// (HTMLInputElement::GetLayoutBoxForScrolling,
+// core/html/forms/html_input_element.cc:2600-2605 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; no other element overrides
+// Element::GetLayoutBoxForScrolling).
+func nodeForScrolling(node *html.Node) *html.Node {
+	if editor := html.InnerEditor(node); editor != nil {
+		return editor
+	}
+	return node
+}
+
+// layoutBoxForScrolling brings layout up to date and returns the box that
+// scrolls for node, an element or the Document node (Element::
 // GetLayoutBoxForScrolling after UpdateStyleAndLayoutForNode; the
 // LayoutView's box for the Document node). ok is false with no layout
 // updater or when there is no box.
@@ -2915,7 +2929,9 @@ func (ctx *domContext) layoutBoxForScrolling(node *html.Node) (*layout.Box, bool
 	if ctx.updateLayout == nil {
 		return nil, false
 	}
-	box := ctx.updateLayout()[node]
+	// Layout makes the inner editor of a new text field.
+	boxes := ctx.updateLayout()
+	box := boxes[nodeForScrolling(node)]
 	return box, box != nil
 }
 
@@ -2925,7 +2941,7 @@ func (ctx *domContext) layoutBoxForScrolling(node *html.Node) (*layout.Box, bool
 // updater the requested offset reads back as stored.
 func (ctx *domContext) scrollOffset(node *html.Node) html.ScrollOffset {
 	if ctx.updateLayout == nil {
-		return node.ScrollOffset
+		return nodeForScrolling(node).ScrollOffset
 	}
 	if box, ok := ctx.layoutBoxForScrolling(node); ok {
 		return box.ScrollOffset

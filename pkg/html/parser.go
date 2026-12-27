@@ -149,6 +149,15 @@ func (p *Parser) Parse() (*Document, error) {
 						typ == "application/javascript" || typ == "application/ecmascript" ||
 						typ == "text/ecmascript" || typ == "module"
 					if isExecutableJS && !p.inTemplateContent() {
+						addScript := func(source string) {
+							if strings.TrimSpace(source) == "" {
+								return
+							}
+							if typ == "module" {
+								source = moduleScriptSource(source)
+							}
+							p.doc.Scripts = append(p.doc.Scripts, source)
+						}
 						// HTML5 §4.12.1: a `src` attribute makes this an
 						// external script — Blink's HTMLScriptElement
 						// fetches and runs the external resource INSTEAD OF
@@ -168,14 +177,12 @@ func (p *Parser) Parse() (*Document, error) {
 							// feb46ee808abee961e9321277b70b55697d3f8ad,
 							// :794-805 @
 							// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-							if fetched, ok := fetchCompletedURL(p.scriptFetcher, p.doc.CompleteURL(strings.TrimSpace(src))); ok && strings.TrimSpace(fetched) != "" {
-								p.doc.Scripts = append(p.doc.Scripts, fetched)
+							if fetched, ok := fetchCompletedURL(p.scriptFetcher, p.doc.CompleteURL(strings.TrimSpace(src))); ok {
+								addScript(fetched)
 							}
 							continue
 						}
-						if strings.TrimSpace(content) != "" {
-							p.doc.Scripts = append(p.doc.Scripts, content)
-						}
+						addScript(content)
 						continue
 					}
 					// Non-JS `<script>`, or one that does not run — preserve as a DOM element with

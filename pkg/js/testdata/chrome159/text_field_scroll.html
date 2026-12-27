@@ -67,6 +67,13 @@
 	ltr.style.display = "";
 	log("displayed", offset(ltr));
 
+	// A field made by a script is scrolled before anything has laid it out.
+	var made = document.createElement("input");
+	made.value = "X  XpX";
+	document.body.appendChild(made);
+	made.scrollLeft = 30;
+	log("made", offset(made));
+
 	id("log").textContent = entries.join(";");
 	document.documentElement.classList.remove("reftest-wait");
 </script>
