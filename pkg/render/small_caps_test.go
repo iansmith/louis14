@@ -131,6 +131,12 @@ func TestSmallCaps_PaintedAsStrings(t *testing.T) {
 	}
 }
 
+// The two kinds of vertical text: a letter lies on its side, or stands up.
+const (
+	sidewaysText = "writing-mode: vertical-rl; "
+	uprightText  = sidewaysText + "text-orientation: upright; "
+)
+
 // emphasisMarkPage is a page with mark over the 1 and the 2 of a text of small
 // caps, with font and the declarations after it.
 func emphasisMarkPage(font, mark string) string {
@@ -157,11 +163,11 @@ func TestSmallCaps_EmphasisMark(t *testing.T) {
 	}{
 		{"horizontal", "", "é", image.Pt(200, 32)},
 		{"a letter of two capitals", "", "ß", image.Pt(200, 40)},
-		{"upright", "writing-mode: vertical-rl; text-orientation: upright; ", "é", image.Pt(40, 192)},
-		{"sideways", "writing-mode: vertical-rl; ", "é", image.Pt(32, 200)},
+		{"upright", uprightText, "é", image.Pt(40, 192)},
+		{"sideways", sidewaysText, "é", image.Pt(32, 200)},
 		{"size-adjust, a small capital", "font-family: half; ", "a", image.Pt(120, 40)},
 		{"size-adjust, no small capital", "font-family: half; ", "1", image.Pt(120, 40)},
-		{"size-adjust, upright", "font-family: half; writing-mode: vertical-rl; text-orientation: upright; ", "1", image.Pt(40, 120)},
+		{"size-adjust, upright", "font-family: half; " + uprightText, "1", image.Pt(40, 120)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			img := render.RenderPage(t, emphasisMarkPage("80px/200px Ahem; "+tt.style, tt.mark), 400, 300)
@@ -169,6 +175,32 @@ func TestSmallCaps_EmphasisMark(t *testing.T) {
 				t.Errorf("the marks are %v large, want %v", got.Size(), tt.want)
 			}
 		})
+	}
+}
+
+// The marks are placed, and the line given room for them, with the ascent and the
+// descent of the font they are drawn in (Font::EmphasisMarkAscent and
+// EmphasisMarkDescent, platform/fonts/font.cc:334-348 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), which the face's size-adjust does not
+// make smaller. want is where Chrome 159 paints the marks and the line's box.
+func TestSmallCaps_EmphasisMarkMetricsWithSizeAdjust(t *testing.T) {
+	for _, tt := range []struct {
+		style      string
+		marks, box image.Rectangle
+	}{
+		{"", image.Rect(0, 0, 120, 40), image.Rect(0, 0, 120, 100)},
+		{"text-emphasis-position: under left; ", image.Rect(0, 60, 120, 100), image.Rect(0, 0, 120, 100)},
+		{sidewaysText, image.Rect(60, 0, 100, 120), image.Rect(0, 0, 100, 120)},
+		{sidewaysText + "text-emphasis-position: under left; ", image.Rect(0, 0, 40, 120), image.Rect(0, 0, 100, 120)},
+		{uprightText, image.Rect(60, 0, 100, 120), image.Rect(0, 0, 100, 120)},
+	} {
+		img := render.RenderPage(t, emphasisMarkPage("80px/80px half; background: yellow; "+tt.style, "1"), 400, 300)
+		if got := pixelBounds(img, func(c color.RGBA) bool { return c.R < 128 }); got != tt.marks {
+			t.Errorf("%q: the marks are at %v, want %v", tt.style, got, tt.marks)
+		}
+		if got := inkBounds(img); got != tt.box {
+			t.Errorf("%q: the line's box is %v, want %v", tt.style, got, tt.box)
+		}
 	}
 }
 
@@ -186,9 +218,9 @@ func TestSmallCaps_EmphasisMarkOfOddSize(t *testing.T) {
 	}{
 		{"horizontal", "", true, [][2]int{{4, 13}, {38, 47}}},
 		{"horizontal, whole pixels", "", false, [][2]int{{4, 13}, {38, 47}}},
-		{"sideways", "writing-mode: vertical-rl; ", true, [][2]int{{4, 13}, {38, 47}}},
-		{"sideways, whole pixels", "writing-mode: vertical-rl; ", false, [][2]int{{4, 13}, {38, 47}}},
-		{"upright, whole pixels", "writing-mode: vertical-rl; text-orientation: upright; ", false, [][2]int{{4, 13}, {38, 47}}},
+		{"sideways", sidewaysText, true, [][2]int{{4, 13}, {38, 47}}},
+		{"sideways, whole pixels", sidewaysText, false, [][2]int{{4, 13}, {38, 47}}},
+		{"upright, whole pixels", uprightText, false, [][2]int{{4, 13}, {38, 47}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Cleanup(text.SetSubpixelPositioning(tt.subpixel))
@@ -207,9 +239,8 @@ func TestSmallCaps_EmphasisMarkOfOddSize(t *testing.T) {
 // result, and as a string where ::first-line changes it. want is where along the
 // line Chrome 159 paints it, with fractional letter widths and with whole ones.
 func TestSmallCaps_TabStops(t *testing.T) {
-	const vertical, upright = "writing-mode: vertical-rl; ", "text-orientation: upright; "
 	for _, caps := range []string{"normal", "small-caps", "all-small-caps", "all-petite-caps", "unicase"} {
-		for _, mode := range []string{"", vertical, vertical + upright} {
+		for _, mode := range []string{"", sidewaysText, uprightText} {
 			for _, class := range []string{"", "firstUpper"} {
 				page := `<!DOCTYPE html><style>
 	body { margin: 0 }
