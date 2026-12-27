@@ -111,6 +111,37 @@ func TestFirstLineStyle_RelativeFontWeight(t *testing.T) {
 	}
 }
 
+// A pseudo-element keeps the weight it declares, and otherwise inherits its
+// parent's on the line. Nothing from the block up sets a weight, so the
+// ::first-line style has none; the body font of layoutFirstLinePage would.
+func TestFirstLineStyle_PseudoElementFontWeight(t *testing.T) {
+	for _, tc := range []struct {
+		name, sheet, body string
+		want              float64
+	}{
+		{"::before below a declared weight", `span::before { content: "X"; font-weight: normal; }`,
+			`<p><span style="font-weight: 900">Y</span></p>`, 400},
+		{"::before in a b", `b::before { content: "X"; font-weight: normal; }`, `<p><b>Y</b></p>`, 400},
+		{"::first-letter in a b", `p::first-letter { font-weight: normal; }`, `<p><b>X y</b></p>`, 400},
+		{"::before without a weight", `span::before { content: "X"; }`,
+			`<p><span style="font-weight: 900">Y</span></p>`, 900},
+		{"::before below a bold first line", `p::first-line { font-weight: bold; } span::before { content: "X"; }`,
+			`<p><span>Y</span></p>`, 700},
+		{"::first-letter without a weight", `p::first-letter { color: blue; }`, `<p><b>X y</b></p>`, 700},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := layoutRootTestHTML(t, `<!DOCTYPE html><style>p::first-line { color: red; } `+tc.sheet+`</style>`+tc.body)
+			box := findTextBox(root, "X")
+			if box == nil {
+				t.Fatalf("no text box X in %s", tc.body)
+			}
+			if got := box.Style.GetFontSelectionRequest().Weight.Float64(); got != tc.want {
+				t.Errorf("font-weight = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // The element keeps its normal size on the next line, and its em lengths
 // follow the size it has on each.
 func TestFirstLineStyle_RelativeFontSizeAcrossLines(t *testing.T) {
