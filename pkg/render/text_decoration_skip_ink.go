@@ -131,8 +131,8 @@ func skipInkSegments(start, end, thickness float64, glyphs []glyphExtent) []inkS
 }
 
 // skipInkGlyphs returns the extents along the inline axis of each non-space
-// glyph of str, layer's text, which starts at inlineStart, without the spacing
-// after it, or nil when the text skips no ink. A decoration skips glyphs only:
+// glyph of str, layer's text, which starts at inlineStart, without the space at
+// its sides, or nil when the text skips no ink. A decoration skips glyphs only:
 // the spaces between words are text-decoration-skip-spaces' (CSS Text Decor 4
 // §1.1.5).
 //
@@ -148,6 +148,7 @@ func (r *Renderer) skipInkGlyphs(layer *PaintLayer, str string, fontID int32, in
 	var out []glyphExtent
 	x := inlineStart
 	for _, c := range layer.spacedClusters(str) {
+		x += c.before
 		cw := r.measureTextStr(c.text, fontID, c.inputs)
 		if !unicode.IsSpace(c.first) {
 			out = append(out, glyphExtent{Start: x, End: x + cw})
