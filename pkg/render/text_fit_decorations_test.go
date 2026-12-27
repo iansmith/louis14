@@ -3,6 +3,7 @@ package render_test
 import (
 	"image"
 	"image/color"
+	"strings"
 	"testing"
 
 	"louis14/pkg/render"
@@ -25,11 +26,13 @@ type textFitCase struct {
 
 const (
 	textFitGrow = "text-fit:grow consistent;"
-	underline   = "text-decoration-line:underline;"
-	overline    = "text-decoration-line:overline;"
-	lineThrough = "text-decoration-line:line-through;"
-	thick2      = "text-decoration-thickness:2px;"
-	offset4     = "text-underline-offset:4px;"
+	// textFitShrink scales "XXXX" to 0.375.
+	textFitShrink = "width:60px;font-size:40px;text-fit:shrink consistent;"
+	underline     = "text-decoration-line:underline;"
+	overline      = "text-decoration-line:overline;"
+	lineThrough   = "text-decoration-line:line-through;"
+	thick2        = "text-decoration-thickness:2px;"
+	offset4       = "text-underline-offset:4px;"
 	// thin puts an underline of the text of textFitGrow from y = 56 to 58.
 	thin = thick2 + offset4
 	// percent puts it from y = 72 to 80.
@@ -45,6 +48,8 @@ func textFitPage(style, inner string) string {
 // half transparent text, and behind an opacity of .99.
 func isLime(c color.RGBA) bool { return c.R < 16 && c.G > 100 && c.B < 16 }
 func isBlue(c color.RGBA) bool { return c.R < 16 && c.G < 16 && c.B > 100 }
+
+func isBlack(c color.RGBA) bool { return c.R < 16 && c.G < 16 && c.B < 16 }
 
 func checkLimeRects(t *testing.T, cases []textFitCase) {
 	t.Helper()
@@ -62,7 +67,6 @@ func checkLimeRects(t *testing.T, cases []textFitCase) {
 func TestTextFitDecorations(t *testing.T) {
 	const spaced = textFitGrow + "letter-spacing:5px;"
 	checkLimeRects(t, []textFitCase{
-		{"auto offset", textFitGrow + underline + thick2, "XXX", image.Rect(10, 53, 130, 55)},
 		{"offset of a length", textFitGrow + underline + thin, "XXX", image.Rect(10, 56, 130, 58)},
 		{"offset of a percentage", textFitGrow + underline + thick2 + "text-underline-offset:50%", "XXX", image.Rect(10, 72, 130, 74)},
 		{"negative offset", textFitGrow + underline + thick2 + "text-underline-offset:-50%", "XXX", image.Rect(10, 32, 130, 34)},
@@ -87,6 +91,22 @@ func TestTextFitDecorations(t *testing.T) {
 		{"letter-spacing, per line", "text-fit:grow per-line-all;letter-spacing:5px;" + underline + percent, "XXX", image.Rect(10, 66, 130, 73)},
 		{"letter-spacing, shrink", "font-size:40px;text-fit:shrink consistent;letter-spacing:2px;" + underline + percent, "XXXXX", image.Rect(10, 48, 130, 52)},
 	})
+}
+
+// An underline with no offset is where that of text of the scaled size is.
+// Chrome 159 has both at y = 53 to 55, below a gap that louis14 leaves out at
+// any size (LOU-1021).
+func TestTextFitAutoUnderlineOffset(t *testing.T) {
+	paintedAt := func(style string) image.Rectangle {
+		return pixelBounds(render.RenderPage(t, textFitPage(style+underline+thick2, "XXX"), textFitPageWidth, textFitPageHeight), isLime)
+	}
+	want := paintedAt("font-size:40px;")
+	if want.Empty() {
+		t.Fatal("no underline")
+	}
+	if got := paintedAt(textFitGrow); got != want {
+		t.Errorf("painted at %v, want %v", got, want)
+	}
 }
 
 // An inline box with a box fragment of its own, which text-fit does not scale,
@@ -115,7 +135,8 @@ func TestTextFitDecorationsOfInlineBox(t *testing.T) {
 		{"child with a vertical-align", "", u(thin, `XX<span style="vertical-align:1px">X</span>`), image.Rect(10, 41, 130, 43)},
 		{"background, percentages", "", u(percent+"background:#ff0", "XXX"), image.Rect(10, 46, 130, 50)},
 		{"background, overline", "", u(overline+percent+"background:#ff0", "XXX"), image.Rect(10, 16, 130, 20)},
-		{"background, letter-spacing", "letter-spacing:5px", u(thin, "XXX"), image.Rect(10, 52, 130, 54)},
+		{"plain, letter-spacing", "letter-spacing:5px", u(thin, "XXX"), image.Rect(10, 52, 130, 54)},
+		{"background, letter-spacing", "letter-spacing:5px", u(thin+"background:#ff0", "XXX"), own},
 
 		// The own box of one of two nested boxes says nothing of the other.
 		{"plain in a box", "", `<span style="background:#ff0">` + u(thin, "XXX") + `</span>`, follows},
@@ -181,7 +202,8 @@ func TestTextFitEmphasisMarks(t *testing.T) {
 		marks     = "text-emphasis:'e' blue;"
 		under     = marks + "text-emphasis-position:under right;"
 		underLeft = marks + "text-emphasis-position:under left;"
-		shrink    = "width:40px;text-fit:shrink consistent;"
+		shrink    = "font-size:40px;width:80px;text-fit:shrink consistent;"
+		spaced    = textFitGrow + "width:135px;letter-spacing:5px;"
 		vertical  = textFitGrow + "width:auto;height:100px;left:60px;top:10px;"
 	)
 	span := func(style, text string) string { return `<span style="` + style + `">` + text + `</span>` }
@@ -193,13 +215,13 @@ func TestTextFitEmphasisMarks(t *testing.T) {
 		{"grow, under", textFitGrow + under, "XXX", image.Rect(20, 80, 120, 100), image.Rect(10, 40, 130, 80)},
 		{"grow, per line", "text-fit:grow per-line-all;" + marks, "XXX", image.Rect(20, 40, 120, 60), image.Rect(10, 60, 130, 100)},
 		{"grow, right to left", textFitGrow + marks + "direction:rtl;unicode-bidi:bidi-override", "XXX", image.Rect(20, 40, 120, 60), image.Rect(10, 60, 130, 100)},
-		{"shrink, over", shrink + marks, "XXXX", image.Rect(13, 40, 48, 45), image.Rect(10, 45, 50, 55)},
-		{"shrink, under", shrink + under, "XXXX", image.Rect(13, 50, 48, 55), image.Rect(10, 40, 50, 50)},
+		{"shrink, over", shrink + marks, "XXXX", image.Rect(15, 40, 85, 50), image.Rect(10, 50, 90, 70)},
+		{"shrink, under", shrink + under, "XXXX", image.Rect(15, 60, 85, 70), image.Rect(10, 40, 90, 60)},
 		{"span, over", textFitGrow, "X" + span(marks, "X") + "X", image.Rect(60, 40, 80, 60), image.Rect(10, 60, 130, 100)},
 		{"span, under", textFitGrow, "X" + span(under, "X") + "X", image.Rect(60, 80, 80, 100), image.Rect(10, 40, 130, 80)},
-		{"span, shrink", shrink, "XX" + span(marks, "X") + "X", image.Rect(33, 40, 38, 45), image.Rect(10, 45, 50, 55)},
-		{"letter-spacing, over", textFitGrow + "letter-spacing:4px;" + marks, "XXX", image.Rect(19, 39, 117, 58), image.Rect(10, 58, 126, 94)},
-		{"letter-spacing, under", textFitGrow + "letter-spacing:4px;" + under, "XXX", image.Rect(19, 76, 117, 95), image.Rect(10, 40, 126, 76)},
+		{"span, shrink", shrink, "XX" + span(marks, "X") + "X", image.Rect(55, 40, 65, 50), image.Rect(10, 50, 90, 70)},
+		{"letter-spacing, over", spaced + marks, "XXX", image.Rect(20, 40, 130, 60), image.Rect(10, 60, 140, 100)},
+		{"letter-spacing, under", spaced + under, "XXX", image.Rect(20, 80, 130, 100), image.Rect(10, 40, 140, 80)},
 
 		{"vertical-rl, over", vertical + "writing-mode:vertical-rl;" + marks, "XX", image.Rect(110, 23, 135, 98), image.Rect(60, 10, 110, 110)},
 		{"vertical-rl, under", vertical + "writing-mode:vertical-rl;" + underLeft, "XX", image.Rect(60, 23, 85, 98), image.Rect(85, 10, 135, 110)},
@@ -241,13 +263,99 @@ func TestTextFitPartialHighlight(t *testing.T) {
 	}
 }
 
+// The decorations of a text that is highlighted in part are cut to its parts as
+// they are before the text is scaled, which takes away most of what lies out of
+// them: a defect of Chrome 159 that louis14 has too, for as long as it copies
+// HighlightPainter::ClipToPartRect.
+func TestTextFitPartialHighlightCutsDecorations(t *testing.T) {
+	const (
+		vertical = "writing-mode:vertical-rl;left:60px;top:10px;width:auto;height:90px;"
+	)
+	for _, kind := range highlightKinds {
+		for _, c := range []textFitCase{
+			{"grow, line-through", lineThrough + thick2, "XpX", image.Rect(10, 40, 70, 42)},
+			{"grow, underline", underline + thin, "XpX", image.Rectangle{}},
+			{"grow, thick underline", underline + "text-decoration-thickness:20px;text-underline-offset:-10px", "XpX", image.Rect(10, 42, 70, 57)},
+			{"shrink, line-through", textFitShrink + lineThrough + thick2, "XpX", image.Rect(10, 30, 130, 32)},
+			{"shrink, underline", textFitShrink + underline + thin, "XpX", image.Rect(10, 40, 130, 42)},
+			{"vertical-rl, line-through", vertical + lineThrough + "text-decoration-thickness:4px", "XpX", image.Rect(72, 10, 76, 70)},
+			{"letter-spacing, line-through", "letter-spacing:5px;" + lineThrough + thick2, "XpX", image.Rect(10, 38, 130, 40)},
+		} {
+			t.Run(kind+", "+c.name, func(t *testing.T) {
+				if got := pixelBounds(renderPartlyHighlighted(t, kind, c), isLime); got != c.want {
+					t.Errorf("painted at %v, want %v", got, c.want)
+				}
+			})
+		}
+	}
+}
+
 // renderPartlyHighlighted renders c, growing, with the second of its
 // characters in a red highlight of the given kind, on invisible text.
 func renderPartlyHighlighted(t *testing.T, kind string, c textFitCase) *image.RGBA {
 	t.Helper()
-	c.style = textFitGrow + "color:transparent;" + c.style
-	doc := render.ParsePage(t, "<style>::"+kind+"{background:red;color:transparent}</style>"+textFitPage(c.style, c.inner))
-	highlightRange(doc, kind, doc.Root.ElementByID("t").Children[0], 1, 2)
+	return renderHighlighted(t, kind, "transparent", textFitGrow+c.style, c.inner, 1, 2)
+}
+
+// renderHighlighted renders textFitPage(style, inner), its text of the given
+// color, with [start, end) of its first text node in a red highlight of the
+// given kind. The node keeps the white space it has in inner, as in a browser
+// (the parser collapses it, LOU-974), so that offsets count in inner.
+func renderHighlighted(t *testing.T, kind, textColor, style, inner string, start, end int) *image.RGBA {
+	t.Helper()
+	style = "color:" + textColor + ";" + style
+	doc := render.ParsePage(t, "<style>::"+kind+"{background:red;color:"+textColor+"}</style>"+textFitPage(style, inner))
+	node := doc.Root.ElementByID("t").Children[0]
+	node.Text, _, _ = strings.Cut(inner, "<")
+	node.RawText = node.Text
+	highlightRange(doc, kind, node, start, end)
 	img, _ := render.RenderDocument(t, doc, textFitPageWidth, textFitPageHeight, render.WithEditingState())
 	return img
+}
+
+// A highlight clips the part of a text that holds its end to where the ink of
+// the glyphs ends (HighlightPainter::AdjustLineEndToInkOverflow), which Chrome
+// 159 scales once too often: the end of a text that text-fit shrinks is lost.
+// louis14 has the same defect.
+func TestTextFitHighlightCutsLastGlyphs(t *testing.T) {
+	const (
+		bidi     = "direction:rtl;unicode-bidi:bidi-override;"
+		vertical = "width:auto;height:60px;"
+	)
+	for _, c := range []struct {
+		textFitCase
+		start, end int
+	}{
+		{textFitCase{"all", textFitShrink, "XXXX", image.Rect(10, 20, 33, 35)}, 0, 4},
+		{textFitCase{"second character", textFitShrink, "XpXX", image.Rect(10, 20, 63, 35)}, 1, 2},
+		{textFitCase{"last characters", textFitShrink, "XXXX", image.Rect(10, 20, 63, 35)}, 2, 4},
+		{textFitCase{"right to left", textFitShrink + bidi, "XXXX", image.Rect(10, 20, 70, 35)}, 0, 2},
+		{textFitCase{"vertical-rl", textFitShrink + vertical + "writing-mode:vertical-rl;", "XXXX", image.Rect(10, 20, 25, 43)}, 0, 4},
+		{textFitCase{"sideways-lr", textFitShrink + vertical + "writing-mode:sideways-lr;", "XXXX", image.Rect(10, 58, 25, 80)}, 0, 4},
+		{textFitCase{"letter-spacing", textFitShrink + "letter-spacing:4px;", "XXXX", image.Rect(10, 20, 66, 31)}, 0, 4},
+		{textFitCase{"grow", textFitGrow, "XXX", image.Rect(10, 20, 130, 60)}, 0, 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := pixelBounds(renderHighlighted(t, "highlight(h)", "black", c.style, c.inner, c.start, c.end), isBlack); got != c.want {
+				t.Errorf("text painted at %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// A selected forced break is as wide as a space of the scaled text, and that at
+// the end of a line that wraps as wide as one of the text before scaling.
+func TestTextFitSelectedLineBreak(t *testing.T) {
+	for _, c := range []textFitCase{
+		{"forced, grow", textFitGrow, "XXX\nX", image.Rect(10, 20, 170, 100)},
+		{"forced, shrink", textFitShrink, "XXXX\nX", image.Rect(10, 20, 85, 50)},
+		{"forced, letter-spacing", textFitGrow + "letter-spacing:1px;", "XXX\nX", image.Rect(10, 20, 170, 98)},
+		{"wrapped, grow", textFitGrow + "white-space:normal;width:100px;", "XXXX X", image.Rect(10, 20, 130, 70)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := pixelBounds(renderHighlighted(t, "selection", "transparent", c.style, c.inner, 0, len(c.inner)), isRed); got != c.want {
+				t.Errorf("selection painted at %v, want %v", got, c.want)
+			}
+		})
+	}
 }
