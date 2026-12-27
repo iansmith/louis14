@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<script>
+// The opaque origin of a data: document, which its srcdoc and about:blank
+// frames have too. The frames one and two have the same data: URL, and each
+// has the frames actor and other (srcdoc) and blank (about:blank).
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+// Runs the code the page sends it and answers with its value, or its error.
+var actor = `<script>
+addEventListener("message", e => {
+  var result;
+  try {
+    result = String((0, eval)(e.data));
+  } catch (error) {
+    result = error.name + (error instanceof DOMException ? "" : " (of another kind)") + ": " + error.message;
+  }
+  top.postMessage(result, "*");
+});
+<\/script>`;
+function dataURL(markup) { return "data:text/html," + encodeURIComponent(markup); }
+function telling(s) { return dataURL("<script>top.postMessage('" + s + "', '*')<\/script>"); }
+for (let name of ["one", "two"]) {
+  let frame = document.createElement("iframe");
+  frame.name = name;
+  frame.src = dataURL(actor + `<iframe name="actor" srcdoc='${actor}'></iframe><iframe name="other" srcdoc="x"></iframe><iframe name="blank" src="about:blank"></iframe>`);
+  document.body.append(frame);
+}
+var steps = [
+  // The frame whose script it is, what it does, and the code.
+  [() => frames.one.frames.actor, "actor reads its parent's URL", `parent.location.href.slice(0, 15)`],
+  [() => frames.one.frames.actor, "actor reads its siblings' URLs", `parent.frames.other.location.href + " " + parent.frames.blank.location.href`],
+  [() => frames.one, "one reads its children's URLs", `frames.actor.location.href + " " + frames.blank.location.href`],
+  [() => frames.one.frames.actor, "actor posts to its parent's origin", `parent.postMessage("'one has the message'", "/")`],
+  [() => frames.one.frames.actor, "actor runs a javascript: URL in its sibling", `parent.frames.other.location = "javascript:void 0"`],
+  [() => frames.one.frames.actor, "actor navigates its srcdoc sibling", `parent.frames.other.location = "${telling("other is replaced")}"; "done"`],
+  [() => frames.one.frames.actor, "actor navigates its about:blank sibling", `parent.frames.blank.location = "${telling("blank is replaced")}"; "done"`],
+  [() => frames.two, "two reads the URL of one", `top.frames.one.location.href`],
+  [() => frames.two, "two posts to its own origin, not that of one", `top.frames.one.postMessage("'one has the message'", "/")`],
+  [() => frames.two, "two navigates one", `top.frames.one.location = "about:blank"`],
+  [() => frames.two, "two navigates a frame of one", `top.frames.one.frames.actor.location = "about:blank"`],
+  [() => frames.two.frames.actor, "a frame of two navigates one", `top.frames.one.location = "about:blank"`],
+  [() => frames.two.frames.actor, "a frame of two navigates a frame of one", `top.frames.one.frames.actor.location = "about:blank"`],
+  [() => frames.one.frames.actor, "actor navigates its parent", `parent.location = "${telling("one is replaced")}"; "done"`],
+];
+onload = () => setTimeout(function () {
+  addEventListener("message", e => log(e.data));
+  (function next() {
+    if (!steps.length) {
+      document.documentElement.classList.remove("reftest-wait");
+      return;
+    }
+    var [frame, title, code] = steps.shift();
+    log(title);
+    frame().postMessage(code, "*");
+    setTimeout(next, 100);
+  })();
+}, 100);
+</script>

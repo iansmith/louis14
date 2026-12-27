@@ -10,6 +10,7 @@ import (
 func TestDocumentSecurityOrigin(t *testing.T) {
 	unknown := weborigin.SecurityOrigin{}
 	a, b := weborigin.Create("http://a.test:8000"), weborigin.Create("https://b.test")
+	opaque := weborigin.Create("data:,")
 	for _, tc := range []struct {
 		name      string
 		url       string
@@ -21,7 +22,8 @@ func TestDocumentSecurityOrigin(t *testing.T) {
 		{"no URL", "", a, a},
 		{"about:blank", "about:blank", a, a},
 		{"about:blank with a fragment", "About:Blank#x", a, a},
-		{"another about: URL is opaque", "about:other", a, weborigin.Create("about:other")},
+		{"srcdoc in a document of opaque origin", urlpkg.AboutSrcdocURL, opaque, opaque},
+		{"about:blank in a document of opaque origin", "about:blank", opaque, opaque},
 		{"absolute", "https://b.test/y.html", a, b},
 		{"absolute in a document of unknown origin", "https://b.test/y.html", unknown, b},
 		{"relative", "y.html", unknown, unknown},
@@ -30,12 +32,28 @@ func TestDocumentSecurityOrigin(t *testing.T) {
 		{"root-relative in a document with an origin", "/y.html", a, a},
 		{"scheme-relative", "//b.test/y.html", a, weborigin.Create("http://b.test")},
 		{"scheme-relative in a document of unknown origin", "//b.test/y.html", unknown, unknown},
-		{"data: is opaque", "data:text/html,x", a, weborigin.Create("data:,")},
 	} {
 		doc := &Document{Source: FrameSource{URL: tc.url}}
 		doc.CommitSecurityOrigin(tc.container)
 		if got := doc.SecurityOrigin(); got != tc.want {
 			t.Errorf("%s: origin %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+	// Every other document of an opaque origin has one of its own, and keeps it.
+	for _, url := range []string{"about:other", "data:text/html,x"} {
+		for _, container := range []weborigin.SecurityOrigin{a, opaque} {
+			doc := &Document{Source: FrameSource{URL: url}}
+			doc.CommitSecurityOrigin(container)
+			got := doc.SecurityOrigin()
+			if got.IsZero() || got.ToString() != "null" {
+				t.Errorf("%s: origin %+v, want an opaque one", url, got)
+			}
+			if got == weborigin.Create(url) || got == container {
+				t.Errorf("%s: origin %+v is that of another document", url, got)
+			}
+			if got != doc.SecurityOrigin() {
+				t.Errorf("%s: the document has two origins", url)
+			}
 		}
 	}
 	if got := (&Document{}).SecurityOrigin(); got != unknown {

@@ -1,0 +1,17 @@
+http://www.a.test/frame_navigates_page.html?http://www.a.test/no_content;no exception
+http://www.a.test/frame_navigates_page.html?http://c.a.test/no_content;no exception
+http://www.a.test/frame_navigates_page.html?http://a.test:81/no_content;no exception
+http://www.a.test/frame_navigates_page.html?https://c.a.test/no_content;SecurityError: Failed to set a named property 'href' on 'Location': The current window does not have permission to navigate the target frame to 'https://c.a.test/no_content'.
+http://www.a.test/frame_navigates_page.html?http://c.test/no_content;SecurityError: Failed to set a named property 'href' on 'Location': The current window does not have permission to navigate the target frame to 'http://c.test/no_content'.
+http://www.a.test./frame_navigates_page.html?http://a.test./no_content;no exception
+http://www.a.test/frame_navigates_page.html?http://a.test./no_content;SecurityError: Failed to set a named property 'href' on 'Location': The current window does not have permission to navigate the target frame to 'http://a.test./no_content'.
+http://www.a.co.uk/frame_navigates_page.html?http://a.co.uk/no_content;no exception
+http://a.co.uk/frame_navigates_page.html?http://b.co.uk/no_content;SecurityError: Failed to set a named property 'href' on 'Location': The current window does not have permission to navigate the target frame to 'http://b.co.uk/no_content'.
+http://co.uk/frame_navigates_page.html?http://co.uk:81/no_content;SecurityError: Failed to set a named property 'href' on 'Location': The current window does not have permission to navigate the target frame to 'http://co.uk:81/no_content'.
+http://a.blogspot.com/frame_navigates_page.html?http://www.a.blogspot.com/no_content;no exception
+http://a.blogspot.com/frame_navigates_page.html?http://b.blogspot.com/no_content;SecurityError: Failed to set a named property 'href' on 'Location': The current window does not have permission to navigate the target frame to 'http://b.blogspot.com/no_content'.
+http://a.github.io/frame_navigates_page.html?http://b.github.io/no_content;SecurityError: Failed to set a named property 'href' on 'Location': The current window does not have permission to navigate the target frame to 'http://b.github.io/no_content'.
+http://localhost/frame_navigates_page.html?http://localhost:81/no_content;SecurityError: Failed to set a named property 'href' on 'Location': The current window does not have permission to navigate the target frame to 'http://localhost:81/no_content'.
+http://127.0.0.1/frame_navigates_page.html?http://127.0.0.1:81/no_content;SecurityError: Failed to set a named property 'href' on 'Location': The current window does not have permission to navigate the target frame to 'http://127.0.0.1:81/no_content'.
+http://127.0.0.1/frame_navigates_page.html?http://10.0.0.1/no_content;SecurityError: Failed to set a named property 'href' on 'Location': The current window does not have permission to navigate the target frame to 'http://10.0.0.1/no_content'.
+http://[::1]/frame_navigates_page.html?http://[::1]:81/no_content;SecurityError: Failed to set a named property 'href' on 'Location': The current window does not have permission to navigate the target frame to 'http://[::1]:81/no_content'.

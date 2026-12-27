@@ -168,6 +168,34 @@ func TestFrameCanNavigate(t *testing.T) {
 	}
 }
 
+// To which URLs a frame of another origin may send the page: those of the
+// page's origin, or of its registrable domain and scheme. Each line of the log
+// is the page's URL, whose query is the URL the frame sends it to, and what came
+// of it. In Chrome that URL has no content, so that the page stays.
+func TestFrameNavigatesPage(t *testing.T) {
+	const name = "frame_navigates_page"
+	markup := readChrome159File(t, name+".html")
+	frames := map[string]string{"http://b.test/frame_can_navigate/actor.html": readChrome159File(t, "frame_can_navigate/actor.html")}
+	for line := range strings.Lines(readChrome159File(t, name+".txt")) {
+		pageURL, want, _ := strings.Cut(strings.TrimSpace(line), ";")
+		doc := parseHTMLAt(t, pageURL, markup)
+		if err := executeWithFrames(New(), doc, frames); err != nil {
+			t.Error(err)
+		}
+		if got := getTextContent(doc.Root.ElementByID("log")); got != want {
+			t.Errorf("%s: %q, Chrome 159 has %q", pageURL, got, want)
+		}
+	}
+}
+
+// A data: document and the srcdoc and about:blank documents in it have one
+// opaque origin, and another data: document, of the same URL too, has another.
+func TestFrameOpaqueOrigin(t *testing.T) {
+	if err := runChrome159Page(t, "frame_opaque_origin"); err != nil {
+		t.Error(err)
+	}
+}
+
 // Documents of file: URLs may navigate each other's frames.
 func TestFrameNavigatesSibling(t *testing.T) {
 	runChrome159PageWithAndWithoutBaseURL(t, "frame_navigates_sibling")

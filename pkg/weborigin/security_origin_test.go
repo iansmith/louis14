@@ -41,6 +41,28 @@ func TestSecurityOrigin_IsSameOriginWith(t *testing.T) {
 	}
 }
 
+// An opaque origin is the same as itself and its copies, and as no other, not
+// even one of the same URL (SecurityOrigin::IsSameOriginWith,
+// security_origin.cc:600-601 @ feb46ee8).
+func TestSecurityOrigin_OpaqueIsSameOriginWithItself(t *testing.T) {
+	for _, url := range []string{"data:,a", "about:blank", "foo://a.test/", "http://a.test:x/"} {
+		origin := Create(url)
+		copied := origin
+		if !origin.IsSameOriginWith(copied) {
+			t.Errorf("%s: the origin is not the same as its copy", url)
+		}
+		if other := Create(url); origin == other || origin.IsSameOriginWith(other) {
+			t.Errorf("%s: two origins made for it are the same", url)
+		}
+		if origin.IsZero() || origin.ToString() != "null" || origin.Protocol() != "" {
+			t.Errorf("%s: origin %+v, want an opaque one", url, origin)
+		}
+	}
+	if unknown := (SecurityOrigin{}); unknown.IsSameOriginWith(unknown) {
+		t.Error("an origin that is not known is the same as itself")
+	}
+}
+
 func TestSecurityOrigin_ToString(t *testing.T) {
 	for url, want := range map[string]string{
 		"http://web-platform.test:8000/a/b.html": "http://web-platform.test:8000",

@@ -7,16 +7,21 @@ import (
 
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
+	stdnet "louis14/std/net"
 )
 
 // firstLayout runs doc's first layout pass as a render pipeline does before
 // it runs the scripts, loading the documents of its frames from frames, by
-// their URLs without the query. It returns the pass's engine and the function
+// their URLs without the query, or from their data: URLs. It returns the pass's engine and the function
 // that makes the engine of each later pass, the two ExecuteWithLayout takes.
 func firstLayout(doc *html.Document, frames map[string]string) (first *layout.LayoutEngine, newEngine func() *layout.LayoutEngine) {
 	newEngine = func() *layout.LayoutEngine {
 		le := layout.NewLayoutEngine(800, 600)
 		le.SetDocumentFetcher(func(uri string) (string, string, error) {
+			if stdnet.IsDataURL(uri) {
+				content, mediaType, err := stdnet.DecodeDataURL(uri)
+				return string(content), mediaType, err
+			}
 			uri, _, _ = strings.Cut(uri, "?")
 			content, ok := frames[uri]
 			if !ok {
