@@ -7,6 +7,7 @@ import (
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
 	urlpkg "louis14/pkg/url"
+	"louis14/pkg/weborigin"
 )
 
 // This file is what the event loop does for the loads of the page's frames
@@ -104,6 +105,48 @@ func (r *navigationRateLimiter) canProceed(now time.Duration) bool {
 	return false
 }
 
+// canNavigate reports whether a script of initiator may navigate the frame
+// that shows target to destination; both are shown in the page. Mirrors
+// LocalFrame::CanNavigate (core/frame/local_frame.cc:2188).
+//
+// Not ported: the rules for sandboxes, fenced frames, openers and user
+// activation, none of which louis14 has. Nor, for want of a list of public
+// suffixes, that a script may send the page to a URL of the page's registrable
+// domain and scheme (:2363-2373): it gets an error here, where Chrome loads
+// another page.
+//
+// A data: document and the srcdoc and about:blank documents in it share one
+// opaque origin in Blink. Here no opaque origin equals another
+// (SecurityOrigin.IsSameOriginWith), so a script of one of them gets an error
+// for the frame of another, unless that frame is inside its own.
+func (l *eventLoop) canNavigate(initiator, target *html.Document, destination string) bool {
+	switch {
+	case target == initiator:
+		return true
+	case urlpkg.ProtocolIs(destination, "javascript") && !l.isSameOrigin(initiator, target):
+		return false
+	case l.canAccessAncestor(initiator, target):
+		return true
+	}
+	// The page, by a script of another origin (:2353-2361).
+	return target == l.page.doc && l.securityOrigin(target).IsSameOriginWith(weborigin.Create(destination))
+}
+
+// canAccessAncestor reports whether target, or a document around its frame,
+// has the origin of initiator. Mirrors CanAccessAncestor (:2159), whose rule
+// that a file: document may navigate any other (:2176-2182) needs no code
+// here, where all of them have one origin (weborigin.CreateFromKURL).
+func (l *eventLoop) canAccessAncestor(initiator, target *html.Document) bool {
+	for !l.isSameOrigin(initiator, target) {
+		owner := l.frameOwner(target)
+		if owner == nil {
+			return false
+		}
+		target = owner.GetDocument()
+	}
+	return true
+}
+
 // navigate has the script of ctx navigate the frame of doc to url.
 func (ctx *domContext) navigate(doc *html.Document, url string) {
 	if ctx.engine != nil {
@@ -125,7 +168,7 @@ func (ctx *domContext) navigate(doc *html.Document, url string) {
 // runs its script in Blink, which is not ported.
 func (l *eventLoop) navigate(doc *html.Document, url string, initiator *html.Document) {
 	owner := l.frameOwner(doc)
-	if owner == nil || !l.isAttached(doc) || l.page.navigateFrame == nil || !leadsToDocument(url) {
+	if owner == nil || l.page.navigateFrame == nil || !leadsToDocument(url) {
 		return
 	}
 	loader := l.frameLoaders[owner]

@@ -58,18 +58,33 @@ func (l *location) setHash(context, hash string) {
 
 // setLocation mirrors Location::SetLocation (location.cc:274): url completed
 // against the base URL of the script's document is where the frame navigates.
+// It throws a SecurityError if the script may not navigate the frame
+// (canNavigate), and does nothing if the Location's window or the script's own
+// is no longer in a frame (:279, :282).
 func (l *location) setLocation(context, url string) {
 	ctx := l.ctx
 	completedURL := urlpkg.NewKURLWithBase(ctx.baseURL(), url)
-	switch {
-	case completedURL.IsNull():
+	destination := completedURL.GetString()
+	if completedURL.IsNull() {
 		// A relative URL in a page that has no URL. No Blink analog: the
 		// document fetcher completes such a one, as it does a frame's src.
-		if url = urlpkg.CompleteURL(url, ctx.doc.BaseDir); url != "" && url[0] != '#' {
-			ctx.navigate(l.doc, url)
+		destination = urlpkg.CompleteURL(url, ctx.doc.BaseDir)
+	}
+	if e := ctx.engine; e != nil {
+		if !e.isAttached(l.doc) || !e.isAttached(ctx.doc) {
+			return
+		}
+		if !e.canNavigate(ctx.doc, l.doc, destination) {
+			ctx.throwNamedError("SecurityError", context+"The current window does not have permission to navigate the target frame to '"+destination+"'.")
+		}
+	}
+	switch {
+	case completedURL.IsNull():
+		if destination != "" && destination[0] != '#' {
+			ctx.navigate(l.doc, destination)
 		}
 	case !completedURL.IsValid():
-		ctx.throwNamedError("SyntaxError", context+"'"+completedURL.GetString()+"' is not a valid URL.")
+		ctx.throwNamedError("SyntaxError", context+"'"+destination+"' is not a valid URL.")
 	// A navigation within the document. Without a fragment it
 	// is a load of the document's URL
 	// (FrameLoader::ShouldPerformFragmentNavigation,
@@ -79,7 +94,7 @@ func (l *location) setLocation(context, url string) {
 		ctx.documentURLs[l.doc] = completedURL
 		ctx.notifyFragmentChanged(l.doc)
 	default:
-		ctx.navigate(l.doc, completedURL.GetString())
+		ctx.navigate(l.doc, destination)
 	}
 }
 
@@ -87,19 +102,31 @@ func (l *location) setLocation(context, url string) {
 // ("read", "set") the attribute name of a Location of another origin:
 // everything but setting href (location.idl's [CrossOrigin]). Mirrors
 // DOMWindow::SanitizedCrossDomainAccessErrorMessage (core/frame/
-// dom_window.cc:486 @ feb46ee808abee961e9321277b70b55697d3f8ad) and the
-// context the bindings put before it, as Chrome 159 has them.
+// dom_window.cc:486 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (l *location) requireSameOrigin(access, name string) {
-	e := l.ctx.engine
-	if e == nil || e.isSameOrigin(l.ctx.doc, l.doc) {
+	if l.isSameOrigin() {
 		return
 	}
+	l.ctx.throwNamedError("SecurityError", fmt.Sprintf("%sBlocked a frame with origin %q from accessing a cross-origin frame.",
+		crossOriginContext(access, name), serializedOrigin(l.ctx.engine.securityOrigin(l.ctx.doc))))
+}
+
+// isSameOrigin reports whether the Location's window is of the origin of the
+// script that has it.
+func (l *location) isSameOrigin() bool {
+	e := l.ctx.engine
+	return e == nil || e.isSameOrigin(l.ctx.doc, l.doc)
+}
+
+// crossOriginContext is what the bindings put before the message of an error
+// when a script reads or sets ("read", "set") the attribute name of a Location
+// of another origin, as Chrome 159 has it.
+func crossOriginContext(access, name string) string {
 	preposition := "from"
 	if access == "set" {
 		preposition = "on"
 	}
-	l.ctx.throwNamedError("SecurityError", fmt.Sprintf("Failed to %s a named property '%s' %s '%s': Blocked a frame with origin %q from accessing a cross-origin frame.",
-		access, name, preposition, locationInterface, serializedOrigin(e.securityOrigin(l.ctx.doc))))
+	return fmt.Sprintf("Failed to %s a named property '%s' %s '%s': ", access, name, preposition, locationInterface)
 }
 
 // notifyFragmentChanged parses and resolves a `:~:` Text Fragment directive
@@ -137,6 +164,9 @@ func (ctx *domContext) notifyFragmentChanged(doc *html.Document) {
 // setHref mirrors Location::setHref (location.cc:157).
 func (l *location) setHref(value goja.Value) {
 	context := failedToSet("href", locationInterface)
+	if !l.isSameOrigin() {
+		context = crossOriginContext("set", "href")
+	}
 	l.setLocation(context, toUSVString(l.ctx.vm, context, value))
 }
 
