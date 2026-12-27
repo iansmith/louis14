@@ -52,14 +52,21 @@ func TestInputButtonComputedStyle(t *testing.T) {
 	}
 	for _, kind := range []string{"button", "submit", "reset"} {
 		for _, tc := range cases {
-			t.Run(kind+" "+tc.attributes+" "+tc.property, func(t *testing.T) {
-				styles := cascadeHTML(t, `<!DOCTYPE html><input type=`+kind+` id=b `+tc.attributes+`>`, nil)
-				if got, _ := styleByID(t, styles, "b").Get(tc.property); got != tc.want {
-					t.Errorf("%s = %q, Chrome 159 has %q", tc.property, got, tc.want)
-				}
-			})
+			checkInputComputedStyle(t, kind, tc.attributes, tc.property, tc.want)
 		}
 	}
+}
+
+// checkInputComputedStyle compares the computed value of a property of an
+// <input> of the given type and attributes with Chrome 159's.
+func checkInputComputedStyle(t *testing.T, kind, attributes, property, want string) {
+	t.Helper()
+	t.Run(kind+" "+attributes+" "+property, func(t *testing.T) {
+		styles := cascadeHTML(t, `<!DOCTYPE html><input type=`+kind+` id=b `+attributes+`>`, nil)
+		if got, _ := styleByID(t, styles, "b").Get(property); got != want {
+			t.Errorf("%s = %q, Chrome 159 has %q", property, got, want)
+		}
+	})
 }
 
 // A button takes no text style from its parent: html.css gives every form

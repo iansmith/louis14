@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<meta charset="utf-8">
+<style>
+	body { margin: 0; font: 20px/25px Ahem; }
+	input { font: 20px Ahem; }
+</style>
+<div id="box" style="width: 400px">xx<input id="range" type="range">y</div>
+<input id="changed" type="button" value="abc">
+<pre id="log"></pre>
+<script>
+	function id(name) { return document.getElementById(name); }
+	var entries = [];
+	function log(name, value) { entries.push(name + ": " + value); }
+	function size(element) {
+		return element.offsetWidth + "x" + element.offsetHeight + " " + element.clientWidth + "x" + element.clientHeight;
+	}
+
+	// The slider is in a shadow tree no script can see.
+	var range = id("range");
+	log("childNodes", range.childNodes.length);
+	log("innerHTML", JSON.stringify(range.innerHTML));
+	log("textContent", JSON.stringify(range.textContent));
+	log("shadowRoot", range.shadowRoot);
+	log("outerHTML", range.outerHTML);
+	log("size", size(range));
+	log("box innerHTML", id("box").innerHTML);
+	log("descendants", document.querySelectorAll("#range *").length);
+	log("divs", document.querySelectorAll("#box div").length);
+	log("empty", range.matches(":empty"));
+	log("thumb", id("thumb"));
+	log("track", id("track"));
+	var style = getComputedStyle(range);
+	["display", "width", "height", "marginTop", "paddingLeft", "borderTopWidth", "boxSizing",
+	 "backgroundColor", "cursor", "lineHeight"].forEach(function(name) {
+		log(name, style[name]);
+	});
+	range.disabled = true;
+	log("disabled", style.color + " " + style.backgroundColor);
+	range.disabled = false;
+
+	// Percentages and author sizes.
+	function styled(name, property, value) {
+		range.style[property] = value;
+		log(name, size(range));
+		range.style[property] = "";
+	}
+	styled("width 50%", "width", "50%");
+	styled("height 40px", "height", "40px");
+	styled("vertical", "writingMode", "vertical-lr");
+
+	// It comes and goes with the type.
+	var changed = id("changed");
+	log("button", size(changed));
+	changed.type = "range";
+	log("range", size(changed));
+	changed.setAttribute("type", "RANGE");
+	log("RANGE", size(changed));
+	changed.type = "button";
+	log("button again", size(changed));
+	changed.type = "range";
+	log("range again", size(changed));
+	changed.appendChild(document.createTextNode("child"));
+	log("child", size(changed) + " " + changed.childNodes.length);
+	var created = document.createElement("input");
+	created.type = "range";
+	log("not inserted", size(created));
+	document.body.appendChild(created);
+	log("inserted", size(created));
+
+	id("log").textContent = entries.join(";");
+	document.documentElement.classList.remove("reftest-wait");
+</script>
+</html>
