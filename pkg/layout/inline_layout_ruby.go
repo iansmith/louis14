@@ -174,6 +174,9 @@ type rubyColumnEmitter struct {
 	fonts           text.FontConfig
 	centralBaseline bool
 	lineBox         *LogicalLineItems
+	// decorations holds the decorations of the text items that do not paint
+	// their own (computeDecoratingBoxMetadataPerLine).
+	decorations map[*InlineItem][]css.AppliedTextDecoration
 	// atomicInlines is what placeAtomicInline needs from the line.
 	atomicInlines subLineAtomicInlines
 }
@@ -588,6 +591,8 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 			Style:             segment.style,
 			WritingDirection:  e.wdm,
 			AnnotationMetrics: annotationMetrics,
+
+			AppliedTextDecorations: segment.decorations(e.decorations[r.Item], r.InlineSize),
 		}
 		frag.setTextRange(offsets, laid, segment.start, segment.start+len(segment.text))
 		e.lineBox.AddChild(LogicalLineItem{Fragment: frag, InlineItem: e.lineItem(r.Item), Offset: LogicalOffset{InlineOffset: offset.InlineOffset + segment.offset, BlockOffset: offset.BlockOffset}, RelativeOffset: e.relativeOffset, InlineSize: segment.size})

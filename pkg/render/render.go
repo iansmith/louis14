@@ -98,6 +98,8 @@ type Renderer struct {
 	// fontInstances is what openFont opened of the instances of variable
 	// fonts, which outlive the render. Guarded by fontCacheMu.
 	fontInstances text.FontInstances
+	// usedFonts is what usedFont returned in this render.
+	usedFonts map[usedFontKey]usedFont
 
 	// Custom @counter-style rules, keyed by name.
 	counterStyles map[string]css.CounterStyleRule
@@ -672,6 +674,7 @@ func (r *Renderer) closeTempFonts() {
 		r.fontCache = make(map[fontCacheKey]int32)
 	}
 	r.fontKeys = nil
+	r.usedFonts = nil
 	r.faceFeatureSettings = nil
 	r.hasFaceFeatureSettings.Store(false)
 	r.shapeFeaturesMemo.Store(nil)
@@ -5857,29 +5860,6 @@ func (r *Renderer) glyphInkOutsets(layer *PaintLayer) (over, under float64) {
 	return over, under
 }
 
-// usedFontUnderlineThickness returns textDecorationInfo's reader of that
-// name for layer's text. The thickness is the primary font's post table
-// value at the font's size (SimpleFontData::PlatformInit,
-// platform/fonts/simple_font_data.cc:139-143 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); mazarin's metrics do not tell
-// a missing post table from a zero thickness. openFont opens faces at whole
-// pixel sizes, so the face's value is scaled to the font's own size.
-func (r *Renderer) usedFontUnderlineThickness(layer *PaintLayer) func(decoratingBox *css.Style) float64 {
-	return func(decoratingBox *css.Style) float64 {
-		fontPath, fontSize := r.fontPathForLayer(layer), layer.FontSize
-		if decoratingBox != nil {
-			fontPath, fontSize = layout.PrimaryFontPath(decoratingBox, r.fonts), decoratingBox.GetUsedFontSize()
-		}
-		fontID := r.openFont(fontPath, fontSize)
-		fontSize = text.EffectiveFontSize(fontPath, fontSize)
-		openedSize := math.Round(fontSize)
-		if fontID < 0 || openedSize <= 0 {
-			return 0
-		}
-		return float64(r.dc.GetFontMetrics(fontID).UnderlineThickness) / 64 * fontSize / openedSize
-	}
-}
-
 // drawTextRunsWithSpacing draws str on dc with its baseline origin at (x,
 // baselineY) and the space between its characters in it (spacedPieces);
 // measureSegmentAdvance is its advance.
@@ -7034,46 +7014,31 @@ func (r *Renderer) spaceWidthsAtEnds(layer *PaintLayer) (start, end float64) {
 // textDecorationInfo is the geometry of the decorations of layer's text in
 // box, inlineSize long, at the size text-fit paints the text at.
 func (r *Renderer) textDecorationInfo(layer *PaintLayer, box *layout.Box, inlineSize float64) textDecorationInfo {
-	fit := layer.Box.TextFitScale
-	if fit == nil {
-		return r.textDecorationInfoAtScale(layer, box, inlineSize, 1, 1)
+	fontSize, scale := layer.FontSize, layer.Box.TextFitScale.PaintScale()
+	if fit := layer.Box.TextFitScale; fit != nil {
+		fontSize *= fit.FontScale
 	}
-	info := r.textDecorationInfoAtScale(layer, box, inlineSize, fit.FontScale, fit.Scale)
-	info.isTextFit = true
-	return info
-}
-
-// textDecorationInfoAtScale is textDecorationInfo in the text's font at
-// fontScale times its size, painted at paintScale times that: Blink's UsedFont
-// of a scaling factor (core/layout/inline/used_font.cc @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (r *Renderer) textDecorationInfoAtScale(layer *PaintLayer, box *layout.Box, inlineSize, fontScale, paintScale float64) textDecorationInfo {
-	fontSize := layer.FontSize * fontScale
 	ascent, descent := r.fontAscentAndDescent(layer, fontSize)
-	underlineThickness := r.usedFontUnderlineThickness(layer)
-	return newTextDecorationInfo(box, inlineSize, fontSize*paintScale, ascent*paintScale, descent*paintScale, func(decoratingBox *css.Style) float64 {
-		return underlineThickness(decoratingBox) * fontScale * paintScale
-	})
+	return newTextDecorationInfo(box, inlineSize, fontSize*scale, ascent*scale, descent*scale)
 }
 
 // resolveDecoration is what the decoration td of layer's text is painted
-// with: info, that of the text, and td itself, but for a text that text-fit
-// scales. The font of the decorating box can have another scaling factor
-// there, and the percentages of td are of its scaled size. Mirrors
-// TextDecorationInfo::ResolveDecorationAt (core/paint/
-// text_decoration_info.cc:187-253 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// with: info in td's used font, and td with its percentages resolved against
+// that font's size. The font is that of td.SourceStyle, scaled as text-fit
+// scales the text, or by the decorating box's own factor. Mirrors TextDecorationInfo::ResolveDecorationAt (core/paint/
+// text_decoration_info.cc:187-253 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :346-429 @ feb46ee808abee961e9321277b70b55697d3f8ad); which style that is,
+// layout decided (computeDecoratingBoxMetadataPerLine) or, for a highlight's
+// own decoration, highlightPartDecorations.
 func (r *Renderer) resolveDecoration(layer *PaintLayer, info textDecorationInfo, td css.AppliedTextDecoration) (textDecorationInfo, css.AppliedTextDecoration) {
-	if td.DecoratingBoxScale == 0 {
-		if fit := layer.Box.TextFitScale; fit != nil {
-			td = td.AtTextFitScale(fit.FontScale, fit.Scale)
-		}
-		return info, td
+	fontScale, paintScale := 1.0, 1.0
+	if td.DecoratingBoxScale != 0 {
+		paintScale = td.DecoratingBoxScale
+	} else if fit := layer.Box.TextFitScale; fit != nil {
+		fontScale, paintScale = fit.FontScale, fit.Scale
 	}
-	resolved := r.textDecorationInfoAtScale(layer, info.box, info.width, 1, td.DecoratingBoxScale)
-	info.fontSize, info.ascent, info.descent = resolved.fontSize, resolved.ascent, resolved.descent
-	info.usedFontUnderlineThickness = resolved.usedFontUnderlineThickness
-	info.isTextFit = true
-	return info, td.AtTextFitScale(1, td.DecoratingBoxScale)
+	info.usedFont = r.usedFont(td.SourceStyle, fontScale, paintScale)
+	return info, td.AtTextFitScale(fontScale, paintScale)
 }
 
 // drawTextDecoration renders underline, overline, or line-through decoration
@@ -7081,16 +7046,13 @@ func (r *Renderer) resolveDecoration(layer *PaintLayer, info textDecorationInfo,
 // whose box is then the line-relative one (concatRelativeToPhysical).
 //
 // CSS Text Decor 3 §2: a text run paints every AppliedTextDecoration on its
-// accumulated vector (one per ancestor that established a decoration). When
-// the vector is empty, the legacy single-decoration fallback below paints —
-// used for anonymous boxes synthesized without a cascade pass.
+// accumulated vector (one per ancestor that established a decoration).
 //
 // skip is what text-decoration-skip-spaces takes off the lines' ends
 // (computeSpaceSkipWidths). onlyLineThrough controls the paint phase (see
 // drawOneAppliedTextDecoration).
 func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layout.Box, fontID int32, skip spaceSkipWidths, onlyLineThrough bool) {
-	// Fast path when there are no accumulated decorations and no legacy entry.
-	if !layer.hasTextDecoration() {
+	if len(layer.AppliedTextDecorations) == 0 {
 		return
 	}
 
@@ -7098,95 +7060,27 @@ func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layou
 	// (PaintLayer.decorationInlineSize).
 	inlineSize := layer.decorationInlineSize()
 	info := r.textDecorationInfo(layer, box, inlineSize)
-
-	if len(layer.AppliedTextDecorations) > 0 {
-		info.inkOver, info.inkUnder = r.glyphInkOutsets(layer)
-		// CSS Text Decor 4 §1.1.5 text-decoration-skip-ink: when `auto`
-		// (default), the under/overline is interrupted where it crosses a
-		// glyph's ink bounding box.
-		//
-		// IMPLEMENTATION SCOPE — louis14 today does not have per-glyph ink
-		// bounding boxes; the closest stand-in is the per-character advance,
-		// which is correct ONLY for Ahem (1em-square solid glyphs where
-		// advance ≡ ink). For real fonts (Liberation, Atkinson, …) the
-		// advance is a broad superset of the ink — applying skip-ink on
-		// advance over-skips and regresses text-decoration-inset-*, text-
-		// decoration-skip-spaces-*, and text-underline-position-* tests whose
-		// Blink-generated references show uninterrupted underlines (Blink's
-		// skip-ink uses real ink bboxes and doesn't fire there). Until a
-		// glyph-ink-bbox API ships through textshape, gate skip-ink on
-		// `FontAhem` so it stays a no-op for real fonts and matches the
-		// Blink references on those.
-		glyphs := r.skipInkGlyphs(layer, text, fontID, box.X)
-		for i, td := range layer.AppliedTextDecorations {
-			info, td := r.resolveDecoration(layer, info, td)
-			r.drawOneAppliedTextDecoration(td, info, box, inlineSize, skip.forDecoration(i, len(layer.AppliedTextDecorations)), glyphs, onlyLineThrough)
-		}
-		return
-	}
-
-	// Legacy fallback (anonymous boxes / synthetic styles). Same rect-top
-	// semantics as drawOneAppliedTextDecoration above — see the paintLine
-	// comments there for the contract: rectTop for solid, centerY for
-	// non-solid.
-	r.setColor(layer.TextDecorationColor)
-	r.dc.SetLineWidth(layer.TextDecorationThickness)
-
-	thickness := layer.TextDecorationThickness
-
-	var rectTop, centerY, wavyOffset float64
-	switch layer.TextDecoration {
-	case css.TextDecorationUnderline:
-		if onlyLineThrough {
-			return
-		}
-		// text-underline-offset:0 / position:auto sits at the alphabetic baseline
-		// (box.Y+ascent), no descent gap — matching computeUnderlineZeroPosition
-		// and the spec (CSS Text Decor 4 §line-offset-zero). The pre-port
-		// descent*0.25 term here was a stale relic; it leaked the underline below
-		// the glyph and broke text-underline-offset-zero-position.html (LOU-333).
-		//
-		// Rounded to the integer pixel grid like drawOneAppliedTextDecoration's
-		// lineY (its "aligns with the rounded baseline" comment): an
-		// unrounded fractional ascent (e.g. font-size: 300%) lands the
-		// 1px-thick rect straddling a pixel boundary, which the
-		// antialiased rasterizer spreads across two rows instead of one —
-		// a 1px-too-tall underline.
-		centerY = math.Round(box.Y + info.ascent + layer.TextUnderlineOffset)
-		rectTop = centerY // already Blink's paint_underline_offset (rect TOP)
-		wavyOffset = doubleOffsetFromThickness(thickness)
-	case css.TextDecorationOverline:
-		if onlyLineThrough {
-			return
-		}
-		centerY = box.Y
-		rectTop = centerY - thickness // overline rect grows UPWARD from TextTop
-		wavyOffset = -doubleOffsetFromThickness(thickness)
-	case css.TextDecorationLineThrough:
-		if !onlyLineThrough {
-			return
-		}
-		centerY = info.computeLineThroughLineY(thickness)
-		rectTop = centerY - thickness/2 // the solid line is centered on centerY
-	default:
-		return
-	}
-
-	legacyXStart, legacyXEnd := skip.trim(box.X, box.X+inlineSize)
-	if legacyXEnd <= legacyXStart {
-		return
-	}
-	if st, ok := decorationStrokeStyle(layer.TextDecorationStyle); ok {
-		r.drawLineAsStroke(legacyXStart, rectTop, legacyXEnd-legacyXStart, thickness, st, nil)
-		return
-	}
-	switch layer.TextDecorationStyle {
-	case "double":
-		r.drawDoubleLine(legacyXStart, centerY, legacyXEnd, centerY, thickness)
-	case "wavy":
-		r.drawWavyLine(legacyXStart, rectTop, legacyXEnd-legacyXStart, thickness, wavyOffset, nil)
-	default: // "solid"
-		r.drawLineAsRect(legacyXStart, rectTop, legacyXEnd-legacyXStart, thickness)
+	info.inkOver, info.inkUnder = r.glyphInkOutsets(layer)
+	// CSS Text Decor 4 §1.1.5 text-decoration-skip-ink: when `auto`
+	// (default), the under/overline is interrupted where it crosses a
+	// glyph's ink bounding box.
+	//
+	// IMPLEMENTATION SCOPE — louis14 today does not have per-glyph ink
+	// bounding boxes; the closest stand-in is the per-character advance,
+	// which is correct ONLY for Ahem (1em-square solid glyphs where
+	// advance ≡ ink). For real fonts (Liberation, Atkinson, …) the
+	// advance is a broad superset of the ink — applying skip-ink on
+	// advance over-skips and regresses text-decoration-inset-*, text-
+	// decoration-skip-spaces-*, and text-underline-position-* tests whose
+	// Blink-generated references show uninterrupted underlines (Blink's
+	// skip-ink uses real ink bboxes and doesn't fire there). Until a
+	// glyph-ink-bbox API ships through textshape, gate skip-ink on
+	// `FontAhem` so it stays a no-op for real fonts and matches the
+	// Blink references on those.
+	glyphs := r.skipInkGlyphs(layer, text, fontID, box.X)
+	for i, td := range layer.AppliedTextDecorations {
+		info, td := r.resolveDecoration(layer, info, td)
+		r.drawOneAppliedTextDecoration(td, info, box, inlineSize, skip.forDecoration(i, len(layer.AppliedTextDecorations)), glyphs, onlyLineThrough)
 	}
 }
 
@@ -7266,46 +7160,33 @@ func computeDecorationExtent(td css.AppliedTextDecoration, isRTL bool, boxX, inl
 // positioning, platform/fonts/skia/skia_text_metrics.cc:32-33, 57-71).
 // Dropping it waits on that text-metrics port (LOU-662).
 //
-// The inline-start edge (physical left for LTR, physical right for RTL) is NOT
-// clamped on the first fragment, and the inline-end edge (physical right for
-// LTR, physical left for RTL) is NOT clamped on the last fragment, because a
-// negative inset legitimately extends the decoration past those edges.
-//
-// RTL flips which physical edge is "inline-start" vs "inline-end":
-//
-//	LTR: inline-start = physical LEFT  (IsFirstFragment), inline-end = RIGHT (IsLastFragment)
-//	RTL: inline-start = physical RIGHT (IsFirstFragment), inline-end = LEFT  (IsLastFragment)
-//
-// The flags follow the box across lines but the fragments of one line in
-// visual order, so under RTL the swap frees the edges of a line's end
-// fragments that face its interior, and each paints over its neighbours.
-// Where the text skips spaces, which that would cover, only an edge of the
-// decorating box stays free.
+// A free edge is not clamped, so that a negative inset can extend the
+// decoration past it. It is one that the fragment's flags name and, in RTL, that
+// is also an edge of the decorating box: the flags follow the box across lines
+// but the fragments of one line in visual order, so on a line of several the
+// ones RTL swaps name inner edges, where a free fragment would paint over its
+// neighbours. Such a line has a free edge only with box-decoration-break: clone,
+// where every fragment has both flags.
 //
 // The extent collapsed where the returned xEnd <= xStart.
 func clampDecorationBounds(logicalStart, logicalEnd float64, td css.AppliedTextDecoration, box *layout.Box, inlineSize float64) (xStart, xEnd float64) {
 	xStart, xEnd = logicalStart, logicalEnd
 	if td.HasDecoratingBox {
-		// first/last track which fragment edge is free from clamping.
-		// RTL swaps inline-start (physical right) and inline-end (physical left),
-		// so the free-left and free-right fragment flags are exchanged.
-		first, last := td.IsFirstFragment, td.IsLastFragment
+		freeLeft, freeRight := td.IsFirstFragment, td.IsLastFragment
 		if td.SourceStyle != nil && td.SourceStyle.GetDirection() == css.DirectionRTL {
-			first, last = last, first
-			if box.Style != nil && box.Style.GetTextDecorationSkipSpaces() != (css.TextDecorationSkipSpaces{}) {
-				// Half a pixel absorbs rounding between the offsets and
-				// the fragment's size.
-				first = first && td.DecoratingBoxOffsetX > -0.5
-				last = last && td.DecoratingBoxOffsetX+td.DecoratingBoxWidth < inlineSize+0.5
-			}
+			freeLeft, freeRight = freeRight, freeLeft
+			// Half a pixel absorbs rounding between the offsets and the
+			// fragment's size.
+			freeLeft = freeLeft && td.DecoratingBoxOffsetX > -0.5
+			freeRight = freeRight && td.DecoratingBoxOffsetX+td.DecoratingBoxWidth < inlineSize+0.5
 		}
-		if !first && box.X > xStart {
+		if !freeLeft && box.X > xStart {
 			xStart = box.X
 			if td.JoinedAtLeft {
 				xStart = math.Ceil(box.X)
 			}
 		}
-		if !last && box.X+inlineSize < xEnd {
+		if !freeRight && box.X+inlineSize < xEnd {
 			xEnd = box.X + inlineSize
 			if td.JoinedAtRight {
 				xEnd = math.Min(math.Ceil(xEnd), logicalEnd)
@@ -7429,7 +7310,7 @@ func (r *Renderer) drawOneAppliedTextDecoration(td css.AppliedTextDecoration, in
 	// offset: .5em` puts the line BELOW the em-square, and skip-ink must
 	// NOT trigger).
 	glyphYTop := box.Y - info.inkOver
-	glyphYBottom := box.Y + info.textHeight + info.inkUnder
+	glyphYBottom := box.Y + info.ascent + info.descent + info.inkUnder
 
 	// rectTop = the y-coordinate of the rect's TOP edge for the SOLID path.
 	// centerY = the y-coordinate of the stroke's CENTER for non-solid styles.

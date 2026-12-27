@@ -19,6 +19,7 @@ import (
 // (`core/paint/inline_paint_context.h:20-26` @ SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
 type onLineDecorator struct {
 	node      *html.Node
+	style     *css.Style // the inline's style on this line
 	originX   float64
 	endX      float64
 	firstSeen bool
@@ -49,6 +50,93 @@ type onLineDecorator struct {
 	ownBoxFragment bool
 }
 
+// newOnLineDecorator returns the decorating box of the inline box that item
+// opens, whose style on the line is style and whose baseline is at baseline;
+// nil when it declares no text-decoration.
+func newOnLineDecorator(item *InlineItem, style *css.Style, baseline textFitBaseline) *onLineDecorator {
+	if item.Style == nil || item.Node == nil || item.Style.GetTextDecorationLine().IsNone() {
+		return nil
+	}
+	return &onLineDecorator{
+		node:           item.Node,
+		style:          style,
+		isClone:        item.Style.GetBoxDecorationBreak() == css.BoxDecorationBreakClone,
+		originX:        math.Inf(1),
+		endX:           math.Inf(-1),
+		baselineShift:  baseline.shift,
+		ownBoxFragment: baseline.ownBoxFragment,
+	}
+}
+
+// lineText is a text fragment of a line that is stamped with its decorating
+// boxes.
+type lineText struct {
+	item          *InlineItem
+	style         *css.Style // the fragment's style on this line
+	baselineShift float64    // as onLineDecorator's, for the fragment
+}
+
+// rubyTexts returns the decorated text fragments of a ruby column of the line,
+// and the decorating boxes in it. baseline is where the inline boxes around the
+// column put its base. All of a base or annotation is on one baseline, as
+// emitSubLineTextFragments places it: vertical-align in it moves nothing.
+//
+// The base's items are items of the line, so the boxes around the column
+// decorate them too (LogicalLineBuilder::PlaceRubyColumn, core/layout/inline/
+// logical_line_builder.cc:598-616 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// An annotation is a line of its own (PlaceRubyAnnotation, :642-684 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) that only boxes in it decorate.
+func (column *InlineItemResultRubyColumn) rubyTexts(baseline textFitBaseline) (texts []lineText, decorators []*onLineDecorator) {
+	if column == nil {
+		return nil, nil
+	}
+	add := func(line *LineInfo, baseline textFitBaseline) {
+		if line == nil {
+			return
+		}
+		for i := range line.Results {
+			r := &line.Results[i]
+			switch r.Item.fragmentItemType() {
+			case InlineItemOpenTag:
+				if d := newOnLineDecorator(r.Item, r.EffectiveStyle(), baseline); d != nil {
+					decorators = append(decorators, d)
+				}
+			case InlineItemText:
+				if len(appliedDecorationsOf(r.Item)) > 0 {
+					texts = append(texts, lineText{r.Item, r.EffectiveStyle(), baseline.shift})
+				}
+			case InlineItemOpenRubyColumn:
+				t, d := r.RubyColumn.rubyTexts(baseline)
+				texts, decorators = append(texts, t...), append(decorators, d...)
+			}
+		}
+	}
+	add(column.BaseLine, baseline)
+	for _, annotation := range column.AnnotationLines {
+		add(annotation, textFitBaseline{})
+	}
+	return texts, decorators
+}
+
+// hasDecoratedText reports whether a text fragment of the line, one in a ruby
+// column included, applies a decoration.
+func (line *LineInfo) hasDecoratedText() bool {
+	if line == nil {
+		return false
+	}
+	for i := range line.Results {
+		r := &line.Results[i]
+		if r.Item.hasTextFragment() && len(appliedDecorationsOf(r.Item)) > 0 {
+			return true
+		}
+		if column := r.RubyColumn; column != nil &&
+			(column.BaseLine.hasDecoratedText() || slices.ContainsFunc(column.AnnotationLines, (*LineInfo).hasDecoratedText)) {
+			return true
+		}
+	}
+	return false
+}
+
 // computeDecoratingBoxMetadataPerLine pre-computes per-text-fragment
 // AppliedTextDecoration vectors with fragment-continuity metadata
 // (LOU-149 Phase 4). The result maps each text InlineItem on the line to a
@@ -74,6 +162,22 @@ type onLineDecorator struct {
 // SetLineBox, core/paint/inline_paint_context.cc:318-350 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
+// Each entry's SourceStyle becomes its decorating box's style on this line:
+// the inline box's, and for a block's decorations lineStyle, whichever
+// ancestor declares them (SetLineBox gives them all the line's style,
+// inline_paint_context.cc:317-354 @ the same SHA, :313-348 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Both are the ::first-line ones on
+// a first line. A vertical writing mode has no decorating box, so there it is
+// the text's own. UnderlinePosition follows SourceStyle, as in Blink
+// (TextDecorationInfo::ResolveDecorationAt, core/paint/
+// text_decoration_info.cc:221-236 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// The painters use the item's own vector for a fragment that is not in the
+// result. There SourceStyle is the declaring element's style, which is the
+// decorating box's: any other needs a stamp. The text of a ruby column gets the
+// style and the offset, but no extent: a decorating box is not joined across a
+// ruby and the text beside it yet (LOU-1152).
+//
 // Returns nil when no text fragment on the line carries a non-empty
 // AppliedTextDecorations vector (the common case — no allocation).
 func computeDecoratingBoxMetadataPerLine(
@@ -82,31 +186,20 @@ func computeDecoratingBoxMetadataPerLine(
 	enteringSpanStack []*InlineItem,
 	isFirstLine bool,
 	baselineShifts lineBaselineShifts,
+	lineStyle *css.Style,
 ) map[*InlineItem][]css.AppliedTextDecoration {
-	hasAny := false
-	for _, r := range line.Results {
-		if !r.Item.hasTextFragment() || r.Item.Style == nil {
-			continue
-		}
-		if len(r.Item.Style.GetAppliedTextDecorations()) > 0 {
-			hasAny = true
-			break
-		}
-	}
-	if !hasAny {
+	if !line.hasDecoratedText() {
 		return nil
 	}
 
 	type lineFrag struct {
-		item *InlineItem
+		lineText
 		x    float64
 		xEnd float64
 		// left, right: the sized fragments physically beside this one that
 		// touch it (end where it starts, start where it ends), -1 where none
 		// does. Only at such a joint does the painter snap to a whole pixel.
 		left, right int
-		// baselineShift: as onLineDecorator's, for the fragment.
-		baselineShift float64
 	}
 
 	// allDecorators owns every decorator created on this line (continuing
@@ -116,26 +209,17 @@ func computeDecoratingBoxMetadataPerLine(
 	var allDecorators []*onLineDecorator
 	var stack []*onLineDecorator
 	var lineFrags []lineFrag
+	var columnTexts []lineText // the decorated text of the line's ruby columns
 
 	for i, item := range enteringSpanStack {
-		if item == nil || item.Style == nil || item.Node == nil {
+		if item == nil {
 			continue
 		}
-		if item.Style.GetTextDecorationLine().IsNone() {
-			continue
+		if d := newOnLineDecorator(item, item.Style, baselineShifts.paintedEnteringBox(i)); d != nil {
+			d.continuedFromPriorLine = true
+			allDecorators = append(allDecorators, d)
+			stack = append(stack, d)
 		}
-		baseline := baselineShifts.paintedEnteringBox(i)
-		d := &onLineDecorator{
-			node:                   item.Node,
-			isClone:                item.Style.GetBoxDecorationBreak() == css.BoxDecorationBreakClone,
-			originX:                math.Inf(1),
-			endX:                   math.Inf(-1),
-			continuedFromPriorLine: true,
-			baselineShift:          baseline.shift,
-			ownBoxFragment:         baseline.ownBoxFragment,
-		}
-		allDecorators = append(allDecorators, d)
-		stack = append(stack, d)
 	}
 
 	lineContentMinX := math.Inf(1)
@@ -147,17 +231,7 @@ func computeDecoratingBoxMetadataPerLine(
 	for i, r := range line.Results {
 		switch r.Item.fragmentItemType() {
 		case InlineItemOpenTag:
-			if r.Item.Style != nil && r.Item.Node != nil &&
-				!r.Item.Style.GetTextDecorationLine().IsNone() {
-				baseline := baselineShifts.paintedResult(i)
-				d := &onLineDecorator{
-					node:           r.Item.Node,
-					isClone:        r.Item.Style.GetBoxDecorationBreak() == css.BoxDecorationBreakClone,
-					originX:        math.Inf(1),
-					endX:           math.Inf(-1),
-					baselineShift:  baseline.shift,
-					ownBoxFragment: baseline.ownBoxFragment,
-				}
+			if d := newOnLineDecorator(r.Item, r.EffectiveStyle(), baselineShifts.paintedResult(i)); d != nil {
 				allDecorators = append(allDecorators, d)
 				stack = append(stack, d)
 			}
@@ -176,8 +250,18 @@ func computeDecoratingBoxMetadataPerLine(
 		case InlineItemText:
 			xStart := trackX
 			xEnd := trackX + r.textFitScale.apply(r.InlineSize)
-			lineFrags = append(lineFrags, lineFrag{item: r.Item, x: xStart, xEnd: xEnd, left: -1, right: -1, baselineShift: baselineShifts.paintedResult(i).shift})
+			lineFrags = append(lineFrags, lineFrag{
+				lineText: lineText{r.Item, r.EffectiveStyle(), baselineShifts.paintedResult(i).shift},
+				x:        xStart,
+				xEnd:     xEnd,
+				left:     -1,
+				right:    -1,
+			})
 			trackX = xEnd
+		case InlineItemOpenRubyColumn:
+			texts, decorators := r.RubyColumn.rubyTexts(baselineShifts.paintedResult(i))
+			columnTexts, allDecorators = append(columnTexts, texts...), append(allDecorators, decorators...)
+			trackX += r.InlineSize
 		case InlineItemAtomicInline:
 			// Atomic inlines (inline-block, replaced, etc.) are decoration
 			// boundaries per spec: a decoration declared on an ancestor of
@@ -259,17 +343,15 @@ func computeDecoratingBoxMetadataPerLine(
 	out := map[*InlineItem][]css.AppliedTextDecoration{}
 	for fragIdx, lf := range lineFrags {
 		item := lf.item
-		vec := appliedDecorationsOf(item)
-		if len(vec) == 0 {
+		if len(appliedDecorationsOf(item)) == 0 {
 			continue
 		}
 		inlineContribInnerFirst := decoratorsOf(item.Node, allDecorators, contribCache)
 
-		stamped := make([]css.AppliedTextDecoration, len(vec))
-		copy(stamped, vec)
 		// stampedAny tracks whether the fragment needs its own vector: an
-		// entry needs the decorating-box path, or sits off its decorating
-		// box's baseline (OffsetFromDecoratingBox, which alone leaves
+		// entry needs the decorating-box path, sits off its decorating
+		// box's baseline (OffsetFromDecoratingBox) or takes another style
+		// than its declaring element's (the latter two alone leave
 		// HasDecoratingBox false). When every entry collapses to a single
 		// non-continued fragment on its box's baseline, the painter's
 		// LOU-142 fallback (paint-time textWidth) is the better source of
@@ -277,7 +359,7 @@ func computeDecoratingBoxMetadataPerLine(
 		// r.InlineSize and paint-time measureTextStr that would otherwise
 		// let the test and reference renders disagree even though both go
 		// through the same painter.
-		stampedAny := false
+		stamped, stampedAny := line.stampDecoratingBoxes(lf.lineText, lineStyle, inlineContribInnerFirst)
 
 		// externalIsFragmented is true when an external (block / above-IFC)
 		// contributor genuinely spans multiple text fragments on this line.
@@ -323,27 +405,7 @@ func computeDecoratingBoxMetadataPerLine(
 		}
 
 		k := len(inlineContribInnerFirst)
-		nEntries := len(vec)
-
-		// The offset from this fragment's baseline to each decorating box's:
-		// the line's baseline for the external entries, the inline box's for
-		// the rest. Blink does not use the decorating box in a vertical
-		// writing mode (TextDecorationInfo::ResolveDecorationAt,
-		// core/paint/text_decoration_info.cc:201-208 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		if !css.IsVerticalWritingMode(item.Style) {
-			for i := range stamped {
-				stamped[i].OffsetFromDecoratingBox = -lf.baselineShift
-				stamped[i].DecoratingBoxScale = line.decoratingBoxScale(nil)
-			}
-			for i, d := range inlineContribInnerFirst {
-				stamped[nEntries-1-i].OffsetFromDecoratingBox += d.baselineShift
-				stamped[nEntries-1-i].DecoratingBoxScale = line.decoratingBoxScale(d)
-			}
-			stampedAny = slices.ContainsFunc(stamped, func(td css.AppliedTextDecoration) bool {
-				return td.OffsetFromDecoratingBox != 0 || td.DecoratingBoxScale != 0
-			})
-		}
+		nEntries := len(stamped)
 
 		// External (block / above-IFC) contributor entries [0..N-K-1].
 		if shouldStampExternal {
@@ -357,8 +419,8 @@ func computeDecoratingBoxMetadataPerLine(
 				stampedAny = true
 			}
 		}
-		// On-line inline-contributor entries. vec[N-1] ↔ innermost,
-		// vec[N-K] ↔ outermost on-line contributor.
+		// On-line inline-contributor entries. stamped[N-1] ↔ innermost,
+		// stamped[N-K] ↔ outermost on-line contributor.
 		for i := range k {
 			d := inlineContribInnerFirst[i]
 			// Stamp when the inline needs fragment-continuity treatment:
@@ -381,8 +443,48 @@ func computeDecoratingBoxMetadataPerLine(
 		}
 		out[item] = stamped
 	}
+	for _, t := range columnTexts {
+		if stamped, changed := line.stampDecoratingBoxes(t, lineStyle, decoratorsOf(t.item.Node, allDecorators, contribCache)); changed {
+			out[t.item] = stamped
+		}
+	}
 
 	return out
+}
+
+// stampDecoratingBoxes returns the decorations t applies, each with its
+// decorating box's style and scale and, from t's baseline, its baseline. The
+// innermost are those of decorators, innermost first; the others are the
+// block's, whose box is the line. changed is whether any differs from the
+// item's own.
+func (line *LineInfo) stampDecoratingBoxes(t lineText, lineStyle *css.Style, decorators []*onLineDecorator) (stamped []css.AppliedTextDecoration, changed bool) {
+	stamped = slices.Clone(appliedDecorationsOf(t.item))
+	// Blink does not use the decorating box in a vertical writing mode
+	// (TextDecorationInfo::ResolveDecorationAt,
+	// core/paint/text_decoration_info.cc:201-208 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	isVertical := css.IsVerticalWritingMode(t.item.Style)
+	for i := range stamped {
+		td := &stamped[i]
+		var d *onLineDecorator // nil for the line
+		boxStyle, boxShift := lineStyle, 0.0
+		if fromInnermost := len(stamped) - 1 - i; fromInnermost < len(decorators) {
+			d = decorators[fromInnermost]
+			boxStyle, boxShift = d.style, d.baselineShift
+		}
+		if isVertical {
+			boxStyle = t.style
+		} else {
+			td.OffsetFromDecoratingBox = boxShift - t.baselineShift
+			td.DecoratingBoxScale = line.decoratingBoxScale(d)
+		}
+		changed = changed || td.OffsetFromDecoratingBox != 0 || td.DecoratingBoxScale != 0
+		if boxStyle != nil && boxStyle != td.SourceStyle {
+			td.SourceStyle, td.UnderlinePosition = boxStyle, boxStyle.GetTextUnderlinePosition()
+			changed = true
+		}
+	}
+	return stamped, changed
 }
 
 // PrimaryFontPath returns the path of the primary font of a decorating
@@ -406,6 +508,9 @@ func appliedDecorationsOf(item *InlineItem) []css.AppliedTextDecoration {
 // first, caching the chain per node: bidi-split fragments of one text node
 // share it.
 func decoratorsOf(node *html.Node, all []*onLineDecorator, cache map[*html.Node][]*onLineDecorator) []*onLineDecorator {
+	if len(all) == 0 {
+		return nil
+	}
 	if chain, ok := cache[node]; ok {
 		return chain
 	}

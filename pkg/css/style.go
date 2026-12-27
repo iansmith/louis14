@@ -14291,16 +14291,18 @@ type AppliedTextDecoration struct {
 	Color             Color  // valid only when HasColor
 	HasColor          bool   // false = currentcolor at the originating element
 	Thickness         TextDecorationThickness
-	UnderlineOffset   float64 // resolved pixels (0 = auto/initial)
-	UnderlinePosition TextUnderlinePosition
+	UnderlineOffset   float64               // resolved pixels (0 = auto/initial)
+	UnderlinePosition TextUnderlinePosition // SourceStyle's; in a highlight layer's entry, the layer's own
 	Inset             TextDecorationInset
-	// SourceStyle points to the Style of the element that contributed this
-	// decoration entry. Used by pkg/render. Shallow-copied when
-	// AppliedTextDecorations vectors are cloned, so every copy points back to
-	// the same source style. A highlight layer's entry, built at paint time
-	// (render.highlightPartDecorations), carries the text fragment's style
-	// instead. The painters read the decorating box's direction and font
-	// from it.
+	// SourceStyle is the style the painters read the decorating box's
+	// direction and font from: Blink's DecoratingBox::Style
+	// (core/paint/decorating_box.h:56 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The cascade sets it to the
+	// style of the element that contributed the entry, and layout to that of
+	// the decorating box on the line where that is another one
+	// (computeDecoratingBoxMetadataPerLine). A highlight layer's entry, built
+	// at paint time (render.highlightPartDecorations), carries the text
+	// fragment's style instead.
 	SourceStyle *Style
 
 	// Decorating-box fragment-continuity metadata (LOU-149 Phase 4). Mirrors
@@ -14319,8 +14321,8 @@ type AppliedTextDecoration struct {
 	HasDecoratingBox     bool    // false → DecoratingBoxOffsetX/Width unset; painter uses fragment-local extent
 	DecoratingBoxOffsetX float64 // signed offset from this fragment's start (box.X) to the decorating box's logical-start edge; ≤ 0 (decoration starts at or before this fragment)
 	DecoratingBoxWidth   float64 // total inline-content width across all fragments of this decorating box on this row
-	IsFirstFragment      bool    // source-order first fragment of the decorating box on this line (matches layout.Box.IsFirstFragment)
-	IsLastFragment       bool    // source-order last fragment of the decorating box on this line (matches layout.Box.IsLastFragment)
+	IsFirstFragment      bool    // the visually first fragment on the first line of the decorating box; every one with IsClone
+	IsLastFragment       bool    // the visually last fragment on the last line of the decorating box; every one with IsClone
 	JoinedAtLeft         bool    // the decorating box's fragment physically left of this one on the line ends where this one starts
 	JoinedAtRight        bool    // the decorating box's fragment physically right of this one on the line starts where this one ends
 
@@ -14340,8 +14342,8 @@ type AppliedTextDecoration struct {
 	DecoratingBoxScale float64
 
 	// declaringStyle is the style whose text-decoration-thickness and
-	// text-underline-offset Thickness and UnderlineOffset are; SourceStyle is
-	// another one for a highlight layer's entry.
+	// text-underline-offset Thickness and UnderlineOffset are, which
+	// SourceStyle need not be.
 	declaringStyle *Style
 
 	// IsClone caches whether the originating decoration-establishing element
@@ -14358,11 +14360,11 @@ type AppliedTextDecoration struct {
 }
 
 // AtTextFitScale is td with the percentages of its thickness and its underline
-// offset taken of a used font whose computed size is fontScale times the
-// decorating element's and that is painted at paintScale times that.
+// offset taken of a used font whose computed size is fontScale times that of
+// SourceStyle and that is painted at paintScale times that.
 func (td AppliedTextDecoration) AtTextFitScale(fontScale, paintScale float64) AppliedTextDecoration {
-	if s := td.declaringStyle; s != nil {
-		fontSize := s.GetFontSize() * fontScale
+	if s := td.declaringStyle; s != nil && td.SourceStyle != nil {
+		fontSize := td.SourceStyle.GetFontSize() * fontScale
 		td.Thickness = s.textDecorationThicknessAt(fontSize * paintScale)
 		td.UnderlineOffset = s.textUnderlineOffsetAt(fontSize, paintScale)
 	}

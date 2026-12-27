@@ -2766,7 +2766,7 @@ func createLineBoxEx(
 	// AppliedTextDecorations (the common case). Consumed by the text-fragment
 	// construction below; paint_layer reads Box.AppliedTextDecorations in
 	// preference to Style.GetAppliedTextDecorations() when non-nil.
-	decoratingBoxMetadata := computeDecoratingBoxMetadataPerLine(line, alignOffset, enteringSpanStack, isFirstLine, baselineShifts)
+	decoratingBoxMetadata := computeDecoratingBoxMetadataPerLine(line, alignOffset, enteringSpanStack, isFirstLine, baselineShifts, lineStyle)
 
 	// CSS Pseudo 4 §3.2: the ::first-line background paints behind the first
 	// formatted line. Emit BEFORE inline span backgrounds and text fragments so
@@ -3284,6 +3284,7 @@ func createLineBoxEx(
 					fonts:           fonts,
 					centralBaseline: centralBaseline,
 					lineBox:         &lineBox,
+					decorations:     decoratingBoxMetadata,
 					atomicInlines: subLineAtomicInlines{
 						lineBox:               rubyLineBox,
 						relativeAvailableSize: relativeAvailableSize,
