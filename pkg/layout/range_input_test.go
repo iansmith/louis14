@@ -106,6 +106,8 @@ func TestRangeInputBox(t *testing.T) {
 		{style: "align-self:start", container: "display:flex;flex-direction:column", want: "2,2 129x16"},
 		{container: "display:grid", want: "2,2 396x16"},
 		{container: "display:grid;height:50px;justify-items:center;align-items:center", want: "135.5,17 129x16"},
+		{style: "height:50%", container: "display:grid;grid-template-rows:60px", want: "2,2 396x30"},
+		{style: "min-height:50%", container: "display:grid;grid-template-rows:60px;align-items:start", want: "2,2 396x30"},
 		{container: "display:grid;grid-template-columns:min-content", want: "2,2 129x16"},
 		{style: "width:50%", container: "display:grid;grid-template-columns:min-content", want: "2,2 2x16"},
 		{container: "display:grid;grid-template-columns:minmax(auto,30px)", want: "2,2 26x16"},

@@ -38,8 +38,12 @@ func TestSizeContainedMulticolEntryPoints(t *testing.T) {
 		{"contain-intrinsic-width is the whole size", `<div id=m style="position:absolute; contain:size; contain-intrinsic-width:50px; column-count:2; column-gap:20px"></div>`, "m", 50},
 		{"min-width: max-content", `<div id=m style="contain:size; ` + multicol + `; width:10px; min-width:max-content"></div>`, "m", 100},
 		// column-count 3, gap 20px: min-content = 0 x 3 + 2 x 20 = 40, the
-		// flex item's automatic minimum.
-		{"flex item content minimum", `<div style="display:flex; width:10px"><div id=m style="contain:size; column-count:3; column-gap:20px; min-height:5px"></div></div>`, "m", 40},
+		// flex item's automatic minimum, which one with size containment
+		// lacks (TestSizeContainedFlexItemAutoMinimumSize). The widths are
+		// Chrome 159's.
+		{"flex item content minimum", `<div style="display:flex; width:10px"><div id=m style="contain:inline-size; column-count:3; column-gap:20px; min-height:5px"></div></div>`, "m", 40},
+		{"flex item min-width: min-content", `<div style="display:flex; width:10px"><div id=m style="contain:size; min-width:min-content; column-count:3; column-gap:20px; min-height:5px"></div></div>`, "m", 40},
+		{"size-contained flex item", `<div style="display:flex; width:10px"><div id=m style="contain:size; column-count:3; column-gap:20px; min-height:5px"></div></div>`, "m", 10},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

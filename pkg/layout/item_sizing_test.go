@@ -74,6 +74,35 @@ func TestGridItemInlineSizeLessMargins(t *testing.T) {
 	})
 }
 
+// The percentage block sizes of a grid item, its limits too, resolve against the
+// whole grid area, its margins not taken off, whether it stretches or not
+// (GridLayoutAlgorithm::CreateConstraintSpace,
+// core/layout/grid/grid_layout_algorithm.cc:1395 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestGridItemPercentageBlockSizes(t *testing.T) {
+	const grid = "display:grid;grid-template:60px / 60px"
+	runItemSizingCases(t, []itemSizingCase{
+		{container: grid, style: "margin:3px;height:50%", want: "3,3 54x30", wantContainer: "600x60"},
+		{container: grid, style: "margin:3px;height:100%", want: "3,3 54x60", wantContainer: "600x60"},
+		{container: grid, style: "margin:3px;height:calc(50% + 1px)", want: "3,3 54x31", wantContainer: "600x60"},
+		{container: grid, style: "margin:10%;height:50%", want: "6,6 48x30", wantContainer: "600x60"},
+		{container: grid, style: "margin:3px;height:50%;aspect-ratio:1", want: "3,3 30x30", wantContainer: "600x60"},
+		{container: grid, style: "margin:3px;max-height:50%", want: "3,3 54x30", wantContainer: "600x60"},
+		{container: grid, style: "margin:3px;min-height:100%", want: "3,3 54x60", wantContainer: "600x60"},
+		{container: grid, style: "margin:3px;height:50%;writing-mode:vertical-lr", want: "3,3 54x30", wantContainer: "600x60"},
+		{container: grid + ";writing-mode:vertical-lr", style: "margin:3px;width:50%", want: "3,3 30x54", wantContainer: "60x60"},
+		{container: grid + ";align-items:end", style: "margin:3px 0 9px;height:50%", want: "0,21 60x30", wantContainer: "600x60"},
+		{container: "display:grid;grid-template-columns:60px", style: "margin:3px;height:50%", want: "3,3 54x8", wantContainer: "600x16"},
+		{container: "display:grid;grid-template-columns:60px;height:100px", style: "margin:3px;height:50%", want: "3,3 54x50", wantContainer: "600x100"},
+		{container: grid + ";align-items:start", style: "max-height:10%", want: "0,0 60x6", wantContainer: "600x60"},
+		{container: grid + ";align-items:start", style: "min-height:50%", want: "0,0 60x30", wantContainer: "600x60"},
+		{container: grid + ";align-items:center", style: "margin:3px;min-height:50%", want: "3,15 54x30", wantContainer: "600x60"},
+		{container: grid + ";align-items:start;height:200px", style: "min-height:50%", want: "0,0 60x30", wantContainer: "600x200"},
+		{container: grid + ";align-items:start;justify-items:start", style: "min-height:50%;aspect-ratio:1", want: "0,0 30x30", wantContainer: "600x60"},
+		{container: "display:grid;grid-template-columns:60px;align-items:start", style: "max-height:50%", want: "0,0 60x5", wantContainer: "600x10"},
+	})
+}
+
 // The used margins of a grid item, which getComputedStyle returns, are the ones
 // the grid resolved against the grid area (GridLayoutAlgorithm::PlaceGridItems,
 // core/layout/grid/grid_layout_algorithm.cc:1851-1877 @
@@ -150,6 +179,39 @@ func TestFlexContainerContainIntrinsicBlockSize(t *testing.T) {
 		{style: "display:flex;writing-mode:vertical-rl;contain:size;contain-intrinsic-size:40px 50px", want: "0,0 40x50", wantContainer: "600x50"},
 		{container: "display:flex", style: "display:flex;contain:size;contain-intrinsic-size:40px 50px", want: "0,0 40x50", wantContainer: "600x50"},
 		{container: "display:grid;width:200px", style: "display:flex;contain:size;contain-intrinsic-size:40px 50px", want: "0,0 200x50", wantContainer: "200x50"},
+	})
+}
+
+// A size-contained flex item has no automatic minimum size
+// (FlexLayoutAlgorithm::ShouldApplyAutoMinSize, core/layout/flex/
+// flex_layout_algorithm.cc:427-429 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so its ratio or the container can
+// make it smaller than its contain-intrinsic-size.
+func TestSizeContainedFlexItemAutoMinimumSize(t *testing.T) {
+	const contained = "display:flex;contain:size;contain-intrinsic-size:8px 12px"
+	const column = "display:flex;flex-direction:column"
+	runItemSizingCases(t, []itemSizingCase{
+		{container: column + ";align-items:start", style: contained + ";aspect-ratio:1", want: "0,0 8x8", wantContainer: "600x8"},
+		{container: column + ";align-items:start", style: contained + ";aspect-ratio:1;width:10px", want: "0,0 10x10", wantContainer: "600x10"},
+		{container: column + ";height:5px", style: contained, want: "0,0 600x5", wantContainer: "600x5"},
+		{container: "display:flex;width:5px", style: contained, want: "0,0 5x12", wantContainer: "5x12"},
+	})
+}
+
+// min-height: min-content on an item of a column is the block size of its
+// content and not the automatic minimum size, which is for min-height: auto
+// alone (FlexLayoutAlgorithm::ShouldApplyAutoMinSize, core/layout/flex/
+// flex_layout_algorithm.cc:438-440 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFlexItemMinHeightMinContent(t *testing.T) {
+	const column = "display:flex;flex-direction:column;height:5px"
+	runItemSizingCases(t, []itemSizingCase{
+		{container: column, style: "min-height:min-content;overflow:hidden", want: "0,0 600x10", wantContainer: "600x5"},
+		{container: column, style: "min-height:min-content;height:4px", want: "0,0 600x10", wantContainer: "600x5"},
+		{container: column, style: "min-height:min-content;padding:3px;box-sizing:border-box;height:7px", want: "0,0 600x16", wantContainer: "600x5"},
+		{container: column, style: "min-height:min-content;aspect-ratio:1;width:8px", want: "0,0 8x8", wantContainer: "600x5"},
+		{container: column, style: "min-height:min-content;flex-basis:3px;max-height:6px", want: "0,0 600x10", wantContainer: "600x5"},
+		{container: column, style: "min-height:min-content;display:flex;contain:size;contain-intrinsic-size:8px 12px", want: "0,0 600x12", wantContainer: "600x5"},
 	})
 }
 
