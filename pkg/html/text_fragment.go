@@ -143,7 +143,7 @@ func collectTextRuns(root *Node) (runs []textRun, corpus string) {
 			runs = append(runs, textRun{node: n, docStart: start, docEnd: sb.Len()})
 			return
 		}
-		if n.Type == ElementNode && NonRenderedTextContainerTag(n.TagName) {
+		if n.Type == ElementNode && textSearchSkips(n) {
 			return
 		}
 		for _, child := range n.Children {
@@ -154,6 +154,20 @@ func collectTextRuns(root *Node) (runs []textRun, corpus string) {
 	return runs, sb.String()
 }
 
+// textSearchSkips reports whether the text under element n is never drawn, so
+// that Blink's search, which only visits layout objects, does not see it: the
+// elements html.css hides, the children of a media element or an <iframe>, and
+// [hidden] content. hidden=until-found content is searched, as Blink reveals a
+// match there. The search has no computed style, so it does not know of an
+// author `display` that shows one of these, or one that hides something else.
+func textSearchSkips(n *Node) bool {
+	if NonRenderedTextContainerTag(n.TagName) || !n.TakesLayoutChildren() {
+		return true
+	}
+	value, hidden := n.GetAttribute("hidden")
+	return hidden && n.IsHTMLElement() && !strings.EqualFold(value, "until-found")
+}
+
 // NonRenderedTextContainerTag reports whether tag names an element whose
 // ENTIRE subtree must be excluded from FindTextFragmentMatches's search
 // corpus — mirrors Blink's TextIterator, which by default only visits
@@ -161,9 +175,10 @@ func collectTextRuns(root *Node) (runs []textRun, corpus string) {
 // hidden-elements rule never get one (UA `display: none`,
 // core/html/resources/html.css:1070-1074 @
 // feb46ee808abee961e9321277b70b55697d3f8ad), nor does noscript,
-// scripting being on (HTMLNoScriptElement::LayoutObjectIsNeeded, which no
-// author `display` overrides; here it is the same overridable UA default
-// as the others), so their text
+// scripting being on (HTMLNoScriptElement::LayoutObjectIsNeeded,
+// core/html/html_no_script_element.cc:43-47 @ same SHA, which no author
+// `display` overrides; here it is the same overridable UA default as the
+// others), so their text
 // content (e.g. a <title>'s words, or raw CSS/JS source inside <style>/
 // <script>) is never "page text" a `:~:text=` directive could be
 // referring to. Regression-tested by

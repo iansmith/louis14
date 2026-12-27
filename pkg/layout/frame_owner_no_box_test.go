@@ -48,28 +48,35 @@ func TestFrameOwner_LoadsWithoutBox(t *testing.T) {
 	}
 }
 
-// The frames in the document of a frame that has no box load too.
+// The frames in a frame's document load too when nothing in it has a box: the
+// frame has none, or the document's root has none.
 func TestFrameOwner_LoadsInDocumentWithoutBox(t *testing.T) {
-	doc, err := html.Parse(`<!doctype html><body><iframe id=f hidden src=outer.html></iframe></body>`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := NewLayoutEngine(400, 400)
-	e.SetDocumentFetcher(func(uri string) (string, string, error) {
-		if uri == "outer.html" {
-			return `<iframe id=inner src=inner.html></iframe><object id=o data=inner.html></object>`, "", nil
+	const frames = `<iframe id=inner src=inner.html></iframe><object id=o data=inner.html></object>`
+	for _, tc := range []struct{ attribute, outer string }{
+		{"hidden", frames},
+		{"", `<html hidden><body>` + frames},
+	} {
+		doc, err := html.Parse(`<!doctype html><body><iframe id=f src=outer.html ` + tc.attribute + `></iframe></body>`)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return `<p>inner</p>`, "", nil
-	})
-	e.Layout(doc)
-	outer := doc.Root.ElementByID("f").NestedDocument
-	if outer == nil {
-		t.Fatal("the hidden <iframe> has no content document")
-	}
-	if outer.Root.ElementByID("inner").NestedDocument == nil {
-		t.Error("the <iframe> in it has no content document")
-	}
-	if outer.Root.ElementByID("o").NestedDocument != nil {
-		t.Error("the <object> in it, which has no box, has a content document")
+		e := NewLayoutEngine(400, 400)
+		e.SetDocumentFetcher(func(uri string) (string, string, error) {
+			if uri == "outer.html" {
+				return tc.outer, "", nil
+			}
+			return `<p>inner</p>`, "", nil
+		})
+		e.Layout(doc)
+		outer := doc.Root.ElementByID("f").NestedDocument
+		if outer == nil {
+			t.Fatalf("<iframe %s>: no content document", tc.attribute)
+		}
+		if outer.Root.ElementByID("inner").NestedDocument == nil {
+			t.Errorf("<iframe %s> of %s: the <iframe> in it has no content document", tc.attribute, tc.outer)
+		}
+		if outer.Root.ElementByID("o").NestedDocument != nil {
+			t.Errorf("<iframe %s> of %s: the <object> in it, which has no box, has a content document", tc.attribute, tc.outer)
+		}
 	}
 }

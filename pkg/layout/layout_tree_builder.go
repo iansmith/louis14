@@ -329,7 +329,7 @@ func isThemedFormControl(node *html.Node, style *css.Style) bool {
 // feb46ee808abee961e9321277b70b55697d3f8ad). Not ported:
 // textareas and menu lists, which are replaced here.
 func canHaveGeneratedChildren(node *html.Node) bool {
-	return takesLayoutChildren(node) && !html.IsTextButton(node) && !html.IsTextField(node)
+	return node.TakesLayoutChildren() && !html.IsTextButton(node) && !html.IsTextField(node)
 }
 
 // canHaveFirstLine reports whether ::first-line rules apply to the box of node
@@ -508,28 +508,6 @@ func assignDOMIndices(root *LayoutInputNode) {
 	walk(root)
 }
 
-// takesLayoutChildren reports whether node's box can have children from the
-// document. An HTML <iframe> takes none: LayoutReplaced::CanHaveChildren is
-// false (core/layout/layout_replaced.h:70-73). LayoutMedia takes only its own
-// controls, text track container and interstitials (LayoutMedia::
-// IsChildAllowed, core/layout/layout_media.cc:55-94), so an <audio> or <video>
-// takes none either. Both @ feb46ee808abee961e9321277b70b55697d3f8ad. Such a
-// box has no ::before, ::after or ::marker for the same reason.
-//
-// Not ported: <canvas>, which takes none either (layout_html_canvas.h:98-102 @
-// the same). Focus and the loading of a frame in its fallback content still
-// go by boxes here.
-func takesLayoutChildren(node *html.Node) bool {
-	if !node.IsHTMLElement() {
-		return true
-	}
-	switch node.TagName {
-	case "audio", "video", "iframe":
-		return false
-	}
-	return true
-}
-
 // buildNode recursively wraps a DOM node and its children.
 func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 	style := b.styles[node]
@@ -607,7 +585,7 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 		}
 	}
 
-	if !takesLayoutChildren(node) {
+	if !node.TakesLayoutChildren() {
 		return lin
 	}
 
@@ -964,7 +942,7 @@ func (b *LayoutTreeBuilder) layoutChildStyle(filter *svg.ChildFilter, parent, ch
 // elements without building them.
 func (b *LayoutTreeBuilder) layoutElementChildren(parent *html.Node) iter.Seq2[*html.Node, *css.Style] {
 	return func(yield func(*html.Node, *css.Style) bool) {
-		if !takesLayoutChildren(parent) {
+		if !parent.TakesLayoutChildren() {
 			return
 		}
 		filter := newSVGChildFilter(parent, computedStyleResolver(b.styles))

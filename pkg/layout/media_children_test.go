@@ -6,7 +6,7 @@ import (
 )
 
 // A replaced element's box has no child from the document (see
-// takesLayoutChildren).
+// html.Node.TakesLayoutChildren).
 func TestReplacedElementChildrenNotLaidOut(t *testing.T) {
 	for _, markup := range []string{
 		`<audio controls>fallback text</audio>`,

@@ -9,7 +9,8 @@ import (
 // The elements html.css's hidden-elements rule names have display: none
 // (core/html/resources/html.css:1070-1074 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). <noscript> has no box either,
-// scripting being on (HTMLNoScriptElement::LayoutObjectIsNeeded).
+// scripting being on (HTMLNoScriptElement::LayoutObjectIsNeeded,
+// core/html/html_no_script_element.cc:43-47 @ same SHA).
 func TestHiddenElementsUserAgentStyle(t *testing.T) {
 	for _, tag := range []string{"area", "base", "basefont", "datalist", "head", "link", "meta", "noembed", "noframes", "param", "rp", "script", "style", "template", "title", "noscript"} {
 		st := ComputeStyle(&html.Node{Type: html.ElementNode, TagName: tag}, nil, 800, 600, nil)

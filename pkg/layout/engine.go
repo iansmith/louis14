@@ -299,10 +299,11 @@ func frameOwnerScrollbarsOff(owner *html.Node) bool {
 
 // CurrentContentDocument returns the content document a layout pass loaded
 // into owner when it is still the one owner's source names; nil for a node
-// that embeds no document, for an owner not laid out yet, and for one whose
-// source changed since (the next pass that reaches it loads the new
-// document: openFrameOwnerURL). baseDir is the BaseDir of owner's document,
-// which layout completes the source against.
+// that embeds no document, for an owner no pass has loaded yet, and for one
+// whose source changed since (the next pass that reaches it loads the new
+// document: openFrameOwnerURL). A pass reaches every <iframe> in the
+// document, and an <object> only when it has a box. baseDir is the BaseDir of
+// owner's document, which layout completes the source against.
 func CurrentContentDocument(owner *html.Node, baseDir string) *html.Document {
 	if src, ok := frameOwnerSource(baseDir, owner); ok {
 		return loadedContentDocument(owner, src)
@@ -374,7 +375,8 @@ func FrameOwnerAttributeSet(owner *html.Node, name string) {
 // both @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b. louis14 has no insertion
 // hook, so the first layout reaching owner loads it and every later pass —
 // on any LayoutEngine — re-styles and re-lays-out that same document, which
-// keeps mutations made through contentDocument.
+// keeps mutations made through contentDocument. An <iframe> with no box is
+// loaded too (updateStyleAndLayoutOfChildFrames).
 //
 // The document's fallback base URL is the fetched URL's directory, so each
 // nesting level composes onto its parent's base; a srcdoc document's is its
@@ -529,10 +531,18 @@ func isSelfReferentialURL(uri string, ancestorURLs []string) bool {
 // out, a box or a page that gets a scrollbar is laid out again) start no
 // transition of a viewport-relative length.
 //
-// A frame owner with no box is not displayed (display: none), nor is the
-// document in it (html.Document.DisplayNoneChangedForFrame). An owner whose
-// source was taken away, or changed to one that did not load
+// Blink loads the frame of an <iframe> when it is inserted, box or no box
+// (HTMLFrameElementBase::DidNotifySubtreeInsertionsToDocument,
+// core/html/html_frame_element_base.cc:200-211 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), so one that layout reached no
+// box of is loaded here. An <object> is loaded only when layout reaches its
+// box. A frame owner with no box is not displayed (display: none), nor is the
+// document in it (html.Document.DisplayNoneChangedForFrame); nothing lays
+// that document out, and this loads its frames in turn. An owner whose source
+// was taken away, or changed to one that did not load
 // (CurrentContentDocument), loses its document (DisconnectContentFrame).
+// root is nil when doc has no fragment: nothing lays it out, or its root
+// element has no box.
 //
 // Divergence: every pass updates every frame. In Blink a pass that script
 // forces (Document::UpdateStyleAndLayout, core/dom/document.cc:3053-3085 @
@@ -541,19 +551,34 @@ func isSelfReferentialURL(uri string, ancestorURLs []string) bool {
 // animation frame.
 func updateStyleAndLayoutOfChildFrames(ctx *LayoutContext, doc *html.Document, root *PhysicalFragment) {
 	var owners []*html.Node
-	doc.ForEachFrameOwner(func(owner *html.Node) { owners = append(owners, owner) })
+	var collect func(n *html.Node)
+	collect = func(n *html.Node) {
+		if mayEmbedDocument(n) {
+			owners = append(owners, n)
+		}
+		n.ForEachShadowIncludingChild(collect)
+	}
+	if doc.Root != nil {
+		collect(doc.Root)
+	}
 	if len(owners) == 0 {
 		return
 	}
 	fragments := frameOwnerFragments(root)
 	for _, owner := range owners {
-		boxes, child := fragments[owner], CurrentContentDocument(owner, ctx.BaseDir)
+		boxes := fragments[owner]
+		// Layout loaded the frame of an <iframe> whose box it reached.
+		if len(boxes) == 0 && owner.HasHTMLTagName("iframe") {
+			openFrameOwnerURL(ctx, owner)
+		}
+		child := CurrentContentDocument(owner, ctx.BaseDir)
 		if child == nil {
 			owner.DisconnectContentFrame()
 			continue
 		}
 		if len(boxes) == 0 {
-			owner.NestedDocument.DisplayNoneChangedForFrame()
+			child.DisplayNoneChangedForFrame()
+			updateStyleAndLayoutOfChildFrames(frameLayoutContext(ctx, child), child, nil)
 			continue
 		}
 		// The frame's viewport is the content box of its owner. An owner
@@ -572,13 +597,19 @@ func updateStyleAndLayoutOfChildFrames(ctx *LayoutContext, doc *html.Document, r
 	}
 }
 
-// frameOwnerFragments returns the box fragments under root of the elements
-// that embed a document, by element.
+// mayEmbedDocument reports whether n has a content document, or is an <iframe>,
+// which updateStyleAndLayoutOfChildFrames may give one.
+func mayEmbedDocument(n *html.Node) bool {
+	return n.NestedDocument != nil || n.HasHTMLTagName("iframe")
+}
+
+// frameOwnerFragments returns the box fragments under root, if there is one,
+// of the elements mayEmbedDocument reports, by element.
 func frameOwnerFragments(root *PhysicalFragment) map[*html.Node][]*PhysicalFragment {
 	fragments := make(map[*html.Node][]*PhysicalFragment)
 	var walk func(f *PhysicalFragment)
 	walk = func(f *PhysicalFragment) {
-		if f.Node != nil && f.Node.NestedDocument != nil && f.IsCSSBox() {
+		if f.Node != nil && mayEmbedDocument(f.Node) && f.IsCSSBox() {
 			if boxes := fragments[f.Node]; !slices.Contains(boxes, f) {
 				fragments[f.Node] = append(boxes, f)
 			}
@@ -590,8 +621,32 @@ func frameOwnerFragments(root *PhysicalFragment) map[*html.Node][]*PhysicalFragm
 			walk(line.link.Fragment)
 		}
 	}
-	walk(root)
+	if root != nil {
+		walk(root)
+	}
 	return fragments
+}
+
+// frameLayoutContext returns the context of doc, the document in a frame of
+// ctx's document: what loading the frames in it needs, and what laying it out
+// inherits. The frame's viewport is left to the caller.
+func frameLayoutContext(ctx *LayoutContext, doc *html.Document) *LayoutContext {
+	frameCtx := &LayoutContext{
+		// Relative URLs reach the fetchers already completed against this.
+		BaseDir: doc.BaseDir,
+		// The document's images are requested from its own origin.
+		ImageFetcher:      images.FetcherForDocument(ctx.ImageFetcher, doc),
+		DocumentFetcher:   ctx.DocumentFetcher,
+		FontConfig:        ctx.FontConfig,
+		ComputedStyles:    ctx.ComputedStyles,
+		HideScrollbars:    ctx.HideScrollbars,
+		FrameAncestorURLs: ctx.FrameAncestorURLs,
+	}
+	if doc.Source.URL != "" {
+		// Clipped, so that sibling frames do not share the appended slot.
+		frameCtx.FrameAncestorURLs = append(slices.Clip(ctx.FrameAncestorURLs), doc.Source.URL)
+	}
+	return frameCtx
 }
 
 // layoutNestedDocument styles and lays out a nested (iframe/object)
@@ -608,9 +663,11 @@ func frameOwnerFragments(root *PhysicalFragment) map[*html.Node][]*PhysicalFragm
 // (frameOwnerScrollbarsOff), and an <object> or <embed> sizes the root of an
 // SVG document (SVGRootFillsFrame).
 func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Document, vpWidth, vpHeight float64) (*PhysicalFragment, PhysicalOffset) {
-	// The document's images are requested from its own origin.
-	imageFetcher := images.FetcherForDocument(ctx.ImageFetcher, doc)
-	computedStyles := computeDocumentStyles(doc, vpWidth, vpHeight, imageFetcher, text.NewCSSFontSelector(ctx.FontConfig))
+	nestedCtx := frameLayoutContext(ctx, doc)
+	nestedCtx.ViewportWidth, nestedCtx.ViewportHeight = vpWidth, vpHeight
+	nestedCtx.FrameViewCannotHaveScrollbars = frameOwnerScrollbarsOff(owner)
+	nestedCtx.SVGRootFillsFrame = doc.IsSVGDocument() && owner.IsPlugInElement()
+	computedStyles := computeDocumentStyles(doc, vpWidth, vpHeight, nestedCtx.ImageFetcher, text.NewCSSFontSelector(ctx.FontConfig))
 	// The page's: what script reads of a frame's document it reads there.
 	maps.Copy(ctx.ComputedStyles, computedStyles)
 
@@ -628,27 +685,6 @@ func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Docume
 		fontConfig:     ctx.FontConfig,
 	}
 	layoutRoot := treeBuilder.BuildLayoutTree(rootElement)
-
-	// Build the nested context: inherit fonts and the fetchers; relative
-	// URLs reach them already completed against doc.BaseDir.
-	nestedCtx := &LayoutContext{
-		ViewportWidth:   vpWidth,
-		ViewportHeight:  vpHeight,
-		BaseDir:         doc.BaseDir,
-		ImageFetcher:    imageFetcher,
-		DocumentFetcher: ctx.DocumentFetcher,
-		FontConfig:      ctx.FontConfig,
-		ComputedStyles:  ctx.ComputedStyles,
-
-		HideScrollbars:                ctx.HideScrollbars,
-		FrameViewCannotHaveScrollbars: frameOwnerScrollbarsOff(owner),
-		SVGRootFillsFrame:             doc.IsSVGDocument() && owner.IsPlugInElement(),
-		FrameAncestorURLs:             ctx.FrameAncestorURLs,
-	}
-	if doc.Source.URL != "" {
-		// Clipped, so that sibling frames do not share the appended slot.
-		nestedCtx.FrameAncestorURLs = append(slices.Clip(ctx.FrameAncestorURLs), doc.Source.URL)
-	}
 
 	result, rootSpace, rootOffset := layoutRootInView(nestedCtx, layoutRoot, false)
 	if result == nil || result.Fragment == nil {

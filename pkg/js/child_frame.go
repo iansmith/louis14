@@ -42,13 +42,14 @@ import (
 //     DidNotifySubtreeInsertionsToDocument, core/html/
 //     html_frame_element_base.cc:185-196 @
 //     a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a frame has the document
-//     the last layout pass that reached its owner loaded. The scripts of a
-//     frame never laid out (display: none), of one script inserted or
-//     pointed elsewhere with no layout since, and of one that gets its
-//     document after the embedding document's load event do not run, so
-//     the window of a frame navigated by then receives no message. A frame
-//     whose source is taken away, or cannot be fetched, has no document,
-//     where Blink shows an empty one or an error page.
+//     the last layout pass loaded, which is every <iframe>'s, box or no
+//     box, and that of an <object> with a box. The scripts of a frame that
+//     script inserted or pointed elsewhere with no layout since, and of one
+//     that gets its document after the embedding document's load event, do
+//     not run, so the window of a frame navigated by then receives no
+//     message. A frame whose source is taken
+//     away, or cannot be fetched, has no document, where Blink shows an
+//     empty one or an error page.
 //   - Another document and window for a frame that is removed and inserted
 //     again: Blink loads its source anew. Here it keeps the ones it had,
 //     without the animations that ran (html.Document.Shutdown), and its
@@ -75,8 +76,8 @@ type childFrame struct {
 
 // childFrames returns the child frames of doc in tree order, shadow trees
 // included: those with a content document the layout passes so far loaded and
-// the owner's source still names (layout.CurrentContentDocument). A frame
-// owner that was never laid out has none.
+// the owner's source still names (layout.CurrentContentDocument). An
+// <object> that never had a box has none.
 func childFrames(doc *html.Document) []childFrame {
 	var frames []childFrame
 	doc.ForEachFrameOwner(func(owner *html.Node) {

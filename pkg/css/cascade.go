@@ -191,10 +191,11 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		style.Set("_margin-block-end", "1em")
 	}
 
-	// The elements with no box by default (html.css's hidden-elements rule,
-	// and <noscript>). Author CSS can override this (e.g., Acid2 sets
-	// display:block on head). The tag set is pkg/html's, which its :~:text=
-	// search uses too.
+	// The elements with no box by default: html.css's hidden-elements rule
+	// (core/html/resources/html.css:1070-1074 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad) and <noscript>. Author CSS
+	// can override this (e.g., Acid2 sets display:block on head). The tag set
+	// is pkg/html's, which its :~:text= search uses too.
 	if html.NonRenderedTextContainerTag(node.TagName) {
 		style.Set("display", "none")
 	}
