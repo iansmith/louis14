@@ -459,3 +459,26 @@ func TestSelectionTakesDocument(t *testing.T) {
 		check(range.endOffset, 1, "selectAllChildren end offset");
 	`)
 }
+
+// TestFrameTextAreaLeavesPageSelection: a page script that focuses a textarea
+// of its frame, or sets its value, leaves the page's selection alone, since a
+// frame's node is not in the page's tree. Chrome 159 does the same.
+func TestFrameTextAreaLeavesPageSelection(t *testing.T) {
+	doc, _ := runPageWithFrames(t, `<!DOCTYPE html>
+<body><p id="p">para</p><iframe id="frame" src="child.html"></iframe><script>
+window.addEventListener("load", function () {
+  getSelection().selectAllChildren(document.getElementById("p"));
+  var ta = document.getElementById("frame").contentDocument.querySelector("textarea");
+  function state() {
+    var s = getSelection();
+    return s.rangeCount ? s.rangeCount + " " + s.getRangeAt(0).startContainer.nodeName : "0";
+  }
+  ta.focus();
+  document.body.setAttribute("data-focus", state());
+  ta.value = "new";
+  document.body.setAttribute("data-value", state());
+});
+</script>`, map[string]string{"child.html": `<!DOCTYPE html><body><textarea>abc</textarea>`})
+	expectBodyAttr(t, doc, "data-focus", "1 P")
+	expectBodyAttr(t, doc, "data-value", "1 P")
+}
