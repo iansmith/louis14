@@ -202,6 +202,9 @@ type subLinePlacement struct {
 	// rubyTextOuterGroup is the paint group around the ruby-text box whose
 	// annotation the line is, or is in; nil outside ruby text (paintGroup).
 	rubyTextOuterGroup *InlineItem
+	// isEmptyAnnotation marks a line whose boxes have no height
+	// (LineInfo.isEmptyAnnotation).
+	isEmptyAnnotation bool
 }
 
 // paintGroup is the paint group of a sub-line's fragment whose item is in the
@@ -297,8 +300,8 @@ func (c rubyColumnEmitter) emitRubyColumnFragments(
 		annotationAscent, _ := c.wdm.lineToBlock(rubyLine.metrics.Ascent, rubyLine.metrics.Descent)
 		// The line's first item in its text is the ruby-text box's open tag.
 		var outerGroup *InlineItem
-		if i := slices.IndexFunc(anno.Results, func(r InlineItemResult) bool { return r.logicalIndex == 0 }); i >= 0 {
-			outerGroup = anno.Results[i].Item.EnclosingPaintGroup
+		if first := anno.firstResultInText(); first != nil {
+			outerGroup = first.Item.EnclosingPaintGroup
 		}
 		// The ruby line's baseline is annotationAscent below its block top
 		// (the ruby line's metrics, RubyLine::UpdateMetrics,
@@ -323,6 +326,7 @@ func (c rubyColumnEmitter) emitRubyColumnFragments(
 				blockBaseline:      annotationBlockTop + math.Round(annotationAscent),
 				atomicBaseline:     annotationBlockTop + annotationAscent,
 				rubyTextOuterGroup: outerGroup,
+				isEmptyAnnotation:  anno.isEmptyAnnotation(),
 			},
 			relativeOffset: firstItemRelativeOffset,
 		}.emitSubLineTextFragments(anno, columnInlineOffset+spacingBefore)
@@ -642,7 +646,10 @@ func (e subLineEmitter) emitInlineBox(box subLineBox) {
 	// (createLineBoxEx; InlineLayoutStateStack::AddBoxFragmentPlaceholder,
 	// core/layout/inline/inline_box_state.cc:503-544 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	boxAscent, boxTextHeight := textFragmentMetrics(style, e.fonts, e.wdm, e.centralBaseline)
+	var boxAscent, boxTextHeight float64
+	if !e.isEmptyAnnotation {
+		boxAscent, boxTextHeight = textFragmentMetrics(style, e.fonts, e.wdm, e.centralBaseline)
+	}
 	inlineSize := box.right - box.left
 	e.lineBox.AddChild(LogicalLineItem{Fragment: &PhysicalFragment{
 		Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{

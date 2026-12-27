@@ -3844,7 +3844,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	var handleRubyBase func(base []InlineItemResult)
 	handleRubyBase = func(base []InlineItemResult) {
 		var topBottomDepth int
-		for j := range base {
+		for _, j := range logicalOrder(base) {
 			r := &base[j]
 			if r.Item == nil {
 				continue

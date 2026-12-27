@@ -1273,6 +1273,24 @@ func (r *InlineItemResult) isOpaqueToBidiReordering() bool {
 	return r.isInlineBoxTag() || r.isEmptyText()
 }
 
+// hasLineItem reports whether r is something on the line to the boxes around it.
+// An empty text is not, and a tag is by its edge, also one whose margin takes
+// back its border and padding. Blink has a placeholder for the open tag of every
+// box that gets a fragment too, which an empty box does without an edge
+// (InlineLayoutStateStack::OnOpenTag, core/layout/inline/inline_box_state.cc:
+// 385-387, and InlineItemsBuilder::ExitInline, inline_items_builder.cc:1677-1693
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 has none.
+func (r *InlineItemResult) hasLineItem() bool {
+	switch {
+	case r.InlineSize != 0 || !r.isOpaqueToBidiReordering():
+		return true
+	case r.Item.Type == InlineItemOpenTag:
+		return r.Margins.InlineStart != 0
+	default:
+		return r.Margins.InlineEnd != 0
+	}
+}
+
 // isInlineBoxTag reports whether r is the open or close tag of an inline box.
 func (r *InlineItemResult) isInlineBoxTag() bool {
 	return r.Item.Type == InlineItemOpenTag || r.Item.Type == InlineItemCloseTag
@@ -1311,9 +1329,8 @@ func (line *LineInfo) reorderRubyBases() {
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 //
 // Each box has its open tag at its line-left end and its close tag at its
-// line-right one, whatever its direction: annotationBoxBlockAxisMetrics finds
-// the box of a ruby text by the open tag that starts the line, and
-// expandEmptyBoxLine an empty box by an open tag before its close tag.
+// line-right one, whatever its direction: expandEmptyBoxLine finds an empty box
+// by an open tag before its close tag.
 func (line *LineInfo) reorderRubyLine() {
 	exchangeRTLBoxEdges(line.Results)
 	ReorderLineVisual(line.Results, line.BaseDirection.level())
@@ -1490,13 +1507,21 @@ type inlineBoxRun struct {
 // openIsLeft tells whether the box's open tag is at its line-left end
 // (placeInlineBoxEdges).
 func (box lineInlineBox) visualRuns(results []InlineItemResult, order []int, positions []float64, openIsLeft bool) []inlineBoxRun {
-	// The places of the contents and of the tags the line has.
-	places := slices.Clone(order[max(box.openTag, 0):min(box.end+1, len(order))])
+	// The places of the box: those of its tags, if the line has them, and of
+	// its contents. What has no line item makes no run and parts none: its tags
+	// can be outside of a box with other contents.
+	var places []int
+	for li := max(box.openTag, 0); li < min(box.end+1, len(order)); li++ {
+		if i := order[li]; li == box.openTag || li == box.closeTag || results[i].hasLineItem() {
+			places = append(places, i)
+		}
+	}
 	slices.Sort(places)
+	parts := func(r InlineItemResult) bool { return r.hasLineItem() }
 	var runs []inlineBoxRun
 	for len(places) > 0 {
 		n := 1
-		for n < len(places) && places[n] == places[n-1]+1 {
+		for n < len(places) && !slices.ContainsFunc(results[places[n-1]+1:places[n]], parts) {
 			n++
 		}
 		first, last := places[0], places[n-1]
@@ -1554,8 +1579,9 @@ func placeInlineBoxTags(results []InlineItemResult, entering int, openIsLeft boo
 	if slices.IsSorted(order) && !slices.ContainsFunc(results, func(r InlineItemResult) bool { return openIsRight(&r) }) {
 		return
 	}
-	// before and after hold the tags that go around each place of the line;
-	// content is false for a tag that is put elsewhere.
+	// before and after hold the tags that go around each place of the line.
+	// content reports whether a place counts as contents of the boxes around it:
+	// that of a tag does only where an empty box with an edge is put.
 	before := make([][]int, len(results))
 	after := make([][]int, len(results))
 	content := make([]bool, len(results))
@@ -1578,18 +1604,18 @@ func placeInlineBoxTags(results []InlineItemResult, entering int, openIsLeft boo
 			}
 		}
 		if last < 0 {
-			// An empty box takes the place of its open tag. One without
-			// edges is nothing to the boxes around it: Blink has no
-			// placeholder for it on the line (InlineLayoutStateStack::
-			// OnOpenTag, core/layout/inline/inline_box_state.cc:385-387
-			// @ a9f50e52).
-			first = order[max(box.openTag, 0)]
+			// An empty box takes the place of its open tag, and the empty
+			// boxes in it stay between its tags. One without edges is
+			// nothing to the boxes around it (hasLineItem).
+			places := order[max(box.openTag, 0):box.end]
 			if box.openTag < 0 {
-				first = order[box.closeTag]
+				places = order[:box.closeTag+1]
 			}
-			last = first
-			hasEdge := func(tag int) bool { return tag >= 0 && results[order[tag]].InlineSize != 0 }
-			content[first] = hasEdge(left) || hasEdge(right)
+			first, last = slices.Min(places), slices.Max(places)
+			hasEdge := func(tag int) bool { return tag >= 0 && results[order[tag]].hasLineItem() }
+			if hasEdge(left) || hasEdge(right) {
+				content[first], content[last] = true, true
+			}
 		}
 		if left >= 0 {
 			before[first] = append(before[first], order[left])
@@ -1648,6 +1674,20 @@ func logicalOrder(results []InlineItemResult) []int {
 		order[li] = i
 	}
 	return order
+}
+
+// firstResultInText returns the result of the first item of a ruby base or
+// annotation line in the order of its text, wherever the reordering took it, or
+// nil for a line without results. The placeholders of ruby-align are no items of
+// the text. On a line that was not reordered every logicalIndex is 0, and the
+// first result is the first in the text.
+func (line *LineInfo) firstResultInText() *InlineItemResult {
+	for i := range line.Results {
+		if r := &line.Results[i]; r.logicalIndex == 0 && r.Item.Type != InlineItemRubyLinePlaceholder {
+			return r
+		}
+	}
+	return nil
 }
 
 // runeIndexByByte maps each byte offset of text (and len(text)) to the index
