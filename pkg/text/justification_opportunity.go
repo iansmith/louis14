@@ -47,7 +47,7 @@ func (c *JustificationContext) CheckOpportunity(method css.TextJustify, ch rune)
 		return false, false
 	}
 	charType := justificationNormal
-	if ch == objectReplacementCharacter {
+	if ch == ObjectReplacementCharacter {
 		charType = justificationAtomicInline
 	} else if IsCursiveScriptCharacter(ch) {
 		charType = justificationCursive

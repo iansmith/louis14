@@ -70,11 +70,11 @@ func IsDefaultIgnorable(c rune) bool {
 // TreatAsZeroWidthSpaceInComplexScript it calls (platform/text/character.h:
 // 194-197 and :169-175 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func TreatAsZeroWidthSpace(c rune) bool {
-	return c == '\f' || c == '\r' || c == objectReplacementCharacter || IsDefaultIgnorable(c)
+	return c == '\f' || c == '\r' || c == ObjectReplacementCharacter || IsDefaultIgnorable(c)
 }
 
-// objectReplacementCharacter stands for an atomic inline in the text of a line.
-const objectReplacementCharacter = '\uFFFC'
+// ObjectReplacementCharacter stands for an atomic inline in the text of a line.
+const ObjectReplacementCharacter = '\uFFFC'
 
 // IsCjkIdeographOrSymbol reports whether c is an ideograph, a kana or a symbol
 // of East Asian text, on both sides of which a justified line can be expanded.

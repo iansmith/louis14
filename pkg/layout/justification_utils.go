@@ -35,7 +35,7 @@ const (
 	textCombineItemMarker = 'あ'
 	// baseShorterRubyMarker is the character a ruby column wider than its base
 	// is justified as (kBaseShorterRubyMarker, :21).
-	baseShorterRubyMarker = objectReplacementCharacter
+	baseShorterRubyMarker = text.ObjectReplacementCharacter
 )
 
 // textJustify is the text-justify value of r (GetTextJustify, :29-36).
@@ -52,7 +52,7 @@ func (r *InlineItemResult) justificationMarker() rune {
 	if r.Item.LayoutNode != nil && r.Item.LayoutNode.IsTextCombine() {
 		return textCombineItemMarker
 	}
-	return objectReplacementCharacter
+	return text.ObjectReplacementCharacter
 }
 
 // setupItemJustificationOpportunity counts the opportunities of r before

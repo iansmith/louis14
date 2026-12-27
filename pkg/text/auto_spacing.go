@@ -45,7 +45,7 @@ func GetEastAsianSpacingType(c rune) EastAsianSpacingType {
 func MayNeedEastAsianSpacing(c rune) bool {
 	// U+02C7 is the first wide character. Of the ranges without one, U+1200 to
 	// U+3004 is the largest that includes General Punctuation (:351-353).
-	return c >= 0x02C7 && c != objectReplacementCharacter && !(0x1200 <= c && c <= 0x3004)
+	return c >= 0x02C7 && c != ObjectReplacementCharacter && !(0x1200 <= c && c <= 0x3004)
 }
 
 // OffsetWithSpacing is a spacing to add before the character at Offset
