@@ -17,6 +17,14 @@ func TestEventInterface(t *testing.T) {
 	}, eventBindingMessages)...)
 }
 
+// The interfaces ToggleEvent and ProgressEvent (core/events/toggle_event.idl,
+// progress_event.idl), the source of a ToggleEvent for each listener
+// (ToggleEvent::source, core/events/toggle_event.cc:67-69), and that the
+// events of popovers and FileReaders are objects of the two.
+func TestToggleAndProgressEvent(t *testing.T) {
+	runChrome159Scenario(t, "toggle_progress_event", eventBindingMessages...)
+}
+
 // EventTarget::dispatchEventForBindings (core/dom/events/event_target.cc:858)
 // and the dispatch of EventDispatcher (core/dom/events/event_dispatcher.cc)
 // of an event of script's.
