@@ -15,7 +15,7 @@ import (
 // 0..500..1000, the thickness of its underline.
 const (
 	interVF     = `../pkg/visualtest/testdata/wpt-css3/css-fonts/variations/resources/Inter.var.subset.ttf`
-	underlineVF = `../pkg/visualtest/testdata/wpt-css3/css-text-decor/resources/UnderlineTest-VF.ttf`
+	underlineVF = underlineTestFont + `VF.ttf`
 )
 
 // variationPaths is a page that paints an "l" on each path text takes to the

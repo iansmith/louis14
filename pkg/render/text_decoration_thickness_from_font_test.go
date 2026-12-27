@@ -19,6 +19,10 @@ import (
 // 0.03px. A solid line floors its thickness (drawLineAsRect), so Thick
 // paints 6px and Thin the 1px minimum, which is also what auto paints.
 
+// underlineTestFont is the start of the path of an UnderlineTest face, before
+// its name and extension.
+const underlineTestFont = `../pkg/visualtest/testdata/wpt-css3/css-text-decor/resources/UnderlineTest-`
+
 const (
 	fromFontThick = 6 // px: floor(200 / 2048 * 64)
 	fromFontThin  = 1 // px: the minimum
@@ -35,10 +39,9 @@ func fromFontPage(t *testing.T, doc *html.Document, opts ...render.RenderOption)
 
 func fromFontDocument(t *testing.T, rules, body string) *html.Document {
 	t.Helper()
-	const resources = "../pkg/visualtest/testdata/wpt-css3/css-text-decor/resources/"
 	return render.ParsePage(t, `<!DOCTYPE html><style>
-@font-face { font-family: Thick; src: url(`+resources+`UnderlineTest-Thick.ttf) }
-@font-face { font-family: Thin; src: url(`+resources+`UnderlineTest-Thin.ttf) }
+@font-face { font-family: Thick; src: url(`+underlineTestFont+`Thick.ttf) }
+@font-face { font-family: Thin; src: url(`+underlineTestFont+`Thin.ttf) }
 body { margin: 0; font: 64px/100px Thick; color: black }
 .d { text-decoration: underline blue; text-decoration-thickness: from-font; text-decoration-skip-ink: none }
 `+rules+`
