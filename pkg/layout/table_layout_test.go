@@ -121,106 +121,41 @@ func TestComputeColumnWidths_LeftoverAllAutoEvenSplit(t *testing.T) {
 	}
 }
 
-// colMinMaxFixture builds a minimal 2-cell, 2-column auto table with empty cell
-// content (so a column's width comes purely from its col/colgroup spec) and
-// returns an algorithm ready for computeColumnWidths. Shared by the col
-// min-width/max-width clamp tests below (LOU-233).
-func colMinMaxFixture(t *testing.T) (*TableLayoutAlgorithm, []tableRow) {
+// checkFirstColumnIs100Wide checks a table of two empty cells whose first
+// column has the style col, against Chrome 159's boxes.
+func checkFirstColumnIs100Wide(t *testing.T, col string) {
 	t.Helper()
-	ctx := testContext()
-	wdm := WritingDirectionMode{WritingModeHorizontalTB, DirectionLTR}
-
-	cell1DOM := makeNode("td")
-	cell2DOM := makeNode("td")
-	cell1Style := makeStyle("display", "table-cell")
-	cell2Style := makeStyle("display", "table-cell")
-	styles := map[*html.Node]*css.Style{cell1DOM: cell1Style, cell2DOM: cell2Style}
-	cell1Node := buildTestTree(cell1DOM, styles)
-	cell2Node := buildTestTree(cell2DOM, styles)
-
-	rows := []tableRow{
-		{cells: []tableCell{
-			{node: cell1Node, style: cell1Style, colIndex: 0, colSpan: 1, rowSpan: 1},
-			{node: cell2Node, style: cell2Style, colIndex: 1, colSpan: 1, rowSpan: 1},
-		}},
-	}
-
-	space := NewConstraintSpaceBuilder(wdm, wdm, true).
-		SetAvailableSize(LogicalSize{InlineSize: 600, BlockSize: 600}).
-		SetPercentageResolutionSize(LogicalSize{InlineSize: 600, BlockSize: 600}).
-		Build()
-	tableStyle := makeStyle("display", "table")
-	tableNode := buildTestTree(makeNode("table"), map[*html.Node]*css.Style{})
-	tla := &TableLayoutAlgorithm{ctx: ctx, node: tableNode, style: tableStyle, space: space}
-	return tla, rows
+	checkTableColumnCases(t, []tableColumnCase{
+		{col, `<table id="t"><col style="` + col + `"><tr><td id="a"><td id="b"></table>`,
+			"t=0,0 100x0; a=0,0 100x0; b=100,0 0x0"},
+	})
 }
 
-// TestComputeColumnWidths_ColMaxWidthClampsWidthDown reproduces
-// css-tables/col-definite-max-size-001.html row 8: a column with
-// width:100px and max-width:40px must lay out at 40px — the max-width
-// caps the specified width.
-//
-// Blink analog: table_layout_utils.cc ComputeColumnConstraint
-// (@ Chromium SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f): the per-column
-// constraint resolves the col's inline-size and clamps it by the col's
-// resolved min/max-inline-size.
-func TestComputeColumnWidths_ColMaxWidthClampsWidthDown(t *testing.T) {
-	tla, rows := colMinMaxFixture(t)
-	// auto table (hasExplicitWidth=false): empty-content columns size to their
-	// col spec. col0 has width:100px clamped by max-width:40px → 40px.
-	specs := []tableColWidth{
-		{colIndex: 0, span: 1, width: 100, maxWidth: 40, hasMax: true},
-	}
-	widths := tla.computeColumnWidths(rows, 2, 600, false, false, FragmentGeometry{}, nil, specs)
-	const eps = 0.5
-	if d := widths[0] - 40; d < -eps || d > eps {
-		t.Errorf("col0 width = %v, want 40 (max-width:40px clamps width:100px)", widths[0])
-	}
+// A column's max-width does not cut its width: Blink reads it and leaves it
+// unused (TableTypes::CreateColumn, core/layout/table/
+// table_layout_algorithm_types.cc:84-116 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Chrome fails
+// css-tables/col-definite-max-size-001.html, whose row 8 this is.
+func TestComputeColumnWidths_ColMaxWidthDoesNotClampWidth(t *testing.T) {
+	checkFirstColumnIs100Wide(t, "width:100px;max-width:40px")
 }
 
-// TestComputeColumnWidths_ColMaxWidthZeroCollapses reproduces row 1:
-// width:100px with max-width:0 collapses the column to 0.
-func TestComputeColumnWidths_ColMaxWidthZeroCollapses(t *testing.T) {
-	tla, rows := colMinMaxFixture(t)
-	specs := []tableColWidth{
-		{colIndex: 0, span: 1, width: 100, maxWidth: 0, hasMax: true},
-	}
-	widths := tla.computeColumnWidths(rows, 2, 600, false, false, FragmentGeometry{}, nil, specs)
-	const eps = 0.5
-	if d := widths[0]; d < -eps || d > eps {
-		t.Errorf("col0 width = %v, want 0 (max-width:0 collapses width:100px)", widths[0])
-	}
+// Nor does a max-width of 0 (row 1 of the same test).
+func TestComputeColumnWidths_ColMaxWidthZeroDoesNotCollapse(t *testing.T) {
+	checkFirstColumnIs100Wide(t, "width:100px;max-width:0")
 }
 
 // TestComputeColumnWidths_ColMinWidthRaisesWithoutWidth reproduces
 // css-tables/col-definite-min-size-001.html row 1: a column with
-// min-width:100px and no width must lay out at >=100px.
+// min-width:100px and no width is 100px wide.
 func TestComputeColumnWidths_ColMinWidthRaisesWithoutWidth(t *testing.T) {
-	tla, rows := colMinMaxFixture(t)
-	specs := []tableColWidth{
-		{colIndex: 0, span: 1, width: 0, minWidth: 100, hasMin: true},
-	}
-	widths := tla.computeColumnWidths(rows, 2, 600, false, false, FragmentGeometry{}, nil, specs)
-	const eps = 0.5
-	if d := widths[0] - 100; d < -eps || d > eps {
-		t.Errorf("col0 width = %v, want 100 (min-width:100px with no width)", widths[0])
-	}
+	checkFirstColumnIs100Wide(t, "min-width:100px")
 }
 
-// TestComputeColumnWidths_ColMinWidthBeatsMaxWidth reproduces row 2:
-// max-width:0 with min-width:100px resolves to 100px — min-width has
-// priority over max-width per the CSS used-value clamp order
-// (used = max(min, min(max, preferred))).
+// TestComputeColumnWidths_ColMinWidthBeatsMaxWidth reproduces row 2: with
+// max-width:0 the column is 100px wide all the same.
 func TestComputeColumnWidths_ColMinWidthBeatsMaxWidth(t *testing.T) {
-	tla, rows := colMinMaxFixture(t)
-	specs := []tableColWidth{
-		{colIndex: 0, span: 1, width: 0, minWidth: 100, hasMin: true, maxWidth: 0, hasMax: true},
-	}
-	widths := tla.computeColumnWidths(rows, 2, 600, false, false, FragmentGeometry{}, nil, specs)
-	const eps = 0.5
-	if d := widths[0] - 100; d < -eps || d > eps {
-		t.Errorf("col0 width = %v, want 100 (min-width:100px beats max-width:0)", widths[0])
-	}
+	checkFirstColumnIs100Wide(t, "min-width:100px;max-width:0")
 }
 
 // TestTableCell_ExplicitHeightVerticalAlign pins vertical-align on an in-table
