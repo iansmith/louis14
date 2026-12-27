@@ -17,11 +17,17 @@ import (
 // significant digits.
 const fontSizeTolerance = 0.001
 
+// layoutFirstLinePage lays out body in a page whose text is 16px, under sheet.
+func layoutFirstLinePage(t *testing.T, sheet, body string) *Box {
+	t.Helper()
+	return layoutRootTestHTML(t, `<!DOCTYPE html><style>body { font: 16px/1.25 serif; } `+sheet+`</style>`+body)
+}
+
 // firstLineTexts lays out body below a 16px paragraph style and returns the
 // boxes of the texts that say what, in document order.
 func firstLineTexts(t *testing.T, sheet, body, what string) []*Box {
 	t.Helper()
-	root := layoutRootTestHTML(t, `<!DOCTYPE html><style>body { font: 16px/1.25 serif; } `+sheet+`</style>`+body)
+	root := layoutFirstLinePage(t, sheet, body)
 	var found []*Box
 	for _, b := range collectTextBoxes(root, nil) {
 		if strings.TrimSpace(b.Text) == what {
@@ -165,7 +171,7 @@ func TestFirstLineStyle_LineHeightOfRelativeFont(t *testing.T) {
 		{`<p id=p style="line-height: 2em"><span>X</span><br>X</p>`, 32 + 32},
 		{`<p id=p style="line-height: 200%"><span>X</span><br>X</p>`, 32 + 32},
 	} {
-		root := layoutRootTestHTML(t, `<!DOCTYPE html><style>body { font: 16px/1.25 serif; } `+sheet+`</style>`+tc.body)
+		root := layoutFirstLinePage(t, sheet, tc.body)
 		if got := findBoxByID(root, "p").Height; got != tc.want {
 			t.Errorf("%s: height = %v, want %v", tc.body, got, tc.want)
 		}
