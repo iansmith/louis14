@@ -22,6 +22,11 @@ type FragmentGeometry struct {
 	// Populated by CalculateInitialFragmentGeometry; zero when computed via
 	// the lightweight ComputeFragmentGeometry (which only resolves edges).
 	BorderBoxSize LogicalSize
+
+	// hasAutomaticMinBlockSize is whether the box's aspect-ratio gave it
+	// BorderBoxSize.BlockSize and its content may grow that
+	// (automaticMinBlockSize).
+	hasAutomaticMinBlockSize bool
 }
 
 // BorderBoxPadding returns the total border + scrollbar + padding on each
@@ -314,9 +319,42 @@ func ResolveMinBlockSizeWithIntrinsic(
 		return 0
 	}
 	if v, ok := style.Get(minBlockProperty(wdm)); ok && IsIntrinsicKeyword(v) {
-		return ResolveIntrinsicBlockSize(v, intrinsicBlockSize)
+		return ResolveIntrinsicBlockSize(v, contentBasedBlockSize(style, wdm, geom, intrinsicBlockSize))
+	}
+	if geom.hasAutomaticMinBlockSize {
+		return automaticMinBlockSize(style, wdm, space, geom, intrinsicBlockSize)
 	}
 	return ResolveMinBlockSize(style, wdm, space, geom).Float64()
+}
+
+// automaticMinBlockSize is the content-box automatic minimum block-size of a
+// box whose block-size comes from its aspect-ratio: the size its content
+// gives it (contained, that of size containment), no more than its
+// max-block-size (css-sizing-4 #aspect-ratio-minimum). Mirrors the
+// auto_min_length of MinIntrinsic that ComputeBlockSizeForFragmentInternal
+// passes to ComputeMinMaxBlockSizes (length_utils.cc:884-887 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func automaticMinBlockSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, intrinsicBlockSize float64) float64 {
+	if size, _, contained := overrideIntrinsicContentBlockSize(style, wdm); contained {
+		intrinsicBlockSize = size
+	}
+	if maxBlock, ok := ResolveMaxBlockSizeWithIntrinsic(style, wdm, space, geom, intrinsicBlockSize); ok {
+		return min(intrinsicBlockSize, maxBlock)
+	}
+	return intrinsicBlockSize
+}
+
+// contentBasedBlockSize is the content-box size a min-content, max-content
+// or fit-content block length names: the one an aspect-ratio gives the box
+// from its inline-size, else intrinsicBlockSize. Mirrors BlockSizeFunc's
+// SizeType::kContent (ComputeBlockSizeForFragmentInternal, length_utils.cc:
+// 867-874 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func contentBasedBlockSize(style *css.Style, wdm WritingDirectionMode, geom FragmentGeometry, intrinsicBlockSize float64) float64 {
+	ratio := style.GetAspectRatio()
+	if !isUsableAspectRatio(ratio) {
+		return intrinsicBlockSize
+	}
+	return ratioContentSize(style, wdm, geom.borderPadding(), ratio, false, geom.BorderBoxSize.InlineSize) - geom.BlockScrollbarSum()
 }
 
 // ResolveMaxBlockSizeWithIntrinsic resolves max-block-size including the
@@ -331,7 +369,7 @@ func ResolveMaxBlockSizeWithIntrinsic(
 		return 0, false
 	}
 	if v, ok := style.Get(maxBlockProperty(wdm)); ok && IsIntrinsicKeyword(v) {
-		return ResolveIntrinsicBlockSize(v, intrinsicBlockSize), true
+		return ResolveIntrinsicBlockSize(v, contentBasedBlockSize(style, wdm, geom, intrinsicBlockSize)), true
 	}
 	if maxLU, ok := ResolveMaxBlockSize(style, wdm, space, geom); ok {
 		return maxLU.Float64(), true
@@ -894,6 +932,38 @@ func CalculateInitialFragmentGeometry(
 		inlineSizeIsAuto = true
 	}
 
+	// --- Resolve the block-size the box has before its aspect-ratio ---
+	// Order matches existing algorithms: explicit CSS first, then IsFixedBlockSize fallback.
+	//
+	// Intrinsic keywords (min-content, max-content, fit-content) on block-size
+	// effectively mean "auto" for block-level layout — the element sizes to its
+	// content. We detect them here and leave borderBoxBlock = Indefinite so that
+	// the layout algorithm determines the block-size from content.
+	// Like the inline size it is resolved against border and padding alone
+	// (ComputeInitialBlockSizeForFragment's border_padding, length_utils.cc:
+	// 1741-1742 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	blockVal := logicalBlockSizeValue(style, wdm)
+	borderBoxBlock := resolveInitialBorderBoxBlockSize(style, wdm, space, lengthGeom, blockVal)
+
+	// CSS Sizing 4 §5.1: an auto inline-size takes its size from a definite
+	// block-size and the aspect-ratio.
+	ratio := style.GetAspectRatio()
+	hasRatio := isUsableAspectRatio(ratio)
+	hasAutomaticMinInlineSize := false
+	if hasRatio && borderBoxBlock != Indefinite && !space.IsFixedInlineSize {
+		if inlineSizeIsAuto && mayTransferAspectRatioToInline(blockVal, space) {
+			block := clampDefiniteBorderBoxBlock(style, wdm, space, lengthGeom, borderBoxBlock)
+			borderBoxInline = ratioContentSize(style, wdm, lengthGeom, ratio, true, block) + lengthGeom.InlineBorderPadding()
+			// Not from a block-size the parent alone fixed: it leaves
+			// may_apply_aspect_ratio false (length_utils.cc:543-558 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			hasAutomaticMinInlineSize = !space.IsBlockSizeOverride || !isAutoSizeValue(style, logicalBlockSizeProperty(wdm))
+		} else {
+			hasAutomaticMinInlineSize = hasSizeKeyword(style, inlineProp)
+		}
+		hasAutomaticMinInlineSize = hasAutomaticMinInlineSize && mayHaveAutomaticMinInlineSize(style, wdm)
+	}
+
 	// Apply min/max inline constraints (content-box comparison).
 	// CSS 2.1 §10.4: Apply max first, then min. This ensures min wins when min > max.
 	// contentInline is the content box less the inline scrollbar. The
@@ -938,23 +1008,24 @@ func CalculateInitialFragmentGeometry(
 		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1027-1038 @
 		// feb46ee808abee961e9321277b70b55697d3f8ad). They are the sizes the
 		// box's contribution is limited by (lazyContentSizes).
-		var contentSizes *MinMaxSizes
+		var measured, contentSizes func() MinMaxSizes
+		ensureSizes := func() {
+			if measured == nil {
+				measured, contentSizes = lazyContentSizes(ctx, node, space, geom, false)
+			}
+		}
 		keywordLimit := func(val string) (float64, bool) {
 			isKeyword := IsIntrinsicKeyword(val)
 			if !isKeyword && !css.IsFitContentFunction(val) {
 				return 0, false
 			}
-			if contentSizes == nil {
-				_, keywordSizes := lazyContentSizes(ctx, node, space, geom, false)
-				sizes := keywordSizes()
-				contentSizes = &sizes
-			}
+			ensureSizes()
 			if isKeyword {
 				available := max(0, space.AvailableSize.InlineSize.Float64()-geom.InlineBorderPadding())
-				return ResolveIntrinsicInlineSize(val, *contentSizes, available), true
+				return ResolveIntrinsicInlineSize(val, contentSizes(), available), true
 			}
 			cbInline := space.PercentageResolutionSize.InlineSize.Float64()
-			return ResolveFitContentInlineSize(val, style, *contentSizes, cbInline), true
+			return ResolveFitContentInlineSize(val, style, contentSizes(), cbInline), true
 		}
 
 		maxInlineVal, _ := style.Get(maxInlineProp)
@@ -969,87 +1040,38 @@ func CalculateInitialFragmentGeometry(
 		minInlineVal, _ := style.Get(minInlineProp)
 		if limit, ok := keywordLimit(minInlineVal); ok {
 			minInline = limit
+		} else if hasAutomaticMinInlineSize {
+			ensureSizes()
+			minInline = ratioAutomaticMinInlineSize(ctx, node, wdm, space, geom, measured, contentSizes)
 		}
 		contentInline = max(contentInline, minInline)
 	}
 	borderBoxInline = contentInline + geom.InlineBorderPadding()
 
 	// --- Resolve block-size (produces border-box, or Indefinite) ---
-	// Order matches existing algorithms: explicit CSS first, then IsFixedBlockSize fallback.
-	//
-	// Intrinsic keywords (min-content, max-content, fit-content) on block-size
-	// effectively mean "auto" for block-level layout — the element sizes to its
-	// content. We detect them here and leave borderBoxBlock = Indefinite so that
-	// the layout algorithm determines the block-size from content.
-	// Like the inline size it is resolved against border and padding alone
-	// (ComputeInitialBlockSizeForFragment's border_padding, length_utils.cc:
-	// 1741-1742 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	blockVal := logicalBlockSizeValue(style, wdm)
-	borderBoxBlock := resolveInitialBorderBoxBlockSize(style, wdm, space, lengthGeom, blockVal)
-
-	// CSS Box Sizing 4 §5.1: aspect-ratio — when one dimension is definite
-	// and the other is auto, compute the auto dimension from the ratio.
-	// ratio = width / height (in physical terms).
-	// Per spec, if box-sizing: border-box, the ratio applies to the border-box;
-	// if box-sizing: content-box (default), it applies to the content-box.
-	if ar := style.GetAspectRatio(); ar.IsSet && ar.Width > 0 && ar.Height > 0 {
-		ratio := ar.Width / ar.Height
-		// While a flex item's content size is measured its block size is
-		// indefinite, so its ratio gives its content no percentage base
-		// (ComputeInitialBlockSizeForFragment with
-		// IsInitialBlockSizeIndefinite, length_utils.cc:929-941 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :931-943 @
-		// feb46ee808abee961e9321277b70b55697d3f8ad).
-		if borderBoxBlock == Indefinite && !space.IsContentSuggestionLayout {
-			var resolvedBlock float64
-			if style.GetBoxSizing() == "border-box" {
-				// Ratio applies to border-box dimensions directly.
-				if wdm.IsHorizontal() {
-					resolvedBlock = borderBoxInline / ratio
-				} else {
-					resolvedBlock = borderBoxInline * ratio
-				}
-			} else {
-				// Ratio applies to content-box dimensions.
-				contentInline := borderBoxInline - geom.InlineBorderPadding()
-				if contentInline < 0 {
-					contentInline = 0
-				}
-				var contentBlock float64
-				if wdm.IsHorizontal() {
-					contentBlock = contentInline / ratio
-				} else {
-					contentBlock = contentInline * ratio
-				}
-				resolvedBlock = contentBlock + geom.BlockBorderPadding()
-			}
-			borderBoxBlock = resolvedBlock
-		} else if borderBoxBlock != Indefinite && inlineSizeIsAuto && mayTransferAspectRatioToInline(blockVal, space) {
-			// CSS Sizing 4 §5.1: reverse direction — derive inline from block
-			// when inline-size is auto and block-size is definite.
-			if style.GetBoxSizing() == "border-box" {
-				if wdm.IsHorizontal() {
-					borderBoxInline = borderBoxBlock * ratio
-				} else {
-					borderBoxInline = borderBoxBlock / ratio
-				}
-			} else {
-				contentBlock := borderBoxBlock - geom.BlockBorderPadding()
-				if contentBlock < 0 {
-					contentBlock = 0
-				}
-				var contentInline float64
-				if wdm.IsHorizontal() {
-					contentInline = contentBlock * ratio
-				} else {
-					contentInline = contentBlock / ratio
-				}
-				borderBoxInline = contentInline + geom.InlineBorderPadding()
-			}
-		}
+	// CSS Sizing 4 §5.1: a block-size that is still open takes its size from
+	// the inline-size and the aspect-ratio.
+	// While a flex item's content size is measured its block size is
+	// indefinite, so its ratio gives its content no percentage base
+	// (ComputeInitialBlockSizeForFragment with
+	// IsInitialBlockSizeIndefinite, length_utils.cc:929-941 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :931-943 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	if hasRatio && borderBoxBlock == Indefinite && !space.IsContentSuggestionLayout {
+		borderBoxBlock = ratioContentSize(style, wdm, lengthGeom, ratio, false, borderBoxInline) + lengthGeom.BlockBorderPadding()
+		geom.hasAutomaticMinBlockSize = mayHaveAutomaticMinBlockSize(style, wdm)
 	}
 
-	borderBoxBlock = clampDefiniteBorderBoxBlock(style, wdm, space, lengthGeom, borderBoxBlock)
+	if hasRatio && borderBoxBlock != Indefinite {
+		// The ratio's size also is the one a min-content, max-content or
+		// fit-content limit names, so those apply before the content is laid
+		// out too (ComputeInitialBlockSizeForFragment, length_utils.cc:929-941
+		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		lengthGeom.BorderBoxSize = LogicalSize{InlineSize: borderBoxInline, BlockSize: borderBoxBlock}
+		borderBoxBlock, _ = ComputeBlockSizeForFragment(style, wdm, space, lengthGeom, 0)
+	} else {
+		borderBoxBlock = clampDefiniteBorderBoxBlock(style, wdm, space, lengthGeom, borderBoxBlock)
+	}
 
 	geom.BorderBoxSize = LogicalSize{InlineSize: borderBoxInline, BlockSize: borderBoxBlock}
 	// Blink fits the inline scrollbar before it resolves the block size;

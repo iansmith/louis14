@@ -890,11 +890,7 @@ func setFragmentMargins(frag *PhysicalFragment, margins LogicalEdges, wdm Writin
 func oofAutomaticMinInlineSize(ctx *LayoutContext, node *LayoutInputNode, geom FragmentGeometry, space ConstraintSpace) float64 {
 	style := node.Style()
 	wdm := space.WritingDirection
-	overflow := style.GetOverflowX()
-	if wdm.IsVertical() {
-		overflow = style.GetOverflowY()
-	}
-	if overflow != css.OverflowVisible || !hasAutoMinInlineSize(style, wdm) {
+	if !mayHaveAutomaticMinInlineSize(style, wdm) {
 		return 0
 	}
 

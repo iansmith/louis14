@@ -228,6 +228,32 @@ func (fi *flexItem) outerHypotheticalMainSize() float64 {
 	return fi.hypothetical + fi.mainBorderPadding() + fi.mainMarginSum()
 }
 
+// sumGaps is the gaps between the line's items. A collapsed item takes no
+// space (§12).
+func (line *flexLine) sumGaps(mainGap float64) float64 {
+	count := 0
+	for _, item := range line.items {
+		if !item.collapsed {
+			count++
+		}
+	}
+	return mainGap * float64(max(0, count-1))
+}
+
+// sumHypotheticalMainSize is the line's items' margin-box hypothetical main
+// sizes and the gaps between them (InitialFlexLine's
+// sum_hypothetical_main_size, flex/flex_line_breaker.h:26 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (line *flexLine) sumHypotheticalMainSize(mainGap float64) float64 {
+	sum := line.sumGaps(mainGap)
+	for _, item := range line.items {
+		if !item.collapsed {
+			sum += item.outerHypotheticalMainSize()
+		}
+	}
+	return sum
+}
+
 // baselineAscent is the item's ascent for baseline alignment and whether
 // it is in the major baseline-sharing group: its first (last) baseline,
 // read in its baseline writing mode (DetermineBaselineWritingMode,
@@ -565,6 +591,12 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 		containerCrossSize = contentInlineSize
 		hasDefiniteCross = true
 	}
+	// The block-size of a box whose content may still grow what its
+	// aspect-ratio gives it does not fix a single line's cross size, though
+	// items stretch to it (definite_line_cross_size,
+	// flex/flex_layout_algorithm.cc:1417-1449 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	hasDefiniteLineCross := hasDefiniteCross && !(isRow && geom.hasAutomaticMinBlockSize)
 	fla.containerCrossSize = containerCrossSize
 	fla.hasDefiniteCross = hasDefiniteCross
 	fla.childPercentageSize = CalculateChildAvailableSize(fla.space, fla.node, geom)
@@ -615,6 +647,18 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 
 	lines := fla.buildFlexLines(allItems, wrapMode, wrapMainSize, hasWrapBoundary, mainGap)
 
+	// With its lines built, a column's content is known to the block-size its
+	// aspect-ratio gives it (MainAxisContentExtent over
+	// max_sum_hypothetical_main_size, flex/flex_layout_algorithm.cc:
+	// 1410-1413 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if !isRow && geom.hasAutomaticMinBlockSize {
+		content := 0.0
+		for _, line := range lines {
+			content = max(content, line.sumHypotheticalMainSize(mainGap))
+		}
+		_, containerMainSize = ComputeBlockSizeForFragment(fla.style, wdm, fla.space, geom, content)
+	}
+
 	// §9.7 — Resolve flexible lengths for each line.
 	// For wrapping column flex with max-height (no explicit height), use the
 	// max-height-derived wrap boundary for flex resolution — items should
@@ -649,9 +693,17 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 			// pass (stretchFlexItems) re-lays them out at the final line cross-size.
 			// This is critical for multi-line column flex where each line may have a
 			// different cross-size.
-			crossIsFixed := false
+			// Only an item stretched to a definite container cross size that
+			// does not fix the line's is measured at it (BuildSpaceForLayout,
+			// flex/flex_layout_algorithm.cc:766-776 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			measureCross, crossIsFixed := Indefinite, false
+			if !hasDefiniteLineCross && fla.stretchesToDefiniteCross(item.style, isRow, hasDefiniteCross) && !item.node.IsReplaced() {
+				measureCross, crossIsFixed = fla.itemDefiniteCrossSize(item.node, item.style, item.wdm, item.geom,
+					contentInlineSize, containerCrossSize, hasDefiniteCross, isRow)
+			}
 			cs := fla.buildItemConstraintSpace(item, wdm, contentInlineSize, isRow,
-				item.resolvedMain, Indefinite, crossIsFixed)
+				item.resolvedMain, measureCross, crossIsFixed)
 			result := layoutElement(fla.ctx, item.node, cs)
 			item.applyLayoutResult(result)
 			lf := NewLogicalFragment(wdm, item.fragment)
@@ -727,7 +779,7 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 
 	// §9.4 step 8: If single-line and container has definite cross size,
 	// the flex line cross-size equals the container cross-size.
-	if wrapMode == "nowrap" && len(lines) == 1 && hasDefiniteCross {
+	if wrapMode == "nowrap" && len(lines) == 1 && hasDefiniteLineCross {
 		lines[0].crossSize = containerCrossSize
 	}
 
@@ -751,7 +803,7 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 	}
 
 	// §9.6 — Determine container cross-size.
-	if !hasDefiniteCross {
+	if !hasDefiniteLineCross {
 		containerCrossSize = totalLinesCross
 		hasDefiniteCross = true
 	}
@@ -764,17 +816,7 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 	// and gives items their final layout.
 	if isRow {
 		// cross = block
-		// CSS 2.1 §10.7: apply max first, then min, so min wins when min > max.
-		if maxBlockLU, hasMax := ResolveMaxBlockSize(fla.style, wdm, fla.space, geom); hasMax {
-			maxBlock := maxBlockLU.Float64()
-			if containerCrossSize > maxBlock {
-				containerCrossSize = maxBlock
-			}
-		}
-		minBlock := ResolveMinBlockSize(fla.style, wdm, fla.space, geom).Float64()
-		if containerCrossSize < minBlock {
-			containerCrossSize = minBlock
-		}
+		_, containerCrossSize = ComputeBlockSizeForFragment(fla.style, wdm, fla.space, geom, containerCrossSize)
 	}
 	// else: cross = inline, already constrained via contentInlineSize.
 
@@ -894,18 +936,8 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 		containerMainSize = hypotheticalMainSize
 		// Apply min/max block constraints (only relevant for column flex where
 		// main axis = block axis and the container has min-height/max-height).
-		// CSS 2.1 §10.7: Apply max first, then min. This ensures min wins when min > max.
 		if !isRow {
-			if maxBlockLU, hasMax := ResolveMaxBlockSize(fla.style, wdm, fla.space, geom); hasMax {
-				maxBlock := maxBlockLU.Float64()
-				if containerMainSize > maxBlock {
-					containerMainSize = maxBlock
-				}
-			}
-			minBlock := ResolveMinBlockSize(fla.style, wdm, fla.space, geom).Float64()
-			if containerMainSize < minBlock {
-				containerMainSize = minBlock
-			}
+			_, containerMainSize = ComputeBlockSizeForFragment(fla.style, wdm, fla.space, geom, containerMainSize)
 		}
 
 		// If min/max constraints changed the container main size, the items need
@@ -1253,23 +1285,7 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 	// when no explicit block-size is set (see contain_utils.go).
 	intrinsicBlockSize = sizeContainedIntrinsicBlockSize(fla.style, hasExplicitBlock, intrinsicBlockSize)
 
-	finalBlockSize := intrinsicBlockSize
-	if hasExplicitBlock {
-		finalBlockSize = explicitBlockSize
-	}
-
-	// Apply min/max block constraints.
-	// CSS 2.1 §10.7: Apply max first, then min. This ensures min wins when min > max.
-	if maxBlockLU, hasMax := ResolveMaxBlockSize(fla.style, wdm, fla.space, geom); hasMax {
-		maxBlock := maxBlockLU.Float64()
-		if finalBlockSize > maxBlock {
-			finalBlockSize = maxBlock
-		}
-	}
-	minBlock := ResolveMinBlockSize(fla.style, wdm, fla.space, geom).Float64()
-	if finalBlockSize < minBlock {
-		finalBlockSize = minBlock
-	}
+	_, finalBlockSize := ComputeBlockSizeForFragment(fla.style, wdm, fla.space, geom, intrinsicBlockSize)
 
 	// -webkit-line-clamp: limit block-size to N * line-height.
 	// Requires display:-webkit-box (mapped to flex) with -webkit-box-orient:vertical
@@ -2345,24 +2361,7 @@ func (fla *FlexLayoutAlgorithm) resolveFlexibleLengths(
 	// Compute initial free space.
 	// Free space = container content-box minus the outer hypothetical sizes of all items.
 	// Outer size = content-box + border-padding + margins.
-	// §12: Collapsed items contribute 0 to used space.
-	nonCollapsedCount := 0
-	for _, item := range items {
-		if !item.collapsed {
-			nonCollapsedCount++
-		}
-	}
-	usedSpace := mainGap * float64(nonCollapsedCount-1)
-	if nonCollapsedCount == 0 {
-		usedSpace = 0
-	}
-	for _, item := range items {
-		if item.collapsed {
-			continue
-		}
-		usedSpace += item.outerHypotheticalMainSize()
-	}
-	freeSpace := containerMainSize - usedSpace
+	freeSpace := containerMainSize - line.sumHypotheticalMainSize(mainGap)
 
 	// §9.7 step 1: Set each item's target main size to its flex base size.
 	for _, item := range items {
@@ -2421,6 +2420,7 @@ func (fla *FlexLayoutAlgorithm) resolveFlexibleLengths(
 	// §9.7 step 3: Calculate initial free space.
 	// Already computed above from outer hypothetical sizes.
 	initialFreeSpace := freeSpace
+	gaps := line.sumGaps(mainGap)
 
 	// §9.7 step 4: Loop.
 	for iter := 0; iter < 100; iter++ {
@@ -2445,10 +2445,7 @@ func (fla *FlexLayoutAlgorithm) resolveFlexibleLengths(
 
 		// 4b: Calculate remaining free space.
 		// Frozen items use their target (resolvedMain), unfrozen use their flex base size.
-		freeSpace = containerMainSize - mainGap*float64(nonCollapsedCount-1)
-		if nonCollapsedCount == 0 {
-			freeSpace = containerMainSize
-		}
+		freeSpace = containerMainSize - gaps
 		for _, item := range items {
 			if item.collapsed {
 				continue

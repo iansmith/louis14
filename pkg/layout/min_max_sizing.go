@@ -243,6 +243,40 @@ func hasAutoMinInlineSize(style *css.Style, wdm WritingDirectionMode) bool {
 	return isAutoSizeValue(style, "min-"+logicalInlineSizeProperty(wdm))
 }
 
+// mayHaveAutomaticMinInlineSize reports whether style's min inline-size is
+// auto and its overflow leaves the box the automatic minimum an aspect-ratio
+// gives (css-sizing-4 #aspect-ratio-minimum): one that does not scroll along
+// the inline axis (ComputeInlineSizeForFragmentInternal, length_utils.cc:
+// 574-577), and for an out-of-flow box a visible one, so not clip either
+// (ComputeOofInlineDimensions, absolute_utils.cc:679-694 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func mayHaveAutomaticMinInlineSize(style *css.Style, wdm WritingDirectionMode) bool {
+	if !hasAutoMinInlineSize(style, wdm) {
+		return false
+	}
+	if style.HasOutOfFlowPosition() {
+		if wdm.IsVertical() {
+			return style.GetOverflowY() == css.OverflowVisible
+		}
+		return style.GetOverflowX() == css.OverflowVisible
+	}
+	return !isOverflowValueScrollableAlong(style, wdm.IsHorizontal())
+}
+
+// mayHaveAutomaticMinBlockSize reports whether a box whose block-size comes
+// from its aspect-ratio has an automatic minimum block-size
+// (css-sizing-4 #aspect-ratio-minimum): its block-size is auto or names a
+// content-based size, its min block-size is auto and it does not scroll along
+// the block axis (ComputeBlockSizeForFragmentInternal, length_utils.cc:
+// 845-864 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :847-866 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func mayHaveAutomaticMinBlockSize(style *css.Style, wdm WritingDirectionMode) bool {
+	prop := logicalBlockSizeProperty(wdm)
+	return (isAutoSizeValue(style, prop) || hasSizeKeyword(style, prop)) &&
+		isAutoSizeValue(style, minBlockProperty(wdm)) &&
+		!isOverflowValueScrollableAlong(style, !wdm.IsHorizontal())
+}
+
 // ratioAutomaticMinInlineSize is the content-box automatic minimum inline-size
 // of a box with a preferred aspect ratio: its content's min-content, no more
 // than its max inline-size (css-sizing-4 #aspect-ratio-minimum). measured and
@@ -333,7 +367,7 @@ func flexItemContribution(ctx *LayoutContext, child *LayoutInputNode, space Cons
 	// (ComputeMinAndMaxContentContributionInternal, length_utils.cc:429-432 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :431-434 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
-	if fromRatio && hasAutoMinInlineSize(style, wdm) && !isOverflowValueScrollableAlong(style, wdm.IsHorizontal()) {
+	if fromRatio && mayHaveAutomaticMinInlineSize(style, wdm) {
 		sizes.Encompass(ratioAutomaticMinInlineSize(ctx, child, wdm, space, geom, measured, contentSizes))
 	}
 	return sizes, contentSizes

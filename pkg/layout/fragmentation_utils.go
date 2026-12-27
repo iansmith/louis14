@@ -1193,8 +1193,9 @@ func clonedEdgesOfPreviousFragments(previousBreakToken *BlockBreakToken, borderP
 
 // maxBlockSizeForFragment is the border-box block-size of all the node's
 // fragments resolved with an "infinite" intrinsic block-size: its definite
-// block-size, else max(max-block-size, min-block-size) plus its block
-// border and padding; Indefinite when only content could size it. With
+// block-size, unless that is an aspect-ratio's which its content may grow
+// (hasAutomaticMinBlockSize), else max(max-block-size, min-block-size) plus
+// its block border and padding; Indefinite when only content bounds it. With
 // cloned decorations the edges of every earlier fragment count too. Mirrors
 // the ComputeBlockSizeForFragment(space, node, builder->BorderPadding(),
 // LayoutUnit::Max(), ...) probe of SetupFragmentBuilderForFragmentation
@@ -1208,13 +1209,12 @@ func maxBlockSizeForFragment(space ConstraintSpace, builder *BoxFragmentBuilder,
 	if cloneBoxStartDecorations {
 		clonedEdges = clonedEdgesOfPreviousFragments(builder.PreviousBreakToken(), borderPadding)
 	}
-	if geom.BorderBoxSize.BlockSize != Indefinite {
+	if geom.BorderBoxSize.BlockSize != Indefinite && !geom.hasAutomaticMinBlockSize {
 		return geom.BorderBoxSize.BlockSize + clonedEdges
 	}
-	maxBlock, ok := ResolveMaxBlockSize(builder.Style(), space.WritingDirection, space, geom)
-	if !ok {
+	size, _ := ComputeBlockSizeForFragment(builder.Style(), space.WritingDirection, space, geom, math.Inf(1))
+	if math.IsInf(size, 1) {
 		return Indefinite
 	}
-	minBlock := ResolveMinBlockSize(builder.Style(), space.WritingDirection, space, geom)
-	return max(maxBlock.Float64(), minBlock.Float64()) + borderPadding + clonedEdges
+	return size + clonedEdges
 }

@@ -508,6 +508,10 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			total = previouslyConsumed + geom.BorderBoxSize.BlockSize
 		case hasExplicitBlock:
 			total = explicitBlockSize + fragmentsBorderPadding
+			if geom.hasAutomaticMinBlockSize {
+				total = max(total, ResolveMinBlockSizeWithIntrinsic(bla.style, wdm, bla.space, geom,
+					previouslyConsumed+intrinsic-fragmentsBorderPadding)+fragmentsBorderPadding)
+			}
 		default:
 			total = previouslyConsumed + intrinsic
 			if maxBlock, ok := ResolveMaxBlockSizeWithIntrinsic(bla.style, wdm, bla.space, geom, contentBlockSize); ok {
