@@ -56,8 +56,7 @@ func TestHighlightAfterUnpaintedText(t *testing.T) {
 			{"after ::first-letter", firstLetter, wrapped, " XXX XXX", 0, 6, 7, image.Rect(30, 40, 50, 60)},
 		} {
 			t.Run(kind+", "+c.name, func(t *testing.T) {
-				doc := render.ParsePage(t, `<style>`+c.sheet+`::`+kind+`{background:red;color:transparent}</style>`+
-					`<body style="margin:0"><div id="t" style="position:absolute;left:10px;top:20px;width:120px;font:20px/1 Ahem;color:transparent;`+c.style+`">`+c.inner+`</div></body>`)
+				doc := highlightedTextPage(t, kind, c.sheet, c.style, c.inner)
 				highlightRange(doc, kind, textNodesAsWritten(doc.Root.ElementByID("t"))[c.node], c.start, c.end)
 				img, _ := render.RenderDocument(t, doc, 220, 160, render.WithEditingState())
 				if got := pixelBounds(img, isRed); got != c.want {
@@ -66,6 +65,31 @@ func TestHighlightAfterUnpaintedText(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A highlight is behind its character also where the parser dropped a line
+// break from the DOM's text (LOU-974). The first X after the U+3000 is at [3, 4)
+// here and at [4, 5) in Chrome 159, which paints it at the rectangle wanted.
+func TestHighlightInCollapsedFullWidthText(t *testing.T) {
+	want := image.Rect(50, 40, 70, 60)
+	for _, kind := range highlightKinds {
+		t.Run(kind, func(t *testing.T) {
+			doc := highlightedTextPage(t, kind, "", "white-space:pre;text-transform:full-width;", "X\n \u3000XX")
+			highlightRange(doc, kind, doc.Root.ElementByID("t").Children[0], 3, 4)
+			img, _ := render.RenderDocument(t, doc, 220, 160, render.WithEditingState())
+			if got := pixelBounds(img, isRed); got != want {
+				t.Errorf("background painted at %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// highlightedTextPage returns a page with inner in the element t, 20px Ahem
+// from (10, 20), and red highlights of that kind.
+func highlightedTextPage(t *testing.T, kind, sheet, style, inner string) *html.Document {
+	t.Helper()
+	return render.ParsePage(t, `<style>`+sheet+`::`+kind+`{background:red;color:transparent}</style>`+
+		`<body style="margin:0"><div id="t" style="position:absolute;left:10px;top:20px;width:120px;font:20px/1 Ahem;color:transparent;`+style+`">`+inner+`</div></body>`)
 }
 
 // textNodesAsWritten returns the text nodes under n in tree order. Each gets
