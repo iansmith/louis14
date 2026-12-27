@@ -1567,9 +1567,9 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		// element scrolls the viewport instead (window.scrollTo).
 		v := val.ToFloat()
 		if key == "scrollLeft" {
-			e.scrollLayoutBoxTo(&v, nil)
+			e.setScrollOffset(&v, nil)
 		} else {
-			e.scrollLayoutBoxTo(nil, &v)
+			e.setScrollOffset(nil, &v)
 		}
 		return true
 	case "onload", "onerror", "onbeforetoggle", "ontoggle":
@@ -2038,13 +2038,14 @@ func getTextContent(node *html.Node) string {
 // leave the declaration untouched on kParseError
 // (AbstractPropertySetCSSStyleDeclaration::SetPropertyInternal,
 // core/css/abstract_property_set_css_style_declaration.cc:254-282 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Only display and the scroll
-// snap properties are validated here; other properties are stored as written
-// (LOU-684). A value carrying a priority annotation (`red !important`) is
-// invalid: the priority comes only through setProperty's third argument.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Only display, the scroll
+// snap properties and the syntax of a value with an env() are validated here;
+// other values are stored as written (LOU-684). A value carrying a priority
+// annotation (`red !important`) is invalid: the priority comes only through
+// setProperty's third argument.
 func specifiedValue(property, value string) (string, bool) {
 	property = css.ResolveCSSPropertyID(property)
-	if css.IsScrollSnapProperty(property) {
+	if css.IsScrollSnapProperty(property) || css.ContainsEnvFunction(value) {
 		return css.SpecifiedValue(property, value)
 	}
 	// A comment is not syntax: `5px /* !important */` is 5px.
@@ -2643,18 +2644,24 @@ func scrollToOptionsArguments(vm *goja.Runtime, iface, method string, call goja.
 	return member("left"), member("top")
 }
 
-// scrollLayoutBoxTo sets the element's scroll offset on the axes given
-// (nil keeps that axis), for Element::setScrollLeft / setScrollTop and
-// Element::scrollTo (dom/element.cc:2811-2925, 3029-3046 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): ScrollLayoutBoxTo, or
-// ScrollFrameTo for the document's scrolling element. Unlike Blink's
-// (:3161), an element's own offset is not rounded to whole pixels.
-func (e *elementAccessor) scrollLayoutBoxTo(left, top *float64) {
+// setScrollOffset sets the element's scroll offset on the axes given (nil
+// keeps that axis), for Element::setScrollLeft / setScrollTop
+// (dom/element.cc:2838-2951 @ feb46ee808abee961e9321277b70b55697d3f8ad): that
+// of its own scrollable area, or ScrollFrameTo for the document's scrolling
+// element.
+func (e *elementAccessor) setScrollOffset(left, top *float64) {
 	if document := e.scrollingElementDocument(); document != nil {
 		e.ctx.scrollFrameTo(document, left, top)
 		return
 	}
 	e.ctx.setProgrammaticScrollOffset(e.node, left, top)
+}
+
+// scrollLayoutBoxTo is setScrollOffset for Element::scrollTo, which rounds the
+// offset before it is snapped, not only after (Element::ScrollLayoutBoxTo,
+// dom/element.cc:3137-3202 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (e *elementAccessor) scrollLayoutBoxTo(left, top *float64) {
+	e.setScrollOffset(roundedScroll(left), roundedScroll(top))
 }
 
 // scrollLayoutBoxBy scrolls the element by dx and dy, nil and non-finite
@@ -2670,17 +2677,12 @@ func (e *elementAccessor) scrollLayoutBoxBy(dx, dy *float64) {
 		displacement.Y = normalizeNonFiniteScroll(*dy)
 	}
 	node := e.node
-	document := e.scrollingElementDocument()
-	if document != nil {
+	if document := e.scrollingElementDocument(); document != nil {
 		node = document
 	}
 	moved := func(offset html.ScrollOffset) html.ScrollOffset {
 		offset.X += displacement.X
 		offset.Y += displacement.Y
-		if document != nil {
-			offset.X = snapScrollOffsetToPhysicalPixels(offset.X)
-			offset.Y = snapScrollOffsetToPhysicalPixels(offset.Y)
-		}
 		return offset
 	}
 	e.ctx.scrollWithSnap(node, moved, func(box *layout.Box, _ html.ScrollOffset) input.SnapSelectionStrategy {
@@ -2688,15 +2690,15 @@ func (e *elementAccessor) scrollLayoutBoxBy(dx, dy *float64) {
 	})
 }
 
-// snapScrollOffsetToPhysicalPixels rounds a scroll coordinate to a whole
-// pixel, as the web-exposed offsets are with FractionalScrollOffsets off,
-// Chrome's default. Mirrors SnapScrollOffsetToPhysicalPixels
-// (core/scroll/scroll_types.h:217-220 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 has no device scale
-// factor, so a physical pixel is a CSS pixel. NaN and the infinities pass
-// through.
-func snapScrollOffsetToPhysicalPixels(v float64) float64 {
-	return math.Round(v)
+// roundedScroll returns one axis of a scroll offset in whole pixels
+// (html.ScrollOffset.Rounded), nil for nil.
+func roundedScroll(v *float64) *float64 {
+	if v == nil {
+		return nil
+	}
+	offset := html.ScrollOffset{X: *v}
+	rounded := offset.Rounded().X
+	return &rounded
 }
 
 // scrollFrameTo sets the scroll offset of a document's layout viewport —
@@ -2705,17 +2707,9 @@ func snapScrollOffsetToPhysicalPixels(v float64) float64 {
 // pixels. Mirrors
 // Element::ScrollFrameTo and LocalDOMWindow::scrollTo, which do the same
 // (dom/element.cc:3216-3254; frame/local_dom_window.cc:2000-2066 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); every offset a scrollable
-// area with integer offsets stores is rounded, a relative scroll's too
-// (ScrollableArea::ScrollOffsetChanged, core/scroll/scrollable_area.cc:
-// 617-628, same SHA).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (ctx *domContext) scrollFrameTo(document *html.Node, left, top *float64) {
-	for _, v := range []*float64{left, top} {
-		if v != nil {
-			*v = snapScrollOffsetToPhysicalPixels(*v)
-		}
-	}
-	ctx.setProgrammaticScrollOffset(document, left, top)
+	ctx.setProgrammaticScrollOffset(document, roundedScroll(left), roundedScroll(top))
 }
 
 // viewportScrollOffset is the scroll offset of the layout viewport of
@@ -2724,11 +2718,7 @@ func (ctx *domContext) scrollFrameTo(document *html.Node, left, top *float64) {
 // (ScrollableArea::GetWebExposedScrollOffset, core/scroll/
 // scrollable_area.cc:1453-1461 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (ctx *domContext) viewportScrollOffset(document *html.Node) html.ScrollOffset {
-	offset := ctx.scrollOffset(document)
-	return html.ScrollOffset{
-		X: snapScrollOffsetToPhysicalPixels(offset.X),
-		Y: snapScrollOffsetToPhysicalPixels(offset.Y),
-	}
+	return ctx.scrollOffset(document).Rounded()
 }
 
 // setProgrammaticScrollOffset sets the scroll offset of node's scrollable
@@ -2756,10 +2746,10 @@ func (ctx *domContext) setProgrammaticScrollOffset(node *html.Node, left, top *f
 
 // scrollWithSnap scrolls node's scrollable area from its current offset to
 // the one target gives for it, or to where strategy, given the area's box
-// and that offset, snaps. The offset is stored clamped to the area's range
-// (ScrollableArea::SetProgrammaticScrollOffset). A box-less node has no
-// scrollable area and does not scroll. With no layout updater the requested
-// offset is stored.
+// and that offset, snaps. The offset is stored clamped to the area's range, in
+// whole pixels (ScrollableArea::SetProgrammaticScrollOffset). A box-less node
+// has no scrollable area and does not scroll. With no layout updater the
+// requested offset is stored.
 func (ctx *domContext) scrollWithSnap(node *html.Node, target func(html.ScrollOffset) html.ScrollOffset, strategy func(*layout.Box, html.ScrollOffset) input.SnapSelectionStrategy) {
 	if ctx.updateLayout == nil {
 		node.ScrollOffset = target(node.ScrollOffset)
@@ -2772,7 +2762,7 @@ func (ctx *domContext) scrollWithSnap(node *html.Node, target func(html.ScrollOf
 	offset := target(box.ScrollOffset)
 	snapped, ok := box.SnapOffsetAndSetTarget(strategy(box, offset))
 	if !ok {
-		snapped = box.ClampScrollOffset(offset)
+		snapped = box.ClampAndRoundScrollOffset(offset)
 	}
 	node.ScrollOffset = snapped
 }

@@ -178,6 +178,7 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 	applyStickyOffsets(rootBox, stickyScrollport{})
 	le.lastStyles = computedStyles
 	le.lastNodeBoxes = buildNodeBoxIndex([]*Box{rootBox})
+	updateSnapContainers(doc, le.lastNodeBoxes)
 
 	return []*Box{rootBox}
 }

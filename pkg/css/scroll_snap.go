@@ -40,7 +40,10 @@ func parseScrollPadding(stream *CSSParserTokenStream) (string, bool) {
 
 // computeScrollLength is the computed value of a scroll-margin or a
 // scroll-padding longhand: its lengths in px
-// (StyleBuilderConverter::ConvertComputedLength and ConvertLengthOrAuto).
+// (StyleBuilderConverter::ConvertComputedLength, core/css/resolver/
+// style_builder_converter.h:478, and ConvertLengthOrAuto,
+// style_builder_converter.cc:2123 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func computeScrollLength(style *Style, value string) string {
 	computed, _ := computeLengthComponents(style, value, nil)
 	return computed

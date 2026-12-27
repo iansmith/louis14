@@ -39,7 +39,9 @@ func (d *DeclarationResult) serializeShorthand(property string) string {
 }
 
 // SerializeShorthand serializes property from its longhands' values, "" when
-// they are no value of it (StylePropertySerializer::SerializeShorthand).
+// they are no value of it (StylePropertySerializer::SerializeShorthand,
+// core/css/style_property_serializer.cc:587 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func SerializeShorthand(property string, longhandValue func(longhand string) string) string {
 	d := newDeclarationResult()
 	for _, longhand := range shorthandLonghands[property] {

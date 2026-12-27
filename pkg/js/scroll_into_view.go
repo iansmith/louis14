@@ -238,9 +238,9 @@ func scrollRectToVisible(boxes map[*html.Node]*layout.Box, start *layout.Box, re
 func scrollIntoView(boxes map[*html.Node]*layout.Box, scroller *layout.Box, rect geometry.RectF, params scrollIntoViewParams) (html.ScrollOffset, geometry.RectF) {
 	scrollport := scrollportOf(boxes, scroller)
 	oldX, oldY := layout.ScrolledContentOffset(scroller.ScrollOffset)
-	offset := scroller.ClampScrollOffset(html.ScrollOffset{
-		X: snapScrollOffsetToPhysicalPixels(oldX + scrollDeltaToExpose(params.alignX, scrollport.X(), scrollport.Right(), rect.X(), rect.Right())),
-		Y: snapScrollOffsetToPhysicalPixels(oldY + scrollDeltaToExpose(params.alignY, scrollport.Y(), scrollport.Bottom(), rect.Y(), rect.Bottom())),
+	offset := scroller.ClampAndRoundScrollOffset(html.ScrollOffset{
+		X: oldX + scrollDeltaToExpose(params.alignX, scrollport.X(), scrollport.Right(), rect.X(), rect.Right()),
+		Y: oldY + scrollDeltaToExpose(params.alignY, scrollport.Y(), scrollport.Bottom(), rect.Y(), rect.Bottom()),
 	})
 	newX, newY := layout.ScrolledContentOffset(offset)
 	rect.Origin.X -= newX - oldX

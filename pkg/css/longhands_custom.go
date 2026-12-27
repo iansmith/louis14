@@ -79,7 +79,7 @@ func parseDeclaredLonghand(property, value string) (string, bool) {
 	// env() is substituted here, louis14's values being the same for every
 	// element. As with any substitution, a result that does not parse is
 	// invalid at computed-value time: the property is unset.
-	env := containsEnvFunction(value)
+	env := ContainsEnvFunction(value)
 	if env {
 		value = resolveEnvValue(value)
 	}

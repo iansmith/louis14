@@ -185,10 +185,11 @@ func (a *PaintLayerScrollableArea) ClampScrollOffset(offset html.ScrollOffset) h
 	return clampScrollOffset(offset, a.MinimumScrollOffset(), a.MaximumScrollOffset())
 }
 
-// ClampScrollOffset clamps offset into the box's scroll range, as
-// PaintLayerScrollableArea.ClampScrollOffset does.
-func (b *Box) ClampScrollOffset(offset html.ScrollOffset) html.ScrollOffset {
-	return clampScrollOffset(offset, b.MinimumScrollOffset, b.MaximumScrollOffset)
+// ClampAndRoundScrollOffset returns offset as the box's scrollable area stores
+// it: clamped into the scroll range, then in whole pixels
+// (html.ScrollOffset.Rounded).
+func (b *Box) ClampAndRoundScrollOffset(offset html.ScrollOffset) html.ScrollOffset {
+	return clampScrollOffset(offset, b.MinimumScrollOffset, b.MaximumScrollOffset).Rounded()
 }
 
 func clampScrollOffset(offset, lo, hi html.ScrollOffset) html.ScrollOffset {
@@ -261,7 +262,9 @@ func (b *Box) ScrollOffsetToPosition(offset html.ScrollOffset) geometry.PointF {
 }
 
 // scrollPositionToOffset is the inverse of ScrollOffsetToPosition
-// (ScrollableArea::ScrollPositionToOffset).
+// (PaintLayerScrollableArea::ScrollPositionToOffset, core/paint/
+// paint_layer_scrollable_area.h:320-323 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (b *Box) scrollPositionToOffset(position geometry.PointF) html.ScrollOffset {
 	return html.ScrollOffset{X: position.X + b.MinimumScrollOffset.X, Y: position.Y + b.MinimumScrollOffset.Y}
 }

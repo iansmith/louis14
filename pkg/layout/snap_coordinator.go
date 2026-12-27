@@ -1,7 +1,6 @@
 package layout
 
 import (
-	"math"
 	"slices"
 	"strings"
 
@@ -262,9 +261,13 @@ func (a *PaintLayerScrollableArea) snapAfterLayout(box *Box) {
 	if node == nil {
 		return
 	}
-	old := node.SnapContainerData
-	node.SnapContainerData = a.newSnapContainerData(old)
-	if node.SnapContainerData == nil || node.SnapContainerData.Equal(old) {
+	old, data := node.SnapContainerData, a.newSnapContainerData(node.SnapContainerData)
+	node.SnapContainerData = data
+	if data == nil {
+		return
+	}
+	updateFocusDataForSnapAreas(old, data)
+	if data.Equal(old) {
 		return
 	}
 	position := box.ScrollOffsetToPosition(box.ScrollOffset)
@@ -274,17 +277,51 @@ func (a *PaintLayerScrollableArea) snapAfterLayout(box *Box) {
 	}
 }
 
+// updateFocusDataForSnapAreas gives the areas of old, a container's data
+// before a layout or nil, the focus of those of data, its data now, so that a
+// change of the focus alone is no change of the data. Blink does so as the
+// focus changes (PaintLayerScrollableArea::UpdateFocusDataForSnapAreas,
+// core/paint/paint_layer_scrollable_area.cc:2068-2093, from
+// Element::SetHasFocusWithinUpToAncestor, core/dom/element.cc:9455 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). If the areas are not the same
+// ones the data differs anyway.
+func updateFocusDataForSnapAreas(old, data *input.SnapContainerData) {
+	if old == nil || len(old.SnapAreaList) != len(data.SnapAreaList) {
+		return
+	}
+	for i := range old.SnapAreaList {
+		old.SnapAreaList[i].HasFocusWithin = data.SnapAreaList[i].HasFocusWithin
+	}
+}
+
+// updateSnapContainers brings doc.SnapContainers up to date after a layout
+// with boxes, and clears the snap data of a node that has no scroll container
+// in it: Blink's data is the scrollable area's, which ends with the
+// LayoutObject or its overflow clip (PaintLayer::UpdateScrollableArea,
+// core/paint/paint_layer.cc:907 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func updateSnapContainers(doc *html.Document, boxes map[*html.Node]*Box) {
+	for _, node := range doc.SnapContainers {
+		if box := boxes[node]; box == nil || !box.IsScrollContainer() {
+			node.SnapContainerData = nil
+		}
+	}
+	doc.SnapContainers = nil
+	for node := range boxes {
+		if node.SnapContainerData != nil {
+			doc.SnapContainers = append(doc.SnapContainers, node)
+		}
+	}
+}
+
 // SnapOffsetAndSetTarget returns the scroll offset strategy snaps the box
 // to, and records what it snaps to. ok is false if it does not snap. Mirrors
 // PaintLayerScrollableArea::GetSnapPositionAndSetTarget
 // (core/paint/paint_layer_scrollable_area.cc:2124 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). The offset is one a scrollable
-// area stores: in range and whole pixels (ScrollableArea::
-// ScrollOffsetChanged, core/scroll/scrollable_area.cc, same SHA). A box that
-// is no scroll container has no area; its node may still have the data of a
-// layout in which it was one.
+// area stores: in range and whole pixels.
 func (b *Box) SnapOffsetAndSetTarget(strategy input.SnapSelectionStrategy) (offset html.ScrollOffset, ok bool) {
-	if b.Node == nil || !b.IsScrollContainer() {
+	if b.Node == nil {
 		return html.ScrollOffset{}, false
 	}
 	data := b.Node.SnapContainerData
@@ -296,6 +333,5 @@ func (b *Box) SnapOffsetAndSetTarget(strategy input.SnapSelectionStrategy) (offs
 	if !snap.Found {
 		return html.ScrollOffset{}, false
 	}
-	offset = b.scrollPositionToOffset(snap.Position)
-	return b.ClampScrollOffset(html.ScrollOffset{X: math.Round(offset.X), Y: math.Round(offset.Y)}), true
+	return b.ClampAndRoundScrollOffset(b.scrollPositionToOffset(snap.Position)), true
 }

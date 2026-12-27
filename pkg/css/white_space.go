@@ -109,7 +109,7 @@ func isWrappingShorthand(property string) bool {
 // alone names both longhands; any other value, and every text-wrap one, is
 // consumed by the longhands.
 func expandWrappingShorthand(style *Style, property, value string) {
-	if containsEnvFunction(value) {
+	if ContainsEnvFunction(value) {
 		// As parseDeclaredLonghand: what env() gives that does not parse
 		// leaves the longhands unset.
 		setLonghandsToCSSWideKeyword(style, "unset", shorthandLonghands[property])

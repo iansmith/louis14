@@ -68,9 +68,10 @@ func TestElementOffsetGeometry(t *testing.T) {
 // locations, while louis14's boxes inside a scroller are translated by its
 // floored scroll offset (LayoutBox::ScrolledContentOffset, layout_box.cc:
 // 1781-1787 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which is added
-// back; a fractional scrollTop included.
+// back. A fractional scrollTop is a whole pixel when it is read: Chrome 159
+// (feb46ee808abee961e9321277b70b55697d3f8ad) gives 41 for 40.5.
 func TestElementOffsetIgnoresScroll(t *testing.T) {
-	for _, scroll := range []string{"40", "40.5"} {
+	for scroll, want := range map[string]string{"40": "40", "40.5": "41"} {
 		t.Run(scroll, func(t *testing.T) {
 			runWithLayout(t, `<!DOCTYPE html><body style="margin:0">
 <div id="sc" style="position:relative;overflow:auto;width:100px;height:100px">
@@ -78,7 +79,7 @@ func TestElementOffsetIgnoresScroll(t *testing.T) {
 </body>`, `
 				var sc = document.getElementById("sc"), child = document.getElementById("child");
 				sc.scrollTop = `+scroll+`;
-				if (sc.scrollTop !== `+scroll+`) throw new Error("scrollTop = " + sc.scrollTop);
+				if (sc.scrollTop !== `+want+`) throw new Error("scrollTop = " + sc.scrollTop);
 				if (child.offsetTop !== 50) throw new Error("offsetTop = " + child.offsetTop);
 			`)
 		})

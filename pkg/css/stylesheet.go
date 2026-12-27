@@ -3639,7 +3639,7 @@ func isSupportedDeclaration(property, value string) bool {
 	// ParseValueStart, core/css/parser/css_property_parser.cc:135-232 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b: ParseCSSWideKeyword, then
 	// an unparsed declaration when the value holds a reference).
-	if isDeferredOrCSSWideValue(value) || containsEnvFunction(value) {
+	if isDeferredOrCSSWideValue(value) || ContainsEnvFunction(value) {
 		return true
 	}
 	if !supportsOnlyValueCheck(ResolveCSSPropertyID(strings.ToLower(property)), value) {
@@ -3675,8 +3675,8 @@ func supportsOnlyValueCheck(property, value string) bool {
 	return true
 }
 
-// containsEnvFunction reports whether s holds an env() function token.
-func containsEnvFunction(s string) bool {
+// ContainsEnvFunction reports whether s holds an env() function token.
+func ContainsEnvFunction(s string) bool {
 	lower := strings.ToLower(s)
 	for i := 0; ; {
 		j := strings.Index(lower[i:], "env(")
@@ -5013,8 +5013,17 @@ func (d *DeclarationResult) SetDeclaration(property, value string) bool {
 }
 
 // SpecifiedValue returns the text of property set to value, as CSSOM reads it
-// back, false when value is not one valid value of it.
+// back, false when value is not one valid value of it. A value with an env() is
+// kept as written, as one with a var() is: what is substituted for it is not
+// checked. A declaration block here holds what env() gave
+// (parseDeclaredLonghand), so it cannot answer that.
 func SpecifiedValue(property, value string) (string, bool) {
+	if ContainsEnvFunction(value) {
+		value = strings.TrimSpace(StripComments(value))
+		stream := NewCSSParserTokenStream(value)
+		_, ok := consumeUnparsedValue(stream, !isCustomProperty(property), EOFToken)
+		return value, ok && stream.AtEnd()
+	}
 	d := newDeclarationResult()
 	if !d.SetDeclaration(property, value) {
 		return "", false
