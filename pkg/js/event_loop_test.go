@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"louis14/pkg/html"
-
-	"github.com/dop251/goja"
 )
 
 // LOU-1082: script runs in an event loop in virtual time. Timers are tasks
@@ -984,10 +982,7 @@ func TestReadyStateIdiomWaitsForDOMContentLoaded(t *testing.T) {
 func TestExceptionInAToStringOrAGetterIsTheTasksError(t *testing.T) {
 	for how, isReported := range map[string]func(err error) bool{
 		"thrower": func(err error) bool { return err != nil && strings.Contains(err.Error(), "thrown in there") },
-		"endless": func(err error) bool {
-			var overflow *goja.StackOverflowError
-			return errors.As(err, &overflow)
-		},
+		"endless": isStackOverflow,
 	} {
 		for name, script := range map[string]string{
 			"timer handler's toString": `setTimeout({ toString: fail }, 0);`,
