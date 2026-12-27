@@ -192,7 +192,8 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An offset inside a
 		// grapheme moves to its end for the caret's width below too: Blink's
 		// canonical position is never inside one (InRenderedText,
-		// core/editing/visible_units.cc:524-547 @ the same commit).
+		// core/editing/visible_units.cc:524-547 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		clusterEnds := text.GraphemeClusterEnds(tb.Text)
 		local = adjustOffsetMidCluster(clusterEnds, local, adjustMidClusterToEnd)
 		caretLeft = tb.TextShapeResult.CaretPositionForOffset(local, clusterEnds)
