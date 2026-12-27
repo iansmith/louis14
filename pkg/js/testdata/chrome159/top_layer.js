@@ -69,6 +69,20 @@ test("overlay is not inherited", function () {
 		return getComputedStyle(e).display;
 	});
 });
+["relative", "fixed"].forEach(function (position) {
+	test("position: " + position + " on the document element", function () {
+		var root = document.documentElement;
+		root.setAttribute("popover", "manual");
+		root.setAttribute("style", "display: flex; position: " + position);
+		root.showPopover();
+		var shown = state(root);
+		root.hidePopover();
+		var result = shown + " / " + getComputedStyle(root).overlay;
+		root.removeAttribute("popover");
+		root.removeAttribute("style");
+		return result;
+	});
+});
 test("in a display: none parent", function () {
 	host.style.display = "none";
 	var e = add();

@@ -231,6 +231,31 @@ func TestTopLayer_BodyPropagatesToViewport(t *testing.T) {
 	})
 }
 
+// TestTopLayer_DocumentElement — a document element in the top layer has a
+// ::backdrop as any other element there (Element::CanGeneratePseudoElement,
+// core/dom/element.cc:11900-11917 @ feb46ee808abee961e9321277b70b55697d3f8ad),
+// which paints above it.
+func TestTopLayer_DocumentElement(t *testing.T) {
+	const (
+		style   = `html::backdrop { background: #0f0; left: 100px } #p { margin: 0; left: 200px; top: 50px; background: #00f }`
+		root    = `var html = document.documentElement; html.setAttribute('popover', 'manual'); `
+		inFrame = `<style>` + style + `</style><div id='p' popover='manual' style='border:0;width:100px;height:100px'></div>` +
+			`<script>` + root + `html.showPopover(); p.showPopover()</script>`
+	)
+	noBackdrop := []topLayerPixel{{50, 250, topLayerWhite}, {150, 250, topLayerWhite}}
+	backdrop := []topLayerPixel{{50, 250, topLayerRed}, {150, 250, topLayerGreen}, {380, 280, topLayerGreen}}
+	runTopLayerCases(t, []topLayerCase{
+		{"below the popover shown after it", style, ``, root + `html.showPopover(); p.showPopover();`,
+			append(backdrop, topLayerPixel{225, 75, topLayerBlue})},
+		{"above the popover shown before it", style, ``, root + `p.showPopover(); html.showPopover();`,
+			append(backdrop, topLayerPixel{225, 75, topLayerGreen})},
+		{"hidden again", style, ``, root + `html.showPopover(); html.offsetWidth; html.hidePopover();`, noBackdrop},
+		{"display: none", style + ` html { display: none }`, ``, root + `html.showPopover();`, noBackdrop},
+		{"in a frame", ``, topLayerFrame(`background:#f00`, inFrame), `;`,
+			append(backdrop, topLayerPixel{225, 75, topLayerBlue}, topLayerPixel{410, 250, topLayerWhite})},
+	})
+}
+
 // TestTopLayer_Focus — what is painted for the focus asks the view of the
 // element in the top layer (LayoutObject::View, core/layout/
 // layout_object.h:1693 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
