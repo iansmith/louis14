@@ -155,12 +155,13 @@ func TestFrameCaret_Paint(t *testing.T) {
 // selection is in the control (Range.TextControl). Mirrors
 // FrameCaret::ShouldShowCaret (core/editing/frame_caret.cc:320-353 @
 // feb46ee808abee961e9321277b70b55697d3f8ad) and
-// FrameSelection::SelectionHasFocus (core/editing/frame_selection.cc:731-756):
-// the control must be enabled and itself have the focus. A readonly control's
-// text is not editable, so its caret is a bar whatever caret-shape says, in
-// the text's color (CaretDisplayItemClient::UpdateStyleAndLayoutIfNeeded,
-// core/editing/caret_display_item_client.cc:250-257). Chrome 159 paints the
-// same.
+// FrameSelection::SelectionHasFocus (core/editing/frame_selection.cc:731-756
+// @ feb46ee808abee961e9321277b70b55697d3f8ad): the control must be enabled
+// and itself have the focus. A readonly control's text is not editable, so its
+// caret is a bar whatever caret-shape says, in the text's color
+// (CaretDisplayItemClient::UpdateStyleAndLayoutIfNeeded,
+// core/editing/caret_display_item_client.cc:250-257 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Chrome 159 paints the same.
 func TestFrameCaret_TextArea(t *testing.T) {
 	const base = `<!doctype html><style>body{margin:0;background:white}textarea{display:block;margin:0;border:0;padding:0;resize:none;width:300px;height:100px;font:100px/1 Ahem;color:black;outline:none;caret-animation:manual}</style>`
 	const block = `style="caret-shape:block;caret-color:lime" `

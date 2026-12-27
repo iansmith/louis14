@@ -1,6 +1,10 @@
 package html
 
-import "strings"
+import (
+	"strings"
+
+	"louis14/pkg/wtf"
+)
 
 // InputTypeName returns the state of an <input>'s type attribute as its
 // keyword. A missing or unknown value is the Text state. Mirrors
@@ -103,16 +107,19 @@ func isFocusableFormControl(control *Node) bool {
 }
 
 // SetTextAreaValue replaces a <textarea>'s text with value. Mirrors
-// HTMLTextAreaElement::setValueForBinding, whose SetValueCommon returns for
-// the value the control already has and, with kSetSelectionToEnd, ends in
-// SetSelectionRange(end, end) (core/html/forms/html_text_area_element.cc:
-// 639-642, 678-681 @ feb46ee808abee961e9321277b70b55697d3f8ad): a focused
-// control gets the caret at the end of the new value; an unfocused one only
-// caches it (text_control_element.cc:623-692). louis14 keeps the value as the
+// HTMLTextAreaElement::setValueForBinding, whose SetValueCommon makes the
+// line endings LF, returns for the value the control already has and, with
+// kSetSelectionToEnd, ends in SetSelectionRange(end, end) (core/html/forms/
+// html_text_area_element.cc:628-642, 678-681 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): a focused control gets the caret
+// at the end of the new value; an unfocused one only caches it
+// (text_control_element.cc:623-692 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). louis14 keeps the value as the
 // textarea's children, as it has no inner editor; the dirty flag and the
 // cached range are not ported. A selection still in an unfocused control
 // stands for the cache: it moves to the end too.
 func (d *Document) SetTextAreaValue(textarea *Node, value string) {
+	value = wtf.NormalizeLineEndingsToLF(value)
 	if value == textarea.TextFromChildren() {
 		return
 	}

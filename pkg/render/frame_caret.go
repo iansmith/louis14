@@ -75,7 +75,8 @@ func (r *Renderer) updateFrameCaret() {
 // focused (frame_selection.cc:753-756 @
 // feb46ee808abee961e9321277b70b55697d3f8ad), readonly included but not
 // disabled (EnclosingCaretNavigableTextControl, editing_utilities.cc:
-// 1910-1920). Other text controls do not render their value yet.
+// 1910-1920 @ feb46ee808abee961e9321277b70b55697d3f8ad). Other text controls
+// do not render their value yet.
 func (r *Renderer) shouldShowCaret(sel *html.Range) bool {
 	if control := sel.TextControl; control != nil {
 		return control == r.focusedElement && control.HasHTMLTagName("textarea") &&
