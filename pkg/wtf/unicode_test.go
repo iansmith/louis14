@@ -41,6 +41,17 @@ func TestUnicodeData(t *testing.T) {
 			t.Errorf("%U is a letter", c)
 		}
 	}
+	// General category M: Mn, Mc and Me. U+0897 is new in Unicode 16.
+	for _, c := range []rune{0x0301, 0x0903, 0x20dd, 0x0897, 0x3099, 0xe0100} {
+		if !IsGcMark(c) {
+			t.Errorf("%U is not a mark", c)
+		}
+	}
+	for _, c := range []rune{'a', ' ', 0x02b0, 0x309b, 0x3042} {
+		if IsGcMark(c) {
+			t.Errorf("%U is a mark", c)
+		}
+	}
 	// ustrcase_isLNS: letters but uncased modifier letters, numbers,
 	// symbols and private use characters.
 	for _, c := range []rune{'a', '1', '+', 0xe000, 0x02b0, 0x2160} {
