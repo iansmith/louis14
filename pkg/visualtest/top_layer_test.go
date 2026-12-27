@@ -7,10 +7,11 @@ import (
 )
 
 var (
-	topLayerWhite = color.RGBA{255, 255, 255, 255}
-	topLayerRed   = color.RGBA{255, 0, 0, 255}
-	topLayerGreen = color.RGBA{0, 255, 0, 255}
-	topLayerBlue  = color.RGBA{0, 0, 255, 255}
+	topLayerWhite  = color.RGBA{255, 255, 255, 255}
+	topLayerRed    = color.RGBA{255, 0, 0, 255}
+	topLayerGreen  = color.RGBA{0, 255, 0, 255}
+	topLayerBlue   = color.RGBA{0, 0, 255, 255}
+	topLayerYellow = color.RGBA{255, 255, 0, 255}
 )
 
 // topLayerPixel is the colour Chrome 159 (feb46ee808abee961e9321277b70b55697d3f8ad)
@@ -151,7 +152,6 @@ func TestTopLayer_PaintOrder(t *testing.T) {
 // its parent in the DOM or <html>. The view of a frame is a group for blending;
 // the main document's blends with the canvas.
 func TestTopLayer_PropertyTrees(t *testing.T) {
-	yellow := color.RGBA{255, 255, 0, 255}
 	const (
 		framePopover = `<style>[popover]{width:100px;height:100px;border:0;padding:0;margin:0;background:#f00}#p::backdrop{background:#0f0}</style><div id=p popover=manual></div><script>p.showPopover()</script>`
 		scrolledPage = `body { height: 3000px; margin: 0 } #p { margin: 0 } #q { position: absolute; margin: 0; inset: 600px auto auto 200px; background: #00f }`
@@ -181,7 +181,7 @@ func TestTopLayer_PropertyTrees(t *testing.T) {
 			`<div style="position:fixed;inset:0;z-index:99;background:#00f"></div>` + topLayerPopover, ``,
 			[]topLayerPixel{{10, 10, topLayerGreen}, {390, 390, topLayerRed}}},
 		{"blending with the canvas", `#p { margin: 0; background: #00f; mix-blend-mode: difference }`, ``, ``,
-			[]topLayerPixel{{50, 50, yellow}, {300, 300, topLayerWhite}}},
+			[]topLayerPixel{{50, 50, topLayerYellow}, {300, 300, topLayerWhite}}},
 		{"blending in a frame", ``,
 			topLayerFrame(``, framePopover+`<style>#p{background:#00f;mix-blend-mode:difference}#p::backdrop{background:none}</style>`),
 			`;`,
@@ -253,6 +253,38 @@ func TestTopLayer_DocumentElement(t *testing.T) {
 		{"display: none", style + ` html { display: none }`, ``, root + `html.showPopover();`, noBackdrop},
 		{"in a frame", ``, topLayerFrame(`background:#f00`, inFrame), `;`,
 			append(backdrop, topLayerPixel{225, 75, topLayerBlue}, topLayerPixel{410, 250, topLayerWhite})},
+	})
+}
+
+// TestRootElementGroup_CanvasBackground — the canvas background is inside the
+// document element's effect and covers the view, however short the element is
+// (ViewPainter::PaintBoxDecorationBackground, core/paint/view_painter.cc:170-188
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a blended descendant, which
+// makes the element an isolated group, does not cut it off.
+func TestRootElementGroup_CanvasBackground(t *testing.T) {
+	const (
+		canvas  = `background:#ff0`
+		style   = `html { ` + canvas + ` } body { margin: 0 } `
+		blended = `<div style='height:100px;background:#fff;mix-blend-mode:difference'></div>`
+		// covering lets the canvas show inside its border.
+		covering  = `<div id='p' popover='manual' style='inset:0;box-sizing:border-box;width:auto;height:auto;margin:0;padding:0;border:10px solid #f00;background:none'></div>`
+		showInDoc = `<script>p.showPopover()</script>`
+	)
+	page := []topLayerPixel{{50, 50, topLayerBlue}, {50, 150, topLayerYellow}, {700, 550, topLayerYellow}}
+	frame := []topLayerPixel{{50, 50, topLayerBlue}, {50, 150, topLayerYellow}, {350, 250, topLayerYellow}, {450, 150, topLayerWhite}}
+	runTopLayerCases(t, []topLayerCase{
+		{"no popover", style, blended, `;`, page},
+		{"below a popover that covers the viewport", style, blended + covering, ``,
+			append(page, topLayerPixel{5, 300, topLayerRed})},
+		{"no popover, in a frame", ``, topLayerFrame(canvas, blended), `;`, frame},
+		{"below a popover that covers the viewport, in a frame", ``, topLayerFrame(canvas, blended+covering+showInDoc), `;`,
+			append(frame, topLayerPixel{5, 150, topLayerRed})},
+		{"transform on html", style + `html { transform: translate(30px, 40px) }`, blended, `;`,
+			[]topLayerPixel{{50, 20, topLayerYellow}, {15, 90, topLayerYellow}, {50, 130, topLayerBlue}, {50, 160, topLayerYellow}, {700, 550, topLayerYellow}}},
+		{"scrollbar gutters", style + `html { scrollbar-gutter: stable both-edges }`, blended, `;`,
+			append(page, topLayerPixel{5, 300, topLayerYellow}, topLayerPixel{795, 300, topLayerYellow})},
+		{"in a scrolled frame", ``, topLayerFrame(canvas+`;margin-bottom:2000px`, blended+`<script>scrollTo(0,60)</script>`), `;`,
+			[]topLayerPixel{{50, 20, topLayerBlue}, {50, 60, topLayerYellow}, {350, 250, topLayerYellow}, {450, 150, topLayerWhite}}},
 	})
 }
 
