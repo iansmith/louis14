@@ -319,6 +319,24 @@ func TestFont_ShapeSpace(t *testing.T) {
 	}
 }
 
+// ShapeSpace takes the first font of the list that has a glyph for the space,
+// where FontPathForCharacter names one without (FontFallbackList::
+// PrimarySimpleFontDataForTabSize, platform/fonts/font_fallback_list.h:104-113 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A space of a font without one is
+// as wide as its .notdef, here an em.
+func TestFont_ShapeSpaceOfFirstFontWithSpace(t *testing.T) {
+	fr := NewFontRegistry()
+	fancy := registerTestFace(t, fr, "LOU1313-Fancy", "FontWithFancyFeatures.otf", fetchCSSFontsFont)
+	font := newTestFont(configWithRegistry(fr), "LOU1313-Fancy, Liberation Serif")
+	if got := font.FontPathForCharacter(' '); got != fancy || GlyphForCharacter(got, 16, ' ') != 0 {
+		t.Fatalf("test premise: the primary font is %s, want %s, without a space", got, fancy)
+	}
+	got := font.ShapeSpace(FontDescription{Size: 16})
+	if path := bundled("LiberationSerif-Regular.ttf"); got.Runs[0].FontPath != path || got.Width != 4 {
+		t.Errorf("a space of %s, %v wide; want one of %s, 4 wide", got.Runs[0].FontPath, got.Width, path)
+	}
+}
+
 // The space of a font that cannot be opened has the width that all its
 // characters are taken to have.
 func TestFont_ShapeSpaceOfUnopenedFont(t *testing.T) {

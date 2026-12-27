@@ -163,6 +163,26 @@ func TestLinesNotBalancedByBisection(t *testing.T) {
 	})
 }
 
+// TestBalanceEstimateOfFontWithoutSpace checks that the lines are estimated with
+// the first font of the list although it has no space, by its .notdef, where the
+// stops of tabs are another font's (ParagraphLineBreaker::
+// AttemptParagraphBalancing, core/layout/inline/paragraph_line_breaker.cc:193-194
+// @ feb46ee808abee961e9321277b70b55697d3f8ad). In Chrome 159 the longest text that
+// is balanced has 72 characters, 12 lines of 6 .notdef glyphs in 60px.
+func TestBalanceEstimateOfFontWithoutSpace(t *testing.T) {
+	const content = "AAA BB CC"
+	for length, want := range map[int]string{
+		72: "60x20 |0:@0AAA |10:@0BB@23CC",
+		73: "60x20 |0:@0AAA@33BB |10:@0CC",
+	} {
+		page := ahemBlockPage("width:60px;font:10px/1 LOU1313F,'Liberation Serif';text-wrap:balance",
+			linePositionNotation.Replace(scoreLineBreakOff+content+strings.Repeat(rightToLeftMark, length-len(content))+"</span>"))
+		if got := linePositions(findBoxByID(layoutWithFontFaces(t, fontWithoutSpace, page), "m")); got != want {
+			t.Errorf("%d characters:\n got %s\nwant %s", length, got, want)
+		}
+	}
+}
+
 // TestNestedBalancedAtomicInlinesLaidOutOnce checks that balancing a paragraph
 // does not lay out its atomic inlines again for every width it tries: the layouts
 // would multiply at every level of nested ones. In Blink the layout cache of the
