@@ -300,3 +300,50 @@ func TestTextAutoSpace_IntrinsicSizes(t *testing.T) {
 		}
 	}
 }
+
+// Under text-fit the gaps scale with the text, also on a line with a
+// letter-spacing, whose text is shaped again. The heights of the block are those
+// of Chrome 159.
+func TestTextAutoSpace_TextFit(t *testing.T) {
+	const twoLines = "ab漢ab\n漢a"
+	for _, c := range []struct{ name, style, content, want string }{
+		{"consistent", "text-fit:grow consistent", twoLines, "45.69"},
+		{"per line", "text-fit:grow per-line-all", twoLines, "79.31"},
+		{"shrink", "text-fit:shrink per-line-all;width:30px", twoLines, "15.70"},
+		{"consistent, letter-spacing", "text-fit:grow consistent;letter-spacing:1px", twoLines, "43.78"},
+		{"per line, letter-spacing", "text-fit:grow per-line-all;letter-spacing:1px", twoLines, "77.41"},
+		{"shrink, letter-spacing", "text-fit:shrink per-line-all;width:30px;letter-spacing:1px", twoLines, "14.75"},
+		{"letter-spacing on a part of the line", "text-fit:grow consistent;letter-spacing:1px", `漢ab<b style="font-weight:400;letter-spacing:0">c</b>`, "29.05"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			page := ahemBlockPage("width:120px;white-space:pre;text-autospace:normal;"+c.style, c.content)
+			got := describeLayout(t, page, func(m *Box) string { return fmt.Sprintf("%.2f", m.Height) })
+			if got != c.want {
+				t.Errorf("height %s, want %s", got, c.want)
+			}
+		})
+	}
+}
+
+// The assertions of the WPT css-text/text-fit/text-autospace.html, a script test
+// that no runner here runs: with gaps too the last letter, which has no
+// letter-spacing, ends at the right edge, and it is smaller than without gaps.
+func TestTextAutoSpace_TextFitLastLetter(t *testing.T) {
+	for _, fit := range []string{"grow", "grow per-line-all"} {
+		t.Run(fit, func(t *testing.T) {
+			lastLetter := func(autospace string) *Box {
+				page := `<!DOCTYPE html><html lang="ja"><body style="margin:0">` +
+					`<div style="white-space:pre;width:400px;letter-spacing:1px;text-fit:` + fit + `;text-autospace:` + autospace + `">` +
+					`高輪Gatewa<span id="m" style="letter-spacing:0">y</span></div>`
+				return findBoxByID(layoutRootTestHTML(t, page), "m")
+			}
+			got, without := lastLetter("normal"), lastLetter("no-autospace")
+			if right := got.X + got.Width; right < 398 || right > 400 {
+				t.Errorf("the last letter ends at %g, want 399±1", right)
+			}
+			if got.Height == without.Height {
+				t.Errorf("the last letter is %g high with and without gaps", got.Height)
+			}
+		})
+	}
+}
