@@ -433,7 +433,9 @@ func toUnrestrictedDouble(vm *goja.Runtime, context string, v goja.Value) float6
 // for some errors of its own, with the error's object for that of an object
 // that does not become a primitive value (V8's kCannotConvertToPrimitive,
 // src/common/message-template.h:76 @ v8 f2f87d77), and with a *goja.Exception
-// for what a function of script's throws.
+// for what a function of script's throws. A built-in that the conversion calls
+// (the toString of an array with such an object in it) panics as the
+// conversion does, and so gets the context too, which in Chrome it does not.
 func addConversionContext(vm *goja.Runtime, context string) {
 	const noPrimitive = "Cannot convert object to primitive value"
 	thrown := recover()
