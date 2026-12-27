@@ -2392,6 +2392,7 @@ func resolvePseudoInheritKeyword(finalStyle *Style, parentStyles []*Style) {
 		if !isInheritKeyword(value) || logicalLonghandStorageKeys[property] != "" {
 			continue
 		}
+		finalStyle.setExplicitInheritance(property, true)
 		if !inheritProperty(finalStyle, parent, property) {
 			delete(finalStyle.Properties, property)
 		}

@@ -2503,7 +2503,8 @@ func newFirstLineStyleResolver(firstLineStyle, containerStyle *css.Style, fonts 
 // parent's only what it inherits, and its text takes the box's
 // (blink::LayoutObject::FirstLineStyleWithoutFallback, core/layout/
 // layout_object.cc:4384-4407 and :4324-4328 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The other non-inherited
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a background declared
+// `inherit` is taken by inheritFirstLineBackground. The other non-inherited
 // ::first-line properties (text-decoration, opacity) are still merged into
 // the styles of the boxes, which louis14 paints them from.
 func (f *firstLineStyleResolver) open(style *css.Style) {
@@ -2531,7 +2532,41 @@ func (f *firstLineStyleResolver) open(style *css.Style) {
 		}
 	}
 	firstLine := mergeFirstLineStyleExcept(style, f.firstLineStyle, top.firstLine, blocked, declared, f.fonts)
+	parent := top.firstLine
+	if len(f.stack) == 1 {
+		// The parent is the ::first-line box, which does not inherit the
+		// container's background.
+		parent = f.firstLineStyle
+	}
+	firstLine = inheritFirstLineBackground(style, firstLine, parent)
 	f.stack = append(f.stack, firstLineFrame{style: style, firstLine: firstLine, blocked: blocked})
+}
+
+// inheritFirstLineBackground returns firstLine, the first-line style of an
+// inline box with style, with the background properties that style declares
+// `inherit` taken from parent, its parent's first-line style.
+//
+// Blink resolves the box's style again against parent
+// (kPseudoIdFirstLineInherited: LayoutObject::FirstLineStyleWithoutFallback,
+// core/layout/layout_object.cc:4389-4408, and
+// Element::StyleForPseudoElement, core/dom/element.cc:11252-11265, @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which gives `inherit` parent's
+// value. Reading the keyword that the cascade recorded stands in for that.
+func inheritFirstLineBackground(style, firstLine, parent *css.Style) *css.Style {
+	for _, p := range firstLineAllowedProperties {
+		if !strings.HasPrefix(p, "background") || !style.InheritsExplicitly(p) {
+			continue
+		}
+		if firstLine == style {
+			firstLine = style.Clone()
+		}
+		if value, ok := parent.Properties[p]; ok {
+			firstLine.Properties[p] = value
+		} else {
+			delete(firstLine.Properties, p)
+		}
+	}
+	return firstLine
 }
 
 // visit takes the next item in document order, opens or closes its frame,

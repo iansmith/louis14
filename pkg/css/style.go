@@ -587,6 +587,15 @@ func (s *Style) Get(property string) (string, bool) {
 	return val, ok
 }
 
+// InheritsExplicitly reports whether the element has its value of the
+// physical longhand property from the `inherit` keyword: the cascaded value is
+// the keyword (explicitInheritance), and no animation or transition gives
+// another one.
+func (s *Style) InheritsExplicitly(property string) bool {
+	return s.explicitInheritance[property] &&
+		s.baseComputedStyleOrThis().Properties[property] == s.Properties[property]
+}
+
 // isResolvedColorValue reports whether the post-substitution value parses as
 // a CSS color or is one of the always-valid keywords. This is the
 // substitution-time complement to isValidColorValue: by this point any
