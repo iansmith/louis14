@@ -1,6 +1,10 @@
 package css
 
-import "louis14/pkg/html"
+import (
+	"strings"
+
+	"louis14/pkg/html"
+)
 
 // This file ports the display adjustments of Blink's StyleAdjuster
 // (core/css/resolver/style_adjuster.cc @
@@ -145,6 +149,7 @@ func AdjustComputedStyle(element *html.Node, style, layoutParentStyle *Style) {
 	// blockified style must not carry it under a non-blockifying parent.
 	style.isInBlockifyingDisplay = false
 	style.isInInlinifyingDisplay = false
+	style.isSpecifiedDisplayWebkitBox = false
 	style.isFieldSetOrMediaElement = isFieldSetOrMediaElement(element)
 	ns := ""
 	if element != nil {
@@ -275,7 +280,10 @@ func AdjustStyleForHTMLElement(element *html.Node, style *Style) {
 // :160-172, which finds that parent by skipping display:contents ancestors
 // as LayoutParentStyle does); an inline box whose
 // writing mode differs from its layout parent's becomes inline-block (CSS
-// Writing Modes 4 §3.1; not for pseudo-elements, element == nil). Not ported:
+// Writing Modes 4 §3.1; not for pseudo-elements, element == nil); and last, a
+// -webkit-box or -webkit-inline-box with a vertical orient and a
+// -webkit-line-clamp becomes a flow-root or an inline-block that HasLineClamp
+// (:850-862 @ feb46ee808abee961e9321277b70b55697d3f8ad). Not ported:
 // SetIsFlexOrGridOrCustomItem and SetIsInsideDisplayIgnoringFloatingChildren
 // (louis14 reads the parent's display at layout time instead) and the
 // input-file / canvas-subtree exceptions.
@@ -300,6 +308,16 @@ func AdjustStyleForDisplay(element *html.Node, style, layoutParentStyle *Style) 
 	if element != nil && style.GetDisplay() == DisplayInline &&
 		IsVerticalWritingMode(style) != parentIsVertical {
 		setDisplay(style, DisplayInlineBlock)
+	}
+	if style.GetLineClamp() != 0 && style.isBoxOrientVertical() {
+		switch style.specifiedDisplay() {
+		case displayWebkitBox:
+			setDisplay(style, DisplayFlowRoot)
+			style.isSpecifiedDisplayWebkitBox = true
+		case displayWebkitInlineBox:
+			setDisplay(style, DisplayInlineBlock)
+			style.isSpecifiedDisplayWebkitBox = true
+		}
 	}
 }
 
@@ -422,8 +440,34 @@ func AdjustStyleForCombinedText(style *Style) {
 	style.Set("text-indent", "0px")
 }
 
+// displayWebkitBox and displayWebkitInlineBox are the display values that
+// GetDisplay reads as flex and inline-flex, but that Blink keeps apart
+// (EDisplay::kWebkitBox and kWebkitInlineBox).
+const (
+	displayWebkitBox       = "-webkit-box"
+	displayWebkitInlineBox = "-webkit-inline-box"
+)
+
+// specifiedDisplay returns the display value of s as it is written.
+func (s *Style) specifiedDisplay() string {
+	val, _ := s.Get("display")
+	return asciiToLower(strings.TrimSpace(val))
+}
+
+// setDisplay sets the display of s to d. A -webkit-box stays one where d is its
+// block or inline equivalent (EquivalentBlockDisplay and
+// EquivalentInlineDisplay, core/css/resolver/style_adjuster.cc:248-356 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func setDisplay(s *Style, d DisplayType) {
-	if s.GetDisplay() != d {
+	if s.GetDisplay() == d {
+		return
+	}
+	switch specified := s.specifiedDisplay(); {
+	case specified == displayWebkitInlineBox && d == DisplayFlex:
+		s.Set("display", displayWebkitBox)
+	case specified == displayWebkitBox && d == DisplayInlineFlex:
+		s.Set("display", displayWebkitInlineBox)
+	default:
 		s.Set("display", string(d))
 	}
 }

@@ -21,9 +21,8 @@ type paragraphLineBreaker struct {
 	// lb is the breaker of the paragraph's lines, at their start. It is not
 	// moved.
 	lb *LineBreaker
-	// linesUntilClamp is the number of lines line-clamp leaves, 0 for no clamp
-	// (LineClampData::LinesUntilClamp, core/layout/line_clamp_data.h:76 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// linesUntilClamp is the number of lines that line-clamp leaves, 0 for no
+	// clamp (lineClampData.linesUntilClamp).
 	linesUntilClamp int
 }
 
@@ -33,27 +32,33 @@ type paragraphLineBreaker struct {
 // bisection is not disabled. An effective zoom is always 1 here, and so the
 // bisection's epsilon 1px.
 //
-// Not mirrored: Blink balances the lines before a clamp that cuts the paragraph,
-// and leaves room for the ellipsis (:158-187). They stay as they are here, since
-// a clamp is only a limit of the block size yet (FlexLayoutAlgorithm.Layout).
+// Where a clamp cuts the paragraph, the lines before it are balanced, up to where
+// the last of them ends. Not ported: the room for the ellipsis (:158-187), which
+// only the feature CSSLineClampLineBreakingEllipsis leaves, off in Chrome 159.
 func (p paragraphLineBreaker) attemptParagraphBalancing(availableWidth layoutunit.LayoutUnit) layoutunit.LayoutUnit {
 	maxLines := maxLinesForBalance
-	if p.linesUntilClamp > 0 && p.linesUntilClamp <= maxLinesForBalance {
+	isClamped := p.linesUntilClamp > 0 && p.linesUntilClamp <= maxLinesForBalance
+	if isClamped {
 		maxLines = p.linesUntilClamp
 	} else if p.isLongerThan(maxLinesForBalance*2, availableWidth) {
 		// "Because this is an estimate, allow it to be `max_lines * 2`."
 		return layoutunit.LayoutUnit{}
 	}
-	numLines, widthSum, finished := p.breakLines(availableWidth, maxLines)
-	if !finished || numLines <= 1 {
+	lines := p.breakLines(availableWidth, maxLines, nil)
+	if lines.status == lineBreakNotApplicable || lines.status == lineBreakMaxLinesExceeded && !isClamped ||
+		lines.numLines <= 1 {
 		return layoutunit.LayoutUnit{}
+	}
+	var stopAt *InlineItemTextIndex
+	if lines.status == lineBreakMaxLinesExceeded {
+		stopAt = &lines.end
 	}
 
 	// "Start the bisect with the minimum value at the average line width, with
 	// 20% buffer for potential edge cases."
-	averageWidth := widthSum.DivInt(numLines)
+	averageWidth := lines.widthSum.DivInt(lines.numLines)
 	lower := layoutunit.FromFloat64Round(float64(float32(averageWidth.Float64()) * .8))
-	return p.bisectAvailableWidth(availableWidth, lower, layoutunit.New(1), numLines)
+	return p.bisectAvailableWidth(availableWidth, lower, layoutunit.New(1), lines.numLines, stopAt)
 }
 
 // isLongerThan estimates, without breaking lines, whether the text takes more
@@ -82,37 +87,58 @@ func (p paragraphLineBreaker) isLongerThan(maxLines int, availableWidth layoutun
 	return false
 }
 
-// breakLines breaks the paragraph into at most maxLines lines of
-// availableWidth. It returns how many there are, and the sum of their widths.
-// finished is false for a paragraph with more lines, or with one that rules
-// out balancing (LineBreakResults::BreakLines, :52-87).
-func (p paragraphLineBreaker) breakLines(availableWidth layoutunit.LayoutUnit, maxLines int) (numLines int, widthSum layoutunit.LayoutUnit, finished bool) {
+// lineBreakStatus is how the lines of a paragraph were broken
+// (LineBreakResults::Status, :33-39).
+type lineBreakStatus int
+
+const (
+	lineBreakFinished lineBreakStatus = iota
+	// lineBreakNotApplicable is a paragraph with a line that rules out balancing.
+	lineBreakNotApplicable
+	lineBreakMaxLinesExceeded
+)
+
+// lineBreakResults is the lines of a paragraph: how many there are, the sum of
+// their widths and where the last ends (LineBreakResults, :22-124).
+type lineBreakResults struct {
+	status   lineBreakStatus
+	numLines int
+	widthSum layoutunit.LayoutUnit
+	end      InlineItemTextIndex
+}
+
+// breakLines breaks the paragraph into at most maxLines lines of availableWidth,
+// up to stopAt if it is not nil (LineBreakResults::BreakLines, :52-87).
+func (p paragraphLineBreaker) breakLines(availableWidth layoutunit.LayoutUnit, maxLines int, stopAt *InlineItemTextIndex) (results lineBreakResults) {
 	lb := p.lb.probe()
 	var line LineInfo
-	for numLines < maxLines {
+	for results.numLines < maxLines {
 		lb.setLineOpportunity(availableWidth.Float64(), !lb.isPastNonEmptyItem())
 		if !lb.NextLine(&line) {
-			return numLines, widthSum, true
+			return results
 		}
 		if lb.disableBisectLineBreak {
-			return numLines, widthSum, false
+			results.status = lineBreakNotApplicable
+			return results
 		}
-		numLines++
-		widthSum = widthSum.Add(layoutunit.FromFloat64Round(lb.appliedTextIndent + line.Width))
-		if line.IsLastLine {
-			return numLines, widthSum, true
+		results.numLines++
+		results.widthSum = results.widthSum.Add(layoutunit.FromFloat64Round(lb.appliedTextIndent + line.Width))
+		results.end = InlineItemTextIndex{lb.currentItemIndex, lb.currentTextOffset}
+		if line.IsLastLine || stopAt != nil && compareItemTextIndex(results.end, *stopAt) >= 0 {
+			return results
 		}
 	}
-	return numLines, widthSum, false
+	results.status = lineBreakMaxLinesExceeded
+	return results
 }
 
 // bisectAvailableWidth returns the narrowest width, up to epsilon more, between
-// lower and upper that breaks the paragraph into at most numLines lines
-// (LineBreakResults::BisectAvailableWidth, :89-115).
-func (p paragraphLineBreaker) bisectAvailableWidth(upper, lower, epsilon layoutunit.LayoutUnit, numLines int) layoutunit.LayoutUnit {
+// lower and upper that breaks the paragraph, up to stopAt if it is not nil, into
+// at most numLines lines (LineBreakResults::BisectAvailableWidth, :89-115).
+func (p paragraphLineBreaker) bisectAvailableWidth(upper, lower, epsilon layoutunit.LayoutUnit, numLines int, stopAt *InlineItemTextIndex) layoutunit.LayoutUnit {
 	for lower.Add(epsilon).Less(upper) {
 		middle := upper.Add(lower).DivInt(2)
-		if _, _, finished := p.breakLines(middle, numLines); finished {
+		if p.breakLines(middle, numLines, stopAt).status == lineBreakFinished {
 			upper = middle
 		} else {
 			lower = middle

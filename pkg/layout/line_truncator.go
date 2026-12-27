@@ -12,19 +12,21 @@ import (
 	"louis14/pkg/text"
 )
 
-// LineTruncator truncates a line that overflows a block with
-// 'text-overflow' other than clip: it hides the children past the ellipsis,
-// truncates the child the ellipsis follows, and places the ellipsis, in the
-// line's style, next to it. Mirrors Blink's LineTruncator
+// LineTruncator truncates the last line before a line clamp, or a line that
+// overflows a block with 'text-overflow' other than clip: it hides the children
+// past the ellipsis, truncates the child the ellipsis follows, and places the
+// ellipsis, in the line's style, next to it. Mirrors Blink's LineTruncator
 // (inline/line_truncator.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
-// Not ported: TruncateLineInTheMiddle (<input type=file>) and the line-clamp
-// ellipsis.
+// Not ported: TruncateLineInTheMiddle (<input type=file>).
 type LineTruncator struct {
 	lineStyle      *css.Style
 	availableWidth float64
 	lineDirection  Direction
 	fonts          text.FontConfig
+	// isEllipsisCausedByLineClamp is whether the line is the last one before a
+	// line clamp (is_ellipsis_caused_by_line_clamp_).
+	isEllipsisCausedByLineClamp bool
 
 	ellipsisShapeResults []ellipsisShapeResult // in visual order
 	ellipsisWidth        float64
@@ -69,11 +71,11 @@ type LineBoxPlacement struct {
 func (t *LineTruncator) isLtr() bool { return t.lineDirection != DirectionRTL }
 
 // ComputeEllipsisText returns the <string> value of text-overflow, its forced
-// line breaks suppressed, else U+2026, or "..." when the line style's font has
-// no glyph for it. Mirrors LineTruncator::ComputeEllipsisText
-// (line_truncator.cc:97-107 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// line breaks suppressed, unless a line clamp causes the ellipsis; else U+2026,
+// or "..." when the line style's font has no glyph for it. Mirrors
+// LineTruncator::ComputeEllipsisText (line_truncator.cc:97-107 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (t *LineTruncator) ComputeEllipsisText() string {
-	if t.lineStyle.GetTextOverflow() == css.TextOverflowString {
+	if !t.isEllipsisCausedByLineClamp && t.lineStyle.GetTextOverflow() == css.TextOverflowString {
 		return suppressLineBreaks(t.lineStyle.GetTextOverflowString())
 	}
 	fontSize, _, _, _, _ := fontPropsFromStyle(t.lineStyle)

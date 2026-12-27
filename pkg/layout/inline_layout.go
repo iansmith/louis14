@@ -566,7 +566,7 @@ func (s *lineBreakStrategy) prepare(space *ExclusionSpace, current lineOpportuni
 		hasOutsideMarker := s.bla.containerBuilder.GetUnpositionedListMarker().IsValid()
 		if widths, ok := newLineWidths(s.lb, opportunities, hasOutsideMarker); ok {
 			s.isScoreSuspended = true
-			s.points, s.areGreedy = scoreLineBreaker{s.lb, widths, s.bla.linesUntilClamp()}.balanceBreakPoints()
+			s.points, s.areGreedy = scoreLineBreaker{s.lb, widths, s.bla.lineClamp.linesUntilClamp()}.balanceBreakPoints()
 			if !s.areGreedy {
 				return
 			}
@@ -578,7 +578,7 @@ func (s *lineBreakStrategy) prepare(space *ExclusionSpace, current lineOpportuni
 		return
 	}
 	availableWidth := layoutunit.FromFloat64Round(opportunities[0].inlineSize())
-	s.balancedWidth = paragraphLineBreaker{s.lb, s.bla.linesUntilClamp()}.attemptParagraphBalancing(availableWidth).Float64()
+	s.balancedWidth = paragraphLineBreaker{s.lb, s.bla.lineClamp.linesUntilClamp()}.attemptParagraphBalancing(availableWidth).Float64()
 	if s.balancedWidth > 0 {
 		s.points = nil
 	}
@@ -644,46 +644,6 @@ func (s *lineBreakStrategy) didCreateLine() {
 	if len(s.points) > 0 {
 		s.points = s.points[1:]
 	}
-}
-
-// linesUntilClamp returns the number of lines the -webkit-line-clamp of the
-// block's container leaves, 0 for no clamp. The anonymous item of a text has no
-// parent, but its children have the container as theirs (buildFlexChildren). A
-// block that creates a formatting context gets no clamp
-// (core/layout/block_layout_algorithm.cc:3564-3572 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3619-3627 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
-//
-// Blink reads it from the block's space (ConstraintSpace::GetLineClampData,
-// core/layout/constraint_space.h:738-740 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which has no such data here yet
-// (LOU-837). Until then a block deeper in the container has no clamp, and the
-// lines of the siblings before are not counted.
-func (bla *BlockLayoutAlgorithm) linesUntilClamp() int {
-	container := bla.node.Parent()
-	if children := bla.node.Children(); container == nil && len(children) > 0 {
-		container = children[0].Parent()
-	}
-	if container == nil || !hasLineClamp(container.Style()) ||
-		createsFormattingContext(bla.style, bla.node) ||
-		NewWritingDirectionMode(container.Style()).WM != bla.space.WritingDirection.WM {
-		return 0
-	}
-	return container.Style().GetLineClamp()
-}
-
-// hasLineClamp reports whether the -webkit-line-clamp of style applies: only to
-// a vertical -webkit-box, which GetDisplay makes a flex container of. Mirrors
-// ComputedStyle::HasLineClamp (core/style/computed_style.h:689-694 and
-// core/css/resolver/style_adjuster.cc:850-862 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func hasLineClamp(style *css.Style) bool {
-	if style == nil || style.GetLineClamp() == 0 || style.GetBoxOrient() != "vertical" {
-		return false
-	}
-	display, _ := style.Get("display")
-	display = strings.ToLower(strings.TrimSpace(display))
-	return display == "-webkit-box" || display == "-webkit-inline-box"
 }
 
 // layoutInlineChildren handles inline formatting context for a block container.
@@ -1231,6 +1191,10 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 			bla.containerBuilder.AddChild(lineFragment, lineOffset)
 			strategy.didCreateLine()
+			// An empty line does not count for a line clamp
+			// (InlineLayoutAlgorithm::Layout, inline/inline_layout_algorithm.cc:
+			// 1517-1532 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+			bla.lineClamp.saveClampedOffset(blockOffset)
 			// An overflowing line that is not broken again takes no space:
 			// the next line must still see how the line before it ended
 			// (text-indent's each-line and hanging). One that was broken again
@@ -1442,21 +1406,20 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		if isFirstLineForBox {
 			firstLineBgStyle = bla.node.FirstLineStyle
 		}
-		// GetLineClampState's kTextOverflowEllipsis case
-		// (inline/inline_layout_algorithm.cc:353-356 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :370-373 @ feb46ee8): the
-		// line, without the spaces that hang (LineInfo::HasOverflow,
-		// inline/line_info.h:182-183 @ a9f50e52, :176-177 @ feb46ee8),
-		// overflows its opportunity in a block that truncates overflowing text.
+		// GetLineClampState (inline/inline_layout_algorithm.cc:353-376 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad, :336-359 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and what CreateLine does by
+		// it (:446-467 @ feb46ee8). The last line before a line clamp gets an
+		// ellipsis (kLineClampEllipsis). So does one in a block that truncates
+		// overflowing text (kTextOverflowEllipsis) if, without the spaces that
+		// hang, it overflows its opportunity (LineInfo::HasOverflow,
+		// inline/line_info.h:176-177 @ feb46ee8, :182-183 @ a9f50e52).
 		var truncator *LineTruncator
-		if !line.IsBlockInInline && shouldTruncateOverflowingText {
-			if line.Width-line.nonOverflowingHangWidth() > lineAvailableInline+offsetToFitEpsilon {
-				lineStyle := bla.style
-				if isFirstLineForBox {
-					lineStyle = mergeFirstLineStyle(bla.style, bla.node.FirstLineStyle, fonts)
-				}
-				truncator = NewLineTruncator(lineStyle, lineAvailableInline, line.BaseDirection, fonts)
-			}
+		isLastBeforeClamp := bla.lineClamp.isAtClampPoint()
+		if isLastBeforeClamp || shouldTruncateOverflowingText &&
+			line.Width-line.nonOverflowingHangWidth() > lineAvailableInline+offsetToFitEpsilon {
+			truncator = NewLineTruncator(mergeFirstLineStyle(bla.style, firstLineBgStyle, fonts), lineAvailableInline, line.BaseDirection, fonts)
+			truncator.isEllipsisCausedByLineClamp = isLastBeforeClamp
 		}
 		lineFragment, lineHeight, lineAscent, lineOffsetForTextAlign, lineOOFCandidates := createLineBoxEx(
 			itemsData, &line, effectiveWDM, lineAvailableInline, fonts, centralBaseline, relativeAvailableSize, bla.style, openInlineStack, firstLineBgStyle, isFirstLineForCreate, atomicInlineContainers, truncator, false, textOffsets,
@@ -1590,11 +1553,14 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// Every line box with content gives one, even at 0
 		// (PropagateBaselineFromLineBox, block_layout_algorithm.cc:3700-3730
 		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, skips only empty line
-		// boxes, which do not reach here).
+		// boxes, which do not reach here, and lines past a line clamp: the
+		// caller drops both offsets where all of the lines are).
 		if !hasLineBaseline {
 			firstBaselineOffset = blockOffset + lineAscent
 		}
-		lastBaselineOffset = blockOffset + lineAscent
+		if !bla.lineClamp.isPastClampPoint() {
+			lastBaselineOffset = blockOffset + lineAscent
+		}
 		hasLineBaseline = true
 
 		// text-align moves the line box.
@@ -1687,6 +1653,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 
 		blockOffset += lineHeight + clearanceAfterLine
 		lineStartBlockOffset = blockOffset
+		bla.lineClamp.updateAfterLine(blockOffset)
 	}
 	// Floats of the last iteration that broke no line (a line of
 	// out-of-flow content only, the end of the content) are kept.
@@ -2168,6 +2135,13 @@ func (bla *BlockLayoutAlgorithm) UpdateEarlyBreakBetweenLines() {
 	bla.containerBuilder.SetEarlyBreak(NewLineEarlyBreak(lineNumber, appeal))
 }
 
+// newRelayout returns a fresh algorithm that lays this block out again in space.
+func (bla *BlockLayoutAlgorithm) newRelayout(space ConstraintSpace) *BlockLayoutAlgorithm {
+	relayout := NewBlockLayoutAlgorithm(bla.ctx, bla.node, space)
+	relayout.SetBoxType(bla.boxType)
+	return relayout
+}
+
 // relayoutAndBreakEarlier lays this block out again, breaking at
 // earlyBreak. Mirrors Blink's LayoutAlgorithm::RelayoutAndBreakEarlier
 // (layout_algorithm.h:272-281 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
@@ -2177,10 +2151,21 @@ func (bla *BlockLayoutAlgorithm) UpdateEarlyBreakBetweenLines() {
 func (bla *BlockLayoutAlgorithm) relayoutAndBreakEarlier(earlyBreak *EarlyBreak) *LayoutResult {
 	space := bla.space
 	space.EarlyBreak = earlyBreak
-	relayout := NewBlockLayoutAlgorithm(bla.ctx, bla.node, space)
-	relayout.SetBoxType(bla.boxType)
+	relayout := bla.newRelayout(space)
 	relayout.relayoutSpaceShortage = bla.containerBuilder.minimalSpaceShortage
 	return relayout.Layout()
+}
+
+// relayoutIgnoringLineClamp lays this block out again without its line clamp,
+// as nothing comes after it. Mirrors BlockLayoutAlgorithm::
+// RelayoutIgnoringLineClamp (core/layout/block_layout_algorithm.cc:769-772 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) with SetupRelayoutData (:320-321). A
+// later relayout of the block goes on ignoring it (:342-345), as the space says
+// so.
+func (bla *BlockLayoutAlgorithm) relayoutIgnoringLineClamp() *LayoutResult {
+	space := bla.space
+	space.LineClampData.state = lineClampDontClamp
+	return bla.newRelayout(space).Layout()
 }
 
 // relayoutWithoutFragmentation lays this block out again with block
@@ -2192,9 +2177,7 @@ func (bla *BlockLayoutAlgorithm) relayoutAndBreakEarlier(earlyBreak *EarlyBreak)
 // algorithm over ConstraintSpace::CloneWithoutFragmentation, with the same
 // break token, box type and early break (which rides on the space).
 func (bla *BlockLayoutAlgorithm) relayoutWithoutFragmentation() *LayoutResult {
-	relayout := NewBlockLayoutAlgorithm(bla.ctx, bla.node, bla.space.CloneWithoutFragmentation())
-	relayout.SetBoxType(bla.boxType)
-	return relayout.Layout()
+	return bla.newRelayout(bla.space.CloneWithoutFragmentation()).Layout()
 }
 
 // firstLineAllowedProperties lists the CSS properties that ::first-line is
@@ -3374,17 +3357,20 @@ func createLineBoxEx(
 
 		case InlineItemControl:
 			// A forced break or a break opportunity: nothing to position.
-			// A text's forced break has a fragment that shows nothing
+			// A forced break has a fragment that shows nothing
 			// (PlaceControlItem, logical_line_builder.cc:409-450 @
-			// feb46ee808abee961e9321277b70b55697d3f8ad); that of a <br>
-			// has no text node.
-			if item := r.Item; item.TextType == TextItemForcedLineBreak && item.Node != nil && item.Node.Type == html.TextNode {
+			// feb46ee808abee961e9321277b70b55697d3f8ad). That of a <br> is
+			// only for the ellipsis that may go next to it.
+			item := r.Item
+			if item.TextType == TextItemForcedLineBreak && item.Node != nil && (item.Node.Type == html.TextNode || truncator != nil) {
+				fragment := PhysicalFragment{IsLineBreak: true}
+				if item.Node.Type == html.TextNode {
+					fragment.TextNode, fragment.TextOffset = item.Node, textOffsets.of(item, item.StartOffset, item.EndOffset)
+				}
 				ascent, textHeight := scaledTextFragmentMetrics(rStyle, fonts, wdm, centralBaseline, boxTextFitScale(boxScales, i))
-				lineBox = append(lineBox, unshownTextItem(PhysicalFragment{
-					TextNode:    item.Node,
-					TextOffset:  textOffsets.of(item, item.StartOffset, item.EndOffset),
-					IsLineBreak: true,
-				}, item, rStyle, wdm, textHeight, LogicalOffset{InlineOffset: inlinePos, BlockOffset: maxAscent - ascent + baselineShifts.result(i)}, relativeOffset))
+				lineBreak := unshownTextItem(fragment, item, rStyle, wdm, textHeight, LogicalOffset{InlineOffset: inlinePos, BlockOffset: maxAscent - ascent + baselineShifts.result(i)}, relativeOffset)
+				lineBreak.InlineItem = item
+				lineBox = append(lineBox, lineBreak)
 			}
 			continue
 		}
@@ -3426,19 +3412,23 @@ func createLineBoxEx(
 	}
 	lineBuilder.SetInlineSize(inlineSize)
 	markTextOnLineEnds(lineBox, line.Results, enteringSpanStack, itemsData, fonts)
-	// The items that show nothing are no children of the line box; each is
-	// kept with the number of children before it.
+	// The items that show nothing are no children of the line box; each that
+	// is of a text, so not a <br>, is kept with the number of children before it.
 	type unshownItem struct {
 		before int
 		item   LogicalLineItem
 	}
 	var unshown []unshownItem
-	for i, c := range lineBox {
+	children := 0
+	for _, c := range lineBox {
 		c.Offset.InlineOffset -= lineOffset
 		if c.Fragment.showsNothing {
-			unshown = append(unshown, unshownItem{i - len(unshown), c})
+			if !isBRItem(c.InlineItem) {
+				unshown = append(unshown, unshownItem{children, c})
+			}
 			continue
 		}
+		children++
 		lineBuilder.AddChildWithRelativeOffset(c.Fragment, c.Offset, c.RelativeOffset)
 	}
 

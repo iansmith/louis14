@@ -23,8 +23,8 @@ type LogicalLineItem struct {
 	InlineSize     float64
 }
 
-// HasInFlowFragment reports whether the item is in-flow content: text or
-// an atomic inline. Mirrors LogicalLineItem::HasInFlowFragment.
+// HasInFlowFragment reports whether the item is in-flow content: text, a forced
+// line break or an atomic inline. Mirrors LogicalLineItem::HasInFlowFragment.
 func (c *LogicalLineItem) HasInFlowFragment() bool {
 	return c.InlineItem != nil
 }
