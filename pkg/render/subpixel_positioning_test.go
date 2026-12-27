@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -167,6 +168,35 @@ func TestDrawUprightClusters_PositionedOnce(t *testing.T) {
 		if want, got := rec.placed[0], rec.placed[1]; got.glyph != want.glyph || got.at.X != want.at.X {
 			t.Errorf("%s: the string's glyph is %+v, want %+v", size, got, want)
 		}
+	}
+}
+
+// A cluster whose string starts with another glyph than its shape result, as a
+// vowel sign that goes before its consonant does, is centered on the central
+// baseline by a whole number of pixels too, half a pixel going to the left as in
+// a shape result.
+func TestUprightClusterX_ReorderedClusterWholePixels(t *testing.T) {
+	setSubpixelPositioning(t, false)
+	fontPath := filepath.Join("..", "..", "fonts", "NotoSansDevanagari-Regular.ttf")
+	const cluster = "\u0915\u093f"
+	odd := 0
+	for size := 16.0; size < 24; size++ {
+		r, _, _ := recordingRenderer(t)
+		if _, ok := text.UprightVerticalOffsetX(cluster, fontPath, size, nil); ok {
+			t.Fatalf("test premise: at %vpx the string and the shape result start alike", size)
+		}
+		fontID := r.openFont(fontPath, size)
+		width := r.measureTextStr(cluster, fontID, fontFeatureInputs{})
+		if math.Mod(width, 2) == 1 {
+			odd++
+		}
+		x := r.uprightClusterX(cluster, fontPath, nil, fontID, size, fontFeatureInputs{})
+		if got, want := x-verticalBaselineXOffset(fontPath, size, nil), -math.Ceil(width/2); got != want {
+			t.Errorf("%vpx: a cluster %v wide starts at %v, want %v", size, width, got, want)
+		}
+	}
+	if odd == 0 {
+		t.Fatal("test premise: no cluster is an odd number of pixels wide")
 	}
 }
 

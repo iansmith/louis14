@@ -1,9 +1,11 @@
 package text
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"testing"
+	"unicode/utf8"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
@@ -463,5 +465,77 @@ func TestUprightVerticalOffsetX_FirstGlyph(t *testing.T) {
 	}
 	if got, ok := UprightVerticalOffsetX(consonant+"\u093f", fontPath, size, nil); ok {
 		t.Errorf("a vowel sign before its consonant: %v, want none", got)
+	}
+}
+
+// A host's layout is on a glyph provider of its own, whose font IDs stand for
+// other fonts, or none, in CurrentProvider. Text is shaped on it as on the
+// package's own layout, in both settings.
+func TestShape_LayoutOnHostProvider(t *testing.T) {
+	const varied = "variable"
+	serif := bundled("LiberationSerif-Regular.ttf")
+	shapeUpright := func(font *Font, text string) *ShapeResult { return font.ShapeUprightVertical(text, 20.4, nil) }
+	for _, tc := range []struct {
+		name, fontPath, text string
+		shape                func(font *Font, text string) *ShapeResult
+	}{
+		{"fallback spaces", bundled("AtkinsonHyperlegible-Regular.ttf"), "\u2002\u2004\u2005\u2006\u2007\u2008\u2009\u202f\u205f", func(font *Font, text string) *ShapeResult { return font.Shape(text, nil, 20.4, nil) }},
+		{"upright mark", serif, "x\u0323y", shapeUpright},
+		{"upright mark, variable font", varied, "x\u0323y", shapeUpright},
+	} {
+		for _, on := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, subpixel positioning %v", tc.name, on), func(t *testing.T) {
+				setSubpixelPositioning(t, on)
+				// shape gives tc's glyphs in slots of its own, after prepare.
+				shape := func(prepare func(registry *FontRegistry)) []testGlyph {
+					useOwnFontSlots(t)
+					registry, fontPath := NewFontRegistry(), tc.fontPath
+					if fontPath == varied {
+						_, instance := registerVariedFace(t, registry, "LOU662-Host", variedTestFont)
+						fontPath = instance(700)
+					}
+					prepare(registry)
+					return visualGlyphs(tc.shape(DefaultFontConfig().NewFontForPath(fontPath), tc.text))
+				}
+				useHostProvider := func(registry *FontRegistry) {
+					host := textshape.NewTextLayoutWithProvider(textshape.NewDirectGlyphProvider(defaultFontsDir()))
+					if err := registry.ApplyTo(host); err != nil {
+						t.Fatal(err)
+					}
+					SetTextLayout(host)
+				}
+				want := shape(func(*FontRegistry) {})
+				if len(want) != utf8.RuneCountInString(tc.text) {
+					t.Fatalf("test premise: the glyphs are %+v", want)
+				}
+				if got := shape(func(registry *FontRegistry) {
+					openFont(bundled("NotoSansKhmer-Regular.ttf"), 20)
+					useHostProvider(registry)
+				}); !slices.Equal(got, want) {
+					t.Errorf("with another font at the ID: %+v, want %+v", got, want)
+				}
+				if got := shape(useHostProvider); !slices.Equal(got, want) {
+					t.Errorf("with no font at the ID: %+v, want %+v", got, want)
+				}
+			})
+		}
+	}
+}
+
+// Upright text on a host's layout has the font's vertical metrics when
+// CurrentProvider has no slot left to tell what the font's positioning adds.
+func TestShapeUprightVertical_HostProviderAndNoFreeSlot(t *testing.T) {
+	useOwnFontSlots(t)
+	fontPath := bundled("LiberationSerif-Regular.ttf")
+	const text, size = "xy", 20
+	font := DefaultFontConfig().NewFontForPath(fontPath)
+	want := visualGlyphs(font.ShapeUprightVertical(text, size, nil))
+	useOwnFontSlots(t)
+	for size := range textshape.MaxFonts {
+		openFont(bundled("Ahem.ttf"), float64(size+1))
+	}
+	SetTextLayout(textshape.NewTextLayoutWithProvider(textshape.NewDirectGlyphProvider(defaultFontsDir())))
+	if got := visualGlyphs(font.ShapeUprightVertical(text, size, nil)); len(got) != 2 || !slices.Equal(got, want) {
+		t.Errorf("%+v, want %+v", got, want)
 	}
 }
