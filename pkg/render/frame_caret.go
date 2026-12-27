@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"louis14/pkg/css"
+	"louis14/pkg/geometry"
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
 	"louis14/pkg/text"
@@ -373,9 +374,15 @@ func (r *Renderer) paintFrameCaret(layer *PaintLayer, beforeContents bool) {
 	if c == nil || layer.Box != c.block || (c.shape == caretShapeBlock) != beforeContents {
 		return
 	}
-	x, y, w, h := pixelSnap(c.x, c.y, c.w, c.h)
+	// A character with much negative letter spacing gives the caret a negative
+	// inline size, which snaps to 0 (gfx::Size, ui/gfx/geometry/size.h:28-29 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad): nothing is painted.
+	rect := geometry.ToPixelSnappedRect(toLayoutRect(c.x, c.y, c.w, c.h))
+	if rect.Empty() {
+		return
+	}
 	r.setColor(c.color)
-	r.dc.DrawRectangle(x, y, w, h)
+	r.dc.DrawRectangle(float64(rect.Min.X), float64(rect.Min.Y), float64(rect.Dx()), float64(rect.Dy()))
 	r.dc.Fill()
 }
 

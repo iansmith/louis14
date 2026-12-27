@@ -5928,7 +5928,7 @@ func (layer *PaintLayer) isSideways() bool { return layer.IsSidewaysRL || layer.
 // core/paint/text_painter.cc:83-106 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer, box *layout.Box, info textFragmentPaintInfo, str string, fontID int32, ascent float64, offset textshape.Point) {
-	x, y, lineStart := box.X, math.Round(box.Y+ascent), lineStartX(box)
+	x, y, lineStart := box.X, roundHalfUp(box.Y+ascent), lineStartX(box)
 	switch {
 	case layer.isSideways():
 		dc.Push()
@@ -5979,7 +5979,14 @@ func (layer *PaintLayer) textPaintShift() float64 {
 	if layer.textParent == nil {
 		return 0
 	}
-	return math.Round(layer.textParent.Y) - layer.textParent.Y
+	return roundHalfUp(layer.textParent.Y) - layer.textParent.Y
+}
+
+// roundHalfUp rounds a position to a whole pixel, halves toward +infinity, as
+// LayoutUnit::Round does (platform/geometry/layout_unit.h:294-297 @
+// feb46ee808abee961e9321277b70b55697d3f8ad); math.Round takes -10.5 to -11.
+func roundHalfUp(v float64) float64 {
+	return float64(layoutunit.FromFloat64Round(v).Round())
 }
 
 // drawUprightClusters draws on dc the clusters of an upright vertical text
