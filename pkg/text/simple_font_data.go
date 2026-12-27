@@ -299,8 +299,8 @@ type hanKerningDataKey struct {
 }
 
 // hanKerningDataByFont holds HanKerningData's answers, *hanKerningFontData by
-// hanKerningDataKey. A font's path stands for its bytes for the life of the
-// process, those of an @font-face font included (harfBuzzFontDataByPath).
+// hanKerningDataKey, until SetTextLayout. A font's path stands for its bytes,
+// those of an @font-face font included (harfBuzzFontDataByPath).
 // Blink keeps the last two entries in each SimpleFontData, which here is a
 // value with nothing of its own to keep them in.
 var hanKerningDataByFont sync.Map

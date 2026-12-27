@@ -77,12 +77,14 @@ type HanKerning struct {
 }
 
 // NewHanKerning returns the kerning of the segment of text from start to end
-// (HanKerning::HanKerning, fonts/shaping/han_kerning.h:57).
+// (HanKerning::HanKerning, fonts/shaping/han_kerning.h:57). All text comes here,
+// so this is small enough to be inlined, which keeps the HanKerning off the heap.
 func NewHanKerning(text string, start, end int, trim css.TextSpacingTrim) *HanKerning {
-	return &HanKerning{
-		text: text, segmentStart: start, segmentEnd: end,
-		mayApply: trim != css.TextSpacingTrimSpaceAll && HanKerningMayApply(text[start:end]),
-	}
+	return &HanKerning{text: text, segmentStart: start, segmentEnd: end, mayApply: mayApplyToSegment(text, start, end, trim)}
+}
+
+func mayApplyToSegment(text string, start, end int, trim css.TextSpacingTrim) bool {
+	return trim != css.TextSpacingTrimSpaceAll && HanKerningMayApply(text[start:end])
 }
 
 // MayApply reports whether there may be something to kern in the segment. If
@@ -365,6 +367,15 @@ func alternateSpacingFeature(isHorizontal bool) [4]byte {
 	return [4]byte{'v', 'h', 'a', 'l'}
 }
 
+// contextualSpacingFeature is the feature with which a font sets full-width
+// punctuation next to each other at half its width itself.
+func contextualSpacingFeature(isHorizontal bool) [4]byte {
+	if isHorizontal {
+		return [4]byte{'c', 'h', 'w', 's'}
+	}
+	return [4]byte{'v', 'c', 'h', 'w'}
+}
+
 // newHanKerningFontData reads the data from the font: false if it is not open
 // in the layout. The characters are shaped, as their glyphs depend on the
 // language and the direction (HanKerning::FontData::FontData, fonts/shaping/
@@ -376,9 +387,9 @@ func newHanKerningFontData(font simpleFontData, locale string, isHorizontal bool
 	if m.FontID < 0 || getLayout().CachedFontMetrics(m.FontID) != m {
 		return data, false
 	}
-	contextual, shaper := [4]byte{'v', 'c', 'h', 'w'}, uprightVerticalGlyphShaper
+	shaper := uprightVerticalGlyphShaper
 	if isHorizontal {
-		contextual, shaper = [4]byte{'c', 'h', 'w', 's'}, horizontalGlyphShaper
+		shaper = horizontalGlyphShaper
 	}
 	// Whether the table has the feature, for any script
 	// (OpenTypeFeatures::OpenTypeFeatures, fonts/opentype/
@@ -389,7 +400,7 @@ func newHanKerningFontData(font simpleFontData, locale string, isHorizontal bool
 	if !hasFeature(alternateSpacingFeature(isHorizontal)) {
 		return data, true
 	}
-	data.hasContextualSpacing = hasFeature(contextual)
+	data.hasContextualSpacing = hasFeature(contextualSpacingFeature(isHorizontal))
 
 	shaped, ok := shaper(size, nil).shapeItem(fontPath, textshape.ShapingParams{
 		Text: hanKerningProbe, ExplicitDirection: true,

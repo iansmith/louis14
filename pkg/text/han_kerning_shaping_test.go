@@ -148,10 +148,11 @@ func TestHarfBuzzShaper_HanKerningParts(t *testing.T) {
 // A pair with one character in the first font and the other in the next one:
 // the first font keeps its type of a character for the fonts after it
 // (HanKerning::PrepareFallback). The first font has no 漢; Blink's
-// text-spacing-trim-fallback-002.html has it so.
+// text-spacing-trim-fallback-002.html has it so. Nor has it the full-width colon:
+// a （ after that stays full-width, as the first font shapes it.
 func TestHarfBuzzShaper_HanKerningFallback(t *testing.T) {
 	first, next := notoCJKData(t, "halt-min", testFontSize), notoCJKData(t, "halt", testFontSize)
-	for _, want := range []string{"国）*）（*（*国", "国。*」国", "国、「*国", "国）（*国：（*国"} {
+	for _, want := range []string{"国）*）（*（*国", "国。*」国", "国、「*国", "国）（*国：（国"} {
 		hanKernedShape{text: strings.ReplaceAll(want, "*", ""), fonts: []simpleFontData{first, next}}.check(t, want)
 	}
 	// The offsets in the queue are those of the whole text.

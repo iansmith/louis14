@@ -272,7 +272,7 @@ func (p *textPositions) atLineEnd(wordStart, offset int) float32 {
 	if safe >= offset {
 		return p.at(offset)
 	}
-	end := p.lb.itemsData.shaper.shape(p.item.onLine(p.lb.useFirstLineStyle), 0, safe, offset)
+	end := p.lb.itemsData.shaper.shape(p.item.onLine(p.lb.useFirstLineStyle), 0, safe, offset, text.ShapeOptions{})
 	return p.at(safe) + float32(end.Width)
 }
 

@@ -862,6 +862,15 @@ func (item *InlineItem) isOpaqueToCollapsing() bool {
 	return item.StartOffset == item.EndOffset || item.isBreakOpportunity()
 }
 
+// isOpaqueForTextProcessing reports whether item is between two texts as if it
+// were not there: it has no characters, as an item out of flow. The items of a
+// ruby column have characters in Blink's text (InlineItem::
+// IsOpaqueForTextProcessing, core/layout/inline/inline_item.h:103 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (item *InlineItem) isOpaqueForTextProcessing() bool {
+	return item.StartOffset == item.EndOffset && item.Type != InlineItemOpenRubyColumn && item.Type != InlineItemCloseRubyColumn
+}
+
 // startOfText returns the offset after the collapsible spaces that start the
 // paragraph. Blink's text does not have them (InlineItemsBuilder::
 // AppendCollapseWhitespace, core/layout/inline/inline_items_builder.cc:885-889

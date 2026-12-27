@@ -140,7 +140,8 @@ func TestInlineNode_TextSpacingTrimSpans(t *testing.T) {
 // wide.
 func TestLineBreaker_TextSpacingTrim(t *testing.T) {
 	fonts := hanKerningFonts(t)
-	const many = "国国（国）国「国」（国）、国。国国国（国）「国」国国（国）"
+	const spaced = `<b style="letter-spacing:20px">`
+	const many = "国国（国）国「国」（国）、国。国国国「国国」（国国）"
 	for _, tc := range []struct {
 		style, content string
 		block          float64
@@ -149,7 +150,7 @@ func TestLineBreaker_TextSpacingTrim(t *testing.T) {
 		{"", "国））（（国", 900, [][]float64{{900}}},
 		{"text-spacing-trim:space-all", "国））（（国", 1200, [][]float64{{1200}}},
 		// The first character of a line does not kern with the line before.
-		{"width:1050px", many, 1050, [][]float64{{1000}, {800}, {700}, {1000}, {1000}, {1000}}},
+		{"width:1050px", many, 1050, [][]float64{{1000}, {800}, {700}, {1000}, {800}, {800}}},
 		{"width:min-content", "国（（国））国", 800, [][]float64{{200}, {800}, {200}}},
 		{"width:max-content", "国（（国））国", 1200, [][]float64{{1200}}},
 		{"letter-spacing:30px", "国））（（国", 1080, [][]float64{{1080}}},
@@ -158,6 +159,10 @@ func TestLineBreaker_TextSpacingTrim(t *testing.T) {
 		// Text with a fixed spacing is shaped again at the size that fits.
 		{"width:3000px;text-fit:grow;" + trimStart, "（国））（国<br>国", 3000, [][]float64{{3000}, {666.6}}},
 		{"width:3000px;text-fit:grow;letter-spacing:20px;" + trimStart, "（国））（国<br>国<br>（国", 3000, [][]float64{{2710.8}, {596.3}, {903.6}}},
+		// Only the first of those texts is trimmed as the start, wherever it is.
+		{"width:3000px;text-fit:grow;" + trimStart, spaced + "（国））</b><b>（国</b><br><b>国</b>", 3000, [][]float64{{1829.2, 878.5}, {648.9}}},
+		{"width:3000px;text-fit:grow;" + trimStart, "<b>（国））</b>" + spaced + "（国</b><br><b>国</b>", 3000, [][]float64{{1778.4, 925.2}, {657.8}}},
+		{"width:3000px;text-fit:grow;" + trimStart, "<b>国</b>" + spaced + "（国</b><br><b>国</b>", 3000, [][]float64{{988.5, 2011.5}, {1144}}},
 	} {
 		block, texts := layoutTextBoxes(t, fonts, "font-family:"+hanKerningFamily+";"+tc.style, tc.content)
 		t.Run(tc.style+"/"+tc.content, func(t *testing.T) { checkTextLines(t, block, texts, tc.block, tc.lines) })

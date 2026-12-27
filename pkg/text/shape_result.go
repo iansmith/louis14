@@ -679,6 +679,9 @@ func (r *ShapeResult) PreviousSafeToBreakOffset(index int) int {
 func (r *ShapeResult) AddUnsafeToBreak(offsets []int) {
 	for i := range r.Runs {
 		run := &r.Runs[i]
+		if run.EndIndex() <= offsets[0] || run.StartIndex > offsets[len(offsets)-1] {
+			continue
+		}
 		for j := range run.Glyphs {
 			if _, found := slices.BinarySearch(offsets, run.Glyphs[j].CharacterIndex); found {
 				run.Glyphs[j].unsafeToBreakBefore = true

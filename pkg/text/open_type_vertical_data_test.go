@@ -387,7 +387,7 @@ func TestShapeUprightVertical_UnshapedGlyphOffset(t *testing.T) {
 		if tc.want <= 0 {
 			t.Fatalf("%s: fixture: want an ascent > 0, got %v", tc.name, tc.want)
 		}
-		if glyphs := shape(tc.font, 0, 1, textshape.TTB, language.Latin, kUseSpecifiedVariationSelector); len(glyphs) != 1 || glyphs[0].OffsetY != tc.want {
+		if glyphs := shape(tc.font, 0, 1, textshape.TTB, language.Latin, kUseSpecifiedVariationSelector, nil); len(glyphs) != 1 || glyphs[0].OffsetY != tc.want {
 			t.Errorf("%s: glyphs = %+v, want one with OffsetY %v", tc.name, glyphs, tc.want)
 		}
 	}

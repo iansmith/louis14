@@ -217,11 +217,17 @@ func (r *InlineItemResult) hasFixedSpacing() bool {
 }
 
 // shapeInStyle is the text of r shaped in style (ShapeForFit, :71, with the
-// spacing), with a gap of text-autospace where the item has one (:99-116).
-func (data *InlineItemsData) shapeInStyle(r *InlineItemResult, style *css.Style) shapedText {
+// spacing), as the start of a paragraph or not (is_start_of_paragraph, :71-98 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), with a gap of text-autospace where
+// the item has one (:99-116).
+func (data *InlineItemsData) shapeInStyle(r *InlineItemResult, style *css.Style, isStartOfParagraph bool) shapedText {
 	item := *r.Item
 	item.Style = style
-	result := data.shaper.shape(&item, r.ItemIndex, r.TextStart, r.TextEnd)
+	var options text.ShapeOptions
+	if isStartOfParagraph {
+		options = data.shaper.paragraphStartOptions(style, r.TextStart)
+	}
+	result := data.shaper.shape(&item, r.ItemIndex, r.TextStart, r.TextEnd, options)
 	if original := item.TextShapeResult; original != nil {
 		var offsets []text.OffsetWithSpacing
 		for i := r.TextStart; i < r.TextEnd; i++ {
@@ -241,8 +247,15 @@ func (data *InlineItemsData) flexibleInlineSize(r *InlineItemResult) float64 {
 		_, size := r.textSpan()
 		return size
 	}
+	return data.sizeWithoutFixedSpacing(r, r.isStartOfParagraph)
+}
+
+// sizeWithoutFixedSpacing is the size of the text of r shaped again without its
+// fixed spacing. A tab is shaped as any other text, which makes it a space, and
+// not as wide as it is.
+func (data *InlineItemsData) sizeWithoutFixedSpacing(r *InlineItemResult, isStartOfParagraph bool) float64 {
 	scalable := withFixedSpacingDividedBy(r.EffectiveStyle(), math.Inf(1))
-	return max(data.shapeInStyle(r, scalable).size, 0)
+	return max(data.shapeInStyle(r, scalable, isStartOfParagraph).size, 0)
 }
 
 // restrictScale keeps scale within the limit of the property divided by divisor,
@@ -293,15 +306,23 @@ type textFitMeasure struct {
 	// scale is that of the line with the smallest scale that fits it to the
 	// block, its Scale 0 without one.
 	scale ParagraphScale
+	// isNextStartOfParagraph is set when the next line starts a paragraph
+	// (is_next_start_of_paragraph, :294-326 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad). As in Blink, a line that
+	// follows a forced break does not when the line of that break fits already.
+	isNextStartOfParagraph bool
 }
 
 // addLine takes the scale that fits line, whose line box is lineBoxInlineSize
 // wide, to availableInlineSize (:310-370).
 func (m *textFitMeasure) addLine(itemsData *InlineItemsData, line *LineInfo, lineBoxInlineSize, availableInlineSize float64) {
+	isStartOfParagraph := m.isNextStartOfParagraph
+	m.isNextStartOfParagraph = false
 	remainingSpace := availableInlineSize - lineBoxInlineSize
 	if math.Abs(remainingSpace) < textFitEpsilon {
 		return
 	}
+	m.isNextStartOfParagraph = line.HasForcedBreak
 	// totalSize has the fixed spacing, which flexibleTotalSize does not.
 	var flexibleTotalSize, totalSize float64
 	hasFixedSpacing := false
@@ -315,16 +336,14 @@ func (m *textFitMeasure) addLine(itemsData *InlineItemsData, line *LineInfo, lin
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a hyphen is not scaled.
 		_, size := r.textSpan()
 		totalSize += size
-		switch {
-		case len(fixedSpacing(r.EffectiveStyle())) == 0:
+		if !r.isReshapedToMeasure() {
 			flexibleTotalSize += size
-		case r.Item.isTab():
-			hasFixedSpacing = true
-			flexibleTotalSize += itemsData.tabSizeAsText(r).flexible
-		default:
-			hasFixedSpacing = true
-			flexibleTotalSize += itemsData.flexibleInlineSize(r)
+			continue
 		}
+		// The first text that is shaped again starts the paragraph, wherever it
+		// is on the line (:327-342 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+		flexibleTotalSize += itemsData.sizeWithoutFixedSpacing(r, isStartOfParagraph)
+		hasFixedSpacing, isStartOfParagraph = true, false
 	}
 	if flexibleTotalSize == 0 || remainingSpace+flexibleTotalSize <= 0 {
 		return
@@ -339,15 +358,10 @@ func (m *textFitMeasure) addLine(itemsData *InlineItemsData, line *LineInfo, lin
 	}
 }
 
-// textFitSize is the inline size of a text for text-fit: the part that scales
-// with the text, and its fixed spacing.
-type textFitSize struct{ flexible, spacing float64 }
-
-// tabSizeAsText is the size of the tabs of r shaped as any other text, which
-// makes each a space, and not as wide as they are.
-func (data *InlineItemsData) tabSizeAsText(r *InlineItemResult) textFitSize {
-	flexible := data.shapeInStyle(r, withFixedSpacingDividedBy(r.EffectiveStyle(), math.Inf(1))).size
-	return textFitSize{max(flexible, 0), data.shapeInStyle(r, r.EffectiveStyle()).size - flexible}
+// isReshapedToMeasure reports that text-fit: consistent shapes r, a text or
+// tabs, again to measure it: it has a spacing text-fit does not scale.
+func (r *InlineItemResult) isReshapedToMeasure() bool {
+	return r.hasFixedSpacing() || r.Item.isTab() && len(fixedSpacing(r.EffectiveStyle())) > 0
 }
 
 // additionalPaintTimeScale is the scale that fits line to availableInlineSize
@@ -355,6 +369,11 @@ func (data *InlineItemsData) tabSizeAsText(r *InlineItemResult) textFitSize {
 // (ComputeAdditionalPaintTimeScale, :184). It is not 1 on a line with tabs,
 // which are shaped as text here and keep their width on the line.
 // staticTotalSize is the size of what is not text.
+//
+// No text starts a paragraph here, not even the first one of a line that does:
+// Blink clears is_start_of_paragraph at the first text with a fixed spacing
+// (:342 @ feb46ee808abee961e9321277b70b55697d3f8ad), before it hands it to this
+// function, which runs only for a line with such a text.
 func (data *InlineItemsData) additionalPaintTimeScale(line *LineInfo, scale, staticTotalSize, availableInlineSize float64) float32 {
 	var flexibleTotalSize float64
 	for i := range line.Results {
@@ -362,15 +381,16 @@ func (data *InlineItemsData) additionalPaintTimeScale(line *LineInfo, scale, sta
 		if r.Item.fragmentItemType() != InlineItemText {
 			continue
 		}
-		var size textFitSize
-		if r.Item.isTab() {
-			size = data.tabSizeAsText(r)
-		} else {
-			_, textSize := r.textSpan()
-			size.flexible = data.flexibleInlineSize(r)
-			size.spacing = textSize - size.flexible
+		_, size := r.textSpan()
+		isReshaped := r.isReshapedToMeasure()
+		if isReshaped || r.isStartOfParagraph {
+			size = data.shapeInStyle(r, r.EffectiveStyle(), false).size
 		}
-		flexibleTotalSize += max(size.flexible*scale+size.spacing, 0)
+		flexible := size
+		if isReshaped {
+			flexible = data.sizeWithoutFixedSpacing(r, false)
+		}
+		flexibleTotalSize += max(flexible*scale+size-flexible, 0)
 	}
 	remainingSpace := availableInlineSize - (flexibleTotalSize + staticTotalSize)
 	if math.Abs(remainingSpace) < textFitEpsilon {
@@ -490,7 +510,7 @@ func (bla *BlockLayoutAlgorithm) measureTextFit() ParagraphScale {
 	measuring := NewBlockLayoutAlgorithm(bla.ctx, bla.node, space)
 	measuring.SetBoxType(bla.boxType)
 	measuring.isMeasuringTextFit = true
-	measuring.textFitMeasure = &textFitMeasure{ParagraphScale{AdditionalPaintTimeScale: 1}}
+	measuring.textFitMeasure = &textFitMeasure{scale: ParagraphScale{AdditionalPaintTimeScale: 1}, isNextStartOfParagraph: true}
 	measuring.Layout()
 	scale := measuring.textFitMeasure.scale
 	if isCacheable {
@@ -514,7 +534,7 @@ func (bla *BlockLayoutAlgorithm) measurePerBlockScale() ParagraphScale {
 		return none
 	}
 	if bla.textFitMeasure == nil {
-		bla.textFitMeasure = &textFitMeasure{bla.measureTextFit()}
+		bla.textFitMeasure = &textFitMeasure{scale: bla.measureTextFit()}
 	}
 	scale := bla.textFitMeasure.scale
 	if scale.Scale == 0 {
@@ -649,7 +669,7 @@ func (f LineFitter) fitLineWithFixedSpacing(perBlockScale ParagraphScale) {
 			r.InlineSize = max(size-flexible, 0) / fontScale
 		default:
 			r.Style = withFixedSpacingDividedBy(r.EffectiveStyle(), fontScale)
-			shaped := f.itemsData.shapeInStyle(r, r.Style)
+			shaped := f.itemsData.shapeInStyle(r, r.Style, r.isStartOfParagraph)
 			// apply scales the size: rounded here, its error would be too.
 			shaped.size = shaped.result.Width()
 			r.setText(shaped)
