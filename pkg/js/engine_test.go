@@ -69,6 +69,19 @@ func TestGetElementsByClassName(t *testing.T) {
 	}
 }
 
+// Classes are apart at HTML whitespace, which a no-break space is not.
+func TestGetElementsByClassNameNoBreakSpace(t *testing.T) {
+	doc := parseHTML(t, "<div class=\"a\u00a0b\">one</div><div class=\"b\fa\">two</div>")
+	engine := New()
+	doc.Scripts = append(doc.Scripts, `
+		var a = document.getElementsByClassName("a"), whole = document.getElementsByClassName("a\u00a0b");
+		if (a.length !== 1 || whole.length !== 1) throw new Error("expected 1 and 1 elements, got: " + a.length + " and " + whole.length);
+	`)
+	if err := engine.Execute(doc); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSetTextContent(t *testing.T) {
 	doc := parseHTML(t, `<p id="target">original</p>`)
 	engine := New()

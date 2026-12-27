@@ -2,6 +2,7 @@
 // Provides test(), assert_*(), and records results in __wpt_results.
 
 var __wpt_results = [];
+var self = this;
 
 function test(func, name) {
     var result = { name: name || "(unnamed)", status: "PASS", message: "" };
@@ -119,12 +120,16 @@ function assert_throws_js(errorType, func, description) {
 }
 
 function assert_throws_dom(name, func, description) {
-    // Simplified: just check that an error is thrown
+    // Simplified: checks the exception's name, and not its code or its global.
     var thrown = false;
     try {
         func();
     } catch (e) {
         thrown = true;
+        if (e.name !== name) {
+            throw new Error((description || "assert_throws_dom") +
+                ": expected " + name + ", got " + e);
+        }
     }
     if (!thrown) {
         throw new Error((description || "assert_throws_dom") + ": no exception thrown");
@@ -132,9 +137,12 @@ function assert_throws_dom(name, func, description) {
 }
 
 function assert_class_string(obj, expected, description) {
-    // Simplified: just check it's an object
-    assert_true(typeof obj === "object" || typeof obj === "function",
+    assert_equals(Object.prototype.toString.call(obj), "[object " + expected + "]",
         description || "assert_class_string");
+}
+
+function format_value(value) {
+    return typeof value === "string" ? JSON.stringify(value) : String(value);
 }
 
 function assert_readonly(obj, prop, description) {
