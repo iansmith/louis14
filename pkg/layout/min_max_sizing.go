@@ -98,8 +98,12 @@ func computeMinMaxSizesOfGeometry(ctx *LayoutContext, node *LayoutInputNode, spa
 	// constraint_space_builder.h:743-745 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :764-766, used at
 	// block_layout_algorithm.cc:443-447, @
+	// feb46ee808abee961e9321277b70b55697d3f8ad). Nor does a `stretch` one, as
+	// the available inline-size is indefinite too (the DCHECK of
+	// ComputeMinAndMaxContentContributionInternal, length_utils.cc:397 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	space.PercentageResolutionSize.InlineSize = layoutunit.IndefiniteSize
+	space.AvailableSize.InlineSize = layoutunit.IndefiniteSize
 
 	// A resolvable main length is the contribution, clamped by the min and
 	// max lengths; content sizes are measured only when a min or max length
@@ -122,22 +126,6 @@ func computeMinMaxSizesOfGeometry(ctx *LayoutContext, node *LayoutInputNode, spa
 	// The content sizes the min and max lengths resolve intrinsic keywords
 	// against (min_max_sizes_func(kContent)).
 	content := result
-
-	// Apply fit-content(<length-percentage>) as the inline-size when set.
-	// CSS Sizing 3 §5.1.5: used size = min(max-content, max(min-content, resolved-arg)).
-	// Cyclic-percentage arguments (where the % would reference the element's own
-	// not-yet-known size) are treated per intrinsic-contribution rules:
-	//   • min-content contribution: treat % as 0  → result = content min-content
-	//   • max-content contribution: treat % as ∞  → result = content max-content
-	// In both cases the raw content {MinContent, MaxContent} is correct — no
-	// clamping is applied. Only non-percentage lengths are clamped.
-	inlineVal, _ := style.Get(logicalInlineSizeProperty(wdm))
-	if css.IsFitContentFunction(inlineVal) && !css.FitContentArgHasPercent(inlineVal) {
-		// Non-cyclic fixed-length argument: apply formula to both min and max contributions.
-		clamped := ResolveFitContentInlineSize(inlineVal, style, result, Indefinite)
-		result.MinContent = clamped
-		result.MaxContent = clamped
-	}
 
 	applyMinMaxInlineSizes(ctx, node, wdm, space, geom, &result, func() MinMaxSizes { return content })
 
@@ -449,15 +437,22 @@ const (
 // content min/max-content sizes, is called only when a min or max length
 // needs it. Mirrors the tail of ComputeMinAndMaxContentContributionInternal
 // (length_utils.cc:436-453 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// A contribution is measured with no available inline-size, whatever space
+// has (e.g. CreateCellInlineConstraint, table/table_layout_algorithm_types.cc:156
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a stretch limit does not
+// apply to it.
 func applyMinMaxInlineSizes(ctx *LayoutContext, node *LayoutInputNode, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, sizes *MinMaxSizes, contentSizes func() MinMaxSizes) {
 	style := node.Style()
 	minProp, maxProp := "min-width", "max-width"
 	if wdm.IsVertical() {
 		minProp, maxProp = "min-height", "max-height"
 	}
+	limitSpace := space
+	limitSpace.AvailableSize.InlineSize = layoutunit.IndefiniteSize
 	content := lazyOnce(contentSizes)
 	resolve := func(mode fitContentMode) MinMaxSizes {
-		return computeMinMaxInlineSizes(style, wdm, space, geom, minProp, maxProp, content, mode, Indefinite, false)
+		return computeMinMaxInlineSizes(style, wdm, limitSpace, geom, minProp, maxProp, content, mode, Indefinite, false)
 	}
 	if isFitContentKeyword(style, minProp) || isFitContentKeyword(style, maxProp) {
 		minSizes := resolve(fitContentModeMinContribution)
@@ -523,15 +518,11 @@ func computeMinMaxInlineSizes(style *css.Style, wdm WritingDirectionMode, space 
 	return MinMaxSizes{MinContent: minSize, MaxContent: max(maxSize, minSize)}
 }
 
-// resolveIntrinsicInlineLength resolves prop when it is an intrinsic sizing
-// keyword or a fit-content(<length-percentage>) function, against the
-// box's content sizes with the available inline-size indefinite: the
-// keyword cases of ResolveInlineLengthInternal (length_utils.cc:110-147 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). isMin selects the min
-// length's fit-content resolution in fitContentModeNormal. fit-content() is
-// a louis14 extension Blink does not parse on min/max-width: its
-// percentage argument cannot resolve, leaving min-content for a min length
-// and max-content for a max length.
+// resolveIntrinsicInlineLength resolves prop when it is a content-based
+// sizing keyword, against the box's content sizes with the available
+// inline-size indefinite: the keyword cases of ResolveInlineLengthInternal
+// (length_utils.cc:110-147 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). isMin
+// selects the min length's fit-content resolution in fitContentModeNormal.
 func resolveIntrinsicInlineLength(style *css.Style, prop string, content func() MinMaxSizes, mode fitContentMode, isMin bool) (float64, bool) {
 	v, ok := style.Get(prop)
 	if !ok {
@@ -548,16 +539,7 @@ func resolveIntrinsicInlineLength(style *css.Style, prop string, content func() 
 		}
 		return content().MaxContent, true
 	}
-	if !css.IsFitContentFunction(v) {
-		return 0, false
-	}
-	if css.FitContentArgHasPercent(v) {
-		if isMin {
-			return content().MinContent, true
-		}
-		return content().MaxContent, true
-	}
-	return ResolveFitContentInlineSize(v, style, content(), 0), true
+	return 0, false
 }
 
 // isFitContentKeyword reports whether prop is the fit-content keyword
@@ -1277,8 +1259,14 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 				minContrib := contrib.MinContent
 				maxContrib := contrib.MaxContent
 
+				// The base size and its limits are resolved with the main size
+				// open, so `stretch` there is the content size or no limit
+				// (BuildSpaceForFlexBasis, flex/flex_layout_algorithm.cc:
+				// 706-718 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+				basisSpace := childSpace
+				basisSpace.AvailableSize.InlineSize = layoutunit.IndefiniteSize
 				flexBasis, basisIsContent := resolveFlexBasisForIntrinsic(
-					childStyle, childWDM, childSpace,
+					childStyle, childWDM, basisSpace,
 					childGeom, ctx, child)
 
 				childMin = minContrib + outerExtra
@@ -1320,7 +1308,7 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 						crossDefinite := hasDefiniteCross &&
 							(stretchAvailable != Indefinite || strings.Contains(crossSize, "%"))
 						fla.childPercentageSize = childPct
-						hyp = max(hyp, fla.flexItemMinMain(child, childStyle, childWDM, childGeom, childSpace,
+						hyp = max(hyp, fla.flexItemMinMain(child, childStyle, childWDM, childGeom, basisSpace,
 							flexBasis, isRow, containerCrossContent, crossDefinite, Indefinite, 0, false))
 					}
 					if minIsHyp {
@@ -1388,9 +1376,12 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 // (core/layout/grid/grid_layout_algorithm.cc:577 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
+// areaBlockSize is the block size of a parallel item's grid area, Indefinite
+// while its rows are not sized (gridItemDependsOnRows).
+//
 // Used by columnSizingItems, which measures the items the column track
 // sizing reads, for layout and for the grid's intrinsic inline size.
-func gridItemInlineContribution(node *LayoutInputNode, cs *css.Style, containerWDM WritingDirectionMode, ctx *LayoutContext, space ConstraintSpace) (minContrib, maxContrib, edges float64) {
+func gridItemInlineContribution(node *LayoutInputNode, cs *css.Style, containerWDM WritingDirectionMode, ctx *LayoutContext, space ConstraintSpace, areaBlockSize float64) (minContrib, maxContrib, edges float64) {
 	childWDM := NewWritingDirectionMode(cs)
 	if containerWDM.IsOrthogonalTo(childWDM) {
 		// Orthogonal: block-size becomes inline contribution to parent.
@@ -1422,7 +1413,8 @@ func gridItemInlineContribution(node *LayoutInputNode, cs *css.Style, containerW
 		SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
 		SetOrthogonalFallbackInlineSize(orthogonalFallbackSize(childWDM, ctx)).
 		SetOrthogonalFallbackBlockSize(space.OrthogonalFallbackBlockSize).
-		SetAvailableSize(geomLogicalToOld(space.AvailableSize)).
+		SetAvailableSize(LogicalSize{InlineSize: space.AvailableSize.InlineSize.Float64(), BlockSize: areaBlockSize}).
+		SetPercentageResolutionSize(LogicalSize{InlineSize: Indefinite, BlockSize: areaBlockSize}).
 		SetPercentageResolutionInlineSize(space.PercentageResolutionInlineSize).
 		Build()
 	mm := ComputeMinMaxSizes(ctx, node, childSpace)
@@ -1455,7 +1447,9 @@ func resolveFlexBasisForIntrinsic(
 ) (float64, bool) {
 	fbv := childStyle.GetFlexBasisValue()
 
-	if fbv.IsContent {
+	// The available main size is open here, against which `stretch` is the
+	// content size.
+	if fbv.IsContent || isStretch(childStyle, "flex-basis") {
 		return 0, true
 	}
 
@@ -1505,6 +1499,19 @@ func hasPercentLogicalWidth(style *css.Style, wdm WritingDirectionMode) bool {
 func propertyHasPercent(style *css.Style, prop string) bool {
 	val, ok := style.Get(prop)
 	return ok && valueHasPercent(val)
+}
+
+// hasPercentOrStretch reports whether the size property prop, or its min or
+// max, depends on the size of the containing block: a percentage (or a math
+// function with one) or `stretch` (Length::HasPercentOrStretch,
+// platform/geometry/length.cc @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func hasPercentOrStretch(style *css.Style, prop string) bool {
+	for _, p := range []string{prop, "min-" + prop, "max-" + prop} {
+		if val, _ := style.Get(p); val == "stretch" || valueHasPercent(val) {
+			return true
+		}
+	}
+	return false
 }
 
 // valueHasPercent reports whether a <length-percentage> value is a

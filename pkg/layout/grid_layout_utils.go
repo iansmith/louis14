@@ -538,7 +538,7 @@ func gridItemHasDescendantThatDependsOnPercentageBlockSize(node *LayoutInputNode
 	if node.IsFieldsetContainer() {
 		// A fieldset is laid out as one whatever its display, which its
 		// content box carries.
-		if gridItemHasPercentageSize(nodeStyle, logicalBlockSizeProperty(NewWritingDirectionMode(nodeStyle))) {
+		if hasPercentOrStretch(nodeStyle, logicalBlockSizeProperty(NewWritingDirectionMode(nodeStyle))) {
 			return true
 		}
 	} else {

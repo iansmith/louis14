@@ -51,14 +51,15 @@ func TestSizeContainedMulticolEntryPoints(t *testing.T) {
 	}
 }
 
-// The fit-content() contribution path measures a contained box's content
-// as empty too: a size-contained child's min-width: fit-content(200px)
-// clamps against content 0, so it contributes its 10px width and the
-// shrink-to-fit parent is 10px wide.
+// A size-contained child contributes its 10px width to a shrink-to-fit parent:
+// min-width: fit-content(200px) is dropped, and min-width: fit-content is the
+// size of no content. Chrome 159 gives 10 for both.
 func TestSizeContainedFitContentContribution(t *testing.T) {
-	fl := layoutFallbackHTML(t, `<!DOCTYPE html><body style="margin:0"><div id=p style="position:absolute">`+
-		`<div style="contain:size; width:10px; min-width:fit-content(200px); height:5px"><div style="width:300px"></div></div></div></body>`, nil)
-	if p := findBox(fl.root, byID("p")); p == nil || p.Width != 10 {
-		t.Errorf("parent of a contained fit-content child: %s, want 10 wide", boxDims(p))
+	for _, minWidth := range []string{"fit-content(200px)", "fit-content"} {
+		fl := layoutFallbackHTML(t, `<!DOCTYPE html><body style="margin:0"><div id=p style="position:absolute">`+
+			`<div style="contain:size; width:10px; min-width:`+minWidth+`; height:5px"><div style="width:300px"></div></div></div></body>`, nil)
+		if p := findBox(fl.root, byID("p")); p == nil || p.Width != 10 {
+			t.Errorf("parent of a contained child with min-width:%s: %s, want 10 wide", minWidth, boxDims(p))
+		}
 	}
 }

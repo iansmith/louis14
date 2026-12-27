@@ -257,10 +257,8 @@ const (
 // replacedLengthKind classifies a sizing property value the way Blink's
 // ResolveInlineLengthInternal / ResolveBlockLengthInternal switch on
 // Length::GetType (length_utils.cc:29-286 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The cascade has already
-// unprefixed the keywords and turned `stretch` into 100%
-// (normalizeVendorPrefixedValue), so stretch is reached only as the
-// auto_length.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The computed style has the
+// keywords unprefixed (css.computeSizingKeyword).
 type replacedLengthKind int
 
 const (
@@ -285,12 +283,8 @@ func classifyReplacedLength(val string) replacedLengthKind {
 		return replacedLengthMaxContent
 	case "fit-content":
 		return replacedLengthFitContent
-	}
-	if css.IsFitContentFunction(val) {
-		// fit-content(<length-percentage>) clamps by the min/max-content
-		// sizes, which are equal for a replaced box: it resolves like
-		// fit-content.
-		return replacedLengthFitContent
+	case "stretch":
+		return replacedLengthStretch
 	}
 	return replacedLengthSpecified
 }
@@ -321,10 +315,10 @@ func (mm *MinMaxSizes) Constrain(value float64) {
 	mm.MaxContent = min(mm.MaxContent, value)
 }
 
-// isIndefiniteInlineSize reports whether an available inline-size is
-// Blink's kIndefiniteSize: negative, or the saturated LayoutUnit a
-// louis14 max-content measurement width (1e9) is stored as.
-func isIndefiniteInlineSize(v float64) bool {
+// isIndefiniteAvailableSize reports whether an available size is Blink's
+// kIndefiniteSize: negative, or the saturated LayoutUnit a louis14
+// max-content measurement width (1e9) is stored as.
+func isIndefiniteAvailableSize(v float64) bool {
 	return v < 0 || v >= layoutunit.MaxValue.Float64()
 }
 
@@ -343,30 +337,27 @@ const (
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) over louis14's content-box
 // Resolve*Size helpers.
 //
-// Stretch subtracts the box's margins from the available size, as Blink
-// does: the parents of a replaced box pass a margin-inclusive available
-// inline-size (the block container's child space, the line's atomic
-// inline, a grid area), although louis14's block container passes its
+// The parents of a replaced box pass an available inline-size its margins
+// are still in (the block container's child space, the line's atomic inline,
+// a grid area), as Blink does, although louis14's block container passes its
 // other children a margin-free one.
 type replacedLengthResolver struct {
-	style   *css.Style
-	wdm     WritingDirectionMode
-	space   ConstraintSpace
-	geom    FragmentGeometry
-	bp      LogicalEdges
-	margins LogicalEdges
+	style *css.Style
+	wdm   WritingDirectionMode
+	space ConstraintSpace
+	geom  FragmentGeometry
+	bp    LogicalEdges
 }
 
 func newReplacedLengthResolver(style *css.Style, space ConstraintSpace) replacedLengthResolver {
 	wdm := space.WritingDirection
 	geom := replacedFragmentGeometry(style, wdm, space)
 	return replacedLengthResolver{
-		style:   style,
-		wdm:     wdm,
-		space:   space,
-		geom:    geom,
-		bp:      geom.BorderBoxPadding(),
-		margins: ResolveMargins(style, wdm, space.PercentageResolutionInlineSize),
+		style: style,
+		wdm:   wdm,
+		space: space,
+		geom:  geom,
+		bp:    geom.BorderBoxPadding(),
 	}
 }
 
@@ -386,23 +377,13 @@ func (r replacedLengthResolver) kind(prop string, autoKind replacedLengthKind) r
 	return autoKind
 }
 
-// stretchInline is ResolveInlineLengthInternal's kStretch case
-// (length_utils.cc:46-65 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (r replacedLengthResolver) stretchInline() float64 {
-	available := r.space.AvailableSize.InlineSize.Float64()
-	if isIndefiniteInlineSize(available) {
-		return Indefinite
-	}
-	return max(r.bp.InlineSum(), available-r.margins.InlineSum())
-}
-
 // resolveInline is ResolveInlineLengthInternal (length_utils.cc:29-160 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for a replaced box: sizes is
 // its MinMaxSizesFunc, autoKind the auto_length.
 func (r replacedLengthResolver) resolveInline(prop string, lengthType replacedLengthType, autoKind replacedLengthKind, sizes func() float64) float64 {
 	switch r.kind(prop, autoKind) {
 	case replacedLengthStretch:
-		return r.stretchInline()
+		return stretchInlineSize(r.style, r.wdm, r.space, r.geom)
 	case replacedLengthSpecified:
 		// The Resolve*InlineSize helpers apply ResolveInlineLengthInternal's
 		// indefinite-percentage rule (length_utils.cc:66-77).
@@ -423,7 +404,7 @@ func (r replacedLengthResolver) resolveInline(prop string, lengthType replacedLe
 	case replacedLengthMinContent, replacedLengthMaxContent:
 		return sizes()
 	case replacedLengthFitContent:
-		if lengthType == replacedLengthTypeMain && isIndefiniteInlineSize(r.space.AvailableSize.InlineSize.Float64()) {
+		if lengthType == replacedLengthTypeMain && isIndefiniteAvailableSize(r.space.AvailableSize.InlineSize.Float64()) {
 			return Indefinite
 		}
 		// min-content and max-content are both the replaced size, so
@@ -443,14 +424,11 @@ func (r replacedLengthResolver) resolveInline(prop string, lengthType replacedLe
 func (r replacedLengthResolver) resolveBlock(prop string, lengthType replacedLengthType, autoKind replacedLengthKind, blockSize func() float64) float64 {
 	switch r.kind(prop, autoKind) {
 	case replacedLengthStretch:
-		available := r.space.AvailableSize.BlockSize.Float64()
-		if available < 0 {
-			if lengthType == replacedLengthTypeMain {
-				return blockSize()
-			}
-			return Indefinite
+		size := stretchBlockSize(r.style, r.wdm, r.space, r.geom)
+		if size == Indefinite && lengthType == replacedLengthTypeMain {
+			return blockSize()
 		}
-		return max(r.bp.BlockSum(), available-r.margins.BlockSum())
+		return size
 	case replacedLengthSpecified:
 		var content layoutunit.LayoutUnit
 		ok := true
@@ -933,8 +911,8 @@ func (s replacedSizer) computeReplacedSizeInternal(mode ReplacedSizeMode) Logica
 	}
 
 	stretchFit := func() float64 {
-		if !isIndefiniteInlineSize(space.AvailableSize.InlineSize.Float64()) {
-			return r.stretchInline()
+		if size := stretchInlineSize(r.style, r.wdm, r.space, r.geom); size != Indefinite {
+			return size
 		}
 		// All browsers use the default natural size for a percentage.
 		if propertyHasPercent(r.style, r.inlineProperty("")) {

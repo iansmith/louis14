@@ -171,6 +171,7 @@ func buildRootConstraintSpace(
 				BlockSize:  rootBlockSize,
 			}).
 			SetPercentageResolutionInlineSize(rootInlineSize).
+			SetIgnoreMarginsForStretch(geometry.LogicalBoxSides{InlineStart: true, InlineEnd: true}).
 			Build()
 	}
 
@@ -184,7 +185,12 @@ func buildRootConstraintSpace(
 		SetIsRootElement(true).
 		SetAvailableSize(LogicalSize{InlineSize: availInline, BlockSize: availBlock}).
 		SetPercentageResolutionSize(cbLogical).
-		SetPercentageResolutionInlineSize(cbLogical.InlineSize)
+		SetPercentageResolutionInlineSize(cbLogical.InlineSize).
+		// A fixed size has its margins taken off.
+		SetIgnoreMarginsForStretch(geometry.LogicalBoxSides{
+			InlineStart: useFixedInline, InlineEnd: useFixedInline,
+			BlockStart: useFixedBlock, BlockEnd: useFixedBlock,
+		})
 	if useFixedInline {
 		csb.SetIsFixedInlineSize(true)
 	}

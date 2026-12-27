@@ -631,6 +631,14 @@ func isValidLonghandValue(property, value string) bool {
 	return grammar.consume != nil && grammar.consume(stream) && stream.Peek().IsEOF()
 }
 
+// lengthOrPercent consumes a <length-percentage>, or a math function this
+// parser cannot check.
+func lengthOrPercent(valueRange CSSPrimitiveValueRange) func(*CSSParserTokenStream) bool {
+	return func(stream *CSSParserTokenStream) bool {
+		return ConsumeLengthOrPercent(stream, valueRange) != nil || consumeUnportedMath(stream)
+	}
+}
+
 // longhandGrammars has the grammar of a longhand's
 // Longhand::ParseSingleValue (core/css/properties/longhands/
 // longhands_custom.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), the
@@ -640,11 +648,6 @@ var longhandGrammars = func() map[string]longhandGrammar {
 	length := func(valueRange CSSPrimitiveValueRange) func(*CSSParserTokenStream) bool {
 		return func(stream *CSSParserTokenStream) bool {
 			return ConsumeLength(stream, valueRange) != nil || consumeUnportedMath(stream)
-		}
-	}
-	lengthOrPercent := func(valueRange CSSPrimitiveValueRange) func(*CSSParserTokenStream) bool {
-		return func(stream *CSSParserTokenStream) bool {
-			return ConsumeLengthOrPercent(stream, valueRange) != nil || consumeUnportedMath(stream)
 		}
 	}
 	number := func(stream *CSSParserTokenStream) bool {
@@ -671,13 +674,9 @@ var longhandGrammars = func() map[string]longhandGrammar {
 		{"text-decoration-thickness", longhandGrammar{keywords("auto from-font"), lengthOrPercent(ValueRangeAll)}},
 		{"padding-top padding-right padding-bottom padding-left",
 			longhandGrammar{keywords(""), lengthOrPercent(ValueRangeNonNegative)}},
-		{"width height min-width min-height max-width max-height",
-			longhandGrammar{nil, lengthOrPercent(ValueRangeNonNegative)}},
 		{"font-size", longhandGrammar{
 			keywords("xx-small x-small small medium large x-large xx-large xxx-large smaller larger -webkit-xxx-large math"),
 			lengthOrPercent(ValueRangeNonNegative)}},
-		{"flex-basis",
-			longhandGrammar{keywords("auto content min-content max-content fit-content stretch"), lengthOrPercent(ValueRangeNonNegative)}},
 		{"row-gap column-gap",
 			longhandGrammar{keywords("normal"), lengthOrPercent(ValueRangeNonNegative)}},
 		{"border-top-width border-right-width border-bottom-width border-left-width outline-width",

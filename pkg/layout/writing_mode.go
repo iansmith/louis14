@@ -1,6 +1,9 @@
 package layout
 
-import "louis14/pkg/css"
+import (
+	"louis14/pkg/css"
+	"louis14/pkg/geometry"
+)
 
 // WritingMode represents CSS writing-mode values.
 // These match Blink's WritingMode enum ordering.
@@ -65,6 +68,11 @@ func NewWritingDirectionMode(style *css.Style) WritingDirectionMode {
 		wdm.Dir = DirectionRTL
 	}
 	return wdm
+}
+
+// toGeom is wdm in the geometry package's twin type.
+func (wdm WritingDirectionMode) toGeom() geometry.WritingDirectionMode {
+	return geometry.WritingDirectionMode{WM: geometry.WritingMode(wdm.WM), Dir: geometry.Direction(wdm.Dir)}
 }
 
 // Direction returns the text direction as a CSS direction value. Mirrors

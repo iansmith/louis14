@@ -708,6 +708,9 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 		if !useFixedBlock {
 			availBlock = imcbSize.BlockSize
 		}
+	} else {
+		// The margins are off the available size already.
+		csb.SetIgnoreMarginsForStretch(geometry.LogicalBoxSides{InlineStart: true, InlineEnd: true, BlockStart: true, BlockEnd: true})
 	}
 
 	csb.SetAvailableSize(LogicalSize{InlineSize: availInline, BlockSize: availBlock})
@@ -917,7 +920,7 @@ func oofAutomaticMinInlineSize(ctx *LayoutContext, node *LayoutInputNode, geom F
 // size, which an auto size behaviour never stretches.
 func hasSizeKeyword(style *css.Style, prop string) bool {
 	val, _ := style.Get(prop)
-	return IsIntrinsicKeyword(val) || css.IsFitContentFunction(val)
+	return IsIntrinsicKeyword(val)
 }
 
 // oofSizeStretches reports whether the size in one of the containing
@@ -961,7 +964,9 @@ func isAutoSizeInDirection(childStyle interface {
 	// downstream. Treating it as auto would route the OOF child through
 	// the "fill IMCB" stretch-fit path, which then ignores the explicit
 	// width entirely (regression in css-values/vh-calc-support-pct).
-	if val, ok := childStyle.Get(prop); ok && css.IsMathFunction(val) {
+	// `stretch` is a size of its own too, which the box takes from its
+	// available size, less its margins.
+	if val, ok := childStyle.Get(prop); ok && (val == "stretch" || css.IsMathFunction(val)) {
 		return false
 	}
 	return true

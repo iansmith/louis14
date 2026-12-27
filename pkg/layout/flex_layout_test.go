@@ -66,55 +66,58 @@ func findFragmentByNode(frag *PhysicalFragment, target *html.Node) *PhysicalFrag
 	return nil
 }
 
-// TestFlexLayout_RowMaxHeightClampsLineForPercentResolution mirrors WPT
-// css-flexbox/flexbox-definite-sizes-004: a row flex container with
-// max-height (no explicit height) must clamp its single flex line's
-// cross-size BEFORE the §9.8 re-layout pass, so a child's percentage
-// max-height resolves against the clamped (definite) size.
+// TestFlexLayout_RowMaxHeightClampsLineForPercentResolution: a row flex
+// container with a max-height and no height clamps its single line's cross size
+// (css-flexbox §9.4 step 8; Blink sets the line to the clamped
+// total_block_size_, flex_layout_algorithm.cc:1266 and :1741 @ 4883d11f). The
+// line is what an item stretches to, but the container's height is still
+// indefinite, so an item's percentage max-height does not apply. In WPT
+// css-flexbox/flexbox-definite-sizes-004 an outer flex container stretches this
+// one, which makes its height definite. Every height is Chrome 159's.
 //
-// Per css-flexbox §9.4 step 8, the single line's cross-size is clamped to
-// the container's min/max cross sizes.  Blink applies this by computing
-// total_block_size_ (min/max-clamped, flex_layout_algorithm.cc:1266 @
-// 4883d11f) before GiveItemsFinalPositionAndSize sets the single line's
-// cross size to it (:1741) and re-lays-out items against it.
-//
-// DOM: flex(row, max-height:100px, align-items:flex-end)
+// DOM: [outer(row flex) >] flex(row, max-height:100px, align-items:flex-end)
 //
 //	> block(max-height:100%) > inner(height:9999px)
-//
-// Buggy behavior: the line cross-size seen by the re-layout pass is the
-// unclamped content size (9999), so max-height:100% resolves against 9999
-// and block stays 9999 tall.  Expected: container 100 tall, block 100 tall.
 func TestFlexLayout_RowMaxHeightClampsLineForPercentResolution(t *testing.T) {
-	inner := makeNode("div")
-	block := makeNode("div", inner)
-	flex := makeNode("div", block)
+	for _, tc := range []struct {
+		name      string
+		stretched bool
+		block     float64
+	}{
+		{"indefinite height", false, 9999},
+		{"stretched by an outer flex container", true, 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := makeNode("div")
+			block := makeNode("div", inner)
+			flex := makeNode("div", block)
+			root := flex
 
-	styles := map[*html.Node]*css.Style{
-		flex:  makeStyle("display", "flex", "width", "100px", "max-height", "100px", "align-items", "flex-end"),
-		block: makeStyle("display", "block", "width", "100px", "max-height", "100%"),
-		inner: makeStyle("display", "block", "height", "9999px"),
-	}
+			styles := map[*html.Node]*css.Style{
+				flex:  makeStyle("display", "flex", "width", "100px", "max-height", "100px", "align-items", "flex-end"),
+				block: makeStyle("display", "block", "width", "100px", "max-height", "100%"),
+				inner: makeStyle("display", "block", "height", "9999px"),
+			}
+			if tc.stretched {
+				root = makeNode("div", flex)
+				styles[root] = makeStyle("display", "flex", "width", "100px")
+			}
 
-	ctx := testContext()
-	layoutRoot := buildTestTree(flex, styles)
-	wdm := WritingDirectionMode{WritingModeHorizontalTB, DirectionLTR}
-	space := NewConstraintSpaceBuilder(wdm, wdm, true).
-		SetAvailableSize(LogicalSize{InlineSize: 800, BlockSize: 600}).
-		SetPercentageResolutionSize(LogicalSize{InlineSize: 800, BlockSize: 600}).
-		Build()
+			ctx := testContext()
+			layoutRoot := buildTestTree(root, styles)
+			result := layoutElement(ctx, layoutRoot, definiteSpace(800, 600))
 
-	result := layoutElement(ctx, layoutRoot, space)
-
-	if got := result.Fragment.Size.HeightF64(); got != 100 {
-		t.Errorf("flex container height: got %.1f, want 100 (max-height clamp)", got)
-	}
-	blockFrag := findFragmentByNode(result.Fragment, block)
-	if blockFrag == nil {
-		t.Fatal("block fragment not found")
-	}
-	if got := blockFrag.Size.HeightF64(); got != 100 {
-		t.Errorf("block height: got %.1f, want 100 (max-height:100%% must resolve against the clamped 100px line cross-size)", got)
+			flexFrag, blockFrag := findFragmentByNode(result.Fragment, flex), findFragmentByNode(result.Fragment, block)
+			if flexFrag == nil || blockFrag == nil {
+				t.Fatal("fragment not found")
+			}
+			if got := flexFrag.Size.HeightF64(); got != 100 {
+				t.Errorf("flex container height: got %.1f, want 100 (max-height clamp)", got)
+			}
+			if got := blockFrag.Size.HeightF64(); got != tc.block {
+				t.Errorf("block height: got %.1f, want %.1f", got, tc.block)
+			}
+		})
 	}
 }
 

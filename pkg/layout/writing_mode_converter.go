@@ -1,6 +1,9 @@
 package layout
 
-import "louis14/pkg/css"
+import (
+	"louis14/pkg/css"
+	"louis14/pkg/geometry"
+)
 
 // WritingModeConverter converts between logical and physical coordinate systems.
 //
@@ -299,24 +302,10 @@ func PhysicalInsetsToLogical(offset css.PositionOffset, wdm WritingDirectionMode
 
 // PhysicalAutoMarginsToLogical converts physical auto-margin flags to logical.
 func PhysicalAutoMarginsToLogical(rawMargin css.BoxEdge, wdm WritingDirectionMode) (autoInlineStart, autoInlineEnd, autoBlockStart, autoBlockEnd bool) {
-	switch wdm.WM {
-	case WritingModeHorizontalTB:
-		autoInlineStart, autoInlineEnd = rawMargin.AutoLeft, rawMargin.AutoRight
-		autoBlockStart, autoBlockEnd = rawMargin.AutoTop, rawMargin.AutoBottom
-	case WritingModeVerticalRL, WritingModeSidewaysRL:
-		autoInlineStart, autoInlineEnd = rawMargin.AutoTop, rawMargin.AutoBottom
-		autoBlockStart, autoBlockEnd = rawMargin.AutoRight, rawMargin.AutoLeft
-	case WritingModeVerticalLR:
-		autoInlineStart, autoInlineEnd = rawMargin.AutoTop, rawMargin.AutoBottom
-		autoBlockStart, autoBlockEnd = rawMargin.AutoLeft, rawMargin.AutoRight
-	case WritingModeSidewaysLR:
-		autoInlineStart, autoInlineEnd = rawMargin.AutoBottom, rawMargin.AutoTop
-		autoBlockStart, autoBlockEnd = rawMargin.AutoLeft, rawMargin.AutoRight
-	}
-	if wdm.Dir == DirectionRTL {
-		autoInlineStart, autoInlineEnd = autoInlineEnd, autoInlineStart
-	}
-	return
+	auto := geometry.PhysicalBoxSides{
+		Top: rawMargin.AutoTop, Right: rawMargin.AutoRight, Bottom: rawMargin.AutoBottom, Left: rawMargin.AutoLeft,
+	}.ToLogical(wdm.toGeom())
+	return auto.InlineStart, auto.InlineEnd, auto.BlockStart, auto.BlockEnd
 }
 
 // ToPhysicalEdges converts logical edges to physical edges.

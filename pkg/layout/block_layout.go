@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"louis14/pkg/css"
+	"louis14/pkg/geometry"
 	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/html"
 	"louis14/pkg/text"
@@ -215,6 +216,33 @@ func childPercResolutionBlockSize(bla *BlockLayoutAlgorithm, childAvailableBlock
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func isAnonymousBlockFlow(n *LayoutInputNode) bool {
 	return n.IsAnonymous() && n.Style() != nil && n.Style().GetDisplay() == css.DisplayBlock
+}
+
+// marginsIgnoredForStretch are the block sides of child, in this block's
+// writing direction, whose margins a `stretch` size leaves alone: those that
+// may collapse with this block's. An anonymous block passes on its own. geom
+// is this block's geometry. Mirrors the end of
+// BlockLayoutAlgorithm::CreateConstraintSpaceForChild
+// (block_layout_algorithm.cc:3711-3737 @
+// feb46ee808abee961e9321277b70b55697d3f8ad); its inline children are laid out
+// in this block's own space here.
+func (bla *BlockLayoutAlgorithm) marginsIgnoredForStretch(child *LayoutInputNode, geom FragmentGeometry) geometry.LogicalBoxSides {
+	if bla.space.IsNewFormattingContext {
+		return geometry.LogicalBoxSides{}
+	}
+	if bla.node != nil && isAnonymousBlockFlow(bla.node) {
+		own := bla.space.IgnoreMarginsForStretch
+		return geometry.LogicalBoxSides{BlockStart: own.BlockStart, BlockEnd: own.BlockEnd}
+	}
+	prop := logicalBlockSizeProperty(bla.space.WritingDirection)
+	if !isAnonymousBlockFlow(child) &&
+		!isStretch(child.Style(), prop) && !isStretch(child.Style(), "min-"+prop) && !isStretch(child.Style(), "max-"+prop) {
+		return geometry.LogicalBoxSides{}
+	}
+	return geometry.LogicalBoxSides{
+		BlockStart: geom.Border.BlockStart+geom.Padding.BlockStart == 0,
+		BlockEnd:   geom.Border.BlockEnd+geom.Padding.BlockEnd == 0,
+	}
 }
 
 // calculateQuirkyBodyMarginBlockSum returns the block margins of a <body>
@@ -1383,7 +1411,8 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// available inline-size, as Blink's every child does
 			// (ResolveInlineLengthInternal's kStretch, length_utils.cc:46-65
 			// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14's other
-			// children take a margin-free available inline-size.
+			// children take a margin-free available inline-size, their
+			// inline margins ignored for `stretch` (ignoredMargins).
 			childInlineForSpace := func() float64 {
 				available := childAvailableInline
 				if isChildNewFC {
@@ -1460,6 +1489,10 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				return es.forChild(firstAdjoiningFloat, initialExclusionSpace.isOffsetForced,
 					initialExclusionSpace.forcedShift-propagatedTopMargin.Resolve(), childIsEstimate)
 			}
+			ignoredMargins := bla.marginsIgnoredForStretch(child, geom)
+			if !child.IsReplaced() {
+				ignoredMargins.InlineStart, ignoredMargins.InlineEnd = true, true
+			}
 			newChildSpaceBuilder := func(borderEdgeOff float64) *ConstraintSpaceBuilder {
 				b := NewConstraintSpaceBuilder(wdm, childWDM, isChildNewFC).
 					SetOrthogonalFallbackInlineSize(
@@ -1474,6 +1507,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 						BlockSize:  bla.percentageBlockSizeForChild(child, childPercentageBlockSize()),
 					}).
 					SetPercentageResolutionInlineSize(contentInlineSize).
+					SetIgnoreMarginsForStretch(ignoredMargins).
 					SetExclusionSpace(exclusionSpaceForChild())
 				// An anonymous block carries the replaced percentage size to
 				// its inline content (CreateConstraintSpaceForChild,
@@ -3543,6 +3577,14 @@ func explicitContentBlockSize(borderBoxBlock, blockBorderPadding float64) (float
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the fallback block size its
 // descendants inherit.
 func orthogonalChildBlockSizes(ctx *LayoutContext, style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, hasExplicitBlock bool, explicitBlockSize float64) (available, fallback float64) {
+	// While columns are balanced their own block size is open, but not the
+	// multicol container's, whose style and percentage size a column has
+	// (SetOrthogonalFallbackInlineSize, space_utils.cc:33-80, and
+	// CreateConstraintSpaceForBalancing, column_layout_algorithm.cc:
+	// 1949-1968 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	if size := space.PercentageResolutionSize.BlockSize; !hasExplicitBlock && space.IsAnonymous && !size.IsIndefinite() {
+		hasExplicitBlock, explicitBlockSize = true, size.Float64()
+	}
 	available = computeOrthogonalAvailableBlock(style, wdm, space, geom, ctx, hasExplicitBlock, explicitBlockSize)
 	fallback = computeOrthogonalFallbackBlockForChildren(style, wdm, space, geom, ctx, hasExplicitBlock, explicitBlockSize)
 	return available, fallback
