@@ -135,6 +135,10 @@ var (
 	fontIDCacheMu sync.Mutex
 )
 
+// layoutFontInstances is what the shared layout has open of the instances of
+// variable fonts, which fontIDCache does not hold.
+var layoutFontInstances FontInstances
+
 type fontIDKey struct {
 	path string
 	size int32
@@ -151,7 +155,7 @@ type fontIDKey struct {
 // providers like mazzy fontsvc receive an unparseable path string as the
 // "family" argument.
 func FontPathToFamilyVariant(fontPath string) (string, int32) {
-	base := filepath.Base(unsizedFontPath(fontPath))
+	base := filepath.Base(baseFontPath(fontPath))
 	ext := filepath.Ext(base)
 	name := strings.TrimSuffix(base, ext)
 
@@ -203,6 +207,12 @@ func FontPathToFamilyVariant(fontPath string) (string, int32) {
 // no Blink analog: Blink's font cache has no fixed number of slots.
 const fontSlotsExhaustedMessage = "no free font slots"
 
+// isFontSlotsExhausted reports whether opening a font failed for want of a
+// slot.
+func isFontSlotsExhausted(err error) bool {
+	return strings.Contains(err.Error(), fontSlotsExhaustedMessage)
+}
+
 // fontSlotsExhaustedOnce limits the report of exhausted slots to one per
 // process: every font opened after the first failure fails the same way.
 var fontSlotsExhaustedOnce sync.Once
@@ -217,8 +227,13 @@ func openFont(fontPath string, fontSize float64) textshape.FontMetrics {
 // openFontAtSize is openFont for a size that is already the effective one
 // (EffectiveFontSize).
 func openFontAtSize(fontPath string, fontSize float64) textshape.FontMetrics {
-	fontPath = unsizedFontPath(fontPath)
 	size := int32(math.Round(fontSize))
+	if isVariedFontPath(fontPath) {
+		if metrics, ok := layoutFontInstances.Open(getLayout(), fontPath, size); ok {
+			return metrics
+		}
+	}
+	fontPath = baseFontPath(fontPath)
 	key := fontIDKey{path: fontPath, size: size}
 	fontIDCacheMu.Lock()
 	defer fontIDCacheMu.Unlock()
@@ -232,7 +247,7 @@ func openFontAtSize(fontPath string, fontSize float64) textshape.FontMetrics {
 		Size:    size,
 	})
 	if err != nil {
-		if strings.Contains(err.Error(), fontSlotsExhaustedMessage) {
+		if isFontSlotsExhausted(err) {
 			fontSlotsExhaustedOnce.Do(func() {
 				log.Printf("text: the font provider has no free font slots (textshape.MaxFonts = %d): family %q (%s) at %dpx and every font opened after it in this process is measured with estimated advances and not painted",
 					textshape.MaxFonts, family, fontPath, size)
@@ -261,6 +276,31 @@ type FontConfig struct {
 	sizeAdjust sizeAdjustment
 	// locale: see WithLocale.
 	locale string
+	// The rest: see withVariations.
+	variationSettings []css.FontVariationAxis
+	opticalSizing     bool
+	italicKeyword     bool
+}
+
+// WithStyle returns fc for the fonts of text in style s, once the cascade has
+// built its font: with what the style's FontDescription holds of
+// font-size-adjust and of the axes of a variable font. The locale is
+// WithLocale's.
+func (fc FontConfig) WithStyle(s *css.Style) FontConfig {
+	return fc.WithFontSizeAdjust(s.GetFontSizeAdjust(), s.GetFontSize(), s.UsedFontSize, s.ComputeFontOrientation()).withVariations(s)
+}
+
+// withVariations returns fc for the fonts of style s with what places a
+// variable @font-face font on its axes besides the FontSelectionRequest and
+// the size (FontFallbackList.getFontPlatformData): font-variation-settings,
+// font-optical-sizing, and whether font-style is the keyword `italic`
+// (Blink's FontDescription::VariationSettings, FontOpticalSizing and
+// GetStyleSyntax). Optical sizing takes the size of WithFontSizeAdjust.
+func (fc FontConfig) withVariations(s *css.Style) FontConfig {
+	fc.variationSettings = s.GetFontVariationSettings()
+	fc.opticalSizing = s.GetFontOpticalSizing()
+	fc.italicKeyword = s.IsFontStyleItalicKeyword()
+	return fc
 }
 
 // WithLocale returns fc for the fonts of text in the language locale
@@ -823,6 +863,9 @@ func FontHeightFromFont(fontSize float64, fontPath string, reg *FontRegistry) fl
 // unavailable or reports a zero x-height; callers fall back to a 0.5em
 // heuristic.
 func FontXHeightFromFont(fontSize float64, fontPath string) float64 {
+	if height, ok := variedHeight(fontPath, fontSize, func(t *typeface) int { return t.xHeight }); ok {
+		return height
+	}
 	m := openFont(fontPath, fontSize)
 	if m.FontID < 0 {
 		return 0
@@ -830,10 +873,36 @@ func FontXHeightFromFont(fontSize float64, fontPath string) float64 {
 	return float64(m.XHeight) / 64.0
 }
 
+// fontCacheKeyPrecision is Blink's FontCacheKey::PrecisionMultiplier.
+const fontCacheKeyPrecision = 100
+
+// variedHeight is the height that metric reads from the typeface of a varied
+// path, in pixels, false for another path or a font without the metric. It is
+// at the size in hundredths of a pixel, as Blink's
+// (FontDescription::EffectiveFontSize, platform/fonts/font_description.cc:
+// 262-274 @ feb46ee808abee961e9321277b70b55697d3f8ad); textshape opens a font
+// at a whole one. Nor does textshape round the deltas of a variable font to
+// font units, as FreeType does (typeface.makeClone).
+func variedHeight(fontPath string, fontSize float64, metric func(*typeface) int) (height float64, ok bool) {
+	if !isVariedFontPath(fontPath) {
+		return 0, false
+	}
+	face := typefaceForPath(fontPath)
+	units := metric(face)
+	if units == 0 || !face.loaded {
+		return 0, false
+	}
+	size := math.Floor(float64(float32(EffectiveFontSize(fontPath, fontSize))*fontCacheKeyPrecision)) / fontCacheKeyPrecision
+	return float64(units) * size / float64(face.upem), true
+}
+
 // FontCapHeightFromFont returns the font's cap-height in pixels at the given
 // size, sourced from the OS/2 sCapHeight metric. Mirrors Blink's
 // `FontMetrics::CapHeight()`. Returns 0 when unavailable.
 func FontCapHeightFromFont(fontSize float64, fontPath string) float64 {
+	if height, ok := variedHeight(fontPath, fontSize, func(t *typeface) int { return t.capHeight }); ok {
+		return height
+	}
 	m := openFont(fontPath, fontSize)
 	if m.FontID < 0 {
 		return 0

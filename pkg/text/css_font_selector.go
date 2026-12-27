@@ -50,9 +50,14 @@ func (fs *CSSFontSelector) CreateFont(s *css.Style) css.Font {
 	adjust := s.GetFontSizeAdjust()
 	specifiedSize := s.GetFontSize()
 	orientation := s.ComputeFontOrientation()
-	// The adjusted size is not known before the primary font is, so no font of
-	// the list is sized by its own aspect value while finding it.
-	fc := fs.fc.WithFontSizeAdjust(adjust, specifiedSize, 0, orientation).WithLocale(s.Locale())
+	// The adjusted size is not known before the primary font is. That font is
+	// asked for at the computed size, but one with an optical size is measured
+	// where its own aspect value puts it (FontBuilder::UpdateAdjustedSize,
+	// core/css/resolver/font_builder.cc:390-417 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad: the Font made there has the
+	// font-size-adjust value already, unless that is `from-font`).
+	fc := fs.fc.WithFontSizeAdjust(adjust, specifiedSize, 0, orientation).
+		withVariations(s).WithLocale(s.Locale())
 	family, _ := s.Get("font-family")
 	request := s.GetFontSelectionRequest()
 	ahem := s.IsAhemFamily()
@@ -89,6 +94,10 @@ func (fs *CSSFontSelector) CreateFont(s *css.Style) css.Font {
 	}
 	// The other fonts of the list are sized from the adjusted size.
 	fc = fc.WithFontSizeAdjust(adjust, specifiedSize, usedSize, orientation)
+	if usedSize != specifiedSize && isVariedFontPath(spacePath) {
+		// Optical sizing has the primary font follow it too.
+		spacePath = primaryFontFor(kSpace)
+	}
 	zeroPath, icPath := primaryFontFor(kDigitZero), primaryFontFor(kCjkWater)
 
 	usedData := fs.simpleFontData(spacePath, usedSize, orientation)

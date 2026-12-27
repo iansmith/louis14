@@ -44,7 +44,7 @@ func styleWithBuiltFontAt(fc FontConfig, size, family, adjust string) *css.Style
 // fontOfStyle is the Font layout and paint shape s's text with.
 func fontOfStyle(fc FontConfig, s *css.Style) *Font {
 	family, _ := s.Get("font-family")
-	return fontOfFamily(fc.WithFontSizeAdjust(s.GetFontSizeAdjust(), s.GetFontSize(), s.UsedFontSize, s.ComputeFontOrientation()), family, fontselection.NormalRequest)
+	return fontOfFamily(fc.WithStyle(s), family, fontselection.NormalRequest)
 }
 
 // sizeOfCharacter is the size the font that draws c is instantiated at.
@@ -156,7 +156,7 @@ func TestFontSizeAdjustSizesEachFontOfTheList(t *testing.T) {
 	// at the primary font's used size. Only shaping reaches it.
 	fallback := styleWithBuiltFont(fc, ex500Space+", serif", "from-font")
 	run := fontOfStyle(fc, fallback).Shape("水", nil, fallback.GetUsedFontSize(), nil).Runs[0]
-	if size := EffectiveFontSize(run.FontPath, fallback.GetUsedFontSize()); run.FontPath == unsizedFontPath(serif) || size != 50 {
+	if size := EffectiveFontSize(run.FontPath, fallback.GetUsedFontSize()); run.FontPath == UnsizedFontPath(serif) || size != 50 {
 		t.Errorf("system fallback: %s at %vpx, want a font other than serif at 50px", run.FontPath, size)
 	}
 
