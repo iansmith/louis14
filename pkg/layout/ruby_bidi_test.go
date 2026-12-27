@@ -154,11 +154,7 @@ func TestRubyInlineBoxBidiSplit(t *testing.T) {
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); and which contents of a base are in
 // a box with vertical-align: top. The wants are Chrome 159's.
 func TestRubyLineReadInTextOrder(t *testing.T) {
-	const (
-		absRight = `<span style="position:relative"><b class=q style="position:absolute;right:0;top:0;width:3px;height:5px"></b>`
-		absLeft  = `<span style="position:relative"><b class=q style="position:absolute;left:0;top:0;width:3px;height:5px"></b>`
-		rtl      = "direction:rtl;" + rubyAlignStart
-	)
+	const rtl = "direction:rtl;" + rubyAlignStart
 	checkLinePositions(t, []linePositionCase{
 		{"300px", rubyAlignStart, `<ruby>` + absRight + `X<span></span></span>אבגד<rt>Y</rt></ruby>`, "300x15 |0:@0Y |5:@0Xדגבא [7,5,3,5]"},
 		{"300px", rtl, `<ruby>` + absLeft + `אב<span></span></span>XY<rt>Y</rt></ruby>`, "300x15 |0:@295Y |5:@269XYבא [289,5,3,5]"},
