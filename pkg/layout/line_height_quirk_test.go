@@ -378,6 +378,18 @@ var lineHeightQuirkOutOfFlowRows = []quirksRow{
 	{`<div id=t><span style="margin:0 -9px 0 -4px"><i id=a class=o></i></span></div>`,
 		`a=-4,0 3x3 t=0,0 800x0`,
 		`a=-4,0 3x3 t=0,0 800x40`},
+	{`<div id=t><span style="margin-left:5px;padding-right:5px"><i id=a class=o style="display:block"></i></span></div>`,
+		`a=0,0 3x3 t=0,0 800x40`,
+		`a=0,40 3x3 t=0,0 800x40`},
+	{`<div id=t><span style="margin-left:5px;padding-right:5px"><i class=o></i></span><i id=a class=o style="display:block"></i></div>`,
+		`a=0,0 3x3 t=0,0 800x40`,
+		`a=0,40 3x3 t=0,0 800x40`},
+	{`<div id=t contenteditable><span style="margin:0 5px"><i class=o></i></span><i id=a class=o style="display:block"></i></div>`,
+		`a=0,0 3x3 t=0,0 800x40`,
+		`a=0,40 3x3 t=0,0 800x40`},
+	{`<div id=t contenteditable><span style="margin-left:5px"></span><i id=a class=o style="display:block"></i></div>`,
+		`a=0,40 3x3 t=0,0 800x40`,
+		`a=0,40 3x3 t=0,0 800x40`},
 }
 
 // lineHeightQuirkListItemRows: a list item keeps the strut on every line
@@ -385,7 +397,9 @@ var lineHeightQuirkOutOfFlowRows = []quirksRow{
 // feb46ee808abee961e9321277b70b55697d3f8ad), its block children do not. Their first
 // line goes down where the outside marker beside it has the higher ascent
 // (UnpositionedListMarker::AddToBox,
-// core/layout/list/unpositioned_list_marker.cc:99-117, same SHA).
+// core/layout/list/unpositioned_list_marker.cc:99-117, same SHA). A list item's
+// last line is there, whatever is on it, where the outside marker is
+// (LineBreaker::NextLine, core/layout/inline/line_breaker.cc:951-954, same SHA).
 var lineHeightQuirkListItemRows = []quirksRow{
 	{`<div id=t style="display:list-item"><span class=s>x<br>y</span></div>`,
 		`t=0,0 800x80`,
@@ -423,6 +437,18 @@ var lineHeightQuirkListItemRows = []quirksRow{
 	{`<style>#t::marker{font-size:10px;line-height:15px}</style><div id=t style="display:list-item"><div><canvas id=a width=10 height=10></canvas></div></div>`,
 		`a=0,0 10x10 t=0,0 800x10`,
 		`a=0,16 10x10 t=0,0 800x40`},
+	{`<div id=t style="display:list-item;margin-left:50px"><span style="margin-left:5px"></span><i id=a class=o style="display:block"></i></div>`,
+		`a=50,40 3x3 t=50,0 750x40`,
+		`a=50,40 3x3 t=50,0 750x40`},
+	{`<div id=t style="display:list-item;margin-left:50px;direction:rtl"><span style="margin-left:5px"></span><i id=a class=o style="display:block"></i></div>`,
+		`a=797,40 3x3 t=50,0 750x40`,
+		`a=797,40 3x3 t=50,0 750x40`},
+	{`<style>#t::marker{font-size:40px;line-height:80px}</style><div id=t style="display:list-item;margin-left:50px"><span style="margin-left:5px"><i id=a class=o></i></span></div>`,
+		`a=55,26 3x3 t=50,0 750x66`,
+		`a=55,26 3x3 t=50,0 750x66`},
+	{`<div id=t style="display:list-item;margin-left:50px"><span style="margin-left:5px"></span><div id=a class=s>x</div></div>`,
+		`a=50,18 750x10 t=50,0 750x28`,
+		`a=50,40 750x10 t=50,0 750x50`},
 }
 
 // lineHeightQuirkRubyRows: a line with an annotated ruby column has the
@@ -524,12 +550,12 @@ func TestLineHeightQuirkOutOfFlow(t *testing.T) {
 	testLineHeightQuirkRows(t, lineHeightQuirkOutOfFlowRows)
 }
 
-// A line whose margins add up to less than nothing has no inline size
+// A line box has no negative inline size, whatever its margins add up to
 // (InlineLayoutAlgorithm::CreateLine,
 // core/layout/inline/inline_layout_algorithm.cc:479-481 @
-// feb46ee808abee961e9321277b70b55697d3f8ad), which shows where the line's
-// start is on the right. No-quirks mode is not checked: the line is not empty
-// there, and louis14 does not do this yet for such a line.
+// feb46ee808abee961e9321277b70b55697d3f8ad), but what is on the line stays where
+// the margins put it from the line's left edge. No-quirks mode is not checked:
+// the line is not empty there, and louis14 does not do this yet for such a line.
 func TestLineHeightQuirkNegativeLineInlineSize(t *testing.T) {
 	const page = lineHeightQuirkHead + `<div id=t style="direction:rtl"><span style="margin:0 -9px 0 -4px"><i id=a class=o></i></span></div>`
 	elements := []string{"a", "t"}
