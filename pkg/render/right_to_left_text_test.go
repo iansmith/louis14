@@ -260,7 +260,7 @@ func TestHighlightPainter_RightToLeftParts(t *testing.T) {
 				if i > 0 && !same(right.x, x) {
 					t.Errorf("%q: the right edge is at %v, want %v", parts[i], right.x, x)
 				}
-				if got := p.rangeBox(left, right).Text; got != parts[i] {
+				if got := p.rangeLayer(left, right).Box.Text; got != parts[i] {
 					t.Errorf("part [%d, %d) has the text %q, want %q", seg.start, seg.end, got, parts[i])
 				}
 				if atLeft, atRight := i == len(parts)-1, i == 0; p.atLineLeft(left) != atLeft || p.atLineRight(right) != atRight {

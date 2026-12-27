@@ -41,6 +41,9 @@ type ShapeResultGlyph struct {
 	// first character, the offset of its glyphs along the line is that spacing
 	// instead, which mazarin does not know, and the other one is 0.
 	OffsetX, OffsetY float64
+	// spacing is how much of Advance is letter-spacing and word-spacing
+	// (ApplySpacing). No Blink analog: nothing there needs the two apart.
+	spacing float64
 }
 
 // ShapeResultRun is a stretch of text shaped with one font: Blink's
@@ -190,7 +193,8 @@ func (r *ShapeResult) ApplySpacing(spacing *ShapeResultSpacing, textStartOffset 
 			if j+1 < len(run.Glyphs) && run.Glyphs[j+1].CharacterIndex == g.CharacterIndex {
 				continue
 			}
-			g.Advance += spacing.ComputeSpacing(g.CharacterIndex+textStartOffset, cursive)
+			g.spacing = spacing.ComputeSpacing(g.CharacterIndex+textStartOffset, cursive)
+			g.Advance += g.spacing
 		}
 		run.Width = sumAdvances(run.Glyphs)
 		total += run.Width
@@ -274,11 +278,13 @@ var emphasisMarkFontPaths sync.Map
 // ShapeResultCluster is a cluster of a shape result: the smallest group of
 // characters and glyphs that shaping does not break down further. Start and
 // End are byte offsets of the shaped text, Advance the sum of the glyphs'
-// advances, OffsetY the first glyph's (ShapeResultGlyph.OffsetY), FontPath
-// the font of the run the cluster is in.
+// advances, Spacing how much of that is letter-spacing and word-spacing
+// (ShapeResult.ApplySpacing), OffsetY the first glyph's
+// (ShapeResultGlyph.OffsetY), FontPath the font of the run the cluster is in.
 type ShapeResultCluster struct {
 	Start, End int
 	Advance    float64
+	Spacing    float64
 	OffsetY    float64
 	FontPath   string
 }
@@ -309,11 +315,12 @@ func (r *ShapeResultRun) appendClusters(clusters []ShapeResultCluster) []ShapeRe
 		if n := len(clusters); n > first {
 			if clusters[n-1].Start == g.CharacterIndex {
 				clusters[n-1].Advance += g.Advance
+				clusters[n-1].Spacing += g.spacing
 				continue
 			}
 			clusters[n-1].End = g.CharacterIndex
 		}
-		clusters = append(clusters, ShapeResultCluster{Start: g.CharacterIndex, End: r.EndIndex(), Advance: g.Advance, OffsetY: g.OffsetY, FontPath: r.FontPath})
+		clusters = append(clusters, ShapeResultCluster{Start: g.CharacterIndex, End: r.EndIndex(), Advance: g.Advance, Spacing: g.spacing, OffsetY: g.OffsetY, FontPath: r.FontPath})
 	}
 	return clusters
 }

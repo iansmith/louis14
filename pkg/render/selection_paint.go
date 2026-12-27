@@ -904,7 +904,7 @@ func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []s
 		case p.info.shapeResult != nil:
 			edge.x = box.TextShapeResult.CaretPositionForOffset(offset, clusterEnds)
 		default:
-			edge.x = before.x + r.measureSegmentAdvance(layer.visualText(p.textBetween(before, *edge)), fontID, layer)
+			edge.x = before.x + r.measureTextPart(p.partBetween(before, *edge), fontID)
 		}
 	}
 	if layer.isRightToLeft() {
@@ -948,10 +948,10 @@ func (p *highlightPainter) lineLeftLength(edge highlightEdgeInfo) int {
 	return edge.offset
 }
 
-// textBetween is the fragment's text between two of its edges, in its own
-// (logical) order.
-func (p *highlightPainter) textBetween(a, b highlightEdgeInfo) string {
-	return p.layer.Box.Text[min(a.offset, b.offset):max(a.offset, b.offset)]
+// partBetween is the layer of the fragment's text between two of its edges,
+// given in either order.
+func (p *highlightPainter) partBetween(a, b highlightEdgeInfo) PaintLayer {
+	return p.layer.textPart(min(a.offset, b.offset), max(a.offset, b.offset))
 }
 
 // lineLeftAndRightForOffsets returns the line-left and the line-right edge

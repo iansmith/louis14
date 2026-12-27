@@ -195,7 +195,7 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 		caretLeft = tb.TextShapeResult.CaretPositionForOffset(local, clusterEnds)
 	default:
 		// Text that is drawn as strings.
-		caretLeft = r.measureSegmentAdvance(layer.visualText(tb.Text[:local]), fontID, layer)
+		caretLeft = r.measureTextPart(layer.textPart(0, local), fontID)
 		if rtl {
 			caretLeft = inlineLen - caretLeft
 		}
@@ -212,11 +212,11 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 			// The character is a grapheme cluster (LengthOfGraphemeCluster
 			// in ComputeCharacterWidthAtOffset, caret_rect.cc:58-66), and
 			// its width has the spacing after it.
-			inlineSize = r.measureSegmentAdvance(layer.visualText(tb.Text[local:local+text.LengthOfGraphemeCluster(tb.Text, local)]), fontID, layer)
+			inlineSize = r.measureTextPart(layer.textPart(local, local+text.LengthOfGraphemeCluster(tb.Text, local)), fontID)
 		} else if next != nil && next.Text != "" {
 			nextLayer := newPaintLayer(next)
 			if nextFont := r.fontIDForLayer(nextLayer); nextFont >= 0 {
-				inlineSize = r.measureSegmentAdvance(nextLayer.visualText(next.Text[:text.LengthOfGraphemeCluster(next.Text, 0)]), nextFont, nextLayer)
+				inlineSize = r.measureTextPart(nextLayer.textPart(0, text.LengthOfGraphemeCluster(next.Text, 0)), nextFont)
 			}
 			blockStart, blockSize = caretBlockExtent(next, vertical)
 		}

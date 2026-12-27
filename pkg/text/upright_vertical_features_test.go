@@ -162,16 +162,19 @@ func TestShapeResultClusters_UprightVertical(t *testing.T) {
 	serif := bundled("NotoSerif-Regular.ttf")
 	o := ascentFallback(serif, size)
 	liga := []textshape.FontFeature{ff("liga", 1)}
+	cell := func(start, end int) ShapeResultCluster {
+		return ShapeResultCluster{Start: start, End: end, Advance: h, OffsetY: o, FontPath: serif}
+	}
 	for _, tc := range []struct {
 		name, text string
 		features   []textshape.FontFeature
 		want       []ShapeResultCluster
 	}{
 		{"empty", "", nil, nil},
-		{"no features", "ffi", nil, []ShapeResultCluster{{0, 1, h, o, serif}, {1, 2, h, o, serif}, {2, 3, h, o, serif}}},
-		{"liga 1", "ffi", liga, []ShapeResultCluster{{0, 3, h, o, serif}}},
-		{"liga 1, then a letter", "ffix", liga, []ShapeResultCluster{{0, 3, h, o, serif}, {3, 4, h, o, serif}}},
-		{"combining mark", "e\u0301x", nil, []ShapeResultCluster{{0, 3, h, o, serif}, {3, 4, h, o, serif}}},
+		{"no features", "ffi", nil, []ShapeResultCluster{cell(0, 1), cell(1, 2), cell(2, 3)}},
+		{"liga 1", "ffi", liga, []ShapeResultCluster{cell(0, 3)}},
+		{"liga 1, then a letter", "ffix", liga, []ShapeResultCluster{cell(0, 3), cell(3, 4)}},
+		{"combining mark", "e\u0301x", nil, []ShapeResultCluster{cell(0, 3), cell(3, 4)}},
 	} {
 		if got := f.ShapeUprightVertical(tc.text, size, tc.features).Clusters(); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: clusters of %q = %v, want %v", tc.name, tc.text, got, tc.want)
@@ -191,7 +194,7 @@ func TestShapeResultClusters_RightToLeft(t *testing.T) {
 	if a <= 0 || b <= 0 || a == b {
 		t.Fatalf("test premise: alef and bet advance by %v and %v, want two different advances", a, b)
 	}
-	if got, want := rtl(alef+bet).Clusters(), []ShapeResultCluster{{0, 2, a, 0, serif}, {2, 4, b, 0, serif}}; !slices.Equal(got, want) {
+	if got, want := rtl(alef+bet).Clusters(), []ShapeResultCluster{{Start: 0, End: 2, Advance: a, FontPath: serif}, {Start: 2, End: 4, Advance: b, FontPath: serif}}; !slices.Equal(got, want) {
 		t.Errorf("clusters = %v, want %v", got, want)
 	}
 }

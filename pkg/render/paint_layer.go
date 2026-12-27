@@ -305,6 +305,11 @@ type PaintLayer struct {
 	segmentInlineSize    float64
 	hasSegmentInlineSize bool
 
+	// textStart is where Box.Text starts in the text of
+	// Box.TextShapeResult: 0, but for the layer of a part of a fragment
+	// (textPart), which has the whole fragment's result.
+	textStart int
+
 	// TextDecorationSkipInk is the resolved text-decoration-skip-ink property
 	// (CSS Text Decor 4 §1.1.5). When auto (the default), the decoration line
 	// is interrupted where it would otherwise cross over a glyph's extent.

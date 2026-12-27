@@ -4785,6 +4785,14 @@ func shapeResultCovers(result *text.ShapeResult, n int) bool {
 	return len(runs) > 0 && runs[0].StartIndex == 0 && runs[len(runs)-1].EndIndex() == n
 }
 
+// shapeResultHasAdvances reports whether box's shape result has the advances of
+// box's text as they are painted. It has not when it is no result of this text,
+// that of a box which is not a fragment's, or when there is a tab in it, whose
+// glyph has no tab stop (drawTextWithTabs; T6 shapes tabs).
+func shapeResultHasAdvances(box *layout.Box) bool {
+	return box.TextShapeResult != nil && shapeResultCovers(box.TextShapeResult, len(box.Text)) && !strings.Contains(box.Text, "\t")
+}
+
 // shapeResultToDraw returns the view of the shape result layout made of
 // layer's text fragment when the fragment's text, all its parts and shadows,
 // is drawn from the glyphs of that result (drawShapeResult), and nil when it
@@ -4798,8 +4806,7 @@ func (r *Renderer) shapeResultToDraw(layer *PaintLayer) *text.ShapeResultView {
 	box := layer.Box
 	result := box.TextShapeResult
 	switch {
-	case result == nil || !shapeResultCovers(result, len(box.Text)):
-		// No result of this text: a box that is not a fragment's.
+	case !shapeResultHasAdvances(box):
 		return nil
 	case layer.HasFirstLineTextTransform:
 		// The text drawn is transformed at paint, so it is not the text
@@ -4809,10 +4816,6 @@ func (r *Renderer) shapeResultToDraw(layer *PaintLayer) *text.ShapeResultView {
 		// drawTextEmphasis puts a mark over each character as the string
 		// path draws it, a letter of a joined script in its form alone.
 		// Goes away when the marks are put over the glyphs of the result.
-		return nil
-	case strings.Contains(box.Text, "\t"):
-		// The result has a glyph and no tab stop for a tab
-		// (drawTextWithTabs). T6 shapes tabs.
 		return nil
 	case r.synthesizesSmallCaps(layer):
 		// The lowercase letters are drawn as capitals of a smaller font
@@ -5267,36 +5270,26 @@ func (layer *PaintLayer) lineRelativeOutsetsToPhysical(over, right, under, left 
 	return left, over, right, under
 }
 
-// rangeBox is the fragment's box cut down to the text between two of its
-// edges, lineLeft before lineRight along the line, and moved along the line
-// to where the range starts: down the page in vertical-rl, vertical-lr and
-// sideways-rl and up it in sideways-lr, whose line-left is the bottom
-// (FragmentItem::LocalRect's kSidewaysLr case, below). It is where the
-// range's decorations and emphasis marks are, and its text when that is
-// painted as a string. The glyphs of a shape result are placed from the whole
-// fragment's box (textFragmentPaintInfo), as all of them are in Blink.
-func (p *highlightPainter) rangeBox(lineLeft, lineRight highlightEdgeInfo) *layout.Box {
-	// The part's box keeps the whole fragment's TextShapeResult: fontRuns
-	// reads it only for the fragment's whole text (shapeResultCovers).
-	rangeBox := *p.layer.Box
-	rangeBox.Text = p.textBetween(lineLeft, lineRight)
+// rangeLayer is the fragment's layer cut down to the text between two of its
+// edges (textPart), lineLeft before lineRight along the line: its box moved
+// along the line to where the range starts, the range's stretch of the
+// fragment's inline size, and the decorating boxes where the fragment put them.
+// The box moves down the page in vertical-rl, vertical-lr and sideways-rl and
+// up it in sideways-lr, whose line-left is the bottom
+// (FragmentItem::LocalRect's kSidewaysLr case, below). It is where the range's
+// decorations and emphasis marks are, and its text when that is painted as a
+// string. The glyphs of a shape result are placed from the whole fragment's box
+// (textFragmentPaintInfo), as all of them are in Blink.
+func (p *highlightPainter) rangeLayer(lineLeft, lineRight highlightEdgeInfo) PaintLayer {
+	rangeLayer := p.partBetween(lineLeft, lineRight)
 	switch {
 	case !p.layer.IsVerticalText:
-		rangeBox.X += lineLeft.x
+		rangeLayer.Box.X += lineLeft.x
 	case p.layer.IsSidewaysLR:
-		rangeBox.Y -= lineLeft.x
+		rangeLayer.Box.Y -= lineLeft.x
 	default:
-		rangeBox.Y += lineLeft.x
+		rangeLayer.Box.Y += lineLeft.x
 	}
-	return &rangeBox
-}
-
-// rangeLayer is the fragment's layer cut down to the text between two of
-// its edges: its rangeBox, the range's stretch of the fragment's inline
-// size, and the decorating boxes where the fragment put them.
-func (p *highlightPainter) rangeLayer(lineLeft, lineRight highlightEdgeInfo) PaintLayer {
-	rangeLayer := *p.layer
-	rangeLayer.Box = p.rangeBox(lineLeft, lineRight)
 	rangeLayer.segmentInlineSize, rangeLayer.hasSegmentInlineSize = lineRight.x-lineLeft.x, true
 	rangeLayer.AppliedTextDecorations = rebaseDecoratingBoxes(p.layer.AppliedTextDecorations, lineLeft.x,
 		!p.atLineLeft(lineLeft), !p.atLineRight(lineRight))
@@ -5656,6 +5649,11 @@ func (r *Renderer) measureSegmentAdvance(str string, fontID int32, layer *PaintL
 	return total
 }
 
+// measureTextPart is measureSegmentAdvance of the text of part (textPart).
+func (r *Renderer) measureTextPart(part PaintLayer, fontID int32) float64 {
+	return r.measureSegmentAdvance(part.visualText(part.Box.Text), fontID, &part)
+}
+
 // uprightAdvanceExtent is the sum of the advances of clusters
 // (uprightVerticalClusters).
 func uprightAdvanceExtent(clusters []uprightCluster) float64 {
@@ -5686,7 +5684,7 @@ type uprightCluster struct {
 // result Blink paints (HarfBuzzGetGlyphVerticalAdvance,
 // platform/fonts/shaping/harfbuzz_face.cc:359-372 @
 // 5992657f556bcd9d207a4aca187488462f027cab) — and the letter-spacing and
-// word-spacing after it (clusterSpacing). A cluster is one cell whatever its
+// word-spacing after it (spacingOf). A cluster is one cell whatever its
 // characters: a ligature, or a letter with its combining marks.
 //
 // str is the fragment's text or a part of it as the string path draws it
@@ -5703,17 +5701,13 @@ type uprightCluster struct {
 // layout ceils only the sum of the same advances
 // (text.Font.MeasureTextVertical), the glyphs never paint past the layout box.
 func uprightVerticalClusters(layer *PaintLayer, str string, font *text.Font) []uprightCluster {
-	rtl := layer.isRightToLeft()
-	if rtl {
-		str = reverseRunes(str)
-	}
-	spacing := layer.spacingOf(str)
-	shaped := font.ShapeUprightVertical(str, layer.FontSize, layer.FontFeatures).Clusters()
+	logical, spacing := layer.spacingOf(str)
+	shaped := font.ShapeUprightVertical(logical, layer.FontSize, layer.FontFeatures).Clusters()
 	clusters := make([]uprightCluster, len(shaped))
 	for i, c := range shaped {
-		clusters[i] = uprightCluster{text: str[c.Start:c.End], advance: c.Advance + clusterSpacing(spacing, str, c.Start), offsetY: c.OffsetY, fontPath: c.FontPath}
+		clusters[i] = uprightCluster{text: logical[c.Start:c.End], advance: c.Advance + spacing(c.Start, c.End), offsetY: c.OffsetY, fontPath: c.FontPath}
 	}
-	if rtl {
+	if layer.isRightToLeft() {
 		slices.Reverse(clusters)
 	}
 	return clusters
@@ -5837,7 +5831,11 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode, skip 
 // (TextFragmentPainter::Paint, core/paint/text_fragment_painter.cc:739-762 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *Renderer) paintTextFragment(layer *PaintLayer, info textFragmentPaintInfo, mode textShadowMode, skip spaceSkipWidths) {
-	box := layer.Box
+	box := layer.textPaintBox(layer.Box)
+	glyphsBox := box
+	if info.shapeResult != nil {
+		glyphsBox = layer.textPaintBox(info.box)
+	}
 	str := layer.drawnText()
 
 	fontID := r.fontIDForLayer(layer)
@@ -5854,7 +5852,7 @@ func (r *Renderer) paintTextFragment(layer *PaintLayer, info textFragmentPaintIn
 
 	if mode != textProperOnly && len(layer.TextShadows) > 0 {
 		r.drawTextShadows(layer, func(dc textshape.DrawContext, offset textshape.Point) {
-			r.drawFragmentText(dc, layer, info, str, fontID, ascent, offset)
+			r.drawFragmentText(dc, layer, glyphsBox, info, str, fontID, ascent, offset)
 		})
 	}
 	if mode == shadowsOnly {
@@ -5893,7 +5891,7 @@ func (r *Renderer) paintTextFragment(layer *PaintLayer, info textFragmentPaintIn
 
 	decorate(false)
 	r.setColor(layer.TextColor)
-	r.drawFragmentText(r.dc, layer, info, str, fontID, ascent, textshape.Point{})
+	r.drawFragmentText(r.dc, layer, glyphsBox, info, str, fontID, ascent, textshape.Point{})
 	decorate(true)
 
 	if layer.TextEmphasisMark == "" {
@@ -5917,18 +5915,15 @@ func (layer *PaintLayer) isSideways() bool { return layer.IsSidewaysRL || layer.
 // drawFragmentText draws the text of a fragment or of a part of one on dc, in
 // dc's color, moved by offset, which is that of a shadow and 0 for the text
 // proper: the glyphs of info, or, for a fragment painted as strings, str,
-// layer's text (drawnText). ascent is the primary font's, of fontID.
+// layer's text (drawnText). box is where the text starts (textPaintBox): the
+// whole fragment's for glyphs, and layer's for a string. ascent is the primary font's, of fontID.
 //
 // The offset is in the space the glyphs are drawn in: turned with sideways
 // glyphs, and not with upright ones. Blink gives it to a draw looper of the
 // glyphs' paint, with kShadowRespectsTransforms (CreateDrawLooper,
 // core/paint/text_painter.cc:83-106 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer, info textFragmentPaintInfo, str string, fontID int32, ascent float64, offset textshape.Point) {
-	box := layer.Box
-	if info.shapeResult != nil {
-		box = info.box
-	}
+func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer, box *layout.Box, info textFragmentPaintInfo, str string, fontID int32, ascent float64, offset textshape.Point) {
 	x, y, lineStart := box.X, math.Round(box.Y+ascent), lineStartX(box)
 	switch {
 	case layer.isSideways():
@@ -5940,7 +5935,7 @@ func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer,
 	case layer.IsVerticalText:
 		// Upright glyphs go down the page from the top of the box, off the
 		// line's alphabetic baseline.
-		x, y = box.X+box.Width-math.Round(ascent), uprightTextTop(box)
+		x, y = box.X+box.Width-math.Round(ascent), box.Y
 	}
 	switch {
 	case info.shapeResult != nil:
@@ -5957,17 +5952,26 @@ func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer,
 	}
 }
 
-// uprightTextTop is the top of box, the box of upright text, as it is painted:
-// the line it is in starts at a whole pixel (PhysicalBoxRect,
-// core/paint/text_fragment_painter.cc:80-83 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink rounds the top of the
-// inline box around the text, if that paints anything, in place of the line's.
-func uprightTextTop(box *layout.Box) float64 {
+// textPaintBox returns the box that layer's text, its decorations and its
+// emphasis marks are painted in, of box, that of the text's fragment or of a
+// part of it: that of vertical text is moved so that the line it is in starts at
+// a whole pixel (ComputePhysicalBoxGeometry, core/paint/
+// text_fragment_painter.cc:67-101 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// Blink rounds the top of the inline box around the text, if that paints
+// anything, in place of the line's, and moves horizontal text too, whose
+// baseline is rounded here instead (drawFragmentText). Highlight backgrounds
+// stay where the box is (selection_offset).
+func (layer *PaintLayer) textPaintBox(box *layout.Box) *layout.Box {
+	if !layer.IsVerticalText {
+		return box
+	}
 	line := containingLineBox(box)
 	if line == nil {
-		return box.Y
+		return box
 	}
-	return math.Round(line.Y) + box.Y - line.Y
+	moved := *box
+	moved.Y += math.Round(line.Y) - line.Y
+	return &moved
 }
 
 // drawUprightClusters draws on dc the clusters of an upright vertical text
@@ -6043,20 +6047,24 @@ func (r *Renderer) emHeightAscent(size float64, fontPath string, centralBaseline
 
 // emphasizedCharacter is a character of a text with emphasis marks: a cluster of
 // it, the first character of which decides whether it takes a mark
-// (canReceiveTextEmphasis), its advance along the line, and how much of that is
-// the spacing after it.
+// (canReceiveTextEmphasis), and its advance along the line with the spacing
+// after it.
 type emphasizedCharacter struct {
-	first            rune
-	advance, spacing float64
+	first   rune
+	advance float64
 }
 
-// markCenter is how far from the start of c the center of its mark is when the
-// mark lies along the line as the text does: at the center of c without its
-// spacing. An upright mark in a vertical line is at the center of all of its
-// advance (ShapeResultBloberizer::AddEmphasisMark, platform/fonts/shaping/
+// markCenter is how far from the start of a character of layer's text, advance
+// long, the center of its mark is when the mark lies along the line as the text
+// does: at the center of the character without the letter-spacing, which Blink
+// takes off a character of a cursive script too, though it has none. An upright
+// mark in a vertical line is at the center of all of the advance
+// (ShapeResultBloberizer::AddEmphasisMark, platform/fonts/shaping/
 // shape_result_bloberizer.cc:274-296 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func (c emphasizedCharacter) markCenter() float64 { return (c.advance - c.spacing) / 2 }
+func (layer *PaintLayer) markCenter(advance float64) float64 {
+	return (advance - layer.LetterSpacing) / 2
+}
 
 // emphasizedCharacters returns the characters of str, the text of layer's
 // fragment or of the part of one that info has the glyphs of (drawnText), where
@@ -6071,25 +6079,25 @@ func (r *Renderer) emphasizedCharacters(layer *PaintLayer, info textFragmentPain
 		}
 		return characters
 	}
-	advance := func(c spacedText) float64 {
-		return r.measureTextStr(c.text, fontID, layer.featureInputs()) + c.spacing
-	}
 	if info.shapeResult != nil {
 		// The text is left-to-right: shapeResultToDraw gives no result of
 		// a right-to-left text with marks.
 		clusterEnds := text.GraphemeClusterEnds(info.box.Text)
-		result, offset := info.box.TextShapeResult, info.from
+		// They are those of str: info may have more glyphs, of a ligature
+		// the part starts in (sliceWithPartialGlyphs).
+		result, offset := info.box.TextShapeResult, layer.textStart
 		position := result.CaretPositionForOffset(offset, clusterEnds)
-		// Called once for each cluster, in order.
-		advance = func(c spacedText) float64 {
-			start := position
-			offset += len(c.text)
-			position = result.CaretPositionForOffset(offset, clusterEnds)
-			return position - start
+		start := 0
+		for _, end := range text.GraphemeClusterEnds(str) {
+			first, _ := utf8.DecodeRuneInString(str[start:])
+			next := result.CaretPositionForOffset(offset+end, clusterEnds)
+			characters = append(characters, emphasizedCharacter{first: first, advance: next - position})
+			start, position = end, next
 		}
+		return characters
 	}
 	for _, c := range layer.spacedClusters(str) {
-		characters = append(characters, emphasizedCharacter{first: c.first, advance: advance(c), spacing: c.spacing})
+		characters = append(characters, emphasizedCharacter{first: c.first, advance: r.measureTextStr(c.text, fontID, layer.featureInputs()) + c.spacing})
 	}
 	return characters
 }
@@ -6153,7 +6161,7 @@ func (r *Renderer) drawTextEmphasis(layer *PaintLayer, characters []emphasizedCh
 	x := box.X
 	for _, c := range characters {
 		if canReceiveTextEmphasis(c.first) {
-			r.drawTextRuns(r.dc, mark, emphFontID, x+c.markCenter()-markW/2, emphY+emphAscent, markInputs)
+			r.drawTextRuns(r.dc, mark, emphFontID, x+layer.markCenter(c.advance)-markW/2, emphY+emphAscent, markInputs)
 		}
 		x += c.advance
 	}
@@ -6246,7 +6254,7 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []emp
 	defer r.dc.Pop()
 	r.setColor(layer.TextEmphasisColor)
 	var markAdvance float64
-	markCenter := emphasizedCharacter.markCenter
+	markCenter := layer.markCenter
 	var drawMark func(inline float64)
 	if geometry.central && ((layer.IsVerticalText && !layer.isSideways()) || strings.ContainsFunc(mark, text.IsUprightInMixedVertical)) {
 		// The mark is an upright glyph: its baseline is its own font's
@@ -6262,7 +6270,7 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []emp
 				markOffsetY, markFontPath = c.OffsetY, c.FontPath
 			}
 		}
-		markCenter = func(c emphasizedCharacter) float64 { return c.advance / 2 }
+		markCenter = func(advance float64) float64 { return advance / 2 }
 		markX := screenX + float64(annotH) - markBaseline +
 			r.uprightClusterX(mark, markFontPath, emphFontID, emphFontSize, markInputs)
 		drawMark = func(inline float64) {
@@ -6282,7 +6290,7 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []emp
 	inline := 0.0
 	for _, c := range characters {
 		if canReceiveTextEmphasis(c.first) {
-			drawMark(inline + markCenter(c) - markAdvance/2)
+			drawMark(inline + markCenter(c.advance) - markAdvance/2)
 		}
 		inline += c.advance
 	}
@@ -6552,7 +6560,8 @@ func (r *Renderer) computeSpaceSkipWidths(layer *PaintLayer) spaceSkipWidths {
 // text holds nothing else.
 func (r *Renderer) spaceWidthsAtEnds(layer *PaintLayer) (start, end float64) {
 	box := layer.Box
-	fromResult := r.shapeResultToDraw(layer) != nil
+	// Also of a text that is drawn as a string: its spaces are as wide.
+	fromResult := shapeResultHasAdvances(box)
 	str := box.Text
 	if !fromResult {
 		str = layer.drawnText()
