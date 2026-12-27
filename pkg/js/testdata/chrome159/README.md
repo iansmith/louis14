@@ -26,3 +26,7 @@ animation events was dumped without `--virtual-time-budget`, under which Chrome
 dispatches none, with a slow image added that kept the load event, and so the
 dump, waiting for 4 seconds; `frame_transition_sizes.html` without
 `--hide-scrollbars` too.
+
+`element_from_point.json` is a list of pages and, for points of each, the
+element `document.elementFromPoint` returned in the page's load event in an
+800x600 window with `--hide-scrollbars` (`element_from_point_test.go`).
