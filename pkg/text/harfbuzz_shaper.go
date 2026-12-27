@@ -210,10 +210,11 @@ type FontDescription struct {
 	Features    []textshape.FontFeature
 	Orientation css.FontOrientation
 	// EmphasisMark is set for an emphasis mark, whose Size is the mark's: each run
-	// has that size, a synthesized small capital too. Blink shapes the mark at the
-	// size of its text and then gives the glyph the EmphasisMarkFontData of its run's
-	// font (ShapeResult::EmphasisMarkGlyphData, shaping/shape_result.cc:1081-1093,
-	// and simple_font_data.cc:302-319 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	// has that size, a synthesized small capital too, and no size-adjust of its
+	// face (scaledFontData). Blink shapes the mark at the size of its text and then
+	// gives the glyph the EmphasisMarkFontData of its run's font (ShapeResult::
+	// EmphasisMarkGlyphData, shaping/shape_result.cc:1081-1093, and
+	// simple_font_data.cc:302-319 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 	// Here the glyphs of a result have the advances they are drawn with.
 	EmphasisMark bool
 }

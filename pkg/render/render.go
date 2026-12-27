@@ -6748,7 +6748,14 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []emp
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	markBaseline := emphAscent
 	if geometry.central {
-		markBaseline = float64(annotH)/2 + verticalBaselineXOffset(fontPath, emphFontSize, nil)
+		baselineFontPath := fontPath
+		if layer.hasVariantCaps() {
+			// Chrome 159 has it as the font of the marks has it. So do the
+			// marks of small caps, and others when they are no longer drawn
+			// as strings (LOU-1292).
+			baselineFontPath = r.fontOfLayer(layer).EmphasisMarkFontPath(mark, layer.FontSize)
+		}
+		markBaseline = float64(annotH)/2 + verticalBaselineXOffset(baselineFontPath, emphFontSize, nil)
 	}
 
 	// drawMark draws one mark, which is markAdvance long, from inline on.

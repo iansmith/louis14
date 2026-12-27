@@ -66,8 +66,7 @@ type ShapeResultRun struct {
 	// FontPath is the font the run's glyphs belong to (font_data_).
 	FontPath string
 	// FontSize is the size to open FontPath at (font_data_'s): the style's, or a
-	// smaller one for synthesized small capitals. 0 for tabs in a font without a
-	// glyph for the space (CreateForTabulationCharacters), which are not drawn.
+	// smaller one for synthesized small capitals.
 	FontSize float64
 	// StartIndex and NumCharacters are the run's text (start_index_,
 	// num_characters_).
@@ -411,7 +410,9 @@ func (f *Font) EmphasisMarkFontPath(mark string, fontSize float64) string {
 	if path, ok := emphasisMarkFontPaths.Load(key); ok {
 		return path.(string)
 	}
-	path := f.Shape(mark, nil, fontSize, nil).EmphasisMarkFontPath()
+	// Marks of text without caps are still drawn as strings, with the size-adjust of
+	// the face. Only the path is read here, for which the size is all the same.
+	path := f.shape(mark, nil, FontDescription{Size: fontSize, EmphasisMark: f.variantCaps != FontVariantCapsNormal}).EmphasisMarkFontPath()
 	emphasisMarkFontPaths.Store(key, path)
 	return path
 }
