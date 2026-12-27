@@ -320,3 +320,51 @@ func TestTableWithoutColumns(t *testing.T) {
 			"t=0,0 0x0"},
 	})
 }
+
+// A calc() below 0 counts as 0 in a cell's and a column's sizes and
+// percentages (CSSMathFunctionValue::ComputeLengthPx and ComputePercentage,
+// core/css/css_math_function_value.cc:80-87, :116-124 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), but the percentage of a calc()
+// with a length stays below 0.
+func TestTableNegativeCalcSizes(t *testing.T) {
+	checkTableColumnCases(t, []tableColumnCase{
+		{"max-width", `<table id="t"><tr><td id="a" style="padding:0 7px;max-width:calc(-10px)"><b></b><td id="b"><b></b></table>`,
+			"t=0,0 30x20; a=0,0 14x20; b=14,0 16x20"},
+		{"max-width of a spanning cell", `<table id="t"><tr><td id="a" colspan="2" style="padding:0 7px;max-width:calc(-10px)"><b></b><td id="b"><b></b><tr><td id="c"><td id="d"></table>`,
+			"t=0,0 30x20; a=0,0 14x20; b=14,0 16x20; c=0,20 7x0; d=7,20 7x0"},
+		{"width in a fixed table", `<table id="t" style="table-layout:fixed;width:300px"><tr><td id="a" style="padding:0 7px;width:calc(-10px)"><b></b><td id="b"><b></b></table>`,
+			"t=0,0 300x20; a=0,0 14x20; b=14,0 286x20"},
+		{"percentage max-width", `<table id="t" style="width:300px"><tr><td style="width:50%;max-width:calc(-10%)"><td><tr>CELLS2</table>`,
+			"t=0,0 300x20; a=0,0 16x20; b=16,0 284x20"},
+		{"percentage width in a fixed table", `<table id="t" style="table-layout:fixed;width:300px"><tr><td style="width:calc(-10%)"><td><tr>CELLS2</table>`,
+			"t=0,0 300x20; a=0,0 0x20; b=0,0 300x20"},
+		{"percentage and 0px in a fixed table", `<table id="t" style="table-layout:fixed;width:300px"><tr><td style="width:calc(-10% + 0px)"><td><tr>CELLS2</table>`,
+			"t=0,0 300x20; a=0,0 0x20; b=0,0 300x20"},
+		{"column percentage in a fixed table", `<table id="t" style="table-layout:fixed;width:300px"><col style="width:calc(-10%)"><tr>CELLS2</table>`,
+			"t=0,0 300x20; a=0,0 150x20; b=150,0 150x20"},
+		{"column percentage and 0px stays below 0", `<table id="t" style="width:300px"><col style="width:calc(-10% + 0px)"><tr>CELLS2</table>`,
+			"t=0,0 300x20; a=0,0 16x20; b=16,0 284x20"},
+		{"column percentage and 0px in a fixed table", `<table id="t" style="table-layout:fixed;width:300px"><col style="width:calc(-10% + 0px)"><tr>CELLS2</table>`,
+			"t=0,0 300x20; a=0,0 0x20; b=0,0 300x20"},
+		{"height", `<table id="t"><tr><td id="a" style="padding:7px 0;height:calc(-10px)"><td id="b"></table>`,
+			"t=0,0 0x14; a=0,0 0x14; b=0,0 0x14"},
+	})
+}
+
+// A math function of percentages alone is a percentage in max-width too. One
+// with a length is a calculated Length: width reads a calc() whose pixels are
+// 0, max-width does not (InlineSizesFromStyle,
+// table/table_layout_algorithm_types.cc:62-78 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestTableCellPercentageMath(t *testing.T) {
+	checkTableColumnCases(t, []tableColumnCase{
+		{"calc() max-width", `<table id="t" style="width:300px"><tr><td style="width:50%;max-width:calc(20%)"><td><tr>CELLS2</table>`,
+			"t=0,0 300x20; a=0,0 60x20; b=60,0 240x20"},
+		{"min() max-width", `<table id="t" style="width:300px"><tr><td style="width:50%;max-width:min(20%,30%)"><td><tr>CELLS2</table>`,
+			"t=0,0 300x20; a=0,0 60x20; b=60,0 240x20"},
+		{"max-width with 0px", `<table id="t" style="width:300px"><tr><td style="width:50%;max-width:calc(20% + 0px)"><td><tr>CELLS2</table>`,
+			"t=0,0 300x20; a=0,0 150x20; b=150,0 150x20"},
+		{"width with 0px", `<table id="t" style="width:300px"><tr><td style="width:calc(20% + 0px)"><td><tr>CELLS2</table>`,
+			"t=0,0 300x20; a=0,0 60x20; b=60,0 240x20"},
+	})
+}

@@ -6,21 +6,22 @@ import (
 	"louis14/pkg/css"
 )
 
-// A cell width that is a calculation with a percentage, other than a
-// calc() whose pixel part is 0, is neither a fixed length nor a percentage
+// A cell width that is a calculation of lengths and percentages, other than
+// a calc() whose pixel part is 0, is neither a fixed length nor a percentage
 // for the table: InlineSizesFromStyle reads only IsFixed lengths,
 // percentages and pixels-and-percent calc()s with no pixels (table/
 // table_layout_algorithm_types.cc:24-75 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the cell is auto. In a
 // 400px table over cells of max-content 20 and 60 both columns are auto:
 // 100 and 300. A calculation of lengths only (min(40px, 50px)) is a fixed
-// length, a 40px column.
+// length, a 40px column, and one of percentages only (min(50%, 60%)) is a
+// percentage, a 200px column. The numbers are Chrome 159's.
 func TestTableCellCalcExpressionWidth(t *testing.T) {
 	cases := []struct {
 		name, width   string
 		table, c0, c1 float64
 	}{
-		{"min() with percentages is auto", "min(50%, 60%)", 400, 100, 300},
+		{"min() of percentages is a percentage", "min(50%, 60%)", 400, 200, 200},
 		{"max() of a length and a percentage is auto", "max(10px, 5%)", 400, 100, 300},
 		{"min() of lengths is fixed", "min(40px, 50px)", 400, 40, 360},
 	}
@@ -50,8 +51,9 @@ func TestTableCellCalcExpressionHeight(t *testing.T) {
 	}
 }
 
-// A width blended from a comparison (LOU-865) keeps an expression, and like an
-// authored one it is no percentage to a cell, also when none of it is pixels.
+// A width blended from a comparison (LOU-865) keeps an expression, written as
+// max(0px, calc(...)), and is no percentage to a cell, also when none of it is
+// pixels.
 func TestCellPercentageInlineSize_InterpolatedComparison(t *testing.T) {
 	blend := blendKeyframes("width", "min(10%, 20%)", "0px", 0.25)
 	if !css.IsMathFunctionWithPercent(blend) {
