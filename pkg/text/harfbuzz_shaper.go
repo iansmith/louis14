@@ -739,8 +739,9 @@ type glyphShaper struct {
 	// for a character the font is not shaped for; nil when it has none.
 	notdefOffset func(fontPath string) (x, y float64)
 	// round makes whole pixels of the advances and offsets shapeItem gave the
-	// glyphs of a run, for text without subpixel positioning; nil leaves them.
-	round func(fontPath string, glyphs []ShapeResultGlyph)
+	// glyphs of a run of text, the params' whole one, for text without subpixel
+	// positioning; nil leaves them.
+	round func(fontPath, text string, glyphs []ShapeResultGlyph)
 }
 
 // shapeRounded is shapeItem as a shape result has its glyphs: without subpixel
@@ -751,7 +752,7 @@ type glyphShaper struct {
 func (s glyphShaper) shapeRounded(fontPath string, params textshape.ShapingParams) ([]ShapeResultGlyph, bool) {
 	glyphs, ok := s.shapeItem(fontPath, params)
 	if ok && s.round != nil && !SubpixelPositioning() {
-		s.round(fontPath, glyphs)
+		s.round(fontPath, params.Text, glyphs)
 	}
 	return glyphs, ok
 }
@@ -844,7 +845,8 @@ func withContext(text string, start, end int) (params textshape.ShapingParams, t
 // A font that cannot be opened has no glyphs: every character is .notdef,
 // advancing by the shaper's estimate when it is the last font's: the
 // unopenedAdvanceRatio estimate, which measureWidth rounds over the whole
-// text and this leaves unrounded per character.
+// text and this leaves unrounded per character. Without subpixel positioning
+// both round it per character.
 func shapeRangeWith(text, lang string, registry *FontRegistry, horizontal, upright glyphShaper, ranges []FontFeatureRange) shapeRangeFunc {
 	return func(font FontDataForRangeSet, start, end int, direction textshape.Direction, script language.Script, mode variationSelectorMode, hanKerning []FontFeatureRange) []ShapeResultGlyph {
 		shaper := horizontal
@@ -1059,8 +1061,8 @@ func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) g
 		return fontSize * unopenedAdvanceRatio * float64(utf8.RuneLen(c))
 	}, shapeItem: func(fontPath string, params textshape.ShapingParams) ([]ShapeResultGlyph, bool) {
 		return shapeItem(fontPath, fontSize, features, params)
-	}, round: func(fontPath string, glyphs []ShapeResultGlyph) {
-		simpleFontData{platformData: fontPlatformData{fontPath: fontPath, size: fontSize}}.roundHorizontalPositions(glyphs)
+	}, round: func(fontPath, text string, glyphs []ShapeResultGlyph) {
+		simpleFontData{platformData: fontPlatformData{fontPath: fontPath, size: fontSize}}.roundHorizontalPositions(text, glyphs)
 	}}
 }
 
@@ -1105,7 +1107,7 @@ func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeatu
 	}, notdefOffset: func(fontPath string) (x, y float64) {
 		f := face(fontPath)
 		return glyphOffset(f, f.VerticalData())(0)
-	}, round: func(_ string, glyphs []ShapeResultGlyph) {
+	}, round: func(_, _ string, glyphs []ShapeResultGlyph) {
 		roundHarfBuzzBufferPositions(glyphs)
 	}, shapeItem: func(fontPath string, params textshape.ShapingParams) ([]ShapeResultGlyph, bool) {
 		if params.Direction != textshape.BTT {

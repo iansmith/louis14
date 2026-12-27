@@ -1108,11 +1108,13 @@ func UprightVerticalAdvances(text string, fontSize float64, fontPath string, fea
 // UprightVerticalOffsetX returns how far right of its font's central baseline str
 // is to start as a string (ShapeWholePixels), for its first glyph to be where an
 // upright shape result with the font at fontPath has it (ShapeResultGlyph.OffsetX);
-// false when the font cannot shape str.
+// false when the font cannot shape str, or when the two do not start with the same
+// glyph: the string's script is Latin (ShapeWholePixels), and only in its own does
+// a vowel sign, say, go before its consonant.
 func UprightVerticalOffsetX(str, fontPath string, fontSize float64, features []textshape.FontFeature) (float64, bool) {
 	glyphs, ok := uprightVerticalGlyphShaper(fontSize, features).shape(fontPath, str, false)
-	_, origins, _, drawn := ShapeWholePixels(str, fontPath, fontSize, features)
-	if !ok || !drawn || len(glyphs) == 0 || len(origins) == 0 {
+	drawn, origins, _, drawnOK := ShapeWholePixels(str, fontPath, fontSize, features)
+	if !ok || !drawnOK || len(glyphs) == 0 || len(drawn) == 0 || uint32(glyphs[0].Glyph) != drawn[0] {
 		return 0, false
 	}
 	return glyphs[0].OffsetX - origins[0].X, true

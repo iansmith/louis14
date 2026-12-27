@@ -2,6 +2,7 @@ package text
 
 import (
 	"math"
+	"strings"
 	"sync/atomic"
 
 	"mazarin/textshape"
@@ -54,6 +55,93 @@ func roundHarfBuzzBufferPositions(glyphs []ShapeResultGlyph) {
 		g := &glyphs[i]
 		g.Advance = roundHarfBuzzPosition(g.Advance)
 		g.OffsetX, g.OffsetY = roundHarfBuzzPosition(g.OffsetX), roundHarfBuzzPosition(g.OffsetY)
+	}
+}
+
+// isFallbackSpace reports whether c is a space character that HarfBuzz gives a
+// width of its own where the font has no glyph for it
+// (hb_unicode_funcs_t::space_fallback_type, src/hb-unicode.hh:218-242 @
+// 316e8022228475d7cf35c2b08f6acd5ebf93da57, less U+0020 and U+00A0, which keep
+// that of U+0020).
+func isFallbackSpace(c rune) bool {
+	return c >= '\u2000' && c <= '\u200a' || c == '\u202f' || c == '\u205f' || c == kIdeographicSpace
+}
+
+// fallbackSpaces returns the function that gives what ownAdvance is for a glyph
+// of text that stands for a fallback space: it is the glyph of U+0020 with the
+// advance HarfBuzz puts in place of that one's (_hb_ot_shape_fallback_spaces,
+// src/hb-ot-shape-fallback.cc:559-644 @
+// 316e8022228475d7cf35c2b08f6acd5ebf93da57). own is not in whole pixels then: a
+// part of the em is no width of a glyph, which Blink would round. ok is false for
+// any other glyph.
+func (d simpleFontData) fallbackSpaces(text string) func(g ShapeResultGlyph) (own, shaped float64, ok bool) {
+	none := func(ShapeResultGlyph) (own, shaped float64, ok bool) { return 0, 0, false }
+	if !strings.ContainsFunc(text, isFallbackSpace) || !d.platformData.GetHarfBuzzFace().VerticalData().IsOpenType() {
+		return none
+	}
+	face := CurrentProvider().Face(openFont(d.platformData.fontPath, d.platformData.size).FontID)
+	space, ok := face.NominalGlyph(kSpace)
+	if !ok {
+		return none
+	}
+	characters := []rune(text)
+	return func(g ShapeResultGlyph) (own, shaped float64, ok bool) {
+		if g.Glyph != uint32(space) || g.CharacterIndex >= len(characters) {
+			return 0, 0, false
+		}
+		c := characters[g.CharacterIndex]
+		if _, hasGlyph := face.NominalGlyph(c); hasGlyph || !isFallbackSpace(c) {
+			return 0, 0, false
+		}
+		own, shaped = d.fallbackSpaceAdvance(c, func(like string) Glyph {
+			for _, l := range like {
+				if glyph, ok := face.NominalGlyph(l); ok {
+					return Glyph(glyph)
+				}
+			}
+			return Glyph(space)
+		})
+		return own, shaped, true
+	}
+}
+
+// fallbackSpaceAdvance is what fallbackSpaces' function returns for the fallback
+// space c. first returns the glyph of the first of some characters that the font
+// has, or that of U+0020.
+func (d simpleFontData) fallbackSpaceAdvance(c rune, first func(characters string) Glyph) (own, shaped float64) {
+	size := EffectiveFontSize(d.platformData.fontPath, d.platformData.size)
+	openedEm := math.Round(size) * 64
+	partOfEm := func(n float64) (own, shaped float64) {
+		return size / n, math.Floor((openedEm+math.Floor(n/2))/n) / 64
+	}
+	switch c {
+	case '\u2000', '\u2002':
+		return partOfEm(2)
+	case '\u2004':
+		return partOfEm(3)
+	case '\u2005':
+		return partOfEm(4)
+	case '\u2006':
+		return partOfEm(6)
+	case '\u2007':
+		own, _ = d.ownAdvance(first("0123456789"))
+		// mazarin's HarfBuzz takes the last digit instead (fallbackSpaces,
+		// go-text/typesetting v0.3.4 harfbuzz/ot_shape_fallback.go).
+		_, shaped = d.ownAdvance(first("9876543210"))
+		return own, shaped
+	case '\u2008':
+		return d.ownAdvance(first(".,"))
+	case '\u2009':
+		return partOfEm(5)
+	case '\u200a':
+		return partOfEm(16)
+	case '\u202f':
+		own, shaped = d.ownAdvance(first(" "))
+		return own / 2, math.Floor(shaped*64/2) / 64
+	case '\u205f':
+		return size * 4 / 18, math.Floor(openedEm*4/18) / 64
+	default: // U+2001, U+2003 and U+3000
+		return partOfEm(1)
 	}
 }
 
