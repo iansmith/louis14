@@ -42,6 +42,8 @@ func TestShouldApplyTextIndent(t *testing.T) {
 // TestTextIndentOfEachLine checks that 'each-line' and 'hanging' choose the
 // indented lines, after soft wraps and forced breaks.
 func TestTextIndentOfEachLine(t *testing.T) {
+	// afterFloat leaves 20px beside its float for the line after "a".
+	afterFloat := `a<br>` + leftFloat(60, 15)
 	const content = `xxxx xxxx<br>xxxx`
 	checkLinePositions(t, []linePositionCase{
 		{"80px", "text-indent:40px", content, "80x30 |0:@40xxxx |10:@0xxxx |20:@0xxxx"},
@@ -66,6 +68,13 @@ func TestTextIndentOfEachLine(t *testing.T) {
 		{"80px", "text-indent:40px hanging", `aa<br>` + wideFloat, "80x10 |0:@0aa"},
 		{"80px", "text-indent:40px each-line", `aa<br>` + wideFloat, "80x10 |0:@40aa"},
 		{"80px", "text-indent:40px hanging", `aa<br>` + wideFloat + `<div>d</div>`, "80x20 |0:@0aa |10:@70d"},
+		// A word that with its indent does not fit below the float either
+		// leaves the float a line of its own, which ends with no forced break.
+		{"80px", "text-indent:40px each-line", afterFloat + `xxxxxx`, "80x35 |0:@40a |25:@0xxxxxx"},
+		{"80px", "text-indent:70px each-line", afterFloat + `xx`, "80x20 |0:@70a |10:@60xx"},
+		{"80px", "text-indent:90px each-line", afterFloat + `x`, "80x20 |0:@90a |10:@60x"},
+		{"80px", "text-indent:40px each-line;overflow-wrap:anywhere", afterFloat + `xxxxxx`, "80x40 |0:@40a |10:@60xx |20:@60xx |30:@0xx"},
+		{"80px", "text-indent:40px hanging each-line", afterFloat + `xxxxxxxxxx`, "80x35 |0:@0a |25:@40xxxxxxxxxx"},
 	})
 }
 
@@ -77,6 +86,7 @@ var wideFloat = leftFloat(70, 15)
 // core/layout/layout_block_flow.cc:157-168 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestTextIndentOfAnonymousBlocks(t *testing.T) {
+	const summary = `<summary style="display:block">ss</summary>`
 	checkLinePositions(t, []linePositionCase{
 		{"80px", "text-indent:10px", `X<div>X</div>X`, "80x30 |0:@10X |10:@10X |20:@0X"},
 		{"80px", "text-indent:40px", `<div>aa</div>bb<div>cc</div>dd`, "80x40 |0:@40aa |10:@0bb |20:@40cc |30:@0dd"},
@@ -85,7 +95,28 @@ func TestTextIndentOfAnonymousBlocks(t *testing.T) {
 		// Anonymous flex and grid items.
 		{"200px", "display:flex;text-indent:10px", `X<div>Y</div>Z`, "200x10 |0:@10X@30Y@50Z"},
 		{"80px", "display:grid;text-indent:10px", `X`, "80x10 |0:@10X"},
+		// A details has its first summary apart from the block that holds
+		// the rest of its content.
+		{"80px", "text-indent:40px", `<details open>` + summary + `tt</details>`, "80x20 |0:@40ss |10:@40tt"},
+		{"80px", "text-indent:40px", `<details open>` + summary + summary + `tt</details>`, "80x30 |0:@40ss |10:@40ss |20:@0tt"},
 	})
+}
+
+// TestTextIndentAfterSiblingsWithoutABox checks the text after elements Blink
+// makes no block box for.
+func TestTextIndentAfterSiblingsWithoutABox(t *testing.T) {
+	const indent = "text-indent:40px"
+	cases := []linePositionCase{
+		// hidden="until-found" keeps its box, unlike hidden below.
+		{"80px", indent, `<div hidden="until-found"></div>tt<div>d</div>`, "80x20 |0:@0tt |10:@40d"},
+	}
+	for _, e := range []string{
+		`<template></template>`, `<datalist></datalist>`, `<param>`, `<area>`, `<map></map>`, `<source>`, `<track>`,
+		`<colgroup></colgroup>`, `<frameset></frameset>`, `<noembed></noembed>`, `<noframes></noframes>`, `<div hidden></div>`,
+	} {
+		cases = append(cases, linePositionCase{"80px", indent, e + `tt<div>d</div>`, "80x20 |0:@40tt |10:@40d"})
+	}
+	checkLinePositions(t, cases)
 }
 
 // TestTextIndentOnALineOfOnlyFloats checks a line left with only floats by an
