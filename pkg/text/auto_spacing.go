@@ -30,9 +30,10 @@ const (
 // GetEastAsianSpacingType is unicode::GetEastAsianSpacingType
 // (text/character.cc:119).
 func GetEastAsianSpacingType(c rune) EastAsianSpacingType {
-	for spacingType, characters := range eastAsianSpacing {
-		if characters != nil && unicode.Is(characters, c) {
-			return EastAsianSpacingType(spacingType)
+	// No character has two types. Most of a text that needs its types is wide.
+	for spacingType := EastAsianSpacingWide; spacingType > EastAsianSpacingOther; spacingType-- {
+		if unicode.Is(eastAsianSpacing[spacingType], c) {
+			return spacingType
 		}
 	}
 	return EastAsianSpacingOther

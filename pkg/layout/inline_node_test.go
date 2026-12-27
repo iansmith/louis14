@@ -66,7 +66,7 @@ func shapedItemsTree(t testing.TB, fonts text.FontConfig, style, content string)
 func collectShapedInlines(node *LayoutInputNode, fonts text.FontConfig) *InlineItemsData {
 	data := CollectInlines(node)
 	data.segmentText()
-	data.shapeTextIncludingFirstLine(node, fonts)
+	data.shapeTextIncludingFirstLine(node, fonts, data.rubyAnnotationRanges())
 	return data
 }
 

@@ -27,7 +27,8 @@ func markAutoSpaces(data *InlineItemsData) string {
 	for _, item := range textItems(data) {
 		result := item.TextShapeResult
 		glyphs := result.Runs[0].Glyphs
-		if item.Direction() == DirectionLTR && len(glyphs) > 0 && glyphs[0].OffsetX != 0 {
+		// The vertical origin of an upright glyph is left of it.
+		if item.Direction() == DirectionLTR && len(glyphs) > 0 && glyphs[0].OffsetX >= 0 && glyphs[0].OffsetX+glyphs[0].OffsetY > 0 {
 			b.WriteByte('|')
 		}
 		for offset, c := range data.TextContent[item.StartOffset:item.EndOffset] {
@@ -181,7 +182,9 @@ var measuredAutoSpaceCases = []autoSpaceCase{
 	{`<ruby>漢<rt>か</rt></ruby><span style="unicode-bidi:isolate">abc</span>`, "漢かabc", ""},
 	{`<ruby>漢<rt style="unicode-bidi:isolate">か</rt></ruby>abc`, "漢かabc", ""},
 	{`<ruby>漢<rt><bdi>か</bdi></rt></ruby>abc`, "漢か|abc", ""},
-	{"\u05D0<ruby>漢<rt>か</rt></ruby>\u05D0", "\u05D0|漢か|\u05D0", ""},
+	{"\u05D0<ruby>漢<rt>か</rt></ruby>", "\u05D0|漢か", ""},
+	// Blink does not put a gap at the start of a right-to-left item.
+	{"\u05D0<ruby>漢<rt>か</rt></ruby>\u05D0", "\u05D0|漢か\u05D0", ""},
 }
 
 // TestTextAutoSpace_Gaps: where the gaps are.
@@ -215,8 +218,8 @@ func itemGaps(data, without *InlineItemsData) string {
 // TestTextAutoSpace_ItemWithTheGap: a gap between two items is after the first
 // one, in its font, if that is left-to-right, else before the second one
 // (SpacingApplier::InsertSpaceBefore, text_auto_space.cc:129-161 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). Over a ruby annotation it is
-// before the second one. Chrome 159's widths agree.
+// feb46ee808abee961e9321277b70b55697d3f8ad). Over the start of a ruby
+// column or an annotation it is before the second one. Chrome 159's widths agree.
 func TestTextAutoSpace_ItemWithTheGap(t *testing.T) {
 	fonts := notoSerifFonts(t)
 	for _, c := range []struct{ content, want string }{
@@ -225,6 +228,7 @@ func TestTextAutoSpace_ItemWithTheGap(t *testing.T) {
 		{"\u05D0" + `<span style="font-size:80px">あ</span>`, "0 10"},
 		{`あ<span style="font-size:80px">` + "\u05D0" + `</span>`, "1.25 0"},
 		{`<ruby>漢<rt>か</rt></ruby><span style="font-size:80px">abc</span>`, "0 0 10"},
+		{`X<ruby style="font-size:80px">漢<rt>か</rt></ruby>`, "0 10 0"},
 	} {
 		data := collectShapedItems(t, fonts, autoSpaceStyle, c.content)
 		without := collectShapedItems(t, fonts, autoSpaceStyle+"text-autospace:no-autospace", c.content)
@@ -245,7 +249,7 @@ func TestTextAutoSpace_FirstLine(t *testing.T) {
 		// The text of the first line is another one, of another length. The
 		// font size is the block's 20px.
 		{"text-transform:uppercase", "\u00DFあa", "SS|あ|A", "5"},
-		{"text-transform:uppercase", "\u0149" + `<ruby>漢<rt>か</rt></ruby>abc`, "\u02BCN|漢か|ABC", "2.5 0 0 2.5"},
+		{"text-transform:uppercase", "\u0149" + `<ruby>漢<rt>か</rt></ruby>abc`, "\u02BCN|漢か|ABC", "0 2.5 0 2.5"},
 		{"text-transform:uppercase", "\u0149" + `あ<span style="unicode-bidi:isolate">a</span>`, "\u02BCN|あA", "2.5 0"},
 	} {
 		content := func(autospace string) string {

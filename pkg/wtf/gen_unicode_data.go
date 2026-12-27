@@ -135,8 +135,8 @@ func writeClassRanges(out *bytes.Buffer, name, typeName, comment string, classes
 }
 
 // generalCategoryClass gives the class this package asks about for a
-// General_Category value: ustrcase_isLNS, u_isalpha and the mark test of
-// the Dutch IJ rule need no more.
+// General_Category value: ustrcase_isLNS, u_isalpha and IsGcMark need no
+// more.
 func generalCategoryClass(gc string) string {
 	switch gc {
 	case "Lu", "Ll", "Lt", "Lo":

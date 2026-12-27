@@ -53,12 +53,13 @@ func collectAndShapeInlines(node *LayoutInputNode, fonts text.FontConfig, dir Di
 		return data, dir
 	}
 	dir = data.resolveBidiLevels(node.Style(), dir)
+	rubyAnnotations := data.rubyAnnotationRanges()
 	if !keepBidiControls {
 		StripBidiControls(data)
 	}
 	SplitItemsAtLevelBoundaries(data)
 	data.segmentText()
-	data.shapeTextIncludingFirstLine(node, fonts)
+	data.shapeTextIncludingFirstLine(node, fonts, rubyAnnotations)
 	return data, dir
 }
 
@@ -185,9 +186,9 @@ func (item *InlineItem) hasCharactersToShape() bool {
 
 // shapeTextIncludingFirstLine shapes the text items of node's data, and those
 // of its first line if they differ (InlineNode::ShapeTextIncludingFirstLine,
-// :1857/:1887).
-func (data *InlineItemsData) shapeTextIncludingFirstLine(node *LayoutInputNode, fonts text.FontConfig) {
-	data.shaper = data.newItemShaper(fonts)
+// :1857/:1887). rubyAnnotations are data's rubyAnnotationRanges.
+func (data *InlineItemsData) shapeTextIncludingFirstLine(node *LayoutInputNode, fonts text.FontConfig, rubyAnnotations []TextOffsetRange) {
+	data.shaper = data.newItemShaper(fonts, rubyAnnotations)
 	data.shapeText(data.shaper)
 	data.shapeTextForFirstLineIfNeeded(node, fonts)
 }
@@ -203,6 +204,9 @@ type itemShaper struct {
 	controls *strippedBidiControls
 	segments *InlineItemSegments
 	fonts    text.FontConfig
+	// rubyAnnotations are the parts of contentWithControls that text-autospace
+	// passes over.
+	rubyAnnotations []TextOffsetRange
 	// content is the text, and textStart the offset in it where Blink's text
 	// starts, which does not have the spaces that collapse there.
 	content   string
@@ -214,16 +218,14 @@ type itemShaper struct {
 	styleFonts map[*css.Style]styleFont
 }
 
-func (data *InlineItemsData) newItemShaper(fonts text.FontConfig) *itemShaper {
-	content := data.TextContent
-	if data.strippedControls != nil {
-		content = data.strippedControls.text
-	}
-	return &itemShaper{
-		shaper: text.NewHarfBuzzShaper(content), controls: data.strippedControls, segments: data.segments, fonts: fonts,
+func (data *InlineItemsData) newItemShaper(fonts text.FontConfig, rubyAnnotations []TextOffsetRange) *itemShaper {
+	s := &itemShaper{
+		controls: data.strippedControls, rubyAnnotations: rubyAnnotations, segments: data.segments, fonts: fonts,
 		content: data.TextContent, wordSpacingAnywhere: cssPreservesWhitespace(data.ContainerStyle),
 		styleFonts: map[*css.Style]styleFont{},
 	}
+	s.shaper = text.NewHarfBuzzShaper(s.contentWithControls())
+	return s
 }
 
 // styleFont is a Font, the part of its FontDescription that a shaper takes, and
@@ -262,6 +264,36 @@ func (s *itemShaper) fontOf(style *css.Style) styleFont {
 	return f
 }
 
+// contentWithControls is content with the bidi controls, the text as Blink has
+// it.
+func (s *itemShaper) contentWithControls() string {
+	if s.controls == nil {
+		return s.content
+	}
+	return s.controls.text
+}
+
+// offsetWithControls returns the offset in contentWithControls of the character
+// at offset in content.
+func (s *itemShaper) offsetWithControls(offset int) int {
+	if s.controls == nil {
+		return offset
+	}
+	return s.controls.offsetWithControls(offset)
+}
+
+// endWithControls returns the offset in contentWithControls after the character
+// that ends at end in content, before the controls that follow it.
+func (s *itemShaper) endWithControls(end int) int { return s.offsetWithControls(end-1) + 1 }
+
+// offsetWithoutControls is the reverse of offsetWithControls.
+func (s *itemShaper) offsetWithoutControls(offset int) int {
+	if s.controls == nil {
+		return offset
+	}
+	return s.controls.offsetWithoutControls(offset)
+}
+
 // shape shapes the characters from start to before end with the font,
 // direction and segments of item, which has the first of them, in the context
 // of the whole text, each segment of them with its script, orientation and
@@ -291,9 +323,8 @@ func (s *itemShaper) shapeUnspaced(item *InlineItem, itemIndex, start, end int) 
 	} else {
 		segments = []text.RunSegmenterRange{item.segmentData.toRunSegmenterRange(start, end)}
 	}
-	shapeStart, shapeEnd := start, end
+	shapeStart, shapeEnd := s.offsetWithControls(start), s.endWithControls(end)
 	if s.controls != nil {
-		shapeStart, shapeEnd = s.controls.offsetWithControls(start), s.controls.offsetWithControls(end-1)+1
 		for i := range segments {
 			segments[i].Start, segments[i].End = s.controls.offsetWithControls(segments[i].Start), shapeEnd
 			if i > 0 {
@@ -321,7 +352,7 @@ func (s *itemShaper) shapeUnspaced(item *InlineItem, itemIndex, start, end int) 
 // the items (InlineNode::ShapeText, :1541/:1551).
 //
 // Not here: reusing the results of an earlier layout, the options of Han
-// kerning, text-autospace, and the spaces that stand for a symbol marker.
+// kerning, and the spaces that stand for a symbol marker.
 func (data *InlineItemsData) shapeText(shaper *itemShaper) {
 	for _, item := range data.Items {
 		item.TextShapeResult = nil
@@ -375,6 +406,7 @@ func (data *InlineItemsData) shapeText(shaper *itemShaper) {
 		}
 		result.CopyRanges(ranges)
 	}
+	newTextAutoSpace(data).applyIfNeeded(data, shaper)
 }
 
 // endOfLeadingSpaces is the offset after the collapsible spaces that the text
@@ -532,10 +564,11 @@ func (data *InlineItemsData) shapeTextForFirstLineIfNeeded(node *LayoutInputNode
 	}
 
 	first := &InlineItemsData{
-		TextContent:    data.TextContent,
-		ContainerStyle: firstLineStyle,
-		IsTextCombine:  data.IsTextCombine,
-		segments:       data.segments,
+		TextContent:      data.TextContent,
+		ContainerStyle:   firstLineStyle,
+		IsTextCombine:    data.IsTextCombine,
+		segments:         data.segments,
+		strippedControls: data.strippedControls,
 	}
 	if firstLineStyle.GetTextTransform() != blockStyle.GetTextTransform() {
 		// As in Blink, the transform is of the text as the block has it, with
@@ -561,7 +594,8 @@ func (data *InlineItemsData) shapeTextForFirstLineIfNeeded(node *LayoutInputNode
 	sameText := first.TextContent == data.TextContent
 	sameFont := equalFont(firstLineStyle, blockStyle)
 	if !sameText {
-		first.shapeText(first.newItemShaper(fonts))
+		first.strippedControls = data.strippedControls.withOffsets(first)
+		first.shapeText(first.newItemShaper(fonts, data.shaper.rubyAnnotationsIn(first)))
 	} else if !sameFont {
 		first.shapeText(data.shaper)
 	}
@@ -577,7 +611,7 @@ func (data *InlineItemsData) shapeTextForFirstLineIfNeeded(node *LayoutInputNode
 		// in the styles of the first line.
 		onBlockText = &InlineItemsData{
 			TextContent: data.TextContent, ContainerStyle: firstLineStyle, IsTextCombine: data.IsTextCombine,
-			segments: data.segments, Items: make([]*InlineItem, len(data.Items)),
+			segments: data.segments, strippedControls: data.strippedControls, Items: make([]*InlineItem, len(data.Items)),
 		}
 		for i, item := range data.Items {
 			copied := *item
@@ -591,6 +625,42 @@ func (data *InlineItemsData) shapeTextForFirstLineIfNeeded(node *LayoutInputNode
 	for i, item := range data.Items {
 		item.firstLineItem = onBlockText.Items[i]
 	}
+}
+
+// withOffsets returns c for the text of first, the items of the first line of the
+// text that c is of.
+func (c *strippedBidiControls) withOffsets(first *InlineItemsData) *strippedBidiControls {
+	if c == nil {
+		return nil
+	}
+	adjusted := &strippedBidiControls{offsets: make([]int, len(c.offsets))}
+	var content strings.Builder
+	content.Grow(len(first.TextContent) + len(c.offsets)*bidiControlSize)
+	last := 0
+	for i, offset := range c.offsets {
+		mapped := first.mapOffset(offset)
+		control := offset + i*bidiControlSize
+		content.WriteString(first.TextContent[last:mapped])
+		content.WriteString(c.text[control : control+bidiControlSize])
+		adjusted.offsets[i], last = mapped, mapped
+	}
+	content.WriteString(first.TextContent[last:])
+	adjusted.text = content.String()
+	return adjusted
+}
+
+// rubyAnnotationsIn returns the rubyAnnotations for the text of first, the items
+// of the first line of the text of s.
+func (s *itemShaper) rubyAnnotationsIn(first *InlineItemsData) []TextOffsetRange {
+	mapOffset := func(offset int) int {
+		withoutControls := s.offsetWithoutControls(offset)
+		return first.mapOffset(withoutControls) + offset - withoutControls
+	}
+	ranges := slices.Clone(s.rubyAnnotations)
+	for i, r := range ranges {
+		ranges[i] = TextOffsetRange{mapOffset(r.Start), mapOffset(r.End)}
+	}
+	return ranges
 }
 
 // mapOffset is the offset in the text of data, the items of a first line, of

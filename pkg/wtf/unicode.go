@@ -196,8 +196,9 @@ func isAlpha(c rune) bool {
 	return gc == gcLetter || gc == gcModifierLetter
 }
 
-// isMark is General_Category M.
-func isMark(c rune) bool { return generalCategoryOf(c) == gcMark }
+// IsGcMark is General_Category M (unicode::IsGcMark, platform/text/character.h:83
+// @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func IsGcMark(c rune) bool { return generalCategoryOf(c) == gcMark }
 
 // isLNS is ustrcase_isLNS (ucasemap_imp.h:82-89 @ ICU 78): a letter, number,
 // symbol or private use character; a modifier letter only if it is cased.

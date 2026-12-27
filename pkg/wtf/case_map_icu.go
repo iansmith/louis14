@@ -509,7 +509,7 @@ func (w *caseMapWriter) maybeTitleDutchIJ(c rune, start, segmentLimit int) int {
 	}
 	// There must not be another combining mark.
 	if index < len(s) {
-		if r, _ := utf8.DecodeRuneInString(s[index:]); isMark(r) {
+		if r, _ := utf8.DecodeRuneInString(s[index:]); IsGcMark(r) {
 			return start
 		}
 	}
