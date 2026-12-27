@@ -2576,26 +2576,13 @@ func hasVisibleInlinePaint(style *css.Style) bool {
 	if style == nil {
 		return false
 	}
-	// ComputedStyle::HasBackground, reached from
+	// ComputedStyle::HasBoxDecorationBackground, reached from
 	// LayoutInline::ComputeInitialShouldCreateBoxFragment
 	// (core/layout/layout_inline.cc:179-193 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if style.HasBackground() {
-		return true
-	}
-	bw := style.GetBorderWidth()
-	if bw.Top > 0 || bw.Right > 0 || bw.Bottom > 0 || bw.Left > 0 {
-		return true
-	}
-	// The rest of HasBoxDecorationBackground: a border image
-	// (HasBorderDecoration, computed_style.h:1446-1448) and a box shadow
-	// (computed_style.h:2436-2439 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	// Text runs never paint these (BoxFragmentPainter /
-	// InlineBoxFragmentPainter do), so the inline needs its box fragment.
-	if src := style.GetBorderImageSource(); src != "" && src != "none" {
-		return true
-	}
-	if len(style.GetBoxShadow()) > 0 {
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Text runs never paint these
+	// (BoxFragmentPainter / InlineBoxFragmentPainter do), so the inline needs
+	// its box fragment.
+	if hasBoxDecorationBackground(style) {
 		return true
 	}
 	// Outline: GetOutlineWidth returns 0 when outline-style is "none", so a

@@ -986,11 +986,10 @@ func (r *ShapeResult) CachedNextSafeToBreakOffset(offset int) int {
 //
 // Blink says that the end of the result is always safe for a left-to-right one
 // only: a right-to-left one without runs, the last characters of a ligature
-// over a tag, has no safe offset but its start there. It matters to no caller
-// of Blink's, whose line breaker takes a result up to its end as it is
+// over a tag, has no safe offset but its start there. It matters to no caller,
+// as the line breaker takes a result up to its end as it is
 // (ShapingLineBreaker::ShapeToEnd, shaping/shaping_line_breaker.cc:659-694 @
-// feb46ee808abee961e9321277b70b55697d3f8ad); louis14's asks here for any end
-// (LineBreaker.shapeLineAt in pkg/layout) until S5 ports that.
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *ShapeResult) CachedPreviousSafeToBreakOffset(offset int) int {
 	if offset >= r.EndIndex() {
 		return r.EndIndex()

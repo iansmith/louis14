@@ -3,6 +3,7 @@ package text
 import (
 	"math"
 	"slices"
+	"sort"
 
 	"louis14/pkg/geometry"
 	"louis14/pkg/geometry/layoutunit"
@@ -130,20 +131,32 @@ func (p *runInfoPart) computeStartEnd(segment ShapeResultViewSegment) (start, en
 }
 
 // populateRunInfoParts adds the text of segment and its parts, in logical
-// order (ShapeResultView::PopulateRunInfoParts).
+// order (ShapeResultView::PopulateRunInfoParts). Blink looks at every part of
+// the result; here it is those of the segment, as a paragraph of many runs
+// makes a view for each of its lines.
 func (v *ShapeResultView) populateRunInfoParts(segment ShapeResultViewSegment) {
 	start, end := textRange(segment.Result, segment.StartIndex, segment.EndIndex)
 	indexDiff := v.startIndex + v.numCharacters - start
 	v.numCharacters += end - start
 
 	n := segment.Result.numParts()
-	v.parts = slices.Grow(v.parts, n)
-	for i := range n {
+	part := func(i int) runInfoPart {
 		if v.isRTL() {
 			i = n - 1 - i
 		}
-		p := segment.Result.part(i)
+		return segment.Result.part(i)
+	}
+	first := sort.Search(n, func(i int) bool {
+		p := part(i)
+		_, partEnd, _ := p.computeStartEnd(segment)
+		return segment.StartIndex < partEnd
+	})
+	for i := first; i < n; i++ {
+		p := part(i)
 		partStart, partEnd, ok := p.computeStartEnd(segment)
+		if partStart >= segment.EndIndex {
+			break
+		}
 		if !ok {
 			continue
 		}

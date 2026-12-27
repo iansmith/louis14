@@ -119,6 +119,34 @@ func TestLineBreakStateAtLineEnd(t *testing.T) {
 	}
 }
 
+// TestPreviousLineHadForcedBreak checks that each line knows whether the one
+// before it ended with a forced break: the first has none before it, and the
+// lines of a ruby column are asked for the line the column is on
+// (previous_line_had_forced_break_, LineBreaker::PrepareNextLine, core/layout/
+// inline/line_breaker.cc:814-829 @ feb46ee8).
+func TestPreviousLineHadForcedBreak(t *testing.T) {
+	for _, c := range []canBreakAfterCase{
+		{50, "", `XXX XXX`, "false false"},
+		{50, "", `XX<br>YYY YYY`, "false true false"},
+		{50, "", `<br><br>YY`, "false true true"},
+		{50, preWrapStyle, "XX\nYY", "false true"},
+	} {
+		var got []string
+		c.breakIntoLines(t, LineBreakerContent, false, func(lb *LineBreaker, _ *LineInfo) {
+			got = append(got, fmt.Sprint(lb.previousLineHadForcedBreak))
+			sub := NewLineBreaker(lb.itemsData, lb.ctx, lb.space, lb.fonts, LineBreakerMaxContent)
+			sub.parent = lb
+			sub.prepareNextLine(&LineInfo{})
+			if sub.previousLineHadForcedBreak != lb.previousLineHadForcedBreak || sub.isForcedBreak != lb.isForcedBreak {
+				t.Errorf("%q, line %d: a line of a ruby column differs from its line", c.markup, len(got))
+			}
+		})
+		if got := strings.Join(got, " "); got != c.want {
+			t.Errorf("%q, %s: after a forced break: %q, want %q", c.markup, c.style, got, c.want)
+		}
+	}
+}
+
 // TestOverflowOfEmptyLine checks that a line with nothing on it that has
 // overflowed, as beside a text-indent wider than its room, does not end: it
 // looks for its first opportunity (HandleOverflow, core/layout/inline/
