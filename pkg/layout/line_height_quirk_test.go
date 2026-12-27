@@ -590,6 +590,49 @@ var lineHeightQuirkTextFitRows = []quirksRow{
 	{`<div id=t style="width:200px;text-fit:grow 300%;display:list-item;line-height:2"><span class=s>x<br>y</span></div>`,
 		`t=0,0 200x100`,
 		`t=0,0 200x240`},
+	// Collapsed white space is text too, though the line has none of it
+	// (LineBreaker::HandleEmptyText, core/layout/inline/line_breaker.cc:
+	// 2075-2083 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	{`<div id=t style="width:200px;text-fit:grow;display:list-item;line-height:2">
+<span class=s>x</span>
+</div>`,
+		`t=0,0 200x800`,
+		`t=0,0 200x800`},
+	{`<div id=t style="width:200px;text-fit:grow;display:list-item;line-height:2"><wbr> <span class=s>x</span></div>`,
+		`t=0,0 200x800`,
+		`t=0,0 200x800`},
+	{`<div id=t style="width:200px;text-fit:grow;display:list-item;line-height:2"><span class=s>x</span> <br></div>`,
+		`t=0,0 200x800`,
+		`t=0,0 200x800`},
+	{`<div id=t style="width:200px;text-fit:grow;display:list-item;line-height:2"><span class=s>x<br><wbr> <b>y</b></span></div>`,
+		`t=0,0 200x479`,
+		`t=0,0 200x1600`},
+	// White space after white space.
+	{`<div id=t style="width:200px;text-fit:grow;display:list-item;line-height:2"><span class=s>x </span> </div>`,
+		`t=0,0 200x800`,
+		`t=0,0 200x800`},
+	{`<div id=t style="width:200px;text-fit:grow;display:list-item;line-height:2"><span class=s>x </span><i class=o></i> </div>`,
+		`t=0,0 200x800`,
+		`t=0,0 200x800`},
+	{`<div id=t style="width:200px;text-fit:grow"><span style="padding:0 1px"><span style="line-height:60px;vertical-align:-50%">xxx</span><span style="vertical-align:-3px"><wbr> </span> </span></div>`,
+		`t=0,0 200x80`,
+		`t=0,0 200x80`},
+	// Not in the box itself, or without a LayoutText.
+	{`<div id=t style="width:200px;text-fit:grow;display:list-item;line-height:2"><wbr><b> </b><span class=s>x</span></div>`,
+		`t=0,0 200x79`,
+		`t=0,0 200x800`},
+	{`<div id=t style="width:200px;text-fit:grow;display:list-item;line-height:2"><i class=o></i> <span class=s>x</span></div>`,
+		`t=0,0 200x79`,
+		`t=0,0 200x800`},
+	{`<div id=t style="width:200px;text-fit:grow;display:list-item;line-height:2"> <i class=o></i> <span class=s>x</span></div>`,
+		`t=0,0 200x79`,
+		`t=0,0 200x800`},
+	{`<div id=t style="width:200px;text-fit:grow;display:list-item;line-height:2"><span class=s>x </span><b> </b></div>`,
+		`t=0,0 200x79`,
+		`t=0,0 200x800`},
+	{`<div id=t style="width:200px;text-fit:grow;display:list-item;line-height:2"><span class=s>x </span><br><i class=o></i> <span class=s>x</span></div>`,
+		`t=0,0 200x158`,
+		`t=0,0 200x1600`},
 }
 
 var lineHeightQuirkElements = []string{"a", "t"}
@@ -668,7 +711,29 @@ func TestLineHeightQuirkTextFitBoxWithoutText(t *testing.T) {
 			`a=0,65 10x10 t=0,0 200x75`},
 		{`<div id=t style="width:200px;text-fit:grow"><span class=s style="line-height:40px">x<br><canvas id=a width=10 height=10 style="vertical-align:top"></canvas><b style="line-height:10px">y</b></span></div>`,
 			`a=0,40 10x10 t=0,0 200x65`},
+		// White space after a block has no LayoutText.
+		{`<div id=t style="width:200px;text-fit:grow"><b><div>x</div><i class=o></i> <canvas id=a width=10 height=10 style="vertical-align:sub"></canvas><span class=s>x</span></b></div>`,
+			`a=0,97 10x10 t=0,0 200x107`},
 	} {
 		checkLineHeightQuirkPage(t, row.page, row.want)
 	}
+}
+
+// A box that opens on the line has the scale of the collapsed white space
+// directly in it, as its text (TestLineHeightQuirkTextFit). No-quirks mode is
+// not checked: louis14 gives the box no scale there, and Chrome has
+// `a=0,163 10x10 t=0,0 200x173`.
+func TestLineHeightQuirkTextFitBoxWithCollapsedText(t *testing.T) {
+	checkLineHeightQuirkPage(t, `<div id=t style="width:200px;text-fit:grow"><wbr><span class=s> <canvas id=a width=10 height=10 style="vertical-align:sub"></canvas><b>y</b></span></div>`,
+		`a=0,91 10x10 t=0,0 200x101`)
+}
+
+// The line-height of the boxes that a bottom-aligned box is aligned with is not
+// scaled by text-fit (InlineLayoutStateStack::MetricsForTopAndBottomAlign,
+// core/layout/inline/inline_box_state.cc:1435 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). No-quirks mode is not checked:
+// louis14 scales it there, and Chrome has `t=0,0 200x467`.
+func TestLineHeightQuirkTextFitBottomAlignedBox(t *testing.T) {
+	checkLineHeightQuirkPage(t, `<div id=t style="width:200px;text-fit:grow;line-height:2"><b><span style="vertical-align:super">x</span> <i style="vertical-align:bottom"></i></b></div>`,
+		`t=0,0 200x400`)
 }
