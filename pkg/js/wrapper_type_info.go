@@ -398,6 +398,7 @@ func isUndefinedOrNull(v goja.Value) bool {
 // (src/common/message-template.h:372 @ v8 f2f87d77, :379 @ v8 656758a0, the
 // revisions of DEPS @ feb46ee8 and @ a9f50e52), after context.
 func toDOMString(vm *goja.Runtime, context string, v goja.Value) goja.String {
+	defer addConversionContext(vm, context)
 	switch s := v.ToString().(type) {
 	case goja.String:
 		return s
@@ -422,17 +423,32 @@ func toUSVString(vm *goja.Runtime, context string, v goja.Value) string {
 // an object's valueOf returns, after context; what valueOf itself throws is
 // not changed.
 func toUnrestrictedDouble(vm *goja.Runtime, context string, v goja.Value) float64 {
-	defer func() {
-		// goja panics with this type, which it does not export, for an error of
-		// its own, and with an exception or a value for what script throws.
-		if thrown := recover(); thrown != nil {
-			if fmt.Sprintf("%T", thrown) == "goja.typeError" {
-				throwTypeError(vm, context+fmt.Sprint(thrown))
-			}
-			panic(thrown)
-		}
-	}()
+	defer addConversionContext(vm, context)
 	return v.ToFloat()
+}
+
+// addConversionContext, deferred in a conversion, puts context before the
+// message of a TypeError the conversion itself throws, and throws on what
+// script throws in it as it is. goja panics with a type it does not export
+// for some errors of its own, with the error's object for that of an object
+// that does not become a primitive value (V8's kCannotConvertToPrimitive,
+// src/common/message-template.h:76 @ v8 f2f87d77), and with a *goja.Exception
+// for what a function of script's throws.
+func addConversionContext(vm *goja.Runtime, context string) {
+	const noPrimitive = "Cannot convert object to primitive value"
+	thrown := recover()
+	if thrown == nil {
+		return
+	}
+	if object, ok := thrown.(*goja.Object); ok {
+		if message := object.Get("message"); message != nil && message.String() == noPrimitive {
+			throwTypeError(vm, context+noPrimitive)
+		}
+	}
+	if fmt.Sprintf("%T", thrown) == "goja.typeError" {
+		throwTypeError(vm, context+fmt.Sprint(thrown))
+	}
+	panic(thrown)
 }
 
 // isArray is v8::Value::IsArray: a proxy of an array is not one.
