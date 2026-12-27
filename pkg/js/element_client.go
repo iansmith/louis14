@@ -45,7 +45,9 @@ func (e *elementAccessor) clientSize(boxes map[*html.Node]*layout.Box, box *layo
 		if rootBox := boxes[root]; rootBox != nil {
 			if view := rootBox.LayoutNode.LayoutView(); view != nil {
 				// LayoutView::GetLayoutSize(kExcludeScrollbars)
-				// (layout_view.cc:806-827): gutters are not scrollbars.
+				// (layout_view.cc:806-827 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): gutters are not
+				// scrollbars.
 				size, bars := view.Size(), view.ComputeScrollbars(layout.ExcludeScrollbarGutter)
 				return max(0, size.Width-bars.Left-bars.Right), max(0, size.Height-bars.Top-bars.Bottom)
 			}
@@ -55,7 +57,8 @@ func (e *elementAccessor) clientSize(boxes map[*html.Node]*layout.Box, box *layo
 	case box == nil:
 		return 0, 0
 	case box.LayoutNode.IsTable():
-		return stitchedSize(box)
+		width, height, _ = stitchedSize(box)
+		return width, height
 	}
 	_, _, width, height = physicalClientRect(box)
 	return width, height
@@ -63,8 +66,9 @@ func (e *elementAccessor) clientSize(boxes map[*html.Node]*layout.Box, box *layo
 
 // viewportScrollElementRoot returns the document element of the element's
 // document when the element is that document's viewport scroll element, and
-// else nil (Element::IsViewportScrollElement, element.cc:2654-2659): the
-// document element, in quirks mode the body.
+// else nil: the document element, in quirks mode the body (Element::
+// IsViewportScrollElement, element.cc:2654-2659 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (e *elementAccessor) viewportScrollElementRoot() *html.Node {
 	doc := e.ctx.documentOf(e.node)
 	root := documentElement(doc.Root)
@@ -99,25 +103,26 @@ func isLayoutBox(box *layout.Box) bool {
 }
 
 // physicalClientRect mirrors Element::PhysicalClientRect (element.cc:
-// 2550-2571), relative to the border box: the padding box less the
-// scrollbars (LayoutBox::PhysicalPaddingBoxRect), and for a text field, which
-// clips its text at the content box in the inline axis, the content box's
-// extent in that axis.
+// 2550-2571 @ feb46ee808abee961e9321277b70b55697d3f8ad), relative to the
+// border box: the padding box less the scrollbars (LayoutBox::
+// PhysicalPaddingBoxRect, layout_box.cc:3879-3882 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and for a text field, which clips
+// its text at the content box in the inline axis, the content box's extent in
+// that axis.
 func physicalClientRect(box *layout.Box) (left, top, width, height float64) {
-	w, h := stitchedSize(box)
+	w, h, end := stitchedSize(box)
 	border, bar := box.Border, box.Scrollbar
-	// The block-end edge of a box split over fragmentainers is its last
-	// fragment's (FragmentForBottomEdge …, layout_box.cc).
-	if results := box.LayoutNode.GetLayoutResults(); len(results) > 1 {
-		if end := results[len(results)-1].Fragment.BoxData; end != nil {
-			switch wm := results[0].Fragment.WritingDirection; {
-			case wm.IsHorizontal():
-				border.Bottom, bar.Bottom = end.Border.Bottom, end.Scrollbar.Bottom
-			case wm.IsFlippedBlocks():
-				border.Left, bar.Left = end.Border.Left, end.Scrollbar.Left
-			default:
-				border.Right, bar.Right = end.Border.Right, end.Scrollbar.Right
-			}
+	// The block-end edge of a box split over fragmentainers is that of its
+	// last fragment that is not overflow only (FragmentForEdge, layout_box.cc:
+	// 482-504 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if end != nil && end.BoxData != nil {
+		switch wm := end.WritingDirection; {
+		case wm.IsHorizontal():
+			border.Bottom, bar.Bottom = end.BoxData.Border.Bottom, end.BoxData.Scrollbar.Bottom
+		case wm.IsFlippedBlocks():
+			border.Left, bar.Left = end.BoxData.Border.Left, end.BoxData.Scrollbar.Left
+		default:
+			border.Right, bar.Right = end.BoxData.Border.Right, end.BoxData.Scrollbar.Right
 		}
 	}
 	left, top = border.Left+bar.Left, border.Top+bar.Top
@@ -133,19 +138,22 @@ func physicalClientRect(box *layout.Box) (left, top, width, height float64) {
 }
 
 // stitchedSize is the border-box size of a box as one piece
-// (LayoutBox::StitchedSize, layout_box.cc): split over fragmentainers, the
-// inline size of its first fragment and the block sizes consumed up to its
-// last.
-func stitchedSize(box *layout.Box) (width, height float64) {
+// (LayoutBox::StitchedSize, layout_box.cc:3760-3827 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): split over fragmentainers, the
+// inline size of its first fragment and the block sizes consumed up to end,
+// its last fragment that is not overflow only. end is nil for a box in one
+// piece.
+func stitchedSize(box *layout.Box) (width, height float64, end *layout.PhysicalFragment) {
 	results := box.LayoutNode.GetLayoutResults()
 	if len(results) < 2 {
-		return box.Width, box.Height
+		return box.Width, box.Height, nil
 	}
 	first := results[0].Fragment
 	width, height = first.Size.Width.Float64(), first.Size.Height.Float64()
 	horizontal := first.WritingDirection.IsHorizontal()
 	var consumed float64
 	for _, r := range results {
+		end = r.Fragment
 		if horizontal {
 			height = consumed + r.Fragment.Size.Height.Float64()
 		} else {
@@ -157,5 +165,5 @@ func stitchedSize(box *layout.Box) (width, height float64) {
 		}
 		consumed = r.BreakToken.ConsumedBlockSize.Float64()
 	}
-	return width, height
+	return width, height, end
 }
