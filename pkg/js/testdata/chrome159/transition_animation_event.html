@@ -45,7 +45,19 @@ function show(value) { return typeof value === "string" ? JSON.stringify(value) 
   log([e instanceof I, e instanceof Event, e.bubbles, e.cancelable, e.isTrusted, Object.getOwnPropertyNames(e), String(e)].join(" "));
   class Sub extends I { get mine() { return this.elapsedTime + this.pseudoElement; } }
   log(new Sub("s", {elapsedTime: 2, pseudoElement: "::after"}).mine);
+  var animated = document.getElementById("a").animate([{opacity: 1}, {opacity: 0}], 1000);
+  log("animate() " + (new I("x", {animation: animated}).animation === animated));
+  animated.cancel();
+  log(attempt(function () { return new I("x", {animation: {get a() { throw new RangeError("a getter ran"); }}}); }).replace(/:.*/, ""));
   log(attempt(function () { return I("x"); }).replace(/:.*/, "") + " " + attempt(function () { return new I; }).replace(/:.*/, ""));
+});
+log("# createEvent");
+["TransitionEvent", "transitionevent", "AnimationEvent", "WebKitAnimationEvent", "WebKitTransitionEvent"].forEach(function (name) {
+  log(name + " " + attempt(function () {
+    var e = document.createEvent(name);
+    e.initEvent("i", true, true);
+    return [e, e instanceof TransitionEvent, show(e.propertyName), e.elapsedTime, show(e.pseudoElement), e.animation, e.type].join(" ");
+  }).replace(/:.*/, ""));
 });
 var heard = {}, started = {};
 ["transitionrun", "transitionstart", "transitionend", "transitioncancel", "animationstart", "animationiteration", "animationend", "animationcancel"].forEach(function (type) {
