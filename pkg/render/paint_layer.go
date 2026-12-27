@@ -3400,13 +3400,16 @@ func (r *Renderer) inkOverflowScope(layer *PaintLayer) overflowScope {
 // with its applied decorations' line bounds (ComputeAppliedDecorationOverflow,
 // :661-707, each line's DecorationLinePainter::Bounds) and grown by its
 // text-shadows' outsets (ExpandForShadowOverflow, :542-554; ShadowData::
-// RectOutsets, core/style/shadow_data.cc:32-43, sigma = blur / 2). Glyph
-// bounds stand at the box: louis14 has no glyph ink bounds. Decorations of
-// vertical and sideways runs are not included yet (LOU-1047, after
-// LOU-1032's vertical placement helpers).
+// RectOutsets, core/style/shadow_data.cc:32-43, sigma = blur / 2). The box
+// stands for the glyph bounds, grown by glyphInkOutsets. Decorations of
+// vertical and sideways runs are not included yet (LOU-1047, after LOU-1032's
+// vertical placement helpers).
 func (r *Renderer) textInkOverflowRect(layer *PaintLayer) geometry.PhysicalRect {
 	box := layer.Box
-	ink := fragmentRect(box)
+	over, under := r.glyphInkOutsets(layer)
+	top, right, bottom, left := layer.lineRelativeOutsetsToPhysical(max(over, 0), 0, max(under, 0), 0)
+	ink := fragmentRect(box).ExpandEdges(layoutunit.FromFloat64Ceil(top), layoutunit.FromFloat64Ceil(right),
+		layoutunit.FromFloat64Ceil(bottom), layoutunit.FromFloat64Ceil(left))
 	if len(layer.AppliedTextDecorations) > 0 && !layer.IsVerticalText && !layer.IsSidewaysRL && !layer.IsSidewaysLR {
 		if fontID := r.openFont(r.fontPathForLayer(layer), layer.FontSize); fontID >= 0 {
 			ascent, descent := r.fontAscentAndDescent(layer, layer.FontSize)
@@ -3432,7 +3435,7 @@ func (r *Renderer) textInkOverflowRect(layer *PaintLayer) geometry.PhysicalRect 
 			ink = ink.Unite(geometry.PhysicalRectEnclosingRect(geometry.NewRectF(box.X, lo, box.Width, hi-lo)))
 		}
 	}
-	top, right, bottom, left := textShadowOutsets(layer.TextShadows)
+	top, right, bottom, left = textShadowOutsets(layer.TextShadows)
 	return ink.ExpandEdges(layoutunit.FromFloat64Ceil(top), layoutunit.FromFloat64Ceil(right),
 		layoutunit.FromFloat64Ceil(bottom), layoutunit.FromFloat64Ceil(left))
 }

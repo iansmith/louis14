@@ -5607,8 +5607,31 @@ func (r *Renderer) fontPathForLayer(layer *PaintLayer) string {
 // (TextFragmentPainter::Paint, core/paint/text_fragment_painter.cc:517-518),
 // all @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 func (r *Renderer) fontAscentAndDescent(layer *PaintLayer, fontSize float64) (ascent, descent float64) {
-	fontPath := r.fontPathForLayer(layer)
-	return text.FontAscentFromFont(fontSize, fontPath, r.fonts.Registry), text.FontDescentFromFont(fontSize, fontPath, r.fonts.Registry)
+	return layout.FixedAscentAndDescent(fontSize, r.fontPathForLayer(layer), r.fonts.Registry, false)
+}
+
+// glyphInkOutsets is how far the ink of layer's glyphs reaches past the
+// line-over and the line-under side of the text's box, negative where it ends
+// inside. Blink has the ink's bounds from the glyphs, off the baseline
+// (UsedFont::TextInkBounds in InkOverflow::ComputeTextInkOverflow,
+// core/layout/ink_overflow.cc:438-452 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 has none, and takes the
+// font's own ascent and descent for them, which differ from the box's by the
+// ascent-override and descent-override alone. Upright glyphs are centred on
+// the box, off its central baseline.
+func (r *Renderer) glyphInkOutsets(layer *PaintLayer) (over, under float64) {
+	fontSize, scale := layer.FontSize, 1.0
+	if fit := layer.Box.TextFitScale; fit != nil {
+		fontSize, scale = fontSize*fit.FontScale, fit.Scale
+	}
+	ascent, descent := r.fontAscentAndDescent(layer, fontSize)
+	ownAscent, ownDescent := layout.FixedAscentAndDescent(fontSize, r.fontPathForLayer(layer), nil, false)
+	over, under = (ownAscent-ascent)*scale, (ownDescent-descent)*scale
+	if layer.IsVerticalText && !layer.isSideways() {
+		over = (over + under) / 2
+		under = over
+	}
+	return over, under
 }
 
 // usedFontUnderlineThickness returns textDecorationInfo's reader of that
@@ -5863,7 +5886,9 @@ func (r *Renderer) paintTextFragment(layer *PaintLayer, info textFragmentPaintIn
 	ascent, _ := r.fontAscentAndDescent(layer, layer.FontSize)
 
 	sideways := layer.isSideways()
-	if sideways && (box.Width <= 0 || box.Height <= 0) {
+	// A text of no block size has glyphs all the same: ascent-override and
+	// descent-override can both be 0%.
+	if sideways && box.Height <= 0 {
 		return
 	}
 
@@ -6700,6 +6725,7 @@ func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layou
 
 	if len(layer.AppliedTextDecorations) > 0 {
 		info := newTextDecorationInfo(box, inlineSize, layer.FontSize, ascent, descent, r.usedFontUnderlineThickness(layer))
+		info.inkOver, info.inkUnder = r.glyphInkOutsets(layer)
 		// CSS Text Decor 4 §1.1.5 text-decoration-skip-ink: when `auto`
 		// (default), the under/overline is interrupted where it crosses a
 		// glyph's ink bounding box.
@@ -7026,8 +7052,8 @@ func (r *Renderer) drawOneAppliedTextDecoration(td css.AppliedTextDecoration, in
 	// well below the text (text-decoration-skip-ink-003 — `text-underline-
 	// offset: .5em` puts the line BELOW the em-square, and skip-ink must
 	// NOT trigger).
-	glyphYTop := box.Y
-	glyphYBottom := box.Y + info.ascent + info.descent
+	glyphYTop := box.Y - info.inkOver
+	glyphYBottom := box.Y + info.ascent + info.descent + info.inkUnder
 
 	// rectTop = the y-coordinate of the rect's TOP edge for the SOLID path.
 	// centerY = the y-coordinate of the stroke's CENTER for non-solid styles.
@@ -7132,6 +7158,7 @@ func (r *Renderer) drawLineRelativeTextDecoration(layer *PaintLayer, box *layout
 
 	info := newVerticalTextDecorationInfo(box, layer.decorationInlineSize(), layer.FontSize, ascent, descent, r.usedFontUnderlineThickness(layer), dir)
 	info.flipUnderlineAndOverline = shouldFlipUnderlineAndOverline(layer)
+	info.inkOver, info.inkUnder = r.glyphInkOutsets(layer)
 
 	if len(layer.AppliedTextDecorations) > 0 {
 		for i, td := range layer.AppliedTextDecorations {
@@ -7215,7 +7242,7 @@ func (r *Renderer) drawOneAppliedVerticalDecoration(td css.AppliedTextDecoration
 			lo, hi = rectLeft+thickness-(top+height), rectLeft+thickness-top
 		}
 		var keep []inkSegment
-		if skipInk && len(glyphs) > 0 && decorationBandCrossesGlyphs(lo, hi, info.box.X, info.box.X+info.box.Width) {
+		if skipInk && len(glyphs) > 0 && decorationBandCrossesGlyphs(lo, hi, info.box.X-info.inkUnder, info.box.X+info.box.Width+info.inkOver) {
 			keep = skipInkSegments(lineStart, lineEnd, thickness, glyphs)
 		}
 		r.dc.Push()
