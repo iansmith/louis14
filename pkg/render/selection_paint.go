@@ -813,9 +813,7 @@ type highlightPainter struct {
 // An edge is a caret in the fragment's one ShapeResult, the last edge being
 // the fragment's own inline size. Each part of a fragment painted as strings
 // is shaped apart from its neighbours, so an edge is where the parts before it
-// end: the sum of their advances from the line-left edge. In a run of tabs
-// only the leftmost can have another width than the tab stops are apart
-// (Box.TabStopInterval), so its edges are counted from the line-right one.
+// end: the sum of their advances from the line-left edge.
 func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []selectionSegment) *highlightPainter {
 	box, fit := layer.Box, layer.Box.TextFitScale
 	p := &highlightPainter{r: r, layer: layer, fontID: fontID, info: r.textFragmentPaintInfo(layer)}
@@ -833,7 +831,7 @@ func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []s
 	slices.Sort(offsets)
 	offsets = slices.Compact(offsets)
 	var positions []float64 // of the offsets, in the fragment's ShapeResult
-	if p.info.shapeResult != nil {
+	if p.info.shapeResult != nil || isFlowControl(box) {
 		positions = box.TextShapeResult.CaretPositionsForOffsets(offsets, clusterEnds)
 	}
 
@@ -854,9 +852,6 @@ func (r *Renderer) newHighlightPainter(layer *PaintLayer, fontID int32, segs []s
 		switch {
 		case i == len(offsets)-1:
 			edge.x = layer.decorationInlineSize()
-		case isFlowControl(box):
-			tabsAfter := len(box.Text) - p.lineLeftLength(*edge)
-			edge.x = layer.decorationInlineSize() - float64(tabsAfter)*box.TabStopInterval
 		case positions != nil:
 			edge.x = fit.ScalePosition(positions[i])
 		default:

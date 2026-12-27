@@ -228,7 +228,6 @@ type Box struct {
 	// IsFirstTextOnLine and IsLastTextOnLine are forwarded from
 	// PhysicalFragment.
 	IsFirstTextOnLine, IsLastTextOnLine bool
-	TabStopInterval                     float64 // to go with its last reader
 
 	// HasCollapsedBorders is forwarded from PhysicalFragment.HasCollapsedBorders.
 	HasCollapsedBorders bool
