@@ -112,8 +112,9 @@ func (s *Style) UpdateLineHeight() {
 }
 
 // applyFontAndLineHeight is the font / line-height step of the cascade:
-// compute font-size against the parent, build the element's font, compute
-// line-height against it (lh against parent's), then record the lh size.
+// compute font-size and a relative font-weight against the parent, build the
+// element's font, compute line-height against it (lh against parent's), then
+// record the lh size.
 // Mirrors StyleCascade::Apply's ApplyHighPriority (font-size among the
 // high-priority properties) → UpdateFont → line-height → UpdateLineHeight
 // sequence (core/css/resolver/style_cascade.cc:309-315 @
@@ -123,6 +124,7 @@ func (s *Style) UpdateLineHeight() {
 // has run convertFontSize before.
 func applyFontAndLineHeight(s, parent *Style) {
 	convertFontSize(s, parent)
+	convertRelativeFontWeight(s, parent)
 	s.UpdateFont(nil)
 	// Record the root element's font, for rex / rch / ric / rcap, now that it
 	// is built. The root's own font-size, converted above, read the initial

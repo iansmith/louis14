@@ -132,7 +132,7 @@ var singleKeywordTypes = map[string]string{
 		-webkit-border-start-color -webkit-border-start-width -webkit-perspective-origin
 		-webkit-animation-timing-function -webkit-text-size-adjust
 		-webkit-transition-timing-function animation-timing-function baseline-shift font-stretch
-		font-weight math-depth object-position offset-anchor offset-position offset-rotate
+		math-depth object-position offset-anchor offset-position offset-rotate
 		outline-width perspective-origin text-size-adjust transition-timing-function`,
 	"CSSStyleValue": `
 		-webkit-perspective-origin-x -webkit-perspective-origin-y -webkit-transform-origin-x
@@ -143,6 +143,7 @@ var singleKeywordTypes = map[string]string{
 const mixedKeywordTypes = `
 caret-color CSSKeywordValue(auto) CSSStyleValue(currentcolor)
 flex-basis CSSKeywordValue(auto content fit-content max-content min-content) CSSStyleValue(stretch)
+font-weight CSSKeywordValue(bold normal) CSSStyleValue(bolder lighter)
 height CSSKeywordValue(-webkit-fit-content -webkit-max-content -webkit-min-content auto fit-content max-content min-content) CSSStyleValue(-webkit-fill-available stretch)
 max-height CSSKeywordValue(-webkit-fit-content -webkit-max-content -webkit-min-content fit-content max-content min-content none) CSSStyleValue(-webkit-fill-available stretch)
 max-width CSSKeywordValue(-webkit-fit-content -webkit-max-content -webkit-min-content fit-content max-content min-content none) CSSStyleValue(-webkit-fill-available stretch)

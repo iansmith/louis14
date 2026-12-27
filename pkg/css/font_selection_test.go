@@ -43,7 +43,7 @@ func TestStyleGetFontSelectionRequest(t *testing.T) {
 		{name: "not values", weight: "heavy", stretch: "-10%", sty: "oblique 100deg", want: fontselection.NormalRequest},
 		{name: "two percentages are a descriptor range, not a property value", stretch: "50% 90%", want: fontselection.NormalRequest},
 		{name: "two angles are a descriptor range, not a property value", sty: "oblique 10deg 20deg", want: fontselection.NormalRequest},
-		// bolder and lighter are not resolved against the parent.
+		// bolder and lighter outside the cascade have no parent to resolve against.
 		{name: "bolder", weight: "bolder", want: fontselection.NormalRequest},
 	} {
 		s := NewStyle()

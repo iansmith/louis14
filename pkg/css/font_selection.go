@@ -39,10 +39,9 @@ func (s *Style) GetFontSelectionRequest() fontselection.FontSelectionRequest {
 // value ConsumeFontWeight would not have accepted as a property
 // (css_parsing_utils.cc:6579-6635) is the initial value, normal.
 //
-// Not ported: `bolder` and `lighter` (FontDescription::BolderWeight /
-// LighterWeight, font_description.cc:161-191). They are relative to the
-// parent's weight, which a computed-style getter does not have; they are
-// 400 here, as Style.GetFontWeight has always read them.
+// `bolder` and `lighter` are relative to the parent's weight: the cascade
+// writes them as numbers (convertRelativeFontWeight). One that did not go
+// through the cascade is normal here.
 func convertFontWeight(value string) fontselection.FontSelectionValue {
 	if asciiToLower(strings.TrimSpace(value)) == "bold" {
 		return fontselection.BoldWeightValue
@@ -51,6 +50,62 @@ func convertFontWeight(value string) fontselection.FontSelectionValue {
 		return fontselection.NewFontSelectionValue(min(max(numbers[0], 1), 1000))
 	}
 	return fontselection.NormalWeightValue
+}
+
+// lighterWeight is FontDescription::LighterWeight, the weight `font-weight:
+// lighter` gives below weight (platform/fonts/font_description.cc:153-166 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :161-174 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func lighterWeight(weight fontselection.FontSelectionValue) fontselection.FontSelectionValue {
+	switch {
+	case weight < fontselection.NewFontSelectionValue(100):
+		return weight
+	case weight < fontselection.NewFontSelectionValue(550):
+		return fontselection.NewFontSelectionValue(100)
+	case weight < fontselection.NewFontSelectionValue(750):
+		return fontselection.NormalWeightValue
+	}
+	return fontselection.BoldWeightValue
+}
+
+// bolderWeight is FontDescription::BolderWeight (font_description.cc:170-183
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, :178-191 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func bolderWeight(weight fontselection.FontSelectionValue) fontselection.FontSelectionValue {
+	switch {
+	case weight < fontselection.NewFontSelectionValue(350):
+		return fontselection.NormalWeightValue
+	case weight < fontselection.NewFontSelectionValue(550):
+		return fontselection.BoldWeightValue
+	case weight < fontselection.NewFontSelectionValue(900):
+		return fontselection.NewFontSelectionValue(900)
+	}
+	return weight
+}
+
+// convertRelativeFontWeight writes a `bolder` or `lighter` font-weight of s as
+// the number it computes to below parent (nil: the initial style), which is
+// what s's children inherit: the two keywords of
+// StyleBuilderConverterBase::ConvertFontWeight
+// (core/css/resolver/style_builder_converter.cc:1155-1187 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1154-1186 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) that need the parent's weight.
+func convertRelativeFontWeight(s, parent *Style) {
+	value, _ := s.Get("font-weight")
+	var relative func(fontselection.FontSelectionValue) fontselection.FontSelectionValue
+	switch asciiToLower(trimCSSSpace(value)) {
+	case "bolder":
+		relative = bolderWeight
+	case "lighter":
+		relative = lighterWeight
+	default:
+		return
+	}
+	parentWeight := fontselection.NormalWeightValue
+	if parent != nil {
+		parentWeight = parent.GetFontSelectionRequest().Weight
+	}
+	s.Set("font-weight", formatCSSNumber(relative(parentWeight).Float64()))
 }
 
 // consumeFontWeightNumber is the number of ConsumeFontWeight
