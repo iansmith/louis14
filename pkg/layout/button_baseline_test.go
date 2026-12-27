@@ -84,15 +84,16 @@ func TestButtonBaselineContentBoxEdge(t *testing.T) {
 	}
 }
 
-// Only <button> synthesizes off its content box: a button-type <input> has
-// no AdjustStyle that sets InlineBlockBaselineEdge (InputTypeView::AdjustStyle
-// is empty, input_type_view.h:116, and BaseButtonInputType does not override
-// it @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a baseline-less one
-// keeps the margin box.
-func TestInputButtonBaselineMarginBoxEdge(t *testing.T) {
-	b, baseline := layoutBaselineCase(t, `<input id=b type=submit value=x style="contain:layout; border:5px solid; padding:0; width:0; height:0; margin-bottom:2px">`, nil)
-	if got := b.Y + b.Height + 2; got != baseline {
-		t.Errorf("input submit: margin-box end at %v, baseline at %v (%s)", got, baseline, boxDims(b))
+// So does a baseline-less input button's: ButtonInputType::AdjustStyle,
+// SubmitInputType's and ResetInputType's set what HTMLButtonElement's sets
+// (button_input_type.cc:47-51, submit_input_type.cc:87-91,
+// reset_input_type.cc:64-67 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestInputButtonBaselineContentBoxEdge(t *testing.T) {
+	for _, kind := range []string{"button", "submit", "reset"} {
+		b, baseline := layoutBaselineCase(t, `<input id=b type=`+kind+` value=x style="contain:layout; border:5px solid; padding:0; width:0; height:0; margin-bottom:2px">`, nil)
+		if got := b.Y + b.Height - 5; got != baseline {
+			t.Errorf("input %s: content-box end at %v, baseline at %v (%s)", kind, got, baseline, boxDims(b))
+		}
 	}
 }
 

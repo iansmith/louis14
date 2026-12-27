@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<meta charset="utf-8">
+<style>
+	body { margin: 0; font: 20px/25px Ahem; }
+	input { font: 20px Ahem; }
+	#changed[value="abcd"] { padding: 11px; }
+</style>
+<div id="box" style="width: 400px">xx<input id="button" type="button" value="abc">y</div>
+<input id="submit" type="submit"><input id="reset" type="reset">
+<input id="changed" type="button" value="abc">
+<input id="made" type="hidden" value="ab">
+<pre id="log"></pre>
+<script>
+	function id(name) { return document.getElementById(name); }
+	var entries = [];
+	function log(name, value) { entries.push(name + ": " + value); }
+	function size(element) { return element.offsetWidth + "x" + element.offsetHeight; }
+
+	// The label is in a shadow tree no script can see.
+	["button", "submit", "reset"].forEach(function(name) {
+		var input = id(name);
+		log(name + " childNodes", input.childNodes.length);
+		log(name + " firstChild", input.firstChild);
+		log(name + " innerHTML", JSON.stringify(input.innerHTML));
+		log(name + " textContent", JSON.stringify(input.textContent));
+		log(name + " shadowRoot", input.shadowRoot);
+		log(name + " value", JSON.stringify(input.value));
+		log(name + " outerHTML", input.outerHTML);
+		log(name + " size", size(input));
+	});
+	log("box textContent", JSON.stringify(id("box").textContent));
+	log("box innerHTML", id("box").innerHTML);
+	log("descendants", document.querySelectorAll("#button *").length);
+	log("empty", id("button").matches(":empty"));
+	log("box childNodes", Array.from(id("box").childNodes, function(node) { return node.nodeName; }).join(","));
+	var clone = id("button").cloneNode(true);
+	log("clone childNodes", clone.childNodes.length);
+	id("box").appendChild(clone);
+	log("clone size", size(clone));
+	clone.remove();
+
+	// The label follows the value, however it changes.
+	var changed = id("changed");
+	changed.value = "abcde";
+	log("value property", size(changed));
+	changed.setAttribute("value", "abcd");
+	log("value attribute", size(changed));
+	changed.value = "";
+	log("empty value", size(changed));
+	changed.removeAttribute("value");
+	log("no value", size(changed));
+	changed.type = "submit";
+	log("type submit", size(changed));
+	changed.setAttribute("type", "RESET");
+	log("type RESET", size(changed));
+	changed.disabled = true;
+	log("disabled", size(changed));
+	changed.type = "checkbox";
+	log("type checkbox", size(changed));
+	changed.type = "button";
+	log("type button", size(changed));
+	changed.appendChild(document.createTextNode("child"));
+	log("child", size(changed) + " " + changed.childNodes.length);
+	changed.remove();
+	log("removed", size(changed));
+	changed.value = "a";
+	id("box").appendChild(changed);
+	log("inserted", size(changed));
+
+	var made = id("made");
+	log("hidden", size(made));
+	made.type = "button";
+	log("hidden to button", size(made));
+	var created = document.createElement("input");
+	created.type = "reset";
+	document.body.appendChild(created);
+	log("created", size(created));
+
+	id("log").textContent = entries.join(";");
+	document.documentElement.classList.remove("reftest-wait");
+</script>
+</html>
