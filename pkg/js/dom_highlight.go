@@ -45,6 +45,7 @@ import (
 // bindings.
 func registerHighlightAPI(ctx *domContext) {
 	vm := ctx.vm
+	staticRanges := registerStaticRange(ctx)
 
 	// `new Highlight(range, ...)` — Highlight is a constructible IDL
 	// interface (https://drafts.csswg.org/css-highlight-api-1/#dom-highlight-highlight)
@@ -56,7 +57,11 @@ func registerHighlightAPI(ctx *domContext) {
 	vm.Set("Highlight", func(call goja.ConstructorCall) *goja.Object {
 		var ranges []*html.Range
 		for _, arg := range call.Arguments {
-			if r := ctx.resolveRange(arg); r != nil {
+			r := ctx.resolveRange(arg)
+			if r == nil {
+				r = staticRanges.toImpl(arg)
+			}
+			if r != nil {
 				ranges = append(ranges, r)
 			}
 		}

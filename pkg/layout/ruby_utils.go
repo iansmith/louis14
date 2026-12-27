@@ -482,12 +482,20 @@ func emphasisMarkOutsetsFromLine(
 			if mark == "" {
 				continue
 			}
+			fit := r.textFitScale
+			style = fit.scaledFontStyle(style)
 			fontSize, _, _, _, _ := fontPropsFromStyle(style)
 			font := resolveFont(style, fonts)
 			fontPath := font.FontPathForCharacter(' ')
-			baseAsc, baseDesc := lineRelativeAscentDescent(fontSize, fontPath, fonts.Registry, centralBaseline)
+			var base text.FontHeight
+			base.Ascent, base.Descent = lineRelativeAscentDescent(fontSize, fontPath, fonts.Registry, centralBaseline)
+			base = fit.applyToFont(base, centralBaseline)
 			markAsc, markDesc := EmphasisMarkAscentAndDescent(font, mark, fontSize)
 			markHeight := markAsc + markDesc
+			// InlineBoxState::ComputeEmphasisMarkOutsets
+			// (inline_box_state.cc:208-223 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad).
+			markHeight = scaleLength(markHeight, fit.PaintScale())
 			// ComputeAnnotationOverflow puts the mark past the item's edge
 			// on its side moved by the item's annotation ascent or descent
 			// (ruby_utils.cc:775-780 @
@@ -496,9 +504,9 @@ func emphasisMarkOutsetsFromLine(
 			// annotation of the item's ruby column.
 			annotationMetrics := textEmphasisAnnotationMetrics(r, wdm, fonts, matchedColumn)
 			if TextEmphasisLineLogicalOver(style, isHorizontal, wdm.WM == WritingModeSidewaysLR) {
-				over = max(over, baseAsc+annotationMetrics.Ascent+markHeight)
+				over = max(over, base.Ascent+annotationMetrics.Ascent+markHeight)
 			} else {
-				under = max(under, baseDesc+annotationMetrics.Descent+markHeight)
+				under = max(under, base.Descent+annotationMetrics.Descent+markHeight)
 			}
 		}
 	}
@@ -568,14 +576,13 @@ func textEmphasisAnnotationMetrics(r *InlineItemResult, wdm WritingDirectionMode
 		return text.FontHeight{}
 	}
 	centralBaseline := NewWritingDirectionMode(style).UsesCentralBaselineWithStyle(style)
+	style = r.textFitScale.scaledFontStyle(style)
 	fontSize, _, _, _, _ := fontPropsFromStyle(style)
 	fontPath := resolvePrimaryFontPath(style, fonts)
-	usedFonts := r.usedFonts()
-	metrics := text.FontHeight{
-		Ascent:  -text.EmHeightOverAdjustment(fontSize, fontPath, fonts.Registry, centralBaseline, usedFonts...),
-		Descent: -EmHeightUnderAdjustment(fontSize, fontPath, fonts.Registry, centralBaseline, usedFonts...),
-	}
+	adjustments := r.textFitScale.emHeightAdjustments(fontSize, fontPath, fonts.Registry, centralBaseline, r.usedFonts())
+	metrics := text.FontHeight{Ascent: -adjustments.Ascent, Descent: -adjustments.Descent}
 	if matchedColumn != nil {
+		// text-fit does not scale the base of a ruby column.
 		ascent, descent := FixedAscentAndDescent(fontSize, fontPath, fonts.Registry, centralBaseline)
 		if layout := matchedColumn.layoutAnnotationMetrics; layout.Ascent != 0 {
 			metrics.Ascent = layout.Ascent - ascent

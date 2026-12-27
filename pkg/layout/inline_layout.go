@@ -3424,6 +3424,9 @@ func createLineBoxEx(
 	result := lineBuilder.Build()
 	result.Fragment.IsEmptyLineBox = isEmptyLine
 	result.Fragment.HasSoftWrapToNextLine = !line.IsLastLine && !line.HasForcedBreak
+	result.Fragment.HasForcedBreak = line.HasForcedBreak && slices.ContainsFunc(line.Results, func(r InlineItemResult) bool {
+		return r.Item.TextType == TextItemForcedLineBreak
+	})
 	conv := NewConverter(lineWDM, geomSizeToOld(result.Fragment.Size))
 	for _, u := range unshown {
 		offset := conv.ToPhysicalOffset(u.item.Offset.Add(u.item.RelativeOffset), geomSizeToOld(u.item.Fragment.Size))
@@ -3722,6 +3725,8 @@ func textFragmentMetrics(style *css.Style, fonts text.FontConfig, wdm WritingDir
 // inline box that is open from an earlier line, for its box fragment.
 type lineBaselineShifts struct {
 	results, entering []float64
+	// textFit is where the baselines are painted, on a line text-fit scales.
+	textFit *textFitBaselines
 }
 
 // result is the shift of line.Results[i].
@@ -3954,6 +3959,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	for i, item := range enteringPlaceholders {
 		shifts.entering[i] = blockShift(item)
 	}
+	shifts.textFit = newTextFitBaselines(line, &states, boxScales, resultItems, enteringPlaceholders)
 	return maxAscent, maxDescent, shifts
 }
 

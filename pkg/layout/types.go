@@ -87,6 +87,8 @@ type Box struct {
 	// HasSoftWrapToNextLine is a line box's, copied from its
 	// PhysicalFragment.
 	HasSoftWrapToNextLine bool
+	// HasForcedBreak is a line box's, copied from its PhysicalFragment.
+	HasForcedBreak bool
 	// unshown are a line box's fragments that show nothing, which are no
 	// children of it (FragmentItems).
 	unshown []unshownBox
