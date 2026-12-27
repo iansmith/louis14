@@ -242,6 +242,7 @@ func TestTextFitNestedBlocksStayQuadratic(t *testing.T) {
 	for _, tt := range []struct{ name, open string }{
 		{"atomic inline", `X<div style="display:inline-block;width:90px">`},
 		{"block in an inline", `X<span>X<div>`},
+		{"table cell", `A<table style="display:inline-table"><tr><td>`},
 		{"absolutely positioned", `X<div style="position:absolute;width:90px">`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -251,5 +252,37 @@ func TestTextFitNestedBlocksStayQuadratic(t *testing.T) {
 				t.Errorf("14 levels take %d layouts, 7 take %d", fourteen, seven)
 			}
 		})
+	}
+}
+
+// An auto scrollbar takes width from the lines, so the scale is measured again
+// once a layout has added one, to the block or to a box in it.
+func TestTextFitAutoScrollbar(t *testing.T) {
+	const two, style = "ABCD\nABCDEF", "height:15px;text-fit:grow "
+	// The <b> gets 15px wider, and the block 5px, in the same constraint space.
+	const nested = `ABCDEFGH<b style="display:inline-block;overflow:hidden auto;height:20px;text-fit:none">X<br>X<br>X</b>`
+	const minWidth = "display:inline-block;width:auto;min-width:100px;text-fit:grow consistent"
+	checkTextFit(t, []textFitCase{
+		{"consistent", style + "consistent;overflow:auto", two, "15: ABCD@0,0+70x17.5 ABCDEF@0,17.5+105x17.5"},
+		{"per-line-all", style + "per-line-all;overflow:auto", two, "15: ABCD@0,0+105x26.25 ABCDEF@0,26.25+105x17.5"},
+		{"consistent, of a box in the block", minWidth, nested, "22: X@80,0+10x10 X@80,10+10x10 ABCDEFGH@0,12+80x10 X@80,20+10x10 <b>@80,0+25x20"},
+		{"consistent, of a box in a span", minWidth, "<span>" + nested + "</span>", "22: X@80,0+10x10 X@80,10+10x10 ABCDEFGH@0,12+80x10 X@80,20+10x10 <b>@80,0+25x20"},
+	})
+}
+
+// The measuring layout stores no results on the boxes it lays out
+// (DisableLayoutSideEffectsScope, core/layout/block_layout_algorithm.cc:676 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestTextFitMeasuringStoresNoResults(t *testing.T) {
+	for _, target := range []string{"per-line-all", "consistent"} {
+		root := layoutRootTestHTML(t, `<!DOCTYPE html><body><div style="columns:3;column-fill:auto;height:20px;width:360px;font:10px/1 Ahem">`+
+			`<i style="float:left;width:5px;height:55px"></i><div style="text-fit:grow `+target+`">ABCDEF<span><u style="display:block;text-fit:none">A<br>A<br>A<br>A</u></span></div></div>`)
+		u := findBox(root, func(n *html.Node) bool { return n.TagName == "u" })
+		if u == nil {
+			t.Fatal("no <u>")
+		}
+		if got := len(u.LayoutNode.PhysicalFragments()); got < 2 {
+			t.Errorf("%s: the <u> has %d fragments, want those of its columns", target, got)
+		}
 	}
 }
