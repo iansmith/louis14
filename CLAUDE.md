@@ -63,7 +63,6 @@ Depends on **mazzy** (`mazarin/textshape`) via a `go.mod` replace pointing at `~
 ## Automated PR review
 
 - **Claude `/code-review` is the only review that gates a merge.** Every PR gets it; a PR is reviewed once it is clean.
-- **CodeRabbit is opportunistic: look once before merging, never wait for it, never post `@coderabbitai review`.** A real review: verify each finding against the code, apply the real ones, say which you refuted and why. A notice (`Review limit reached`, or `auto reviews are disabled` because the base is not the default branch) is not a clean pass; it and silence both mean: merge on the Claude review.
 - `/simplify` preempts review findings; it does not replace the review.
 
 ## Adding a new rule
