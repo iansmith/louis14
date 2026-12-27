@@ -3876,7 +3876,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	// hasText reports whether r is a text with characters on Blink's line: the
 	// standards path does not count those that StripBidiControls removed.
 	hasText := func(r *InlineItemResult) bool {
-		return !r.isEmptyText() || quirk != nil && r.hasOnlyBidiControls()
+		return r.TextEnd > r.TextStart || quirk != nil && r.hasOnlyBidiControls()
 	}
 
 	// handleRubyBase unites the item results of a ruby column's base line

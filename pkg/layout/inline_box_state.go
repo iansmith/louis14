@@ -210,10 +210,10 @@ func (quirk *lineHeightQuirk) setLineItems(lb *LineBreaker) {
 
 // bidiControlsAfterForcedBreak is where the line starts in Blink that starts at
 // data.Items[lineStart] here: at the first text of nothing but bidi control
-// characters after a forced break. That text is empty or one collapsible space
-// here, and the line breaker takes it with the break, with the close tags around
-// it (LineBreaker::HandleForcedLineBreak, core/layout/inline/
-// line_breaker.cc:2948-2966 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// characters after a forced break. That text is empty or collapsible spaces here,
+// and the line breaker takes it with the break, with the close tags and the
+// collapsed text around it (LineBreaker::HandleForcedLineBreak, core/layout/
+// inline/line_breaker.cc:2948-2966 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (data *InlineItemsData) bidiControlsAfterForcedBreak(lineStart int) int {
 	start := lineStart
 	for i, item := range slices.Backward(data.Items[:lineStart]) {
@@ -222,7 +222,7 @@ func (data *InlineItemsData) bidiControlsAfterForcedBreak(lineStart int) int {
 			return start
 		case data.hasOnlyBidiControls(item):
 			start = i
-		case item.Type == InlineItemCloseTag, item.Type == InlineItemText && item.StartOffset == item.EndOffset:
+		case item.Type == InlineItemCloseTag, data.isCollapsedText(item):
 		default:
 			return lineStart
 		}

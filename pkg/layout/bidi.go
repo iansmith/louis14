@@ -1319,10 +1319,17 @@ func (r *InlineItemResult) hasOnlyBidiControls() bool {
 }
 
 // hasOnlyBidiControls is InlineItemResult.hasOnlyBidiControls for an item that
-// the line breaker made no result for: one that is empty here, or a collapsible
-// space.
+// the line breaker made no result for.
 func (data *InlineItemsData) hasOnlyBidiControls(item *InlineItem) bool {
-	return item.startsWithBidiControl && (item.StartOffset == item.EndOffset || data.isCollapsibleSpaceOnly(item))
+	return item.startsWithBidiControl && data.isCollapsedText(item)
+}
+
+// isCollapsedText reports whether item is a text of nothing but collapsible
+// spaces, or without characters. There are several spaces where bidi control
+// characters were between them.
+func (data *InlineItemsData) isCollapsedText(item *InlineItem) bool {
+	content := data.TextContent[item.StartOffset:item.EndOffset]
+	return item.Type == InlineItemText && (content == "" || isCSSWhitespaceOnly(content) && !cssPreservesWhitespace(item.Style))
 }
 
 // isBeforeBidiControl reports whether bidi controls that the builder wrote come
