@@ -179,10 +179,13 @@ func IsScrollSnapProperty(property string) bool {
 }
 
 // hasOnlyValidLonghands reports whether validateDeclaredLonghand takes every
-// property of style, what a shorthand expanded to.
-func hasOnlyValidLonghands(style *Style) bool {
-	for property, value := range style.Properties {
-		if _, ok := validateDeclaredLonghand(property, value); !ok {
+// property of style, what a shorthand set to value expanded to. A CSS-wide
+// keyword is valid as the whole value only.
+func hasOnlyValidLonghands(style *Style, value string) bool {
+	_, wholeWide := cssWideKeyword(value)
+	for property, part := range style.Properties {
+		_, wide := cssWideKeyword(part)
+		if _, ok := validateDeclaredLonghand(property, part); !ok || wide != wholeWide {
 			return false
 		}
 	}

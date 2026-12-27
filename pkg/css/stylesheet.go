@@ -5537,12 +5537,12 @@ func parseDeclarations(declStr string, dropImportant ...bool) *DeclarationResult
 		expandShorthand(style, property, value)
 
 		// A scroll-margin or scroll-padding shorthand takes no value when one
-		// of its parts is invalid
+		// of its parts is invalid, as a CSS-wide keyword is beside another part
 		// (ConsumeShorthandVia2Longhands and ConsumeShorthandVia4Longhands,
 		// core/css/properties/css_parsing_utils.cc:4157 and :4196 @
 		// feb46ee808abee961e9321277b70b55697d3f8ad). Other shorthands drop just that
 		// longhand below (LOU-841).
-		if len(shorthandLonghands[property]) > 0 && IsScrollSnapProperty(property) && !hasOnlyValidLonghands(style) {
+		if len(shorthandLonghands[property]) > 0 && IsScrollSnapProperty(property) && !hasOnlyValidLonghands(style, value) {
 			continue
 		}
 
@@ -5609,8 +5609,12 @@ func isLengthProperty(prop string) bool {
 // validateDeclaredLonghand checks a longhand value a shorthand expanded to
 // as a declared value would be checked, returning it normalized (a
 // font-family list) or false when it is invalid: a color property needs a
-// color, an image property an image.
+// color, an image property an image. A CSS-wide keyword is valid for each and
+// serializes in lower case.
 func validateDeclaredLonghand(prop, value string) (string, bool) {
+	if keyword, wide := cssWideKeyword(value); wide {
+		return keyword, true
+	}
 	switch {
 	case isColorProperty(prop):
 		return value, isValidColorValue(value)

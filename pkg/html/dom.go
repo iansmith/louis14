@@ -1032,6 +1032,18 @@ func (d *Document) NotifyNodeDetached(removed *Node) {
 	d.forEachLiveRange(func(r *Range) { adjustRangeForRemoval(r, removed, parent, idx) })
 }
 
+// clearScrollState puts n and its descendants, leaving the document, back at
+// their initial scroll position, with nothing they are snapped to. In Blink
+// both are the scrollable area's, which goes with the LayoutObject, and the
+// offset it saves on the element is reset (Element::RemovedFrom,
+// core/dom/element.cc:4726 @ feb46ee808abee961e9321277b70b55697d3f8ad). An
+// element that only loses its LayoutObject keeps the offset.
+func (n *Node) clearScrollState() {
+	n.ScrollOffset = ScrollOffset{}
+	n.SnapContainerData = nil
+	n.ForEachShadowIncludingChild((*Node).clearScrollState)
+}
+
 // forEachLiveRange calls fn with the selection's range, when there is one,
 // and with every script-created range, each once: Selection#addRange stores
 // the same *Range pointer a createRange proxy registered in LiveRanges.
