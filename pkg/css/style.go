@@ -14291,8 +14291,8 @@ type AppliedTextDecoration struct {
 	Color             Color  // valid only when HasColor
 	HasColor          bool   // false = currentcolor at the originating element
 	Thickness         TextDecorationThickness
-	UnderlineOffset   float64 // resolved pixels (0 = auto/initial)
-	UnderlinePosition TextUnderlinePosition
+	UnderlineOffset   float64               // resolved pixels (0 = auto/initial)
+	UnderlinePosition TextUnderlinePosition // SourceStyle's; in a highlight layer's entry, the layer's own
 	Inset             TextDecorationInset
 	// SourceStyle is the style the painters read the decorating box's
 	// direction and font from: Blink's DecoratingBox::Style

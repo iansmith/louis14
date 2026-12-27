@@ -168,7 +168,9 @@ func (line *LineInfo) hasDecoratedText() bool {
 // inline_paint_context.cc:317-354 @ the same SHA, :313-348 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). Both are the ::first-line ones on
 // a first line. A vertical writing mode has no decorating box, so there it is
-// the text's own.
+// the text's own. UnderlinePosition follows SourceStyle, as in Blink
+// (TextDecorationInfo::ResolveDecorationAt, core/paint/
+// text_decoration_info.cc:221-236 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
 // The painters use the item's own vector for a fragment that is not in the
 // result. There SourceStyle is the declaring element's style, which is the
@@ -476,11 +478,11 @@ func (line *LineInfo) stampDecoratingBoxes(t lineText, lineStyle *css.Style, dec
 			td.OffsetFromDecoratingBox = boxShift - t.baselineShift
 			td.DecoratingBoxScale = line.decoratingBoxScale(d)
 		}
-		if boxStyle == nil {
-			boxStyle = td.SourceStyle
+		changed = changed || td.OffsetFromDecoratingBox != 0 || td.DecoratingBoxScale != 0
+		if boxStyle != nil && boxStyle != td.SourceStyle {
+			td.SourceStyle, td.UnderlinePosition = boxStyle, boxStyle.GetTextUnderlinePosition()
+			changed = true
 		}
-		changed = changed || td.OffsetFromDecoratingBox != 0 || td.DecoratingBoxScale != 0 || td.SourceStyle != boxStyle
-		td.SourceStyle = boxStyle
 	}
 	return stamped, changed
 }
