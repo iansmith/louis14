@@ -3,9 +3,9 @@ package render_test
 import (
 	"image"
 	"image/color"
-	"strings"
 	"testing"
 
+	"louis14/pkg/html"
 	"louis14/pkg/render"
 )
 
@@ -28,6 +28,7 @@ const (
 	textFitGrow = "text-fit:grow consistent;"
 	// textFitShrink scales "XXXX" to 0.375.
 	textFitShrink = "width:60px;font-size:40px;text-fit:shrink consistent;"
+	bidi          = "direction:rtl;unicode-bidi:bidi-override;"
 	underline     = "text-decoration-line:underline;"
 	overline      = "text-decoration-line:overline;"
 	lineThrough   = "text-decoration-line:line-through;"
@@ -299,16 +300,17 @@ func renderPartlyHighlighted(t *testing.T, kind string, c textFitCase) *image.RG
 
 // renderHighlighted renders textFitPage(style, inner), its text of the given
 // color, with [start, end) of its first text node in a red highlight of the
-// given kind. The node keeps the white space it has in inner, as in a browser
-// (the parser collapses it, LOU-974), so that offsets count in inner.
+// given kind, offsets of inner (textNodesAsWritten).
 func renderHighlighted(t *testing.T, kind, textColor, style, inner string, start, end int) *image.RGBA {
 	t.Helper()
-	style = "color:" + textColor + ";" + style
-	doc := render.ParsePage(t, "<style>::"+kind+"{background:red;color:"+textColor+"}</style>"+textFitPage(style, inner))
-	node := doc.Root.ElementByID("t").Children[0]
-	node.Text, _, _ = strings.Cut(inner, "<")
-	node.RawText = node.Text
-	highlightRange(doc, kind, node, start, end)
+	return renderHighlightedIn(t, kind, "background:red;color:"+textColor, "color:"+textColor+";"+style, inner, start, end)
+}
+
+// renderHighlightedIn is renderHighlighted with the highlight's style given.
+func renderHighlightedIn(t *testing.T, kind, highlightStyle, style, inner string, start, end int) *image.RGBA {
+	t.Helper()
+	doc := render.ParsePage(t, "<style>::"+kind+"{"+highlightStyle+"}</style>"+textFitPage(style, inner))
+	highlightRange(doc, kind, textNodesAsWritten(doc.Root.ElementByID("t"))[0], start, end)
 	img, _ := render.RenderDocument(t, doc, textFitPageWidth, textFitPageHeight, render.WithEditingState())
 	return img
 }
@@ -319,7 +321,6 @@ func renderHighlighted(t *testing.T, kind, textColor, style, inner string, start
 // louis14 has the same defect.
 func TestTextFitHighlightCutsLastGlyphs(t *testing.T) {
 	const (
-		bidi     = "direction:rtl;unicode-bidi:bidi-override;"
 		vertical = "width:auto;height:60px;"
 	)
 	for _, c := range []struct {
@@ -355,6 +356,69 @@ func TestTextFitSelectedLineBreak(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if got := pixelBounds(renderHighlighted(t, "selection", "transparent", c.style, c.inner, 0, len(c.inner)), isRed); got != c.want {
 				t.Errorf("selection painted at %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// A block's last line that ends in a forced break shows it selected as wide as a
+// space of the scaled text. One without a break shows a soft one, as wide as a
+// space of the text before scaling.
+func TestTextFitSelectedLineBreakOfLastLine(t *testing.T) {
+	for _, c := range []textFitCase{
+		{"line feed", textFitGrow, "XXX\n", image.Rect(10, 20, 170, 60)},
+		{"br", textFitGrow, "XXX<br>", image.Rect(10, 20, 170, 60)},
+		{"br in an inline box", textFitGrow, "<b>XXX<br></b>", image.Rect(10, 20, 170, 60)},
+		{"line feed, shrink", textFitShrink, "XXXX\n", image.Rect(10, 20, 85, 35)},
+		{"br, shrink", textFitShrink, "XXXX<br>", image.Rect(10, 20, 85, 35)},
+		{"line feed before the last line", textFitGrow, "XXX\nX", image.Rect(10, 20, 170, 100)},
+		{"br before the last line", textFitGrow, "XXX<br>X", image.Rect(10, 20, 170, 100)},
+		{"no break", textFitGrow, "XXX", image.Rect(10, 20, 150, 60)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			doc := render.ParsePage(t, `<style>::selection{background:red;color:transparent}</style>`+
+				textFitPage("color:transparent;"+c.style, c.inner+`</div><div style="position:absolute;top:120px;font:20px/1 Ahem;color:transparent">X`))
+			textNodesAsWritten(doc.Root.ElementByID("t"))
+			body := doc.Root.ElementByID("t").Parent
+			doc.Selection = &html.Range{StartContainer: body, StartOffset: 0, EndContainer: body, EndOffset: len(body.Children)}
+			img, _ := render.RenderDocument(t, doc, textFitPageWidth, textFitPageHeight, render.WithEditingState())
+			aboveNext := image.Rect(0, 0, textFitPageWidth, 120)
+			if got := pixelBounds(img.SubImage(aboveNext).(*image.RGBA), isRed); got != c.want {
+				t.Errorf("selection painted at %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// Chrome 159 clips the glyphs it paints in the style of a selection of part of
+// a text to the selection's rect, under the scale of the text, though that rect
+// has the scale already: it is scaled about the origin of the text a second
+// time, and the selected glyphs outside of it keep the text's own color. louis14
+// has the same defect.
+func TestTextFitSelectedPartColor(t *testing.T) {
+	const vertical = "width:auto;height:120px;"
+	for _, c := range []struct {
+		name, style    string
+		start, end     int
+		selected, rest image.Rectangle
+	}{
+		// A character of "XpXX" is painted 30px wide here.
+		{"second character", textFitGrow, 1, 2, image.Rect(55, 44, 70, 50), image.Rect(10, 20, 130, 50)},
+		{"last characters", textFitGrow, 1, 4, image.Rect(55, 20, 130, 50), image.Rect(10, 20, 55, 50)},
+		{"third character", textFitGrow, 2, 3, image.Rectangle{}, image.Rect(10, 20, 130, 50)},
+		{"right to left", textFitGrow + bidi, 2, 3, image.Rect(55, 20, 70, 50), image.Rect(10, 20, 130, 50)},
+		{"vertical-rl", textFitGrow + vertical + "writing-mode:vertical-rl;", 1, 4, image.Rect(10, 65, 40, 140), image.Rect(10, 20, 40, 65)},
+		{"sideways-lr", textFitGrow + vertical + "writing-mode:sideways-lr;", 1, 4, image.Rect(10, 20, 40, 95), image.Rect(10, 95, 40, 140)},
+		{"shrink, first character", textFitShrink, 0, 1, image.Rect(10, 28, 16, 33), image.Rect(10, 20, 70, 35)},
+		{"shrink, third character", textFitShrink, 2, 3, image.Rectangle{}, image.Rect(10, 20, 70, 35)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			img := renderHighlightedIn(t, "selection", "background:yellow;color:red", "color:blue;"+c.style, "XpXX", c.start, c.end)
+			if got := pixelBounds(img, isRed); got != c.selected {
+				t.Errorf("text painted in the selection's color at %v, want %v", got, c.selected)
+			}
+			if got := pixelBounds(img, isBlue); got != c.rest {
+				t.Errorf("text painted in its own color at %v, want %v", got, c.rest)
 			}
 		})
 	}
