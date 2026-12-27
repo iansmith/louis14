@@ -53,7 +53,8 @@ func (d *Document) CreateImageDocumentStructure(url string) string {
 	body := newImageDocumentElement("body", map[string]string{"style": "margin: 0px; height: 100%;"})
 	src := imageDocumentSrc(url)
 	body.AddChild(newImageDocumentElement("img", map[string]string{
-		// ImageDocument::UpdateImageStyle (:445) for a frame.
+		// ImageDocument::UpdateImageStyle (core/html/image_document.cc:445
+		// @ feb46ee8) for a frame.
 		"style": "display: block;-webkit-user-select: none;",
 		"src":   src,
 	}))

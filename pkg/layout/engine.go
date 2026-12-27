@@ -453,9 +453,11 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 }
 
 // loadImageDocument gives the image document doc of the response data from url
-// its elements and title. The image is decoded from that response, which also
-// puts it in the image cache under the request the <img> makes for it, so a
-// URL whose response decodes is not fetched a second time:
+// its elements and title. The image is decoded from that response into the
+// image caches, under the request the <img> makes for it, so a network, data:,
+// file: or absolute URL whose response decodes is not requested again; a
+// relative one is still asked whether it is SVG on every layout pass
+// (LOU-633).
 // ImageDocumentParser::AppendBytes hands the bytes it received to the image
 // element's resource (core/html/image_document.cc:140-182), and ::Finish
 // titles the document when the image has decoded (:184-197), both @
@@ -463,10 +465,10 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 func loadImageDocument(ctx *LayoutContext, doc *html.Document, url string, data []byte) {
 	imgSrc := doc.CreateImageDocumentStructure(url)
 	response := responseImageFetcher{images.FetcherForDocument(ctx.ImageFetcher, doc), data}
-	width, height, err := images.IntrinsicSizeWithFetcher(urlpkg.CompleteURL(imgSrc, doc.BaseDir), response, graphics.RespectImageOrientation)
-	if err == nil {
-		doc.SetImageDocumentTitle(url, width, height)
-	}
+	// Sizing it as the <img> does fills the caches the <img> reads. A broken
+	// image has no size, which gives no title.
+	info, _ := imageNaturalSizingInfo(urlpkg.CompleteURL(imgSrc, doc.BaseDir), response, graphics.RespectImageOrientation)
+	doc.SetImageDocumentTitle(url, int(info.Size.Width), int(info.Size.Height))
 }
 
 // responseImageFetcher answers an image request with a response already
