@@ -203,3 +203,25 @@ func TestSupportsFocus(t *testing.T) {
 		}
 	}
 }
+
+// TestSetTextAreaValueLineEndings: CR LF and a lone CR in the new value are
+// LF, before it is compared with the value the control has (SetValueCommon's
+// NormalizeLineEndingsToLf, core/html/forms/html_text_area_element.cc:628-642
+// @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestSetTextAreaValueLineEndings(t *testing.T) {
+	doc := editingTestDoc(t, `<textarea id=ta></textarea>`)
+	ta := doc.Root.ElementByID("ta")
+	doc.SetTextAreaValue(ta, "a\nb")
+	doc.SelectTextControl(ta) // from the start: a new value would put the caret at the end
+
+	for _, same := range []string{"a\r\nb", "a\rb"} {
+		doc.SetTextAreaValue(ta, same)
+		if got := ta.TextFromChildren(); got != "a\nb" || doc.Selection.StartOffset != 0 {
+			t.Errorf("value %q: text %q, selection from %d, want nothing changed", same, got, doc.Selection.StartOffset)
+		}
+	}
+	doc.SetTextAreaValue(ta, "c\r\nd\re\n\r")
+	if got, want := ta.TextFromChildren(), "c\nd\ne\n\n"; got != want {
+		t.Errorf("text %q, want %q", got, want)
+	}
+}
