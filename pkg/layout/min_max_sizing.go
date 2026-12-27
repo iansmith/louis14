@@ -5,6 +5,7 @@ import (
 	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/html"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -32,14 +33,17 @@ func computeMinMaxSizesImpl(ctx *LayoutContext, node *LayoutInputNode, space Con
 		return MinMaxSizes{}
 	}
 	geom := NodeFragmentGeometry(node, style, space.WritingDirection)
-	_, contentSizes := lazyContentSizes(ctx, node, space, geom, isInColumnBfc)
-	return computeMinMaxSizesOfGeometry(ctx, node, space, geom, contentSizes)
+	measured, contentSizes := lazyContentSizes(ctx, node, space, geom, isInColumnBfc)
+	return computeMinMaxSizesOfGeometry(ctx, node, space, geom, measured, contentSizes, false)
 }
 
 // computeMinMaxSizesOfGeometry is computeMinMaxSizesImpl over the border,
 // padding and scrollbar geom its caller adds back to the content-box sizes.
-// contentSizes is the box's keyword sizes from lazyContentSizes.
-func computeMinMaxSizesOfGeometry(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace, geom FragmentGeometry, contentSizes func() MinMaxSizes) MinMaxSizes {
+// measured and contentSizes are the box's sizes from lazyContentSizes.
+// appliedAspectRatio tells that the caller has replaced contentSizes with
+// those the box's preferred aspect ratio transfers from a stretched
+// block-size; a transfer from the box's own block-size is found here.
+func computeMinMaxSizesOfGeometry(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace, geom FragmentGeometry, measured, contentSizes func() MinMaxSizes, appliedAspectRatio bool) MinMaxSizes {
 	style := node.Style()
 	wdm := space.WritingDirection
 
@@ -70,8 +74,8 @@ func computeMinMaxSizesOfGeometry(ctx *LayoutContext, node *LayoutInputNode, spa
 		if compressesAsReplaced(node.DOMNode) || !hasPercentLogicalWidth(style, wdm) {
 			return withoutScrollbar(ComputeMinAndMaxContentContributionForReplaced(ctx, node, space))
 		}
-		measured := contentSizes
-		contentSizes = func() MinMaxSizes { return withoutScrollbar(measured()) }
+		withScrollbar := contentSizes
+		contentSizes = func() MinMaxSizes { return withoutScrollbar(withScrollbar()) }
 		// A percentage min or max inline-size beside it does not resolve: a
 		// child's contribution has no percentage resolution inline-size
 		// (MinMaxConstraintSpaceBuilder::SetPercentageResolutionBlockSize,
@@ -122,6 +126,18 @@ func computeMinMaxSizesOfGeometry(ctx *LayoutContext, node *LayoutInputNode, spa
 	}
 
 	applyMinMaxInlineSizes(ctx, node, wdm, space, geom, &result, func() MinMaxSizes { return content })
+
+	// A box whose inline-size its preferred aspect ratio transfers
+	// contributes no less than the automatic minimum that gives the box
+	// (ComputeMinAndMaxContentContributionInternal, length_utils.cc:428-433 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :430-435 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	if !appliedAspectRatio && !node.IsReplaced() && isUsableAspectRatio(style.GetAspectRatio()) {
+		_, appliedAspectRatio = resolveRatioBlockSize(style, wdm, space, geom)
+	}
+	if appliedAspectRatio && mayHaveAutomaticMinInlineSize(style, wdm) {
+		result.Encompass(ratioAutomaticMinInlineSize(ctx, node, wdm, space, geom, measured, contentSizes))
+	}
 	return result
 }
 
@@ -243,6 +259,43 @@ func hasAutoMinInlineSize(style *css.Style, wdm WritingDirectionMode) bool {
 	return isAutoSizeValue(style, "min-"+logicalInlineSizeProperty(wdm))
 }
 
+// automaticMinContainedSize is the content-box content size that an automatic
+// minimum takes, in the inline axis (forInline) or the block axis, of a box
+// that container-type or content-visibility: hidden contains there: its
+// contain-intrinsic length, else 0. contained is false for any other box, one
+// with `contain` included, whose measured content size accounts for it.
+//
+// ComputedStyle::EffectiveContainment (computed_style.h:1674-1701 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) adds these to `contain` for
+// every use of containment. louis14's css.Style.HasSizeContainment does not
+// yet, and its block-size half (sizeContainedIntrinsicBlockSize) passes over
+// a box with an aspect ratio. Once both are right, this function goes, and with
+// it the containment in ResolveMinBlockSizeWithIntrinsic.
+func automaticMinContainedSize(style *css.Style, wdm WritingDirectionMode, forInline bool) (size float64, contained bool) {
+	visibility, _ := style.Get("content-visibility")
+	containerType, _ := style.Get("container-type")
+	contained = strings.EqualFold(strings.TrimSpace(visibility), "hidden") ||
+		slices.Contains(strings.Fields(strings.ToLower(containerType)), "size") ||
+		forInline && isContainerForSizeContainerQueries(style)
+	if !contained {
+		return 0, false
+	}
+	switch style.GetDisplay() {
+	case css.DisplayTable, css.DisplayInlineTable, css.DisplayTableCell:
+		// Not eligible, as in css.isEligibleForSizeContainment
+		// (LayoutTable::IsEligibleForSizeContainment,
+		// table/layout_table.h:208-211 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		return 0, false
+	}
+	if forInline == wdm.IsHorizontal() {
+		size, _ = style.ContainIntrinsicWidth()
+	} else {
+		size, _ = style.ContainIntrinsicHeight()
+	}
+	return truncateLength(size), true
+}
+
 // mayHaveAutomaticMinInlineSize reports whether style's min inline-size is
 // auto and its overflow leaves the box the automatic minimum an aspect-ratio
 // gives (css-sizing-4 #aspect-ratio-minimum): one that does not scroll along
@@ -283,7 +336,11 @@ func mayHaveAutomaticMinBlockSize(style *css.Style, wdm WritingDirectionMode) bo
 // contentSizes are lazyContentSizes', and whether the box has the minimum at
 // all is the caller's to decide.
 func ratioAutomaticMinInlineSize(ctx *LayoutContext, node *LayoutInputNode, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, measured, contentSizes func() MinMaxSizes) float64 {
-	floor := singleMinMaxSize(measured().MinContent)
+	size, contained := automaticMinContainedSize(node.Style(), wdm, true)
+	if !contained {
+		size = measured().MinContent
+	}
+	floor := singleMinMaxSize(size)
 	applyMinMaxInlineSizes(ctx, node, wdm, space, geom, &floor, contentSizes)
 	return floor.MinContent
 }
@@ -317,22 +374,18 @@ func flexItemContribution(ctx *LayoutContext, child *LayoutInputNode, space Cons
 		return ComputeMinMaxSizes(ctx, child, replacedSpace), contentSizes
 	}
 
-	// Whether the inline-size is the one the aspect ratio transfers from a
-	// definite block-size, stretched or specified.
-	fromRatio := false
-	_, hasBlock := resolveRatioBlockSize(style, wdm, space, geom)
-	if isUsableAspectRatio(style.GetAspectRatio()) && (hasBlock || stretched) {
-		_, hasInline := ResolveInlineSize(style, wdm, space, geom)
-		fromRatio = !hasInline || hasPercentLogicalWidth(style, wdm)
-	}
-
 	// A stretched ratio box's content sizes are the ones its stretched
 	// block-size transfers, whatever its own inline-size
 	// (BlockNode::ComputeMinMaxSizes, block_node.cc:1029-1043 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1026-1040 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad), so a min-content,
 	// max-content or fit-content min or max inline-size resolves to it.
-	if stretched && !hasBlock && isUsableAspectRatio(style.GetAspectRatio()) {
+	fromStretch := false
+	if stretched && isUsableAspectRatio(style.GetAspectRatio()) {
+		_, hasBlock := resolveRatioBlockSize(style, wdm, space, geom)
+		fromStretch = !hasBlock
+	}
+	if fromStretch {
 		// The item's own percentage min and max block-sizes resolve against
 		// the container's cross size.
 		own := space
@@ -344,31 +397,17 @@ func flexItemContribution(ctx *LayoutContext, child *LayoutInputNode, space Cons
 		contentSizes = func() MinMaxSizes { return transferred }
 	}
 
-	var sizes MinMaxSizes
-	if fromRatio && !hasBlock {
-		sizes = contentSizes()
-		applyMinMaxInlineSizes(ctx, child, wdm, space, geom, &sizes, contentSizes)
-	} else {
-		sizes = computeMinMaxSizesOfGeometry(ctx, child, space, geom, contentSizes)
-		// A min-content or max-content inline-size is that content size for
-		// both contributions (ResolveInlineLengthInternal,
-		// length_utils.cc:117-147 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b and @
-		// feb46ee808abee961e9321277b70b55697d3f8ad).
-		inlineVal, _ := style.Get(logicalInlineSizeProperty(wdm))
-		switch strings.TrimSpace(inlineVal) {
-		case "min-content":
-			sizes.MaxContent = sizes.MinContent
-		case "max-content":
-			sizes.MinContent = sizes.MaxContent
-		}
-	}
-
-	// The automatic minimum of a ratio box
-	// (ComputeMinAndMaxContentContributionInternal, length_utils.cc:429-432 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :431-434 @
+	sizes := computeMinMaxSizesOfGeometry(ctx, child, space, geom, measured, contentSizes, fromStretch)
+	// A min-content or max-content inline-size is that content size for
+	// both contributions (ResolveInlineLengthInternal,
+	// length_utils.cc:117-147 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b and @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
-	if fromRatio && mayHaveAutomaticMinInlineSize(style, wdm) {
-		sizes.Encompass(ratioAutomaticMinInlineSize(ctx, child, wdm, space, geom, measured, contentSizes))
+	inlineVal, _ := style.Get(logicalInlineSizeProperty(wdm))
+	switch strings.TrimSpace(inlineVal) {
+	case "min-content":
+		sizes.MaxContent = sizes.MinContent
+	case "max-content":
+		sizes.MinContent = sizes.MaxContent
 	}
 	return sizes, contentSizes
 }

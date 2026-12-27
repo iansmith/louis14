@@ -322,22 +322,24 @@ func ResolveMinBlockSizeWithIntrinsic(
 		return ResolveIntrinsicBlockSize(v, contentBasedBlockSize(style, wdm, geom, intrinsicBlockSize))
 	}
 	if geom.hasAutomaticMinBlockSize {
+		if size, contained := automaticMinContainedSize(style, wdm, false); contained {
+			intrinsicBlockSize = size
+		} else if size, _, contained := overrideIntrinsicContentBlockSize(style, wdm); contained {
+			intrinsicBlockSize = size
+		}
 		return automaticMinBlockSize(style, wdm, space, geom, intrinsicBlockSize)
 	}
 	return ResolveMinBlockSize(style, wdm, space, geom).Float64()
 }
 
 // automaticMinBlockSize is the content-box automatic minimum block-size of a
-// box whose block-size comes from its aspect-ratio: the size its content
-// gives it (contained, that of size containment), no more than its
-// max-block-size (css-sizing-4 #aspect-ratio-minimum). Mirrors the
+// box whose block-size comes from its aspect-ratio: intrinsicBlockSize, the
+// size its content gives it, no more than its max-block-size (css-sizing-4
+// #aspect-ratio-minimum). Size containment is the caller's to apply. Mirrors the
 // auto_min_length of MinIntrinsic that ComputeBlockSizeForFragmentInternal
 // passes to ComputeMinMaxBlockSizes (length_utils.cc:884-887 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func automaticMinBlockSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, intrinsicBlockSize float64) float64 {
-	if size, _, contained := overrideIntrinsicContentBlockSize(style, wdm); contained {
-		intrinsicBlockSize = size
-	}
 	if maxBlock, ok := ResolveMaxBlockSizeWithIntrinsic(style, wdm, space, geom, intrinsicBlockSize); ok {
 		return min(intrinsicBlockSize, maxBlock)
 	}

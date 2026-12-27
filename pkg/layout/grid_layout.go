@@ -416,15 +416,16 @@ func (gla *GridLayoutAlgorithm) computeGridGeometry(geom FragmentGeometry, conte
 	rowsIntrinsicBlockSize, resolvedBlockSize := gla.resolveBlockSizes(rows, geom, explicitBlockSize, containedIntrinsicBlockSize)
 
 	// The additional pass (:443-487 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with an indefinite block
-	// size, when the rows depend on the available size
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), when the block size is a new
+	// one and the rows depend on the available size
 	// (NeedsAdditionalLayoutPass, grid_layout_utils.cc), or, whatever the
 	// block size, when an orthogonal item's column contribution changes
 	// against its first-pass rows
 	// (MayChangeBlockSizeDependentGridItemContributions, :1146-1162): the
 	// columns are sized again against those rows, then the rows again, at
 	// the resolved block size (:480-487).
-	needsAdditionalPass := gla.gridAvailableSize.BlockSize == Indefinite && gla.rowsDependOnAvailableSize(root.rowTracks)
+	hasNewBlockSize := gla.resolvesToNewBlockSize(geom, resolvedBlockSize)
+	needsAdditionalPass := hasNewBlockSize && gla.rowsDependOnAvailableSize(root.rowTracks)
 	if sizing := gla.remeasureBlockSizeDependentItems(root.colSizing, rows); sizing != nil {
 		if gla.completeColumnSizing(root, sizing, gridSizingLayout) {
 			gla.layoutItemsAtColumns(root)
@@ -432,10 +433,9 @@ func (gla *GridLayoutAlgorithm) computeGridGeometry(geom FragmentGeometry, conte
 		}
 	}
 	if needsAdditionalPass {
-		// A definite block size resolved the row gap already.
-		wasIndefinite := gla.gridAvailableSize.BlockSize == Indefinite
 		gla.gridAvailableSize.BlockSize = resolvedBlockSize
-		if wasIndefinite {
+		// Without a new block size the row gap is resolved already.
+		if hasNewBlockSize {
 			gla.initializeTrackSizes(root, false)
 		}
 		gla.completeRowSizing(root, rowContribution)
@@ -1481,49 +1481,55 @@ func (gla *GridLayoutAlgorithm) extendTracks(tracks []css.GridTrack, n int, auto
 	return tracks
 }
 
-// expandAutoFillFit expands auto-fill/auto-fit tracks based on available space.
-// The repetitions are counted with the track sizes as LayoutUnits
-// (CalculateAutomaticRepetitions, grid_layout_utils.cc:185 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// expandAutoFillFit expands the auto-fill or auto-fit repeater of tracks, if
+// there is one, as often as it fits availableSize beside the other tracks, at
+// least once. Mirrors CalculateAutomaticRepetitions (grid_layout_utils.cc:185
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), except that an indefinite
+// size gives one repetition, not those that fill the min or fit the max size.
 func (gla *GridLayoutAlgorithm) expandAutoFillFit(tracks []css.GridTrack, availableSize, gap float64) []css.GridTrack {
-	if len(tracks) == 0 {
+	isAutoRepeater := func(t css.GridTrack) bool { return (t.AutoFill || t.AutoFit) && len(t.AutoTemplate) > 0 }
+	at := slices.IndexFunc(tracks, isAutoRepeater)
+	if at < 0 {
 		return tracks
 	}
+	repeater := tracks[at]
 
-	var result []css.GridTrack
-	for _, t := range tracks {
-		if (t.AutoFill || t.AutoFit) && len(t.AutoTemplate) > 0 {
-			// Calculate template total size.
-			templateSize := 0.0
-			for _, at := range t.AutoTemplate {
-				if at.Size > 0 {
-					templateSize += truncateLength(at.Size)
-				} else if at.MinSize > 0 {
-					templateSize += truncateLength(at.MinSize)
-				}
-			}
-			if templateSize <= 0 {
-				templateSize = 1 // prevent division by zero
-			}
+	// The gutter after every track counts, the last one's is taken off.
+	autoRepeaterSize, nonAutoSize := 0.0, -gap
+	for _, t := range repeater.AutoTemplate {
+		autoRepeaterSize += max(1, fixedTrackBreadth(t, availableSize)) + gap
+	}
+	for i, t := range tracks {
+		if i != at {
+			nonAutoSize += fixedTrackBreadth(t, availableSize) + gap
+		}
+	}
+	repetitions := 1
+	if availableSize != Indefinite {
+		repetitions = max(1, int(math.Floor((availableSize-nonAutoSize)/autoRepeaterSize)))
+	}
 
-			// Calculate how many repetitions fit.
-			templateWithGap := templateSize + gap*float64(len(t.AutoTemplate)-1)
-			reps := int(math.Floor((availableSize + gap) / (templateWithGap + gap)))
-			if reps < 1 {
-				reps = 1
-			}
-
-			for i := 0; i < reps; i++ {
-				for _, at := range t.AutoTemplate {
-					at.AutoFitExpanded = t.AutoFit
-					result = append(result, at)
-				}
-			}
-		} else {
+	result := slices.Clone(tracks[:at])
+	for range repetitions {
+		for _, t := range repeater.AutoTemplate {
+			t.AutoFitExpanded = repeater.AutoFit
 			result = append(result, t)
 		}
 	}
-	return result
+	return append(result, tracks[at+1:]...)
+}
+
+// fixedTrackBreadth is the size a track counts with when repetitions are
+// fitted: the larger of its fixed min and max breadths, 0 without one.
+func fixedTrackBreadth(t css.GridTrack, availableSize float64) float64 {
+	size, breadth := newGridTrackSize(t, availableSize), 0.0
+	if size.hasFixedMin() {
+		breadth = size.min.length
+	}
+	if size.hasFixedMax() {
+		breadth = max(breadth, size.max.length)
+	}
+	return breadth
 }
 
 // collapseAutoFitEmptyTracks zeros out auto-fit-expanded tracks that contain
@@ -1971,6 +1977,16 @@ func (gla *GridLayoutAlgorithm) clampBlockSizeAround(size, intrinsic float64, wd
 // from its intrinsic block size (ComputeBlockSizeForFragment).
 func (gla *GridLayoutAlgorithm) clampBlockSize(intrinsic float64, wdm WritingDirectionMode, geom FragmentGeometry) float64 {
 	return gla.clampBlockSizeAround(intrinsic, intrinsic, wdm, geom)
+}
+
+// resolvesToNewBlockSize reports whether resolvedBlockSize, which the first
+// pass's rows gave the grid, is not the available block size they were sized
+// in: that was indefinite, or one from an aspect ratio that the rows outgrow
+// (applies_auto_min_size, grid_layout_algorithm.cc:446-477 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (gla *GridLayoutAlgorithm) resolvesToNewBlockSize(geom FragmentGeometry, resolvedBlockSize float64) bool {
+	return gla.gridAvailableSize.BlockSize == Indefinite ||
+		geom.hasAutomaticMinBlockSize && gla.gridAvailableSize.BlockSize != resolvedBlockSize
 }
 
 // rowsDependOnAvailableSize reports whether the rows resolve differently

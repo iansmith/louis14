@@ -650,13 +650,16 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 	// With its lines built, a column's content is known to the block-size its
 	// aspect-ratio gives it (MainAxisContentExtent over
 	// max_sum_hypothetical_main_size, flex/flex_layout_algorithm.cc:
-	// 1410-1413 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// 1410-1413 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Size containment
+	// does not apply to the line length, so this passes by
+	// ResolveMinBlockSizeWithIntrinsic, which adds it for now
+	// (automaticMinContainedSize).
 	if !isRow && geom.hasAutomaticMinBlockSize {
 		content := 0.0
 		for _, line := range lines {
 			content = max(content, line.sumHypotheticalMainSize(mainGap))
 		}
-		_, containerMainSize = ComputeBlockSizeForFragment(fla.style, wdm, fla.space, geom, content)
+		containerMainSize = max(containerMainSize, automaticMinBlockSize(fla.style, wdm, fla.space, geom, content))
 	}
 
 	// §9.7 — Resolve flexible lengths for each line.
