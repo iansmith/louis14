@@ -180,8 +180,8 @@ func checkFallbackFonts(t *testing.T, locale, text, standard, fixed string) {
 	}
 }
 
-// noFontCharacter is a character no bundled font has a glyph for: Bengali ka.
-const noFontCharacter = '\u0995'
+// noFontCharacter is a character no bundled font has a glyph for: Gujarati ka.
+const noFontCharacter = '\u0A95'
 
 // A character the font of the Common row has a glyph for falls back to it,
 // for a monospace font too: the row of the character's script comes first,
@@ -221,7 +221,7 @@ func TestFallbackFontForCharacterByCoverage(t *testing.T) {
 }
 
 // A character no bundled font has a glyph for has no fallback font: there
-// is no Bengali font. Nor has a private use character or a noncharacter
+// is no Gujarati font. Nor has a private use character or a noncharacter
 // (FontCache::FallbackFontForCharacter, font_cache.cc:242-244 @ a9f50e52),
 // whatever the fonts have at it.
 func TestFallbackFontForCharacterNoFont(t *testing.T) {
@@ -297,13 +297,13 @@ func TestFontShapeCJKPunctuationFallsBackByCoverage(t *testing.T) {
 	}
 }
 
-// The hint character of a Bengali character and a reference mark, which is of
-// no script and so in the same segment, is the Bengali one, the first with a
+// The hint character of a Gujarati character and a reference mark, which is of
+// no script and so in the same segment, is the Gujarati one, the first with a
 // script of its own (HarfBuzzShaper::CollectFallbackHintChars stops there,
 // shaping/harfbuzz_shaper.cc:837-840 @ a9f50e52). No font has it, so system
 // fallback is over for this segment: the last resort font follows and then
 // the first font again (Next, :136-157), and the reference mark is .notdef
-// too, though the CJK font has it. That is Blink's behaviour where no Bengali
+// too, though the CJK font has it. That is Blink's behaviour where no Gujarati
 // font is installed, and louis14's before the fallback font was chosen by
 // coverage: this test keeps it so. The last resort font is the font of the
 // list's generic family (TestLastResortFallbackFontFollowsTheGenericFamily):
@@ -311,7 +311,7 @@ func TestFontShapeCJKPunctuationFallsBackByCoverage(t *testing.T) {
 //
 // An ideograph is a segment of its own, with its own iterator (ShapeSegment,
 // shaping/harfbuzz_shaper.cc:893 @ feb46ee808abee961e9321277b70b55697d3f8ad),
-// so the Bengali character does not keep it from its font.
+// so the Gujarati character does not keep it from its font.
 func TestFontShapeNoFallbackFontForHintEndsSystemFallback(t *testing.T) {
 	serif := bundled("LiberationSerif-Regular.ttf")
 	for _, tc := range []struct {

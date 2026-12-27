@@ -271,16 +271,22 @@ func TestSVGText_ShadowIsPlacedFromTheGlyphs(t *testing.T) {
 	}
 }
 
-// TestSVGText_ShadowIsPlacedFromTheGlyphs for upright text painted as strings.
+// TestSVGText_ShadowIsPlacedFromTheGlyphs for upright text: the glyphs of a
+// shape result, with letter-spacing and without, and text painted as strings,
+// as small caps are.
 func TestUprightText_ShadowIsPlacedFromTheGlyphs(t *testing.T) {
-	img := render.RenderPage(t, `<!DOCTYPE html><style>
+	for _, style := range []string{"", "letter-spacing: 5px", "font-variant-caps: small-caps"} {
+		t.Run(style, func(t *testing.T) {
+			img := render.RenderPage(t, `<!DOCTYPE html><style>
 @font-face { font-family: a; src: url(Ahem.ttf) }
 body { margin: 0 }
-div { position: absolute; left: 20px; top: 20.4px; font: 20px/20px a; letter-spacing: 5px; color: green; writing-mode: vertical-rl; text-orientation: upright; text-shadow: 0 0.3px blue }
+div { position: absolute; left: 20px; top: 20.4px; font: 20px/20px a; color: green; writing-mode: vertical-rl; text-orientation: upright; text-shadow: 0 0.3px blue; `+style+` }
 </style><div>X</div>`, 60, 60)
-	wantPixel(t, img, 30, 30, canvasGreen, "the text")
-	if blue := pixelBounds(img, func(c color.RGBA) bool { return c.B > c.G }); !blue.Empty() {
-		t.Errorf("the shadow shows at %v, want it under the text", blue)
+			wantPixel(t, img, 30, 30, canvasGreen, "the text")
+			if blue := pixelBounds(img, func(c color.RGBA) bool { return c.B > c.G }); !blue.Empty() {
+				t.Errorf("the shadow shows at %v, want it under the text", blue)
+			}
+		})
 	}
 }
 

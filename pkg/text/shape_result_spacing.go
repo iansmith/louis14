@@ -1,8 +1,9 @@
 package text
 
 import (
-	"math"
 	"unicode/utf8"
+
+	"louis14/pkg/geometry/layoutunit"
 )
 
 // ShapeResultSpacing computes the letter-spacing and word-spacing of each
@@ -28,22 +29,9 @@ func NewShapeResultSpacing(text string, allowWordSpacingAnywhere bool) *ShapeRes
 // whether either is not zero, so that there is spacing to apply
 // (ShapeResultSpacing::SetSpacing, :20-33).
 func (s *ShapeResultSpacing) SetSpacing(letterSpacing, wordSpacing float64) bool {
-	s.letterSpacing = textRunLayoutUnit(letterSpacing)
-	s.wordSpacing = textRunLayoutUnit(wordSpacing)
+	s.letterSpacing = layoutunit.TextRunLayoutUnit(letterSpacing)
+	s.wordSpacing = layoutunit.TextRunLayoutUnit(wordSpacing)
 	return s.letterSpacing != 0 || s.wordSpacing != 0
-}
-
-// textRunLayoutUnit is v as Blink's TextRunLayoutUnit holds it: fixed point
-// with 16 bits of fraction, made from a float by truncating and clamping to
-// 32 bits (FixedPoint, platform/geometry/layout_unit.h:97-100 and :127-128 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
-func textRunLayoutUnit(v float64) float64 {
-	const denominator = 1 << 16
-	if math.IsNaN(v) {
-		return 0
-	}
-	raw := math.Trunc(float64(float32(v)) * denominator)
-	return min(max(raw, math.MinInt32), math.MaxInt32) / denominator
 }
 
 // ComputeSpacing returns what is added to the advance of the character at

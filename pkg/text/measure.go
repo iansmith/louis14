@@ -532,6 +532,8 @@ func (fc FontConfig) resolveBuiltinFamily(family string, bold, italic bool) stri
 		return notoPath(dir, "KufiArabic", ".ttf", bold)
 	case "noto sans devanagari":
 		return notoPath(dir, "SansDevanagari", ".ttf", bold)
+	case "noto sans bengali":
+		return notoPath(dir, "SansBengali", ".ttf", bold)
 	case "noto serif tibetan":
 		return notoPath(dir, "SerifTibetan", ".ttf", bold)
 	case "noto sans thai":

@@ -471,3 +471,42 @@ func TestDrawTextSegment_StringPath(t *testing.T) {
 		})
 	}
 }
+
+// The spaces text-decoration-skip-spaces takes off a decoration are as wide as
+// in the shape result the text is drawn from, at either end of a text of either
+// direction (ComputeSpaceSkipWidths, core/paint/text_fragment_painter.cc:
+// 188-224 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, whose
+// LineLeftAndRightForOffsets reads the item's shape result). A letter-spaced
+// text keeps its kerning, that of a space and an A too.
+func TestSpaceWidthsAtEnds_AreTheShapeResults(t *testing.T) {
+	r, _, _ := recordingRenderer(t)
+	kerned := map[string]string{"font-family": "Liberation Sans", "font-size": "54px", "letter-spacing": "10px"}
+	for _, tt := range []struct {
+		name       string
+		layer      *PaintLayer
+		start, end [2]int // the offsets of the spaces
+	}{
+		{"kerned", shapedTextLayer(r, kerned, " AVA  "), [2]int{0, 1}, [2]int{4, 6}},
+		{"right to left", rightToLeftTextLayer(r, kerned, "  אבג "), [2]int{0, 2}, [2]int{8, 9}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if r.shapeResultToDraw(tt.layer) == nil {
+				t.Fatal("the text is not drawn from its shape result")
+			}
+			advance := func(offsets [2]int) float64 {
+				sum := 0.0
+				for _, c := range tt.layer.Box.TextShapeResult.Clusters() {
+					if c.Start >= offsets[0] && c.End <= offsets[1] {
+						sum += c.Advance
+					}
+				}
+				return sum
+			}
+			start, end := r.spaceWidthsAtEnds(tt.layer)
+			wantStart, wantEnd := advance(tt.start), advance(tt.end)
+			if math.Abs(start-wantStart) > 0.01 || math.Abs(end-wantEnd) > 0.01 {
+				t.Errorf("widths = %v, %v, want %v, %v", start, end, wantStart, wantEnd)
+			}
+		})
+	}
+}

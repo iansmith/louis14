@@ -19,6 +19,7 @@ var notoScriptFaces = []struct {
 }{
 	{"Noto Kufi Arabic", "NotoKufiArabic-Regular.ttf", "NotoKufiArabic-Bold.ttf", "التدويل", []string{"ar", "fa", "ur"}},
 	{"Noto Sans Devanagari", "NotoSansDevanagari-Regular.ttf", "NotoSansDevanagari-Bold.ttf", "हिन्दी", []string{"hi", "mr", "ne"}},
+	{"Noto Sans Bengali", "NotoSansBengali-Regular.ttf", "NotoSansBengali-Bold.ttf", "বাংলা", []string{"bn", "as", "mni"}},
 	{"Noto Serif Tibetan", "NotoSerifTibetan-Regular.ttf", "NotoSerifTibetan-Bold.ttf", "ལྷ་སའི་སྐད་", []string{"bo", "dz"}},
 	{"Noto Sans Thai", "NotoSansThai-Regular.ttf", "NotoSansThai-Bold.ttf", "ภาษาไทย", []string{"th"}},
 	{"Noto Sans Lao", "NotoSansLao-Regular.ttf", "NotoSansLao-Bold.ttf", "ພາສາລາວ", []string{"lo"}},

@@ -161,7 +161,11 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	shape := caretShapeFromStyle(tb.Style)
 	vertical := tb.IsVerticalText
 	rtl := layer.isRightToLeft()
-	local := characterStart(tb.Text, tb.ShownTextOffset(textOffset))
+	// An offset inside a grapheme is moved to its end: Blink's canonical
+	// position is never inside one (InRenderedText, core/editing/
+	// visible_units.cc:524-547 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	clusterEnds := text.GraphemeClusterEnds(tb.Text)
+	local := adjustOffsetMidCluster(clusterEnds, characterStart(tb.Text, tb.ShownTextOffset(textOffset)), adjustMidClusterToEnd)
 
 	// The caret's inline position, and its block extent: the text
 	// fragment's (cursor_block_size, caret_rect.cc:172-176). caretBlockExtent
@@ -173,11 +177,9 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	switch {
 	case local >= len(tb.Text):
 		// The end of the text is where the fragment ends, whatever
-		// justification or a tab made of its width, past the letter spacing
-		// the width leaves out.
-		caretLeft = inlineLen + tb.LeftOutSpacing
-		if rtl {
-			caretLeft = -tb.LeftOutSpacing
+		// justification or a tab made of its width.
+		if !rtl {
+			caretLeft = inlineLen
 		}
 	case local == 0:
 		// The start is the fragment's other end, which in right-to-left text
@@ -189,18 +191,10 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 		// Between characters the caret is where the glyphs drawn have it
 		// (FragmentItem::CaretInlinePositionForOffset, core/layout/inline/
 		// fragment_item.cc:1099-1130 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An offset inside a
-		// grapheme moves to its end for the caret's width below too: Blink's
-		// canonical position is never inside one (InRenderedText,
-		// core/editing/visible_units.cc:524-547 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		clusterEnds := text.GraphemeClusterEnds(tb.Text)
-		local = adjustOffsetMidCluster(clusterEnds, local, adjustMidClusterToEnd)
 		caretLeft = tb.TextShapeResult.CaretPositionForOffset(local, clusterEnds)
 	default:
-		// Text that is drawn as strings. An offset inside a grapheme stays
-		// there: the string measure gives each character letter spacing, so
-		// it is wrong at the grapheme's end.
+		// Text that is drawn as strings.
 		caretLeft = r.measureSegmentAdvance(layer.visualText(tb.Text[:local]), fontID, layer)
 		if rtl {
 			caretLeft = inlineLen - caretLeft
@@ -216,12 +210,13 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 		inlineSize = 0
 		if local < len(tb.Text) {
 			// The character is a grapheme cluster (LengthOfGraphemeCluster
-			// in ComputeCharacterWidthAtOffset, caret_rect.cc:58-66).
-			inlineSize = r.measureSegmentVisualWidth(layer.visualText(tb.Text[local:local+text.LengthOfGraphemeCluster(tb.Text, local)]), fontID, layer)
+			// in ComputeCharacterWidthAtOffset, caret_rect.cc:58-66), and
+			// its width has the spacing after it.
+			inlineSize = r.measureSegmentAdvance(layer.visualText(tb.Text[local:local+text.LengthOfGraphemeCluster(tb.Text, local)]), fontID, layer)
 		} else if next != nil && next.Text != "" {
 			nextLayer := newPaintLayer(next)
 			if nextFont := r.fontIDForLayer(nextLayer); nextFont >= 0 {
-				inlineSize = r.measureSegmentVisualWidth(nextLayer.visualText(next.Text[:text.LengthOfGraphemeCluster(next.Text, 0)]), nextFont, nextLayer)
+				inlineSize = r.measureSegmentAdvance(nextLayer.visualText(next.Text[:text.LengthOfGraphemeCluster(next.Text, 0)]), nextFont, nextLayer)
 			}
 			blockStart, blockSize = caretBlockExtent(next, vertical)
 		}

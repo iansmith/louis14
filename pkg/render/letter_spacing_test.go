@@ -119,3 +119,30 @@ func TestLetterSpacing_HighlightedCharacters(t *testing.T) {
 		})
 	}
 }
+
+// Emphasis marks are over the glyphs, which stay kerned when they are spaced:
+// a mark is where the shape result has its character. The spans of the marks,
+// from the first to the last, are Chrome 159's.
+func TestLetterSpacing_EmphasisMarksOfKernedText(t *testing.T) {
+	for _, tt := range []struct {
+		style string
+		want  [2]int
+	}{
+		{"", [2]int{15, 148}},
+		{"letter-spacing: 10px", [2]int{15, 188}},
+	} {
+		t.Run(tt.style, func(t *testing.T) {
+			img := render.RenderPage(t, `<!DOCTYPE html><style>
+	body { margin: 0 }
+	div { position: absolute; top: 0; left: 0; white-space: pre; font: 54px/120px "Liberation Sans"; color: transparent; text-emphasis: 'I' red; `+tt.style+` }
+</style><div>AVAVA</div>`, 320, 200)
+			spans := colorSpans(img, canvasRed, false, 0, 60)
+			if len(spans) != 5 {
+				t.Fatalf("marks at %v, want 5", spans)
+			}
+			if first, last := spans[0][0], spans[4][1]; abs(first-tt.want[0]) > 1 || abs(last-tt.want[1]) > 1 {
+				t.Errorf("marks from %d to %d, want %v", first, last, tt.want)
+			}
+		})
+	}
+}

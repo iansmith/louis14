@@ -313,8 +313,8 @@ func (t *LineTruncator) PlaceEllipsisNextTo(lineBox *LogicalLineItems, ellipsize
 
 // unspacedStyle returns style without letter-spacing and word-spacing, the
 // style of the ellipsis and hyphen boxes: Blink shapes both with no
-// ShapeResultSpacing, and paint spaces a box's text as its style says. They
-// still have no ligatures in letter-spaced text (text.GetFontFeatures).
+// ShapeResultSpacing, and paint spaces a text it draws as strings as its style
+// says. They still have no ligatures in letter-spaced text (text.GetFontFeatures).
 func unspacedStyle(style *css.Style) *css.Style {
 	if style.GetLetterSpacing() == 0 && style.GetWordSpacing() == 0 {
 		return style
@@ -408,9 +408,6 @@ func (t *LineTruncator) TruncateChild(spaceForChild float64, isFirstChild bool, 
 	case offsetToFit == len(clusters) && isFirstChild:
 		offsetToFit--
 	}
-	// All of a later child fits when only the letter-spacing after it does
-	// not: the segment of a cut fragment holds that spacing
-	// (segmentFontOrientation).
 	truncated := t.TruncateText(child, clusters, offsetToFit, p.WritingDirection)
 	return true, &truncated
 }
@@ -463,7 +460,7 @@ func (t *LineTruncator) keptInlineSize(child *LogicalLineItem, clusters []int, n
 	switch {
 	case !child.InlineItem.isTab():
 		from, to := t.keptRange(child, clusters, n)
-		return widthInResult(child.Fragment.TextShapeResult, child.Fragment.TextContent, from, to, child.Fragment.Style)
+		return widthInResult(child.Fragment.TextShapeResult, from, to)
 	case n == 0:
 		return 0
 	case t.lineDirection == DirectionLTR || n == len(clusters):
@@ -475,8 +472,7 @@ func (t *LineTruncator) keptInlineSize(child *LogicalLineItem, clusters []int, n
 // OffsetToFit returns how many clusters of child, counted from the line's start
 // edge, fit in width. Stands in for ShapeResult::OffsetToFit
 // (platform/fonts/shaping/shape_result.cc:683-693 @ a9f50e52, :802-812 @
-// feb46ee8), which reads the positions of the shape result with the spacing in
-// them.
+// feb46ee8).
 func (t *LineTruncator) OffsetToFit(child *LogicalLineItem, clusters []int, width float64) int {
 	// The kept width grows with the cluster count: binary-search it.
 	return sort.Search(len(clusters), func(n int) bool {
@@ -495,12 +491,6 @@ func (t *LineTruncator) TruncateText(child *LogicalLineItem, clusters []int, n i
 	kept := frag.TextContent[from:to]
 	frag.TextContent = kept
 	frag.setTextRange(frag.TextOffset, frag.laidText, from, to)
-	// The kept text is measured with no spacing after its last character, and
-	// that of child is another character's. A tab's size is its tab stop's.
-	frag.LeftOutSpacing = 0
-	if !child.InlineItem.isTab() {
-		frag.LeftOutSpacing = leftOutLetterSpacing(frag.Style, kept)
-	}
 	frag.TextShapeResult = shapeResultPart(frag.TextShapeResult, kept, from, frag.Style, t.fonts)
 	frag.Size = oldSizeToGeom(ToPhysicalSize(LogicalSize{
 		InlineSize: inlineSize,

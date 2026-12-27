@@ -3249,7 +3249,7 @@ func createLineBoxEx(
 			if r.hyphenLeft() {
 				emitHyphen()
 			}
-			for _, piece := range r.textPieces(itemsData.TextContent) {
+			for _, piece := range r.textPieces() {
 				// CSS Text 3 §5.2: a soft hyphen (U+00AD) does not show
 				// itself; where the line breaks at it, the hyphen follows.
 				laid := itemsData.TextContent[piece.start:piece.end]
@@ -3266,9 +3266,6 @@ func createLineBoxEx(
 				for _, segment := range segmentFontOrientation(content, piece.inlineSize, rStyle, shapeResult, r.Item.BidiLevel, fonts) {
 					frag := emitSegment(segment, r.Item.BidiLevel, tds, piece.inlineSize, inlinePos+piece.inlineOffset)
 					frag.setTextRange(offsets, laid, segment.start, segment.start+len(segment.text))
-					if piece.end == r.TextEnd && segment.start+len(segment.text) == len(content) {
-						frag.LeftOutSpacing = r.leftOutSpacing(itemsData.TextContent)
-					}
 				}
 			}
 			if !r.hyphenLeft() {
@@ -3282,7 +3279,7 @@ func createLineBoxEx(
 			// annotation contribution on each side (RubyBlockPositionCalculator
 			// adjusted it above in Step 1). See inline_layout_ruby.go.
 			if r.RubyColumn != nil {
-				r.RubyColumn.BaseLine.cutJustifiedText(itemsData.TextContent)
+				r.RubyColumn.BaseLine.cutJustifiedText()
 				// The line's annotations of one level are one ruby line and
 				// share one baseline. The first level of a side sits on the
 				// em height of the base items of its ruby columns, measured
@@ -4171,7 +4168,6 @@ func (j *lineJustification) widen(line *LineInfo) (added float64) {
 				j.opportunities -= n
 				r.expansions = append(r.expansions, textExpansion{offset, offset + utf8.RuneLen(c), float64(n) * j.expansion})
 				r.InlineSize += float64(n) * j.expansion
-				r.justified = true
 			})
 		case r.isJustifiedRubyColumn():
 			baseAdded := j.widen(r.RubyColumn.BaseLine)
@@ -4236,9 +4232,10 @@ type textPiece struct {
 // textPieces cuts the text of r, without its hyphen, at the characters
 // justification widens: such a character is a piece, with the space added to
 // it, and so is the text between two of them. The positions are those in the
-// shape result of r, as in ShapeResult::ApplySpacingOrExpansion (platform/fonts/shaping/shape_result.cc:992 @
-// a9f50e52, :1116 @ feb46ee8): the pieces keep the widths they had in the text.
-func (r *InlineItemResult) textPieces(textContent string) []textPiece {
+// shape result of r, as in ShapeResult::ApplySpacingOrExpansion (platform/
+// fonts/shaping/shape_result.cc:992 @ a9f50e52, :1116 @ feb46ee8): the pieces
+// keep the widths they had in the text.
+func (r *InlineItemResult) textPieces() []textPiece {
 	offset, unexpanded := r.textSpan()
 	if len(r.expansions) == 0 {
 		return []textPiece{{r.TextStart, r.TextEnd, offset, unexpanded}}
@@ -4246,47 +4243,22 @@ func (r *InlineItemResult) textPieces(textContent string) []textPiece {
 	for _, e := range r.expansions {
 		unexpanded -= e.inlineSize
 	}
-	style := r.EffectiveStyle()
-	letterSpacing, wordSpacing := style.GetLetterSpacing(), style.GetWordSpacing()
 	var shaped *text.ShapeResult
-	tabSize := 0.0
-	if r.shapeResult == nil {
-		// Tabs are as wide as their place on the line made them, which
-		// r does not know: they share the width.
-		tabSize = unexpanded / float64(r.TextEnd-r.TextStart)
-	} else {
+	if r.shapeResult != nil {
 		shaped = r.shapeResult.CreateShapeResult()
 		countLineWork(shaped.NumCharacters())
-		shaped.EnsurePositionData()
 	}
-	// offsetAt is the advance of the text before offset, with the letter
-	// spacing that follows it. It is asked in text order, and goes on from
-	// the offset before.
-	next, spacing := r.TextStart, 0.0
+	// offsetAt is the advance of the text before offset.
 	offsetAt := func(offset int) float64 {
 		if offset == r.TextEnd {
 			return unexpanded
 		}
-		for next < offset {
-			countLineWork(1)
-			// An invalid byte is read as U+FFFD, which is longer.
-			c, size := utf8.DecodeRuneInString(textContent[next:offset])
-			next += size
-			switch c {
-			case '\t':
-				spacing += tabSize
-				continue
-			case text.SoftHyphen:
-				continue
-			case ' ':
-				spacing += wordSpacing
-			}
-			spacing += letterSpacing
-		}
 		if shaped == nil {
-			return min(spacing, unexpanded)
+			// Tabs are as wide as their place on the line made them, which
+			// r does not know: they share the width.
+			return unexpanded * float64(offset-r.TextStart) / float64(r.TextEnd-r.TextStart)
 		}
-		return min(shaped.CachedWidth(r.TextStart, offset).Float64()+spacing, unexpanded)
+		return min(widthInResult(shaped, r.TextStart, offset), unexpanded)
 	}
 	var pieces []textPiece
 	start, startOffset, inlineOffset := r.TextStart, 0.0, 0.0
@@ -4321,12 +4293,12 @@ func (r *InlineItemResult) textPieces(textContent string) []textPiece {
 // cutJustifiedText replaces each text of a ruby base line that justification
 // widened by a result for each of its pieces (textPieces), in visual
 // order, in the base lines of the line's own ruby columns too.
-func (line *LineInfo) cutJustifiedText(textContent string) {
+func (line *LineInfo) cutJustifiedText() {
 	widened := false
 	for i := range line.Results {
 		r := &line.Results[i]
 		if r.RubyColumn != nil {
-			r.RubyColumn.BaseLine.cutJustifiedText(textContent)
+			r.RubyColumn.BaseLine.cutJustifiedText()
 		}
 		widened = widened || len(r.expansions) > 0
 	}
@@ -4341,7 +4313,7 @@ func (line *LineInfo) cutJustifiedText(textContent string) {
 			continue
 		}
 		first := len(results)
-		for _, piece := range r.textPieces(textContent) {
+		for _, piece := range r.textPieces() {
 			part := *r
 			part.expansions = nil
 			part.TextStart, part.TextEnd, part.InlineSize = piece.start, piece.end, piece.inlineSize

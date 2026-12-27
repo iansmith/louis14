@@ -95,8 +95,8 @@ func TestMeasureMixedOrientation(t *testing.T) {
 	if got := measure("ab あいc", orientationTestStyle("vertical-rl", "mixed")); got != want {
 		t.Errorf("got %v, want %v", got, want)
 	}
-	if got := measure("ab あいc", orientationTestStyle("vertical-rl", "mixed", "letter-spacing", "10px")); got != want+50 {
-		t.Errorf("with letter-spacing: got %v, want %v", got, want+50)
+	if got := measure("ab あいc", orientationTestStyle("vertical-rl", "mixed", "letter-spacing", "10px")); got != want+60 {
+		t.Errorf("with letter-spacing: got %v, want %v", got, want+60)
 	}
 }
 

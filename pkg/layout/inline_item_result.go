@@ -41,7 +41,7 @@ type InlineItemResult struct {
 	TextStart int
 	TextEnd   int
 	// shapeResult is the shape result of the text from TextStart to TextEnd,
-	// without letter-spacing, word-spacing and hyphen; nil for tabs and on a
+	// with its letter-spacing and word-spacing and without its hyphen; nil for tabs and on a
 	// line that is broken quickly to size its block to min-content
 	// (InlineItemResult::shape_result, core/layout/inline/
 	// inline_item_result.h:130 @ a9f50e52 and @ feb46ee8).
@@ -67,10 +67,6 @@ type InlineItemResult struct {
 	// (InlineItemResult::hyphen, core/layout/inline/inline_item_result.h:135 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and feb46ee8).
 	hyphen hyphenResult
-	// justified is set on a text that justification widened, and on the parts
-	// cut from it (cutJustifiedText): their InlineSize is what justification
-	// made of it, with no letter-spacing to add after it.
-	justified bool
 	// hyphenated is set on text a hyphen was added to, and stays when the
 	// hyphen is removed because the line goes on (restoreLastHyphen).
 	// InlineItemResult::is_hyphenated beside hyphen (core/layout/inline/
@@ -237,16 +233,9 @@ func coverText(result *text.ShapeResult, content string, style *css.Style, fonts
 	return result
 }
 
-// advanceBefore is where the character at offset k of content, not its first,
-// starts in the text, whose shape result is result: the positions of the
-// result, the spacing of the text before k and the letter-spacing after it.
-func advanceBefore(result *text.ShapeResult, content string, k int, style *css.Style) float64 {
-	return widthInResult(result, content, 0, k, style) + style.GetLetterSpacing()
-}
-
-// widthInResult is the inline size of content, whose shape result is result,
-// from offset start to end: the positions of the result and the spacing.
-func widthInResult(result *text.ShapeResult, content string, start, end int, style *css.Style) float64 {
+// widthInResult is the inline size of the text from offset start to end in
+// result.
+func widthInResult(result *text.ShapeResult, start, end int) float64 {
 	result.EnsurePositionData()
-	return result.CachedWidth(start, end).Float64() + textSpacing(style, content[start:end])
+	return result.CachedWidth(start, end).Float64()
 }

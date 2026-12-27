@@ -38,8 +38,12 @@ func TestLetterAndWordSpacing(t *testing.T) {
 		{"all but the last spacing fits", "letter-spacing:5px;width:104px", "abc def", "abc@0+45 | def@0+45"},
 		{"right-aligned", "letter-spacing:5px;width:85px;text-align:right", "abc", "abc@40+45"},
 		{"centered", "letter-spacing:5px;width:85px;text-align:center", "abc", "abc@20+45"},
-		{"justified", "letter-spacing:5px;width:120px;text-align:justify", "abc def ghi", "abc def@0+120 | ghi@0+45"},
+		// The space between them, wider by 15px, is a box of its own.
+		{"justified", "letter-spacing:5px;width:120px;text-align:justify", "abc def ghi", "abc@0+45 def@75+45 | ghi@0+45"},
 		{"right to left", "letter-spacing:5px;width:85px;direction:rtl;unicode-bidi:bidi-override", "abc", "cba@40+45"},
+
+		{"in generated content", "letter-spacing:.5em", `<style>#m::before{content:"X X"}</style>`, "X X@0+45"},
+		{"in generated content on a ::first-line", "letter-spacing:.5em", `<style>#m::before{content:"X X"}#m::first-line{color:green}</style>`, "X X@0+45"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := describeLayout(t, ahemBlockPage(c.style, c.content), textBoxLines); got != c.want {

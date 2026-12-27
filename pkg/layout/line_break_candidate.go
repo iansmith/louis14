@@ -7,7 +7,6 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/text"
 )
@@ -196,9 +195,8 @@ func (c *lineBreakCandidateContext) appendText(lb *LineBreaker, r *InlineItemRes
 	it := lb.breakIterator(settings)
 	// One character more than there is tells an opportunity at the end from none.
 	_, nextRuneLen := utf8.DecodeRuneInString(content[end:])
-	// The size of a hyphen does not depend on where in the text it is.
 	hyphenAdvance := sync.OnceValue(func() float32 {
-		return float32(lb.shapeHyphen(item, start, end).inlineSize)
+		return float32(lb.shapeHyphen(item).inlineSize)
 	})
 	for start < end {
 		next := end + 1
@@ -248,12 +246,10 @@ func (c *lineBreakCandidateContext) appendText(lb *LineBreaker, r *InlineItemRes
 
 // textPositions tells where characters of an item are, by its shape result
 // (ShapeResultWrapper of LineBreaker::AppendCandidates, line_breaker.cc:
-// 2127-2172 @ feb46ee8). Blink's shape result has the spacing of every
-// character, which is added here.
+// 2127-2172 @ feb46ee8).
 type textPositions struct {
 	lb    *LineBreaker
 	item  *InlineItem
-	style *css.Style
 	shape *text.ShapeResult
 	// base is the position of the character at origin.
 	origin int
@@ -261,18 +257,12 @@ type textPositions struct {
 }
 
 func newTextPositions(lb *LineBreaker, item *InlineItem, origin int, base float32) textPositions {
-	return textPositions{lb, item, lb.styleOf(item), lb.positionedResultOf(item), origin, base}
-}
-
-// spacingTo is the spacing of the text from origin to offset.
-func (p *textPositions) spacingTo(offset int) float64 {
-	content := p.lb.itemsData.TextContent[p.origin:offset]
-	return textSpacing(p.style, content) + leftOutLetterSpacing(p.style, content)
+	return textPositions{lb, item, lb.positionedResultOf(item), origin, base}
 }
 
 // at is the position of the character at offset, not before origin.
 func (p *textPositions) at(offset int) float32 {
-	return p.base + float32(p.shape.CachedWidth(p.origin, offset).Float64()+p.spacingTo(offset))
+	return p.base + float32(p.shape.CachedWidth(p.origin, offset).Float64())
 }
 
 // atLineEnd is the position of the end of a line that ends at offset in the word
@@ -283,7 +273,7 @@ func (p *textPositions) atLineEnd(wordStart, offset int) float32 {
 		return p.at(offset)
 	}
 	end := p.lb.itemsData.shaper.shape(p.item.onLine(p.lb.useFirstLineStyle), 0, safe, offset)
-	return p.at(safe) + float32(end.Width+p.spacingTo(offset)-p.spacingTo(safe))
+	return p.at(safe) + float32(end.Width)
 }
 
 // compareItemTextIndex orders places in the content (the comparison operators of

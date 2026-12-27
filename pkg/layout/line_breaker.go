@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"louis14/pkg/css"
@@ -1456,11 +1457,11 @@ func (lb *LineBreaker) moveToNextOf(r *InlineItemResult) {
 // line_breaker.cc:732-765 @ a9f50e52, :736-769 @ feb46ee8).
 func (lb *LineBreaker) addHyphen(line *LineInfo, i int) float64 {
 	r := &line.Results[i]
-	r.hyphen = lb.shapeHyphen(r.Item, r.TextStart, r.TextEnd)
-	r.InlineSize += r.hyphen.advance()
+	r.hyphen = lb.shapeHyphen(r.Item)
+	r.InlineSize += r.hyphen.inlineSize
 	r.hyphenated = true
 	lb.hyphenEnd = i + 1
-	return r.hyphen.advance()
+	return r.hyphen.inlineSize
 }
 
 // removeHyphen takes the hyphen off the line, if it has one, and returns how
@@ -1471,7 +1472,7 @@ func (lb *LineBreaker) removeHyphen(line *LineInfo) float64 {
 		return 0
 	}
 	r := &line.Results[lb.hyphenEnd-1]
-	size := r.hyphen.advance()
+	size := r.hyphen.inlineSize
 	r.InlineSize -= size
 	r.hyphen = hyphenResult{}
 	lb.hyphenEnd = 0
@@ -1590,9 +1591,9 @@ func (lb *LineBreaker) shapeLine(item *InlineItem, settings lineBreakSettings, s
 	at := func(end int) shapedLine {
 		return shapedLine{shapedText: lb.shapeTextAt(item, position, start, end), end: end, hyphenated: endsInSoftHyphen(content[start:end])}
 	}
-	style := lb.styleOf(item)
-	if lb.mode == LineBreakerMaxContent || style != nil && style.GetLetterSpacing() < 0 {
-		// Words narrower than nothing may make text fit again.
+	if lb.mode == LineBreakerMaxContent || lb.positionFits(item, start, textEnd, available) {
+		// Text can fit whole where a part of it does not: spacing may make
+		// words narrower than nothing.
 		if whole := at(textEnd); whole.size <= available || lb.mode == LineBreakerMaxContent {
 			return whole
 		}
@@ -1816,6 +1817,7 @@ func (lb *LineBreaker) handleTextForFastMinContent(r *InlineItemResult, settings
 		}
 		return lb.cachedTextSize(r.Item, start, end)
 	}
+	hyphen := sync.OnceValue(func() hyphenResult { return lb.shapeHyphen(r.Item) })
 	size, wordHyphen, end, wordEnd, canBreakAfter := 0.0, hyphenResult{}, r.TextStart, r.TextStart, true
 	for end < textEnd && !(firstOnly && end > r.TextStart) {
 		it.SetPhraseStartOffset(end)
@@ -1833,7 +1835,7 @@ func (lb *LineBreaker) handleTextForFastMinContent(r *InlineItemResult, settings
 			if firstOnly {
 				if location := h.FirstHyphenLocation(word, 0); location > 0 {
 					word, next = word[:location], end+location
-					wordHyphen, canBreakAfter = lb.shapeHyphen(r.Item, start, next), true
+					wordHyphen, canBreakAfter = hyphen(), true
 				}
 			} else {
 				// The parts of the word, from its start: the locations
@@ -1841,7 +1843,7 @@ func (lb *LineBreaker) handleTextForFastMinContent(r *InlineItemResult, settings
 				// (FastMinTextContext::AddHyphenated, line_breaker.cc:
 				// 379-410 @ a9f50e52, :380-411 @ feb46ee8).
 				for _, location := range slices.Backward(h.HyphenLocations(word)) {
-					size = max(size, sizeOf(start, end+location)+lb.shapeHyphen(r.Item, start, end+location).advance())
+					size = max(size, sizeOf(start, end+location)+hyphen().inlineSize)
 					start = end + location
 				}
 			}
@@ -1849,9 +1851,9 @@ func (lb *LineBreaker) handleTextForFastMinContent(r *InlineItemResult, settings
 		wordEnd = end + len(word)
 		wordSize := sizeOf(start, wordEnd)
 		if canBreakAfter && endsInSoftHyphen(word) {
-			wordHyphen = lb.shapeHyphen(r.Item, start, wordEnd)
+			wordHyphen = hyphen()
 		}
-		size = max(size, wordSize+wordHyphen.advance())
+		size = max(size, wordSize+wordHyphen.inlineSize)
 		end = next
 	}
 	r.TextEnd, r.InlineSize, r.hyphen = wordEnd, size, wordHyphen
@@ -3212,7 +3214,7 @@ func (lb *LineBreaker) removeTrailingCollapsibleSpaceIn(line *LineInfo) bool {
 func (lb *LineBreaker) trimResultText(line *LineInfo, i, end int) {
 	r := &line.Results[i]
 	text := lb.truncateLineEnd(r, end)
-	size := text.size + r.hyphen.advance()
+	size := text.size + r.hyphen.inlineSize
 	line.Width -= r.InlineSize - size
 	r.TextEnd, r.shapeResult, r.InlineSize = end, text.result, size
 	// The text ends elsewhere, and its flag is of the text that is left. A
@@ -3312,7 +3314,7 @@ func (lb *LineBreaker) splitTrailingBidiPreservedSpace(line *LineInfo) {
 		spaces := *r
 		// Neither part is shaped again.
 		r.TextEnd = end
-		text := lb.textOf(r.Item, r.TextStart, end, subView(r.shapeResult, r.TextStart, end))
+		text := newShapedText(subView(r.shapeResult, r.TextStart, end))
 		r.shapeResult, r.InlineSize = text.result, min(text.size, r.InlineSize)
 		spaces.TextStart = end
 		spaces.shapeResult = subView(spaces.shapeResult, end, spaces.TextEnd)
@@ -3423,7 +3425,7 @@ func (lb *LineBreaker) computeTrailingSpaceWidth(line *LineInfo) (trailingSpaces
 }
 
 // shapedText is the shape result of a text on a line, nil for tabs, and its
-// inline size, spacing included.
+// inline size.
 type shapedText struct {
 	result *text.ShapeResultView
 	size   float64
@@ -3529,22 +3531,20 @@ func (lb *LineBreaker) truncateLineEnd(r *InlineItemResult, end int) shapedText 
 			text.ShapeResultViewSegment{Result: r.shapeResult, StartIndex: r.TextStart, EndIndex: lastSafe},
 			text.ShapeResultViewSegment{Result: lb.itemsData.shaper.shape(item, 0, lastSafe, end), StartIndex: lastSafe, EndIndex: end})
 	}
-	return lb.textOf(r.Item, r.TextStart, end, result)
+	return newShapedText(result)
 }
 
-// textOf is the text of item, no tab, from offset start to end, whose shape
-// result is result. Its size is the snapped width (LineBreaker::BreakText,
-// core/layout/inline/line_breaker.cc:1703 @ a9f50e52, :1744 @ feb46ee8) and the
-// spacing, which Blink has in the result (ShapeResult::ApplySpacing,
-// platform/fonts/shaping/shape_result.cc:1047 @ a9f50e52, :1171 @ feb46ee8).
-func (lb *LineBreaker) textOf(item *InlineItem, start, end int, result *text.ShapeResultView) shapedText {
-	return shapedText{result, result.SnappedWidth().Float64() + lb.spacingOf(item, start, end)}
+// newShapedText is the text of result. Its size is the snapped width
+// (LineBreaker::BreakText, core/layout/inline/line_breaker.cc:1703 @ a9f50e52,
+// :1744 @ feb46ee8).
+func newShapedText(result *text.ShapeResultView) shapedText {
+	return shapedText{result, result.SnappedWidth().Float64()}
 }
 
 // shapedTextOf is the text of item, no tab, from offset start to end as the
 // item's shape result has it, whether the edges are safe to break or not.
 func (lb *LineBreaker) shapedTextOf(item *InlineItem, start, end int) shapedText {
-	return lb.textOf(item, start, end, text.NewShapeResultView(text.ShapeResultViewSegment{
+	return newShapedText(text.NewShapeResultView(text.ShapeResultViewSegment{
 		Result: item.onLine(lb.useFirstLineStyle).TextShapeResult, StartIndex: start, EndIndex: end}))
 }
 
@@ -3553,7 +3553,7 @@ func (lb *LineBreaker) shapedTextOf(item *InlineItem, start, end int) shapedText
 // (ShapeResult::CachedWidth, platform/fonts/shaping/shape_result.cc:2364 @
 // a9f50e52, :2649 @ feb46ee8).
 func (lb *LineBreaker) cachedTextSize(item *InlineItem, start, end int) float64 {
-	return lb.positionedResultOf(item).CachedWidth(start, end).Float64() + lb.spacingOf(item, start, end)
+	return widthInResult(item.onLine(lb.useFirstLineStyle).TextShapeResult, start, end)
 }
 
 // positionedResultOf is the shape result of item, no tab, as the line has it,
@@ -3562,29 +3562,6 @@ func (lb *LineBreaker) positionedResultOf(item *InlineItem) *text.ShapeResult {
 	result := item.onLine(lb.useFirstLineStyle).TextShapeResult
 	result.EnsurePositionData()
 	return result
-}
-
-// spacingOf is the spacing the line gives the text of item from offset start
-// to end.
-func (lb *LineBreaker) spacingOf(item *InlineItem, start, end int) float64 {
-	return textSpacing(lb.styleOf(item), lb.itemsData.TextContent[start:end]) + lb.lastLetterSpacing(item, start, end)
-}
-
-// textSpacing is the letter-spacing and word-spacing of content, a text in
-// style: every character but the last is spaced, and soft hyphens are not. S4
-// replaces this.
-func textSpacing(style *css.Style, content string) float64 {
-	if style == nil {
-		return 0
-	}
-	spacing := 0.0
-	if letterSpacing := style.GetLetterSpacing(); letterSpacing != 0 {
-		spacing += letterSpacing * float64(max(runeLen(content)-strings.Count(content, string(text.SoftHyphen))-1, 0))
-	}
-	if wordSpacing := style.GetWordSpacing(); wordSpacing != 0 {
-		spacing += wordSpacing * float64(strings.Count(content, " "))
-	}
-	return spacing
 }
 
 // textFits reports whether the text of item from offset start to end, at
@@ -3609,8 +3586,7 @@ func (lb *LineBreaker) textFits(item *InlineItem, position float64, start, end i
 // starts at start. The text may still not fit, for it is shaped again if end is
 // not safe to break at (the candidate_break of ShapingLineBreaker::ShapeLine,
 // platform/fonts/shaping/shaping_line_breaker.cc:303-332 @ a9f50e52, :307-336 @
-// feb46ee8, which is ShapeResult::CachedOffsetForPosition: not here, where the
-// result is without spacing). S5 replaces this.
+// feb46ee8). S5 replaces this.
 func (lb *LineBreaker) positionFits(item *InlineItem, start, end int, available float64) bool {
 	if item.isTab() {
 		return false
@@ -3628,7 +3604,7 @@ func (lb *LineBreaker) shapeTextAt(item *InlineItem, position float64, start, en
 	if item.isTab() {
 		return shapedText{size: lb.tabsSize(item, position, start, end)}
 	}
-	return lb.textOf(item, start, end, lb.shapeLineAt(item, start, end))
+	return newShapedText(lb.shapeLineAt(item, start, end))
 }
 
 // tabsSize is the inline size of the tabs of item from offset start to end,
@@ -3657,54 +3633,6 @@ func (lb *LineBreaker) tabsSize(item *InlineItem, position float64, start, end i
 		position += lb.floatContext.floatOffset()
 	}
 	return stops.tabsWidth(position, end-start)
-}
-
-// lastLetterSpacing returns the letter-spacing that textSpacing
-// leaves out of the text of item from offset start to end where a tab, a break
-// opportunity or a soft hyphen follows its last letter, and 0 elsewhere. Blink
-// spaces every cluster, whatever follows it, but no zero-width character and no
-// letter of a cursive script (ShapeResult::ApplySpacingOrExpansion,
-// platform/fonts/shaping/shape_result.cc:992-1045 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1116-1169 @
-// feb46ee808abee961e9321277b70b55697d3f8ad; ShapeResultSpacing::
-// ComputeSpacing, shape_result_spacing.cc:103-139, :104-140 @ same SHAs).
-// textSpacing spaces every character but the last, so nothing is left
-// out of a text with a character that gets no spacing. It still leaves the last
-// one's out where an element ends the item.
-func (lb *LineBreaker) lastLetterSpacing(item *InlineItem, start, end int) float64 {
-	content := lb.itemsData.TextContent
-	if !hasLastLetterSpacing(content, item, end) {
-		return 0
-	}
-	return leftOutLetterSpacing(lb.styleOf(item), content[start:end])
-}
-
-// hasLastLetterSpacing reports whether the size of a text of item that ends at end
-// has the letter-spacing after its last letter: whether the text ends in a soft
-// hyphen, or at the item's end with a tab or a break opportunity after it,
-// also behind the bidi control of a box, which only the text of
-// prepareInlineSizing has.
-func hasLastLetterSpacing(textContent string, item *InlineItem, end int) bool {
-	if end != item.EndOffset || endsInSoftHyphen(textContent[:end]) {
-		return endsInSoftHyphen(textContent[:end])
-	}
-	next, _ := utf8.DecodeRuneInString(strings.TrimLeftFunc(textContent[end:], isBidiControlChar))
-	return next == '\t' || next == zeroWidthSpace
-}
-
-// leftOutLetterSpacing returns the letter-spacing after the last character of
-// content, a text in style, that textSpacing leaves out of its size:
-// the letter-spacing, or 0 where a character of content gets none.
-func leftOutLetterSpacing(style *css.Style, content string) float64 {
-	if style == nil || style.GetLetterSpacing() == 0 {
-		return 0
-	}
-	visible := shownText(content)
-	unspaced := func(c rune) bool { return text.TreatAsZeroWidthSpace(c) || text.IsCursiveScriptCharacter(c) }
-	if visible == "" || strings.ContainsFunc(visible, unspaced) || len(text.GraphemeClusterEnds(visible)) < runeLen(visible) {
-		return 0
-	}
-	return style.GetLetterSpacing()
 }
 
 // rewindTrailingOpenTags removes the open tags at the end of line, moving
@@ -3776,11 +3704,6 @@ func trailingOpenTagsStart(line *LineInfo) int {
 		end--
 	}
 	return end
-}
-
-// runeLen returns the number of Unicode code points in a string.
-func runeLen(s string) int {
-	return utf8.RuneCountInString(s)
 }
 
 // fontPropsFromStyle extracts font rendering properties from a CSS style.

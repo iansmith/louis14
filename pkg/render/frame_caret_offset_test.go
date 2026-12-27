@@ -175,6 +175,8 @@ func TestFrameCaret_OffsetInShapedText(t *testing.T) {
 		{"a ligature of two letters", kufi + htb, rtl, "\u0628\u0644\u0627", []int{279, 268, 254, 240}, false},
 		{"a combining mark", kufi + htb, rtl, "\u0645\u062f\u0651\u062a", []int{279, 257, 234, 234, 203}, false},
 		{"a ligature", noto + htb, "", "office", []int{0, 23, 36, 49, 63, 83, 104}, false},
+		{"no ligature with letter spacing", noto + htb + "letter-spacing:5px", "", "office", []int{0, 28, 48, 68, 86, 111, 137}, false},
+		{"a ligature the author asks for, with letter spacing", noto + htb + "letter-spacing:5px;font-feature-settings:'liga' 1", "", "office", []int{0, 28, 43, 58, 73, 98, 124}, false},
 		{"joined, justified", kufi + htb + "text-align-last:justify;", rtl, salam + " \u0628\u064a\u062a", []int{279, 245, 231, 217, 191, 61, 49, 33, 0}, false},
 		{"letter spacing after a combining mark", "letter-spacing:5px;" + htb, "", "a\u0301bc", []int{0, 25, 25, 50, 75}, false},
 		{"kerned", liber + htb, "", "AVAVA", []int{0, 32, 64, 96, 128, 167}, false},

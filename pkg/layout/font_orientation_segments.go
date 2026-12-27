@@ -79,7 +79,7 @@ func segmentFontOrientation(content string, size float64, style *css.Style, resu
 	for i, run := range runs {
 		end := size
 		if i < len(runs)-1 {
-			end = min(size, advanceBefore(result, content, run.End, style))
+			end = min(size, widthInResult(result, 0, run.End))
 		}
 		part := content[run.Start:run.End]
 		segment := orientationSegment{text: part, shapeResult: shapeResultPart(result, part, run.Start, style, fonts), start: run.Start, offset: start, size: end - start, style: style, first: i == 0, last: i == len(runs)-1}
