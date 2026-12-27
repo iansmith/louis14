@@ -1,6 +1,10 @@
 package js
 
-import "testing"
+import (
+	"testing"
+
+	"louis14/pkg/html"
+)
 
 // TestSelectNodeContentsAddRange mirrors the WPT idiom shared by all 26
 // LOU-344 target tests (see support/selections.js's selectNodeContents,
@@ -228,6 +232,76 @@ func TestSelectOnTextControls(t *testing.T) {
 	if sel.StartContainer != ta || sel.StartOffset != 0 || sel.EndContainer != ta || sel.EndOffset != len(ta.Children) {
 		t.Errorf("selection = (%v,%d)-(%v,%d), want the textarea's contents",
 			sel.StartContainer, sel.StartOffset, sel.EndContainer, sel.EndOffset)
+	}
+}
+
+// TestSelectionOfTextControlInShadowTree: a selection in a textarea of a
+// shadow tree, open or closed, is reported by the document's selection at the
+// outermost shadow host, which is as far as the document's scope sees, so no
+// node of a shadow tree reaches script (DomSelection::ShadowAdjustedNode and
+// ShadowAdjustedOffset, core/editing/dom_selection.cc:895-929 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A textarea in the document tree
+// is its own host. Chrome 159 reports the same offsets.
+func TestSelectionOfTextControlInShadowTree(t *testing.T) {
+	runDatasetScript(t, `<body><p>p</p><div id="open"></div><div id="closed"></div><div id="outer"></div><textarea id="ta">abc</textarea></body>`, checkAndThrowsScript+`
+		function checkAt(label, index) {
+			var s = getSelection();
+			check(s.rangeCount, 1, label + " rangeCount");
+			var r = s.getRangeAt(0);
+			check(r.startContainer.nodeName, "BODY", label + " start container");
+			check(r.startOffset, index, label + " start offset");
+			check(r.endContainer.nodeName, "BODY", label + " end container");
+			check(r.endOffset, index, label + " end offset");
+		}
+		function focusAndSelect(label, textarea, index) {
+			textarea.focus();
+			checkAt(label + " focus()", index);
+			textarea.blur();
+			getSelection().removeAllRanges();
+			textarea.select();
+			checkAt(label + " select()", index);
+			textarea.blur();
+			getSelection().removeAllRanges();
+		}
+		["open", "closed"].forEach(function (mode, i) {
+			var root = document.getElementById(mode).attachShadow({mode: mode});
+			root.innerHTML = "<span>s</span><textarea>abc</textarea>";
+			focusAndSelect(mode, root.querySelector("textarea"), 1 + i);
+		});
+		var outer = document.getElementById("outer").attachShadow({mode: "open"});
+		outer.innerHTML = "<i>i</i><div id=mid></div>";
+		var deep = outer.getElementById("mid").attachShadow({mode: "closed"});
+		deep.innerHTML = "<textarea>abc</textarea>";
+		focusAndSelect("nested", deep.querySelector("textarea"), 3);
+		focusAndSelect("document tree", document.getElementById("ta"), 4);
+	`)
+}
+
+// TestSelectionOfTextControlOutsideDocument: a selection in a text control
+// that is not under the document has no range there: rangeCount is 0 and
+// getRangeAt throws. Blink has no visible selection for a disconnected
+// position (DomSelection::rangeCount, core/editing/dom_selection.cc:221-242 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A removal clears
+// Range.TextControl, so the state is built here by hand.
+func TestSelectionOfTextControlOutsideDocument(t *testing.T) {
+	alone := &html.Node{Type: html.ElementNode, TagName: "textarea"}
+	child := &html.Node{Type: html.ElementNode, TagName: "textarea"}
+	(&html.Node{Type: html.ElementNode, TagName: "div"}).AddChild(child)
+	for name, control := range map[string]*html.Node{"no parent": alone, "detached subtree": child} {
+		t.Run(name, func(t *testing.T) {
+			doc := parseHTML(t, `<body></body>`)
+			doc.Selection = &html.Range{StartContainer: control, EndContainer: control, TextControl: control}
+			engine := New()
+			doc.Scripts = append(doc.Scripts, checkAndThrowsScript+`
+				var s = getSelection();
+				check(s.rangeCount, 0, "rangeCount");
+				// louis14 throws a TypeError where Blink throws IndexSizeError.
+				throws(function () { s.getRangeAt(0); }, "TypeError", "getRangeAt(0)");
+			`)
+			if err := engine.Execute(doc); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
