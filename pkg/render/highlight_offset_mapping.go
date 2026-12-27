@@ -329,12 +329,13 @@ func mapToShownText(domText string, transformed *wtf.TextOffsetMap, shown string
 		shownStart := transformed.MapOffset(start) + shift
 		after := shown[min(shownStart, len(shown)):]
 		length := len(after) - len(strings.TrimLeft(after, shownSpace))
-		// The text's own U+3000 is not of the run, which ends before it.
+		// The text's own U+3000 is not of the run, which ends before it. Where
+		// more was laid out than domText has, laidOut can be inside a character.
 		endsBeforeFullWidth := fullWidth && strings.HasPrefix(domText[end:], "\u3000")
 		missing := 0
 		for at := 0; at <= length; at++ {
 			missing += unshown[shownStart+at]
-			if endsBeforeFullWidth && at+missing >= laidOut {
+			if endsBeforeFullWidth && at+missing >= laidOut && characterStart(after, at) == at {
 				length = at
 				break
 			}
