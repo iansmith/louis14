@@ -75,6 +75,9 @@ func (dc *glyphBlurContext) DrawTextWithFeatures(s string, fontID int32, x, y fl
 func (dc *glyphBlurContext) blur(ink geometry.RectF, drawInk func(coverage textshape.DrawContext)) {
 	toPage := deviceHomography(dc.tracker)
 	bounds := drawContextTransform(dc.tracker).MapRect(ink)
+	if !dc.reachesCanvas(bounds) {
+		return
+	}
 	if !(bounds.Width()*bounds.Height() <= maxEffectBufferDimension*maxEffectBufferDimension) {
 		dc.page.Push()
 		defer dc.page.Pop()
@@ -102,6 +105,17 @@ func (dc *glyphBlurContext) blur(ink geometry.RectF, drawInk func(coverage texts
 	shadow := image.NewRGBA(image.Rect(0, 0, mask.Rect.Dx(), mask.Rect.Dy()))
 	draw.DrawMask(shadow, shadow.Rect, image.NewUniform(dc.color), image.Point{}, mask, mask.Rect.Min, draw.Over)
 	dc.page.DrawImage(shadow, area.Min.X+mask.Rect.Min.X, area.Min.Y+mask.Rect.Min.Y)
+}
+
+// reachesCanvas reports whether the blur of ink within bounds, a rect in page's
+// space, can put anything inside the clip of page.
+func (dc *glyphBlurContext) reachesCanvas(bounds geometry.RectF) bool {
+	// Skia's blur ends within three sigmas (graphics.BlurMask), and the rest is
+	// for what hinting and the pixel grid move the ink by.
+	blurred, ok := projectRectInFront(drawContextTransform(dc.page), bounds.Outset(3*dc.sigma+3))
+	clip := dc.page.ClipBounds()
+	return ok && blurred.X() < float64(clip.Max.X) && blurred.Right() > float64(clip.Min.X) &&
+		blurred.Y() < float64(clip.Max.Y) && blurred.Bottom() > float64(clip.Min.Y)
 }
 
 // inkMask is the alpha of buf, cut to the pixels that have any.

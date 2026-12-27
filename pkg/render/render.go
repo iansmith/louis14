@@ -5231,7 +5231,7 @@ func (r *Renderer) drawFastSelection(p *highlightPainter, segs []selectionSegmen
 	selectedText := styled(originating)
 	if len(selectedText.TextShadows) > 0 {
 		// ShadowList::AdjustRectForShadow.
-		top, right, bottom, left := textShadowOutsets(selectedText.TextShadows)
+		top, right, bottom, left := layer.lineRelativeOutsetsToPhysical(textShadowOutsets(selectedText.TextShadows))
 		r.dc.Push()
 		r.clip(x-left, y-top, w+left+right, h+top+bottom)
 		p.drawRange(selectedText, info, shadowsOnly, spaceSkipWidths{})
@@ -5245,6 +5245,21 @@ func (r *Renderer) drawFastSelection(p *highlightPainter, segs []selectionSegmen
 	r.clip(x, y, w, h)
 	p.drawRange(selectedText, info, textProperOnly, spaceSkipWidths{})
 	r.dc.Pop()
+}
+
+// lineRelativeOutsetsToPhysical turns the outsets of a rect in the space
+// layer's text is drawn in to those of the same rect on the page: every
+// vertical text's space is turned, upright text's too
+// (ComputeRelativeToPhysicalTransform, core/paint/line_relative_rect.cc:21-76 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (layer *PaintLayer) lineRelativeOutsetsToPhysical(over, right, under, left float64) (top, pageRight, bottom, pageLeft float64) {
+	switch {
+	case !layer.IsVerticalText:
+		return over, right, under, left
+	case layer.IsSidewaysLR:
+		return right, under, left, over
+	}
+	return left, over, right, under
 }
 
 // rangeBox is the fragment's box cut down to the text between two of its
@@ -6075,7 +6090,7 @@ func (r *Renderer) drawFragmentText(dc textshape.DrawContext, layer *PaintLayer,
 	case layer.isSideways():
 		r.drawTextRuns(dc, str, fontID, x+offset.X, y+offset.Y, layer.featureInputs())
 	case layer.IsVerticalText:
-		r.drawUprightClusters(dc, layer, uprightVerticalClusters(layer, str, r.fontOfLayer(layer)), fontID, x+offset.X, y+offset.Y)
+		r.drawUprightClusters(dc, layer, uprightVerticalClusters(layer, str, r.fontOfLayer(layer)), fontID, x, y, offset)
 	default:
 		r.drawTextRunsWithSpacing(dc, str, fontID, x+offset.X, y+offset.Y, layer)
 	}
@@ -6095,8 +6110,9 @@ func (r *Renderer) lineRelativeDecorationLength(layer *PaintLayer, view *text.Sh
 
 // drawUprightClusters draws on dc the clusters of an upright vertical text
 // down from y, each as a string, from the line's alphabetic baseline at
-// baselineX. The glyphs land where drawShapeResult puts them.
-func (r *Renderer) drawUprightClusters(dc textshape.DrawContext, layer *PaintLayer, clusters []uprightCluster, fontID int32, baselineX, y float64) {
+// baselineX, moved by offset, a shadow's. The glyphs land where drawShapeResult
+// puts them.
+func (r *Renderer) drawUprightClusters(dc textshape.DrawContext, layer *PaintLayer, clusters []uprightCluster, fontID int32, baselineX, y float64, offset textshape.Point) {
 	in := layer.uprightVerticalFeatureInputs()
 	for _, c := range clusters {
 		// The cluster's characters are one string: the rasterizer
@@ -6110,7 +6126,7 @@ func (r *Renderer) drawUprightClusters(dc textshape.DrawContext, layer *PaintLay
 		// (OpenTypeVerticalData::GetVerticalTranslationsForGlyphs,
 		// platform/fonts/opentype/open_type_vertical_data.cc:303-358 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		r.drawTextRuns(dc, c.text, fontID, x, math.Round(y+c.offsetY), in)
+		r.drawTextRuns(dc, c.text, fontID, x+offset.X, math.Round(y+c.offsetY)+offset.Y, in)
 		y += c.advance
 	}
 }

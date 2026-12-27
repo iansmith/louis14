@@ -256,7 +256,7 @@ func (tp *svgTextPainter) paintFragment(fragment *svg.SVGTextFragment, font *svg
 		shadowLayer := *font.layer
 		shadowLayer.TextShadows = rs.shadows
 		r.drawTextShadows(&shadowLayer, func(dc textshape.DrawContext, offset textshape.Point) {
-			r.drawTextRunsWithSpacing(dc, rs.text, font.fontID, rs.x+offset.X, math.Round(fragment.Y+offset.Y), font.layer)
+			r.drawTextRunsWithSpacing(dc, rs.text, font.fontID, rs.x+offset.X, math.Round(fragment.Y)+offset.Y, font.layer)
 		})
 	}
 

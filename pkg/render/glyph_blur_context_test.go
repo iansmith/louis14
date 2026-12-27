@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"image"
 	"slices"
 	"testing"
 )
@@ -35,18 +36,53 @@ func TestTextShadow_BlursEachGlyphAsChrome(t *testing.T) {
 		{"XX", "0 0 3px black", -36, []int{255, 247, 225, 197, 197, 225, 246, 255}, 1},
 	} {
 		t.Run(fmt.Sprintf("%s %s", tt.text, tt.shadow), func(t *testing.T) {
-			img := RenderPage(t, `<!DOCTYPE html><style>
-	@font-face { font-family: a; src: url(Ahem.ttf) }
-	body { margin: 0; background: white }
-	div { position: absolute; left: 40px; top: 40px; font: 40px/40px a; color: transparent; text-shadow: `+tt.shadow+` }
-</style><div>`+tt.text+`</div>`, 160, 120)
-			got := make([]int, len(tt.want))
-			for i := range got {
-				got[i] = 255 - int(img.RGBAAt(40-tt.from+i, 60).G)
-			}
+			got := shadowDarkness(t, tt.text, "left: 40px; top: 40px; text-shadow: "+tt.shadow, image.Pt(40-tt.from, 60), image.Pt(1, 0), len(tt.want))
 			if !slices.EqualFunc(got, tt.want, func(a, b int) bool { return max(a-b, b-a) <= tt.blendLevels }) {
 				t.Errorf("the edge is %v, want Chrome's %v", got, tt.want)
 			}
 		})
 	}
+}
+
+// A glyph that is not on the canvas, or not inside the clip, has the part of
+// its blur that is: the darkness from 2px after the edge of a square of Ahem
+// on, as in TestTextShadow_BlursEachGlyphAsChrome.
+func TestTextShadow_BlurOfAGlyphOffTheCanvas(t *testing.T) {
+	want := []int{76, 58, 42, 29, 20, 12, 7, 3, 1, 0}
+	for _, tt := range []struct {
+		name, style string
+		from, step  image.Point
+	}{
+		{"left of the canvas", "left: -42px; top: 40px", image.Pt(0, 60), image.Pt(1, 0)},
+		{"above the canvas", "left: 40px; top: -42px", image.Pt(60, 0), image.Pt(0, 1)},
+		{"right of the canvas", "left: 162px; top: 40px", image.Pt(159, 60), image.Pt(-1, 0)},
+		{"below the canvas", "left: 40px; top: 122px", image.Pt(60, 119), image.Pt(0, -1)},
+		{"left of the clip", "left: 40px; top: 40px; width: 60px; overflow: hidden; text-indent: -42px", image.Pt(40, 60), image.Pt(1, 0)},
+		{"left of the canvas, moved by a transform", "left: 100px; top: 40px; transform: translateX(-142px)", image.Pt(0, 60), image.Pt(1, 0)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := shadowDarkness(t, "X", tt.style+"; text-shadow: 0 0 10px black", tt.from, tt.step, len(want))
+			if !slices.Equal(got, want) {
+				t.Errorf("the blur is %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// shadowDarkness renders text, squares of 40px of Ahem in transparent, in a
+// box with style on a 160px by 120px page, and returns the darkness (255 less
+// the green) of n pixels, from the pixel from on, step by step.
+func shadowDarkness(t *testing.T, text, style string, from, step image.Point, n int) []int {
+	t.Helper()
+	img := RenderPage(t, `<!DOCTYPE html><style>
+	@font-face { font-family: a; src: url(Ahem.ttf) }
+	body { margin: 0; background: white; overflow: hidden }
+	div { position: absolute; font: 40px/40px a; color: transparent; `+style+` }
+</style><div>`+text+`</div>`, 160, 120)
+	darkness := make([]int, n)
+	for i := range darkness {
+		at := from.Add(step.Mul(i))
+		darkness[i] = 255 - int(img.RGBAAt(at.X, at.Y).G)
+	}
+	return darkness
 }

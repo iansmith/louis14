@@ -29,8 +29,9 @@ func (r *Renderer) textFragmentPaintInfo(layer *PaintLayer) textFragmentPaintInf
 }
 
 // slice returns the info of the characters from from to to
-// (TextFragmentPaintInfo::Slice). A glyph is in the slice that has the first
-// of its characters.
+// (TextFragmentPaintInfo::Slice, platform/fonts/text_fragment_paint_info.h:20 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A glyph is in the slice that has
+// the first of its characters.
 func (info textFragmentPaintInfo) slice(from, to int) textFragmentPaintInfo {
 	info.from, info.to = from, to
 	return info
@@ -38,7 +39,9 @@ func (info textFragmentPaintInfo) slice(from, to int) textFragmentPaintInfo {
 
 // sliceWithPartialGlyphs is the slice from from to to with every glyph that
 // has a character in it, for a caller that clips it to the characters
-// (ShapeResultView::ExpandRangeToIncludePartialGlyphs).
+// (ShapeResultView::ExpandRangeToIncludePartialGlyphs,
+// platform/fonts/shaping/shape_result_view.cc:799-807 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (info textFragmentPaintInfo) sliceWithPartialGlyphs(from, to int) textFragmentPaintInfo {
 	if info.shapeResult != nil {
 		from, to = info.shapeResult.ExpandRangeToIncludePartialGlyphs(from, to)
