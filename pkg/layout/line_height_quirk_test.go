@@ -68,6 +68,50 @@ var lineHeightQuirkTextRows = []quirksRow{
 	{`<div id=t style="line-height:normal">中<canvas id=a width=10 height=10></canvas></div>`,
 		`a=20,13 10x10 t=0,0 800x29`,
 		`a=20,13 10x10 t=0,0 800x29`},
+	// The bidi control characters of a text are text, though louis14 lays the line
+	// out without them.
+	{`<div id=t style="width:100px"><canvas id=a width=30 height=10></canvas><span style="line-height:80px">&#x2067;</span></div>`,
+		`a=0,36 30x10 t=0,0 100x80`,
+		`a=0,36 30x10 t=0,0 100x80`},
+	{`<div id=t style="width:100px"><canvas id=a width=30 height=10></canvas><span style="line-height:80px">&#x202B; xxxxxxxxx&#x202C;</span></div>`,
+		`a=0,36 30x10 t=0,0 100x160`,
+		`a=0,36 30x10 t=0,0 100x160`},
+	{`<div id=t style="width:100px"><canvas id=a width=30 height=10></canvas>&#x202B;&#x202C;</div>`,
+		`a=0,16 30x10 t=0,0 100x40`,
+		`a=0,16 30x10 t=0,0 100x40`},
+	{`<div id=t style="width:100px;direction:rtl"><span style="line-height:80px">&#x2067;<canvas id=a width=30 height=10></canvas></span></div>`,
+		`a=70,36 30x10 t=0,0 100x80`,
+		`a=70,36 30x10 t=0,0 100x80`},
+	{`<div id=t style="width:100px"><canvas id=a width=30 height=10></canvas> &#x202B;&#x202C;</div>`,
+		`a=0,16 30x10 t=0,0 100x40`,
+		`a=0,16 30x10 t=0,0 100x40`},
+	{`<div id=t style="width:100px;line-height:10px">x &#x2067;<span style="line-height:80px"> &#x2067;</span></div>`,
+		`t=0,0 100x80`,
+		`t=0,0 100x80`},
+	// So are those directly after a forced break, and those in a ruby base.
+	{`<div id=t style="width:100px"><span style="line-height:80px">x<br>&#x2067;<canvas id=a width=30 height=10></canvas></span></div>`,
+		`a=0,116 30x10 t=0,0 100x160`,
+		`a=0,116 30x10 t=0,0 100x160`},
+	{`<div id=t style="width:100px"><span style="line-height:80px">x<br></span>&#x2067;<canvas id=a width=30 height=10></canvas></div>`,
+		`a=0,96 30x10 t=0,0 100x120`,
+		`a=0,96 30x10 t=0,0 100x120`},
+	{`<div id=t style="width:100px">x<span><br>&#x2067;</span><canvas id=a width=30 height=10></canvas></div>`,
+		`a=0,56 30x10 t=0,0 100x80`,
+		`a=0,56 30x10 t=0,0 100x80`},
+	{`<div id=t style="width:100px;line-height:80px">x<span style="line-height:60px;vertical-align:top"><br>&#x2067;</span><canvas id=a width=30 height=10></canvas></div>`,
+		`a=0,80 30x10 t=0,0 100x140`,
+		`a=0,116 30x10 t=0,0 100x160`},
+	{`<div id=t style="width:100px;white-space:pre"><span style="line-height:80px">x
+&#x2067;</span><canvas id=a width=30 height=10></canvas></div>`,
+		`a=0,116 30x10 t=0,0 100x160`,
+		`a=0,116 30x10 t=0,0 100x160`},
+	{`<div id=t style="width:100px"><ruby><span style="line-height:80px">&#x2067;<canvas id=a width=30 height=10></canvas></span><rt>y</rt></ruby></div>`,
+		`a=0,36 30x10 t=0,0 100x80`,
+		`a=0,36 30x10 t=0,0 100x80`},
+	// One between two forced breaks is not text of the canvas's line.
+	{`<div id=t style="width:100px"><canvas id=a width=30 height=10></canvas><br>&#x2067;<br>x</div>`,
+		`a=0,0 30x10 t=0,0 100x90`,
+		`a=0,16 30x10 t=0,0 100x120`},
 }
 
 // lineHeightQuirkAtomicInlineRows: an atomic inline adds its own metrics
@@ -746,6 +790,18 @@ var lineHeightQuirkBoxFragmentRows = []quirksRow{
 	{`<div id=t style="width:100px"><canvas id=a width=30 height=10></canvas> <span style="line-height:80px"><canvas width=5 height=10></canvas><span style="vertical-align:bottom;margin-left:1px"> xx</span></span></div>`,
 		`a=0,16 30x10 t=0,0 100x140`,
 		`a=0,36 30x10 t=0,0 100x160`},
+	// So has one with an inline box inside that has a bidi control: the control is
+	// an item of the line (LogicalLineBuilder::HandleItemResults, core/layout/inline/
+	// logical_line_builder.cc:342-343 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	{`<div id=t style="width:100px"><canvas id=a width=30 height=10></canvas> <span style="line-height:80px"><canvas width=5 height=10></canvas><span style="vertical-align:bottom"><bdi> xx</bdi></span></span></div>`,
+		`a=0,16 30x10 t=0,0 100x140`,
+		`a=0,36 30x10 t=0,0 100x160`},
+	{`<div id=t style="width:100px"><canvas id=a width=30 height=10></canvas> <span style="line-height:80px"><canvas width=5 height=10></canvas><span style="vertical-align:top"><bdi> xx</bdi></span></span></div>`,
+		`a=0,36 30x10 t=0,0 100x140`,
+		`a=0,36 30x10 t=0,0 100x160`},
+	{`<div id=t style="width:100px"><canvas id=a width=30 height=10></canvas> <span style="line-height:80px"><canvas width=5 height=10></canvas><span style="vertical-align:top"><b dir=rtl> xx</b></span></span></div>`,
+		`a=0,36 30x10 t=0,0 100x140`,
+		`a=0,36 30x10 t=0,0 100x160`},
 }
 
 var lineHeightQuirkElements = []string{"a", "t"}
@@ -768,6 +824,19 @@ func testLineHeightQuirkRows(t *testing.T, rows []quirksRow) {
 
 func TestLineHeightQuirkText(t *testing.T) {
 	testLineHeightQuirkRows(t, lineHeightQuirkTextRows)
+}
+
+// The bidi control characters after a forced break are on the line after the
+// break only, not on each line that the text after them wraps to. No-quirks mode
+// is not checked: the line breaker takes the characters with the break there, and
+// Chrome has `a=0,216 30x10 t=0,0 60x240` in both.
+func TestLineHeightQuirkBidiControlBeforeWrappedText(t *testing.T) {
+	for _, page := range []string{
+		`<div id=t style="width:60px"><span style="line-height:80px">x<br>&#x2067;</span>xxxxx xxxxx <canvas id=a width=30 height=10></canvas></div>`,
+		`<div id=t style="width:60px"><span style="line-height:80px;vertical-align:top">x<br>&#x2067;</span>xxxxx xxxxx <canvas id=a width=30 height=10></canvas></div>`,
+	} {
+		checkLineHeightQuirkPage(t, page, `a=0,200 30x10 t=0,0 60x210`)
+	}
 }
 
 func TestLineHeightQuirkAtomicInline(t *testing.T) {
