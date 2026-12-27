@@ -87,20 +87,20 @@ type TableBordersSection struct {
 
 // EBorderStyleOrder ranks a collapsed border style in Blink's EBorderStyle
 // enum order (none, hidden, inset, groove, outset, ridge, dotted, dashed,
-// solid, double; core/style/computed_style_constants.h @
+// solid, double; core/css/css_properties.json5:2815-2821 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which the conflict resolution
 // (IsSourceMoreSpecificThanEdge) and the joint paint precedence compare.
 func EBorderStyleOrder(s css.BorderStyle) int {
 	switch s {
 	case css.BorderStyleHidden:
 		return 1
-	case "inset":
+	case css.BorderStyleInset:
 		return 2
-	case "groove":
+	case css.BorderStyleGroove:
 		return 3
-	case "outset":
+	case css.BorderStyleOutset:
 		return 4
-	case "ridge":
+	case css.BorderStyleRidge:
 		return 5
 	case css.BorderStyleDotted:
 		return 6
@@ -153,41 +153,22 @@ func TableBordersBorderWidth(style *css.Style, side TableBordersEdgeSide) float6
 }
 
 // TableBordersBorderStyle mirrors the static TableBorders::BorderStyle
-// (table_borders.h:115-138): the source side's border style through
-// ComputedStyle::CollapsedBorderStyle, which treats outset as groove and
-// inset as ridge in the collapsing model (computed_style.h:592-603 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). pkg/css folds the
-// three-dimensional styles into solid for painting, so the raw keyword is
-// read here to keep their conflict precedence.
+// (table_borders.h:115-138 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the
+// source side's border style through ComputedStyle::CollapsedBorderStyle.
 func TableBordersBorderStyle(style *css.Style, side TableBordersEdgeSide) css.BorderStyle {
 	if style == nil || side == TableBordersEdgeSideDoNotFill {
 		return css.BorderStyleNone
 	}
-	var folded css.BorderStyle
 	bs := style.GetBorderStyle()
 	switch side {
 	case TableBordersEdgeSideTop:
-		folded = bs.Top
+		return css.CollapsedBorderStyle(bs.Top)
 	case TableBordersEdgeSideRight:
-		folded = bs.Right
+		return css.CollapsedBorderStyle(bs.Right)
 	case TableBordersEdgeSideBottom:
-		folded = bs.Bottom
-	default:
-		folded = bs.Left
+		return css.CollapsedBorderStyle(bs.Bottom)
 	}
-	if folded != css.BorderStyleSolid {
-		return folded
-	}
-	raw, _ := style.Get(tableBordersSideProperty(side) + "-style")
-	switch raw {
-	case "outset":
-		return "groove"
-	case "inset":
-		return "ridge"
-	case "groove", "ridge":
-		return css.BorderStyle(raw)
-	}
-	return css.BorderStyleSolid
+	return css.CollapsedBorderStyle(bs.Left)
 }
 
 // TableBordersBorderColor mirrors TableBorders::BorderColor

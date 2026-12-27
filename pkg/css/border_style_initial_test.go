@@ -61,3 +61,16 @@ func TestBorderInitialKeyword(t *testing.T) {
 		t.Errorf("border-width:initial used width = %+v, want 3px (medium)", bw)
 	}
 }
+
+// TestBorderStyleKeepsEveryKeyword: the computed border-style is the
+// specified keyword, the three-dimensional ones included (EBorderStyle, the
+// keywords of border-top-style, css_properties.json5:2815-2821 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestBorderStyleKeepsEveryKeyword(t *testing.T) {
+	for _, style := range []string{"none", "hidden", "inset", "groove", "outset", "ridge", "dotted", "dashed", "solid", "double"} {
+		want := BorderStyle(style)
+		if bs := ParseInlineStyle("border-style: "+style, nil).GetBorderStyle(); bs != (BorderStyleEdge{want, want, want, want}) {
+			t.Errorf("border-style:%s = %+v, want it on every side", style, bs)
+		}
+	}
+}

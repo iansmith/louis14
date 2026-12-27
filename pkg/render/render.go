@@ -4189,8 +4189,7 @@ func (r *Renderer) drawBorders(layer *PaintLayer, rect layout.PhysicalRect) {
 // painter does. horizontalRule is true when the multicol's writing mode is
 // vertical, so the rule runs along the physical horizontal axis (Blink
 // picks the equivalent BoxSide at bfp.cc:1897-1902: kLeft for horizontal
-// writing modes, kTop otherwise). Styles css.BorderStyle cannot hold
-// (groove, ridge, inset, outset) paint solid.
+// writing modes, kTop otherwise).
 func (r *Renderer) drawColumnRuleRect(style string, c css.Color, x, y, w, h float64, horizontalRule bool) {
 	side := BoxSideLeft
 	if horizontalRule {

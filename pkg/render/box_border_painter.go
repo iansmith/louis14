@@ -21,10 +21,8 @@ import (
 //   - Every corner has round curvature (louis14 has no `corner-shape`), so
 //     ClipBorderSidePolygonCloseToEdges (:1965-2036), which serves only
 //     non-hyperellipse corners, is not ported.
-//   - css.BorderStyle carries none/hidden/solid/dashed/dotted/double only:
-//     pkg/css folds groove/ridge/inset/outset into solid, so their painting
-//     (DrawRidgeOrGrooveBoxSide, CalculateInsetOutsetColor,
-//     DrawCurvedRidgeGrooveBoxSide) is unreachable and not ported.
+//   - inset/outset/groove/ridge take Chrome 159's side colours
+//     (calculateInsetOutsetColor).
 //   - Dashed/dotted sides paint through styled_stroke.go's ports of
 //     DrawLineWithStyle (straight) and StyledStrokeData, dashed by
 //     textshape's SetDash.
@@ -76,10 +74,11 @@ func newBorderEdge(width int, color css.Color, style css.BorderStyle, isPresent 
 	return BorderEdge{width: width, color: color, style: effectiveBorderStyle(style, width), isPresent: isPresent}
 }
 
-// effectiveBorderStyle paints a double border narrower than 3px as solid
-// (BorderEdge::EffectiveStyle, border_edge.cc:23-30).
+// effectiveBorderStyle paints a double border narrower than 3px, and a ridge
+// or groove of 1px, as solid (BorderEdge::EffectiveStyle, border_edge.cc:23-30
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func effectiveBorderStyle(style css.BorderStyle, width int) css.BorderStyle {
-	if style == css.BorderStyleDouble && width < 3 {
+	if style == css.BorderStyleDouble && width < 3 || borderStyleIsRidgeOrGroove(style) && width <= 1 {
 		return css.BorderStyleSolid
 	}
 	return style
@@ -186,16 +185,36 @@ func borderStyleFillsBorderArea(style css.BorderStyle) bool {
 	return style != css.BorderStyleDotted && style != css.BorderStyleDashed && style != css.BorderStyleDouble
 }
 
-// borderStyleHasInnerDetail (box_border_painter.cc:69-72); groove and ridge
-// are not representable in css.BorderStyle.
+// borderStyleHasInnerDetail (box_border_painter.cc:69-72 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func borderStyleHasInnerDetail(style css.BorderStyle) bool {
-	return style == css.BorderStyleDouble
+	return borderStyleIsRidgeOrGroove(style) || style == css.BorderStyleDouble
+}
+
+// borderStyleIsRidgeOrGroove reports whether style paints two halves of
+// opposite relief.
+func borderStyleIsRidgeOrGroove(style css.BorderStyle) bool {
+	return style == css.BorderStyleGroove || style == css.BorderStyleRidge
 }
 
 // borderStyleIsDottedOrDashed (box_border_painter.cc:74-76).
 func borderStyleIsDottedOrDashed(style css.BorderStyle) bool {
 	return style == css.BorderStyleDotted || style == css.BorderStyleDashed
 }
+
+// borderStyleHasUnmatchedColorsAtCorner reports whether a three-dimensional
+// style lights one of two adjacent sides and darkens the other: they match at
+// the top/left and bottom/right corners only (box_border_painter.cc:81-97 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func borderStyleHasUnmatchedColorsAtCorner(style css.BorderStyle, side, adjacentSide BoxSide) bool {
+	if !borderStyleIsRidgeOrGroove(style) && style != css.BorderStyleInset && style != css.BorderStyleOutset {
+		return false
+	}
+	return isTopOrLeft(side) != isTopOrLeft(adjacentSide)
+}
+
+// isTopOrLeft reports whether side is one the light of a raised box falls on.
+func isTopOrLeft(side BoxSide) bool { return side == BoxSideTop || side == BoxSideLeft }
 
 // borderWillArcInnerEdge (box_border_painter.cc:99-102).
 func borderWillArcInnerEdge(first, second css.EllipticalRadius) bool {
@@ -211,17 +230,19 @@ func willOverdraw(side BoxSide, style css.BorderStyle, completed borderEdgeFlags
 	return borderStyleFillsBorderArea(style)
 }
 
-// borderStylesRequireMiter (box_border_painter.cc:117-135). The
-// unmatched-colors-at-corner clause concerns inset/outset/groove/ridge,
-// which css.BorderStyle cannot hold.
-func borderStylesRequireMiter(style, adjacentStyle css.BorderStyle) bool {
-	if style == css.BorderStyleDouble || adjacentStyle == css.BorderStyleDouble {
+// borderStylesRequireMiter (box_border_painter.cc:117-135 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func borderStylesRequireMiter(side, adjacentSide BoxSide, style, adjacentStyle css.BorderStyle) bool {
+	if style == css.BorderStyleDouble || borderStyleHasInnerDetail(adjacentStyle) {
 		return true
 	}
 	if borderStyleIsDottedOrDashed(style) != borderStyleIsDottedOrDashed(adjacentStyle) {
 		return true
 	}
-	return style != adjacentStyle
+	if style != adjacentStyle {
+		return true
+	}
+	return borderStyleHasUnmatchedColorsAtCorner(style, side, adjacentSide)
 }
 
 // sideRect narrows rect to the edgeWidth-thick strip along side
@@ -319,6 +340,8 @@ func borderStylePriority(style css.BorderStyle) int {
 	switch style {
 	case css.BorderStyleDotted, css.BorderStyleDashed, css.BorderStyleDouble:
 		return 1
+	case css.BorderStyleInset, css.BorderStyleGroove, css.BorderStyleOutset, css.BorderStyleRidge:
+		return 2
 	case css.BorderStyleSolid:
 		return 3
 	}
@@ -670,7 +693,8 @@ func (p *BoxBorderPainter) paintSide(side BoxSide, alpha float64, completed bord
 
 // colorsMatchAtCorner (box_border_painter.cc:2485-2496).
 func (p *BoxBorderPainter) colorsMatchAtCorner(side, adjacent BoxSide) bool {
-	return p.edges[adjacent].ShouldRender() && p.edges[side].SharesColorWith(p.edges[adjacent])
+	return p.edges[adjacent].ShouldRender() && p.edges[side].SharesColorWith(p.edges[adjacent]) &&
+		!borderStyleHasUnmatchedColorsAtCorner(p.edges[side].style, side, adjacent)
 }
 
 // computeMiter (BoxBorderPainter::ComputeMiter, box_border_painter.cc:1683-1712).
@@ -685,7 +709,7 @@ func (p *BoxBorderPainter) computeMiter(side, adjacent BoxSide, completed border
 	if !p.colorsMatchAtCorner(side, adjacent) {
 		return softMiter
 	}
-	if borderStylesRequireMiter(p.edges[side].style, adj.style) {
+	if borderStylesRequireMiter(side, adjacent, p.edges[side].style, adj.style) {
 		return hardMiter
 	}
 	return noMiter
@@ -716,11 +740,11 @@ func (p *BoxBorderPainter) paintOneBorderSide(rect intRect, side, adj1, adj2 Box
 		strokeThickness := max(edge.width, e1.width, e2.width)
 		if !p.inner.IsRenderable() {
 			if adjusted := calculateAdjustedInnerBorder(p.inner, side); !adjusted.IsEmpty() {
-				p.r.paintClippedOut(adjusted, func() { p.drawCurvedBoxSide(edge.width, strokeThickness, c, edge.style) })
+				p.r.paintClippedOut(adjusted, func() { p.drawCurvedBoxSide(edge.width, strokeThickness, side, c, edge.style) })
 				return
 			}
 		}
-		p.drawCurvedBoxSide(edge.width, strokeThickness, c, edge.style)
+		p.drawCurvedBoxSide(edge.width, strokeThickness, side, c, edge.style)
 		return
 	}
 	m1 := p.computeMiter(side, adj1, completed)
@@ -746,7 +770,7 @@ func (p *BoxBorderPainter) paintOneBorderSide(rect intRect, side, adj1, adj2 Box
 // paintOneBorderSide (BoxBorderPainter::DrawCurvedBoxSide,
 // box_border_painter.cc:1785-1825). strokeThickness is the widest of the
 // side and its neighbours.
-func (p *BoxBorderPainter) drawCurvedBoxSide(thickness, strokeThickness int, c css.Color, style css.BorderStyle) {
+func (p *BoxBorderPainter) drawCurvedBoxSide(thickness, strokeThickness int, side BoxSide, c css.Color, style css.BorderStyle) {
 	if thickness <= 0 {
 		return
 	}
@@ -755,6 +779,11 @@ func (p *BoxBorderPainter) drawCurvedBoxSide(thickness, strokeThickness int, c c
 		p.drawCurvedDashedDottedBoxSide(thickness, strokeThickness, c, style)
 	case css.BorderStyleDouble:
 		p.drawCurvedDoubleBoxSide(c)
+	case css.BorderStyleRidge, css.BorderStyleGroove:
+		p.drawCurvedRidgeGrooveBoxSide(side, c, style)
+	case css.BorderStyleInset, css.BorderStyleOutset:
+		c = calculateInsetOutsetColor(darkenBoxSide(side, style), c)
+		fallthrough
 	default:
 		p.r.fillIntRect(toIntRect(p.outer.Rect), c)
 	}
@@ -1048,6 +1077,62 @@ func (p *BoxBorderPainter) clipBorderSidePolygon(side BoxSide, firstMiter, secon
 	}
 }
 
+// drawCurvedRidgeGrooveBoxSide fills the whole side in its outer half's
+// colour, then the part inside the border's centreline in its inner half's
+// (BoxBorderPainter::DrawCurvedRidgeGrooveBoxSide, box_border_painter.cc:
+// 1901-1929 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (p *BoxBorderPainter) drawCurvedRidgeGrooveBoxSide(side BoxSide, c css.Color, style css.BorderStyle) {
+	outerStyle, _ := ridgeOrGrooveHalves(style)
+	darkenOuter := darkenBoxSide(side, outerStyle)
+	rect := toIntRect(p.outer.Rect)
+	p.r.fillIntRect(rect, calculateInsetOutsetColor(darkenOuter, c))
+	p.r.dc.Push()
+	defer p.r.dc.Pop()
+	p.clipRoundedRect(PixelSnappedContouredBorderWithOutsets(p.radii, p.borderRect, p.centerOutsets()))
+	p.r.fillIntRect(rect, calculateInsetOutsetColor(!darkenOuter, c))
+}
+
+// ridgeOrGrooveHalves returns the styles a ridge or groove paints its outer
+// and inner halves in: a groove sinks and then rises, a ridge the reverse.
+func ridgeOrGrooveHalves(style css.BorderStyle) (outer, inner css.BorderStyle) {
+	if style == css.BorderStyleGroove {
+		return css.BorderStyleInset, css.BorderStyleOutset
+	}
+	return css.BorderStyleOutset, css.BorderStyleInset
+}
+
+// darkenBoxSide reports whether an inset or outset side is in shadow
+// (DarkenBoxSide, box_border_painter.cc:611-614 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :612-615 @ a9f50e52).
+func darkenBoxSide(side BoxSide, style css.BorderStyle) bool {
+	return isTopOrLeft(side) == (style == css.BorderStyleInset)
+}
+
+// calculateInsetOutsetColor softens c for a shadowed or lit side
+// (CalculateInsetOutsetColor, box_border_painter.cc:616-636 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159). At a9f50e52
+// (:617-655) the same algorithm is behind TableDefaultBorderColorCurrentColor.
+func calculateInsetOutsetColor(darken bool, c css.Color) css.Color {
+	const (
+		baseDarkColorLuminance  = 0.014443844 // rgb(32, 32, 32)
+		baseLightColorLuminance = 0.83077     // rgb(235, 235, 235)
+	)
+	luminance := c.RelativeLuminance()
+	switch {
+	case luminance <= baseDarkColorLuminance:
+		// Very dark colours get extra contrast.
+		if darken {
+			return c.Light()
+		}
+		return c.Light().Light()
+	case darken:
+		return c.Dark()
+	case luminance > baseLightColorLuminance:
+		return c
+	}
+	return c.Light()
+}
+
 // fillIntRect fills an integer rect with c (GraphicsContext::FillRect).
 func (r *Renderer) fillIntRect(rect intRect, c css.Color) {
 	if rect.w <= 0 || rect.h <= 0 {
@@ -1092,6 +1177,11 @@ func (r *Renderer) drawLineForBoxSide(x1, y1, x2, y2 int, side BoxSide, c css.Co
 		r.drawDashedOrDottedBoxSide(x1, y1, x2, y2, side, c, thickness, style)
 	case css.BorderStyleDouble:
 		r.drawDoubleBoxSide(x1, y1, x2, y2, length, side, c, thickness, adjacentWidth1, adjacentWidth2)
+	case css.BorderStyleRidge, css.BorderStyleGroove:
+		r.drawRidgeOrGrooveBoxSide(x1, y1, x2, y2, side, c, style, adjacentWidth1, adjacentWidth2)
+	case css.BorderStyleInset, css.BorderStyleOutset:
+		c = calculateInsetOutsetColor(darkenBoxSide(side, style), c)
+		fallthrough
 	default:
 		r.drawSolidBoxSide(x1, y1, x2, y2, side, c, adjacentWidth1, adjacentWidth2)
 	}
@@ -1115,6 +1205,16 @@ func (r *Renderer) drawDashedOrDottedBoxSide(x1, y1, x2, y2 int, side BoxSide, c
 	r.drawLineWithStyle(image.Pt(mid, y1), image.Pt(mid, y2), st, float64(thickness))
 }
 
+// adjacentBigPart returns the share of an adjacent side's signed width that
+// goes to one of the given number of stripes, one pixel larger in magnitude
+// before the division.
+func adjacentBigPart(width, parts int) int {
+	if width > 0 {
+		return (width + 1) / parts
+	}
+	return (width - 1) / parts
+}
+
 // drawDoubleBoxSide paints a straight double side as two thirds-thick
 // stripes, mitered toward the adjacent sides when they are given
 // (DrawDoubleBoxSide, box_border_painter.cc:666-771).
@@ -1131,13 +1231,7 @@ func (r *Renderer) drawDoubleBoxSide(x1, y1, x2, y2, length int, side BoxSide, c
 		}
 		return
 	}
-	bigThird := func(w int) int {
-		if w > 0 {
-			return (w + 1) / 3
-		}
-		return (w - 1) / 3
-	}
-	a1, a2 := bigThird(adj1), bigThird(adj2)
+	a1, a2 := adjacentBigPart(adj1, 3), adjacentBigPart(adj2, 3)
 	solid := css.BorderStyleSolid
 	neg1, neg2 := max((-adj1*2+1)/3, 0), max((-adj2*2+1)/3, 0)
 	pos1, pos2 := max((adj1*2+1)/3, 0), max((adj2*2+1)/3, 0)
@@ -1154,6 +1248,32 @@ func (r *Renderer) drawDoubleBoxSide(x1, y1, x2, y2, length int, side BoxSide, c
 	case BoxSideRight:
 		r.drawLineForBoxSide(x1, y1+pos1, x1+third, y2-pos2, side, c, solid, a1, a2)
 		r.drawLineForBoxSide(x2-third, y1+neg1, x2, y2-neg2, side, c, solid, a1, a2)
+	}
+}
+
+// drawRidgeOrGrooveBoxSide paints a straight ridge or groove side as an
+// inset and an outset half, each mitered toward the adjacent sides when they
+// are given. An odd pixel goes to the outer half of a top or left side and
+// the inner half of a bottom or right one (DrawRidgeOrGrooveBoxSide,
+// box_border_painter.cc:773-843 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *Renderer) drawRidgeOrGrooveBoxSide(x1, y1, x2, y2 int, side BoxSide, c css.Color, style css.BorderStyle, adj1, adj2 int) {
+	outer, inner := ridgeOrGrooveHalves(style)
+	big1, big2 := adjacentBigPart(adj1, 2), adjacentBigPart(adj2, 2)
+	small1, small2 := adj1/2, adj2/2
+	midX, midY := (x1+x2+1)/2, (y1+y2+1)/2
+	switch side {
+	case BoxSideTop:
+		r.drawLineForBoxSide(x1+max(-adj1, 0)/2, y1, x2-max(-adj2, 0)/2, midY, side, c, outer, big1, big2)
+		r.drawLineForBoxSide(x1+max(adj1+1, 0)/2, midY, x2-max(adj2+1, 0)/2, y2, side, c, inner, small1, small2)
+	case BoxSideLeft:
+		r.drawLineForBoxSide(x1, y1+max(-adj1, 0)/2, midX, y2-max(-adj2, 0)/2, side, c, outer, big1, big2)
+		r.drawLineForBoxSide(midX, y1+max(adj1+1, 0)/2, x2, y2-max(adj2+1, 0)/2, side, c, inner, small1, small2)
+	case BoxSideBottom:
+		r.drawLineForBoxSide(x1+max(adj1, 0)/2, y1, x2-max(adj2, 0)/2, midY, side, c, inner, big1, big2)
+		r.drawLineForBoxSide(x1+max(-adj1+1, 0)/2, midY, x2-max(-adj2+1, 0)/2, y2, side, c, outer, small1, small2)
+	case BoxSideRight:
+		r.drawLineForBoxSide(x1, y1+max(adj1, 0)/2, midX, y2-max(adj2, 0)/2, side, c, inner, big1, big2)
+		r.drawLineForBoxSide(midX, y1+max(-adj1+1, 0)/2, x2, y2-max(-adj2+1, 0)/2, side, c, outer, small1, small2)
 	}
 }
 

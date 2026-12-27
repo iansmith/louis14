@@ -878,3 +878,46 @@ func prophotoRGBToSRGB(r, g, b float64) (float64, float64, float64) {
 
 	return xyzD50ToSRGB(x, y, z)
 }
+
+// RelativeLuminance is the WCAG relative luminance of c, alpha ignored
+// (color_utils::GetRelativeLuminance4f, ui/gfx/color_utils.cc:424-427 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Blink's thresholds are the
+// single-precision luminance of a given gray, so every product is rounded:
+// a fused multiply-add (arm64) lands one step above.
+func (c Color) RelativeLuminance() float32 {
+	weigh := func(weight float32, v uint8) float32 {
+		return float32(weight * float32(sRGBToLinear(float64(v)/255)))
+	}
+	return weigh(0.2126, c.R) + weigh(0.7152, c.G) + weigh(0.0722, c.B)
+}
+
+// Light returns c brightened by a third of the full range, black becoming a
+// dark gray, with c's alpha (Color::Light, platform/graphics/color.cc:
+// 1222-1247 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c Color) Light() Color {
+	v := float32(max(c.R, c.G, c.B)) / 255
+	if v == 0 {
+		return Color{R: 84, G: 84, B: 84, A: c.A}
+	}
+	return c.scaleRGB(min(1, v+0.33) / v)
+}
+
+// Dark returns c darkened by a third of the full range, with c's alpha
+// (Color::Dark, platform/graphics/color.cc:1249-1266 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c Color) Dark() Color {
+	v := float32(max(c.R, c.G, c.B)) / 255
+	if v == 0 {
+		return c
+	}
+	return c.scaleRGB(max(0, (v-0.33)/v))
+}
+
+// scaleRGB multiplies the color channels of c, quantized as QuantizeTo8Bit
+// does (platform/graphics/color.cc:158-161 @ feb46ee8): 256 equal steps,
+// truncated.
+func (c Color) scaleRGB(multiplier float32) Color {
+	scaleFactor := math.Nextafter32(256, 0)
+	scale := func(v uint8) uint8 { return uint8(float32(v) / 255 * multiplier * scaleFactor) }
+	return Color{R: scale(c.R), G: scale(c.G), B: scale(c.B), A: c.A}
+}

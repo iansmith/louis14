@@ -1753,11 +1753,29 @@ type BorderStyle string
 const (
 	BorderStyleNone   BorderStyle = "none"
 	BorderStyleHidden BorderStyle = "hidden"
-	BorderStyleSolid  BorderStyle = "solid"
-	BorderStyleDashed BorderStyle = "dashed"
+	BorderStyleInset  BorderStyle = "inset"
+	BorderStyleGroove BorderStyle = "groove"
+	BorderStyleOutset BorderStyle = "outset"
+	BorderStyleRidge  BorderStyle = "ridge"
 	BorderStyleDotted BorderStyle = "dotted"
+	BorderStyleDashed BorderStyle = "dashed"
+	BorderStyleSolid  BorderStyle = "solid"
 	BorderStyleDouble BorderStyle = "double"
 )
+
+// CollapsedBorderStyle maps a border or column rule style to the one the
+// collapsing border model paints: outset as groove and inset as ridge
+// (ComputedStyle::CollapsedBorderStyle, core/style/computed_style.h:592-603
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func CollapsedBorderStyle(style BorderStyle) BorderStyle {
+	switch style {
+	case BorderStyleOutset:
+		return BorderStyleGroove
+	case BorderStyleInset:
+		return BorderStyleRidge
+	}
+	return style
+}
 
 // BorderStyleEdge represents border styles for all four sides
 type BorderStyleEdge struct {
@@ -1780,16 +1798,14 @@ func (s *Style) GetBorderStyle() BorderStyleEdge {
 // getBorderStyleSide returns the border style for a specific side. Unset
 // takes border-style's initial value, none (default_value "none" of
 // border-top-style, core/css/css_properties.json5:2820 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). groove/ridge/inset/outset have
-// no dedicated painter yet and paint solid (stand-in).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) getBorderStyleSide(property string) BorderStyle {
 	v, ok := s.Get(property)
 	if !ok || isInitialValueKeyword(v) {
 		return BorderStyleNone
 	}
-	switch bs := BorderStyle(v); bs {
-	case BorderStyleNone, BorderStyleHidden, BorderStyleDashed, BorderStyleDotted, BorderStyleDouble:
-		return bs
+	if isLineStyleKeyword(v) {
+		return BorderStyle(v)
 	}
 	return BorderStyleSolid
 }
@@ -6781,18 +6797,54 @@ func (s *Style) ResolvedColor(val string) (Color, bool) {
 }
 
 // VisitedDependentColor returns the used value of a <color> property whose
-// initial value is currentcolor: the property resolved through ResolvedColor,
-// or currentColor when unset or unparseable. Mirrors
+// initial value is currentcolor: the property resolved against
+// currentColorFor(property), or that color when unset or unparseable. Mirrors
 // ComputedStyle::VisitedDependentColor (core/style/computed_style.cc:2506-2514
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 has no :visited
 // colors, so the unvisited color is always the result.
 func (s *Style) VisitedDependentColor(property string) Color {
+	currentColor := s.currentColorFor(property)
 	if v, ok := s.Get(property); ok {
-		if c, ok := s.ResolvedColor(v); ok {
+		if c, ok := ParseColorWithCurrentColor(v, currentColor); ok {
 			return c
 		}
 	}
+	return currentColor
+}
+
+// currentColorFor returns what currentcolor means in the given <color>
+// property: the element's color, but a fixed light gray in the color of a
+// border side with a three-dimensional style, except on the table display
+// types. getComputedStyle still reports the element's color. Mirrors
+// ComputedStyleUtils::BorderSideColor (core/css/properties/
+// computed_style_utils.cc:210-236 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :220-245 @ feb46ee808abee961e9321277b70b55697d3f8ad, where the table
+// exception no longer has a runtime flag).
+func (s *Style) currentColorFor(property string) Color {
+	switch property {
+	case "border-top-color", "border-right-color", "border-bottom-color", "border-left-color":
+		switch s.getBorderStyleSide(strings.TrimSuffix(property, "color") + "style") {
+		case BorderStyleInset, BorderStyleOutset, BorderStyleRidge, BorderStyleGroove:
+			if !isDisplayTableType(s.GetDisplay()) {
+				return Color{238, 238, 238, 1}
+			}
+		}
+	}
 	return s.GetColor()
+}
+
+// isDisplayTableType reports whether display is a table or a part of one.
+// Mirrors ComputedStyle::IsDisplayTableType (core/style/computed_style.h:
+// 2761-2771 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isDisplayTableType(display DisplayType) bool {
+	switch display {
+	case DisplayTable, DisplayInlineTable, DisplayTableRowGroup,
+		DisplayTableHeaderGroup, DisplayTableFooterGroup, DisplayTableRow,
+		DisplayTableColumnGroup, DisplayTableColumn, DisplayTableCell,
+		DisplayTableCaption:
+		return true
+	}
+	return false
 }
 
 // Phase 5: Float layout helpers
