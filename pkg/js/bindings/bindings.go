@@ -29,13 +29,7 @@ func dOMTokenListInterface(ctx *rt.Ctx, i *rt.Interface) {
 	})
 	rt.Operation(i, "toggle", 1, func(impl DOMTokenList, call goja.FunctionCall) goja.Value { // [CEReactions] recognized, not implemented (CATH-65)
 		ctx.RequireArgs(len(call.Arguments), 1, "DOMTokenList.toggle")
-		return ctx.VM().ToValue(impl.Toggle(rt.ToDOMString[string](ctx, call.Argument(0)), rt.Optional(ctx, call.Argument(1), func(c *rt.Ctx, v goja.Value) any {
-			switch {
-			case goja.IsUndefined(v):
-				return nil
-			}
-			return rt.Coerce[bool](c, v)
-		})))
+		return ctx.VM().ToValue(impl.Toggle(rt.ToDOMString[string](ctx, call.Argument(0)), rt.Given(ctx, call.Argument(1), rt.Coerce[bool])))
 	})
 	rt.Operation(i, "replace", 2, func(impl DOMTokenList, call goja.FunctionCall) goja.Value { // [CEReactions] recognized, not implemented (CATH-65)
 		ctx.RequireArgs(len(call.Arguments), 2, "DOMTokenList.replace")

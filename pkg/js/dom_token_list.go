@@ -2,7 +2,6 @@ package js
 
 import (
 	"fmt"
-	"iter"
 	"slices"
 	"strings"
 
@@ -25,6 +24,9 @@ import (
 // else changes it (DidUpdateAttributeValue, dom_token_list.cc:270); this
 // parses it when it is asked.
 type domTokenList struct {
+	// The list keeps its wrapper, as a blink::ScriptWrappable does, so that
+	// the two are collected with the element.
+	jsbinding.WrapperCache
 	// element is blink::DOMTokenList::element_.
 	element *elementAccessor
 }
@@ -122,13 +124,13 @@ func (l *domTokenList) remove(tokens []string) {
 }
 
 // Toggle is both of blink::DOMTokenList's toggle (dom_token_list.cc:136,
-// :155): force is a bool, or nil where script gave none.
-func (l *domTokenList) Toggle(token string, force any) bool {
+// :155): force is nil where script gave none.
+func (l *domTokenList) Toggle(token string, force *bool) bool {
 	l.checkSyntax("toggle", token)
 	has := l.Contains(token)
-	want, forced := force.(bool)
-	if !forced {
-		want = !has
+	want := !has
+	if force != nil {
+		want = *force
 	}
 	switch {
 	case want && !has:
@@ -173,35 +175,3 @@ func (l *domTokenList) ValueAttr() string {
 func (l *domTokenList) SetValueAttr(value string) { l.element.setAttribute("class", value) }
 
 func (l *domTokenList) String() string { return l.ValueAttr() }
-
-// The generated interface asks for the methods below, and nothing calls them:
-// script's entries, forEach, keys and values are Array.prototype's, which
-// read length and the indices.
-
-func (l *domTokenList) Values() iter.Seq[string] { return slices.Values(l.tokens()) }
-
-func (l *domTokenList) Keys() iter.Seq[uint32] {
-	return func(yield func(uint32) bool) {
-		for i := range l.tokens() {
-			if !yield(uint32(i)) {
-				return
-			}
-		}
-	}
-}
-
-func (l *domTokenList) Entries() iter.Seq2[uint32, string] {
-	return func(yield func(uint32, string) bool) {
-		for i, token := range l.tokens() {
-			if !yield(uint32(i), token) {
-				return
-			}
-		}
-	}
-}
-
-func (l *domTokenList) ForEach(fn func(string, uint32)) {
-	for i, token := range l.tokens() {
-		fn(token, uint32(i))
-	}
-}

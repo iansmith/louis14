@@ -9,7 +9,8 @@ import (
 
 // maxCallStackSize is how deep script's calls may nest. At the limit goja
 // stops the script with a *goja.StackOverflowError, which script cannot catch
-// and which drops the promise jobs of the run: in Chrome it is a RangeError.
+// and which drops the promise jobs of the run: in Chrome it is a RangeError
+// (LOU-1588).
 // So the limit is well above what V8 allows, near 11,000 calls of a small
 // function, and what a page does in Chrome it does here. It is no higher
 // because goja takes a time that grows with the square of the depth to stop

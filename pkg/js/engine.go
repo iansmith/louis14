@@ -22,9 +22,9 @@ import (
 type Engine struct {
 	vm *goja.Runtime
 	// bindings is the generated interfaces of vm (registerBindings). It keeps
-	// each object it has made for script, and with an element's the document
-	// the element is in, for as long as the engine lives: also where Execute
-	// goes on to another document.
+	// each object it wraps for as long as the engine lives, also where Execute
+	// goes on to another document, unless the object's type has a
+	// jsbinding.WrapperCache: one that leads to a document is to have it.
 	bindings *jsbinding.Ctx
 	// eventLoop is the event loop of the page the engine's document is in,
 	// one for the page's top-level document and its frames' (event_loop.go).

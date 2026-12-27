@@ -8,10 +8,7 @@ interface DOMTokenList {
   boolean contains(DOMString token);
   [CEReactions] undefined add(DOMString... tokens);
   [CEReactions] undefined remove(DOMString... tokens);
-  // The IDL has `optional boolean force`. The generator gives the engine an
-  // optional boolean that is not given as false; this spelling accepts the
-  // same calls, and gives it as nil.
-  [CEReactions] boolean toggle(DOMString token, optional (boolean or undefined) force);
+  [CEReactions] boolean toggle(DOMString token, optional boolean force);
   [CEReactions] boolean replace(DOMString token, DOMString newToken);
   boolean supports(DOMString token);
   [CEReactions] stringifier attribute DOMString value;
