@@ -21,6 +21,7 @@ func TestLetterSpacing_PaintedCharacters(t *testing.T) {
 		firstLine = "first-line"
 		smallCaps = "font-variant-caps: small-caps; "
 
+		collapsing = "white-space: normal; "
 		word       = "word-spacing: 5px; "
 		rtl        = "direction: rtl; unicode-bidi: bidi-override; "
 		verticalRL = "writing-mode: vertical-rl; "
@@ -64,6 +65,10 @@ func TestLetterSpacing_PaintedCharacters(t *testing.T) {
 		// preserves white space.
 		{word, "", " ab cd&#9;e", [][2]int{{35, 55}, {65, 85}, {130, 150}, {160, 180}, {280, 300}}},
 
+		// The block does not, only the span: the space has none.
+		{word + collapsing, "", "<span class=pre> AB C</span>", [][2]int{{30, 50}, {60, 80}, {125, 145}}},
+		{smallCaps + word + collapsing, "", "<span class=pre> AB C</span>", [][2]int{{30, 50}, {60, 80}, {125, 145}}},
+
 		// An emphasis mark is over its character, without the spacing, but
 		// in upright text over both.
 		{emphasis, "", "abc", marks},
@@ -78,6 +83,7 @@ func TestLetterSpacing_PaintedCharacters(t *testing.T) {
 	body { margin: 0 }
 	div { position: absolute; top: 0; left: 0; white-space: pre; font: 20px/20px Ahem; letter-spacing: 10px; color: red; `+tt.style+` }
 	.first-line::first-line { text-transform: uppercase }
+	.pre { white-space: pre }
 </style><div class="`+tt.class+`">`+tt.text+`</div>`, 320, 320)
 			if got := colorSpans(img, canvasRed, strings.Contains(tt.style, "writing-mode"), 0, 60); !slices.Equal(got, tt.want) {
 				t.Errorf("painted at %v, want %v", got, tt.want)
@@ -144,5 +150,109 @@ func TestLetterSpacing_EmphasisMarksOfKernedText(t *testing.T) {
 				t.Errorf("marks from %d to %d, want %v", first, last, tt.want)
 			}
 		})
+	}
+}
+
+// Which glyphs have letter-spacing after them is the shape result's to say,
+// also of a text that is painted as a string: none in a run of a cursive
+// script, digits included, and one for a ligature the author keeps. The spans
+// are Chrome 159's.
+func TestLetterSpacing_IsTheShapeResults(t *testing.T) {
+	const (
+		arabic   = "font: 40px/100px Kufi, Serif; direction: rtl; letter-spacing: 20px; "
+		ligature = "font: 40px/100px Serif; font-feature-settings: 'liga' 1; letter-spacing: 10px; "
+		// A first line whose text the transform leaves as it is.
+		firstLine = "first-line"
+		marks     = "color: transparent; text-emphasis: 'I' red; "
+	)
+	arabicGlyphs := [][2]int{{5, 14}, {25, 43}, {49, 128}}
+	ligatureGlyphs := [][2]int{{3, 20}, {35, 72}, {86, 101}, {116, 132}}
+	for _, tt := range []struct {
+		style, class, text string
+		want               [][2]int
+	}{
+		{arabic, "", "سس12", arabicGlyphs},
+		{ligature, "", "office", ligatureGlyphs},
+		{ligature, firstLine, "office", ligatureGlyphs},
+
+		{ligature + marks, "", "officeα", [][2]int{{10, 13}, {35, 38}, {51, 54}, {68, 71}, {92, 95}, {122, 125}, {156, 159}}},
+	} {
+		t.Run(fmt.Sprintf("%s%s/%s", tt.style, tt.class, tt.text), func(t *testing.T) {
+			img := render.RenderPage(t, spacedFacesPage+`<style>div { color: red; `+tt.style+` }</style><div class="`+tt.class+`">`+tt.text+`</div>`, 320, 100)
+			assertSpans(t, colorSpans(img, canvasRed, false, 0, 100), tt.want)
+		})
+	}
+}
+
+// A run of a cursive script that is painted as a string has no letter-spacing
+// either, not even on its digits.
+func TestLetterSpacing_CursiveRunAsString(t *testing.T) {
+	spans := func(style string) [][2]int {
+		img := render.RenderPage(t, spacedFacesPage+`<style>
+	div { font: 40px/100px Kufi, Serif; direction: rtl; color: red; `+style+` }
+</style><div class="first-line">سس12</div>`, 320, 100)
+		return colorSpans(img, canvasRed, false, 0, 100)
+	}
+	if got, want := spans("letter-spacing: 20px"), spans(""); len(want) == 0 || !slices.Equal(got, want) {
+		t.Errorf("painted at %v, without letter-spacing at %v", got, want)
+	}
+}
+
+// Every emphasis mark is half the letter-spacing left of its character's middle,
+// also in a cursive run, whose characters have none. Those of the letters are
+// not where Chrome has them (LOU-1554), so only the digits' are looked at. The
+// spans are Chrome 159's.
+func TestLetterSpacing_EmphasisMarksOfACursiveRun(t *testing.T) {
+	img := render.RenderPage(t, spacedFacesPage+`<style>
+	div { font: 40px/100px Kufi, Serif; direction: rtl; letter-spacing: 20px; color: transparent; text-emphasis: 'I' red }
+</style><div>سس12</div>`, 320, 100)
+	got := colorSpans(img, canvasRed, false, 0, 100)
+	assertSpans(t, got[:min(2, len(got))], [][2]int{{0, 3}, {23, 26}})
+}
+
+// The marks of the characters after a highlight that ends inside a ligature are
+// where they are without it. The spans are Chrome 159's.
+func TestLetterSpacing_EmphasisMarksAfterPartOfALigature(t *testing.T) {
+	for _, kind := range []string{"highlight", "selection"} {
+		t.Run(kind, func(t *testing.T) {
+			doc := render.ParsePage(t, spacedFacesPage+`<style>
+	div { font: 40px/100px Serif; font-feature-settings: 'liga' 1; letter-spacing: 10px; color: transparent; text-emphasis: 'I' red }
+	div::highlight(h), div::selection { color: lime }
+</style><div id="d">officeα</div>`)
+			highlightRange(doc, kind, doc.Root.ElementByID("d").Children[0], 0, 2)
+			img, _ := render.RenderDocument(t, doc, 320, 100, render.WithEditingState())
+			got := slices.DeleteFunc(colorSpans(img, canvasRed, false, 0, 100), func(span [2]int) bool { return span[0] < 51 })
+			assertSpans(t, got, [][2]int{{51, 54}, {68, 71}, {92, 95}, {122, 125}, {156, 159}})
+		})
+	}
+}
+
+// spacedFacesPage starts a page that has the faces Kufi and Serif.
+const spacedFacesPage = `<!DOCTYPE html><meta charset="utf-8"><style>
+	@font-face { font-family: Kufi; src: url(NotoKufiArabic-Regular.ttf) }
+	@font-face { font-family: Serif; src: url(NotoSerif-Regular.ttf) }
+	body { margin: 0 }
+	div { position: absolute; top: 0; left: 0; white-space: pre }
+	.first-line::first-line { text-transform: lowercase }
+</style>`
+
+// assertSpans checks spans (colorSpans) to 2 pixels, and joins those a pixel
+// apart: the rasterizer blends the edges of a glyph that starts at a fraction of
+// a pixel, where Skia moves the glyph to a whole one.
+func assertSpans(t *testing.T, spans, want [][2]int) {
+	t.Helper()
+	var got [][2]int
+	for _, span := range spans {
+		if n := len(got); n > 0 && span[0]-got[n-1][1] <= 1 {
+			got[n-1][1] = span[1]
+			continue
+		}
+		got = append(got, span)
+	}
+	same := slices.EqualFunc(got, want, func(a, b [2]int) bool {
+		return abs(a[0]-b[0]) <= 2 && abs(a[1]-b[1]) <= 2
+	})
+	if !same {
+		t.Errorf("painted at %v, want %v", got, want)
 	}
 }
