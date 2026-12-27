@@ -45,6 +45,23 @@ func TestAspectRatioAutomaticMinSize(t *testing.T) {
 		{"contain-intrinsic-height", "", "width:5px;contain:size;contain-intrinsic-height:12px", "<i></i>", 5, 12},
 		{"percentage child resolves against the ratio's size", "", "width:5px", `<div style="height:200%"></div>`, 5, 10},
 
+		// The content's size takes in the floats a new formatting context
+		// holds, and an end margin that something keeps inside the box
+		// (BlockLayoutAlgorithm::FinishLayout, block_layout_algorithm.cc:
+		// 1287-1357 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		{"float inside", "", "width:5px;display:flow-root", `<i style="float:left"></i>`, 5, 30},
+		{"float after content", "", "width:5px;display:flow-root", `<i style="height:10px"></i><i style="float:left"></i>`, 5, 40},
+		{"float, abspos box", "position:relative", "position:absolute;width:5px", `<i style="float:left"></i>`, 5, 30},
+		{"float, max-height", "", "width:5px;display:flow-root;max-height:10px", `<i style="float:left"></i>`, 5, 10},
+		{"float, min-height 0", "", "width:5px;display:flow-root;min-height:0", `<i style="float:left"></i>`, 5, 5},
+		{"float of the outer formatting context", "", "width:5px", `<i style="float:left"></i>`, 5, 5},
+		{"end margin held by padding", "", "width:5px;padding-bottom:1px", `<i style="margin-bottom:10px"></i>`, 5, 41},
+		{"negative end margin held by a border", "", "width:5px;border-bottom:1px solid", `<i style="margin-bottom:-10px"></i>`, 5, 21},
+		{"negative end margin larger than the content", "", "width:5px;padding-bottom:1px", `<i style="margin-bottom:-40px"></i>`, 5, 6},
+		{"end margin held by clearance", "", "width:5px", `<i></i><i style="float:left"></i><div style="clear:left;margin-bottom:10px"></div>`, 5, 70},
+		{"end margin that leaves the box", "", "width:5px", `<i style="margin-bottom:10px"></i>`, 5, 30},
+		{"end margin held by padding, min-height 0", "", "width:5px;padding-bottom:1px;min-height:0", `<i style="margin-bottom:10px"></i>`, 5, 6},
+
 		// The inline axis: the height is set, the width comes from the ratio.
 		{"inline", "", "height:5px", "<i></i>", 20, 5},
 		{"inline, overflow hidden", "", "height:5px;overflow:hidden", "<i></i>", 5, 5},
@@ -117,6 +134,12 @@ func TestAspectRatioAutomaticMinSizeFragmented(t *testing.T) {
 		{"ratio's size breaks too", "width:30px", c50, "0,0 30x20 | 100,0 30x20 | 200,0 30x10", "200,10 100x3"},
 		{"overflow clip", "overflow:clip", c50, "0,0 5x20 | 100,0 5x20 | 200,0 5x10", "200,10 100x3"},
 		{"max-height", "max-height:30px", c50, "0,0 5x20 | 100,0 5x10 | 200,0 5x0", "100,10 100x3"},
+		{"border-box max-height", "box-sizing:border-box;padding:2px 3px;max-height:30px", c50, "0,0 6x20 | 100,0 6x10 | 200,0 6x0", "100,10 100x3"},
+		{"border-box max-height, cloned padding", "box-sizing:border-box;padding:2px 3px;max-height:30px;box-decoration-break:clone", c50, "0,0 6x20 | 100,0 6x10 | 200,0 6x0", "100,10 100x3"},
+		{"border-box max-height below the ratio's size, cloned padding", "box-sizing:border-box;padding:2px 3px;width:40px;max-height:30px;box-decoration-break:clone", c50, "0,0 40x20 | 100,0 40x10 | 200,0 40x0", "100,10 100x3"},
+		{"border-box max-height min-content", "box-sizing:border-box;padding:2px 3px;width:30px;max-height:min-content", c50, "0,0 30x20 | 100,0 30x10 | 200,0 30x0", "100,10 100x3"},
+		{"float", "display:flow-root", `<div style="float:left;width:4px;height:50px"></div>`, "0,0 5x20 | 100,0 5x20 | 200,0 5x10", "200,10 100x3"},
+		{"end margin held by padding", "padding-bottom:1px", `<div style="height:30px;margin-bottom:5px"></div>`, "0,0 5x20 | 100,0 5x16", "100,16 100x3"},
 		// No automatic minimum.
 		{"height set", "height:5px", c50, "0,0 5x5 | 100,0 5x0 | 200,0 5x0", "0,5 100x3"},
 		{"min-height 0", "min-height:0", c50, "0,0 5x5 | 100,0 5x0 | 200,0 5x0", "0,5 100x3"},
