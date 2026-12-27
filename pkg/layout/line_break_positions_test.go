@@ -77,36 +77,28 @@ func visualText(b *Box) string {
 }
 
 // linePositions returns the size of m and the positions of the characters in
-// it, in the notation of linePositionCase. Each character is 10 wide, but a tab
-// goes to its next stop from the start of the line's first text.
+// it, in the notation of linePositionCase: a character has its position before it
+// if it is not right after the glyph before it and the letter-spacing.
 func linePositions(m *Box) string {
 	type char struct {
-		x, y float64
-		r    rune
+		// next is where the next character of the text is.
+		x, y, next float64
+		text       string
 	}
 	var chars []char
-	boxes := collectTextBoxes(m, nil)
-	lineStarts := map[float64]float64{}
-	for _, b := range boxes {
-		if start, ok := lineStarts[b.Y]; !ok || b.X < start {
-			lineStarts[b.Y] = b.X
-		}
-	}
-	for _, b := range boxes {
-		x := b.X
-		for _, r := range strings.ReplaceAll(visualText(b), rightToLeftMark, "") {
-			if !strings.ContainsRune(" \t\n\u00A0\u3000", r) {
-				chars = append(chars, char{math.Round(x), math.Round(b.Y), r})
+	for _, b := range collectTextBoxes(m, nil) {
+		characters := charactersOf(b, false)
+		for i, c := range characters {
+			if strings.ContainsAny(c.text, " \t\n\u00A0\u3000"+rightToLeftMark) {
+				continue
 			}
-			advance := 10.0
-			if r == '\t' {
-				stop, isLength := b.Style.GetTabSize()
-				if !isLength {
-					stop *= 10
-				}
-				advance = stop - math.Mod(x-lineStarts[b.Y], stop)
+			x := b.X + c.start + c.before
+			next := x + c.glyph
+			if i+1 < len(characters) && c.glyph > 0 {
+				next += b.Style.GetLetterSpacing()
 			}
-			x += advance
+			valid := string([]rune(c.text)) // U+FFFD for each invalid byte
+			chars = append(chars, char{math.Round(x), math.Round(b.Y), math.Round(next), valid})
 		}
 	}
 	slices.SortStableFunc(chars, func(a, b char) int {
@@ -119,13 +111,10 @@ func linePositions(m *Box) string {
 		if startsLine {
 			fmt.Fprintf(&s, " |%g:", c.y)
 		}
-		if startsLine || c.x != chars[i-1].x+10 {
+		if startsLine || c.x != chars[i-1].next {
 			fmt.Fprintf(&s, "@%g", c.x)
 		}
-		if c.r == '\u2010' {
-			c.r = '~'
-		}
-		s.WriteRune(c.r)
+		s.WriteString(strings.ReplaceAll(c.text, "\u2010", "~"))
 	}
 	for _, q := range markedBoxes(m) {
 		s.WriteString(q)
@@ -496,7 +485,7 @@ func TestSoftHyphenAtTextEnd(t *testing.T) {
 // feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
 func TestMinContentWordsBesideEmptyText(t *testing.T) {
 	checkLinePositions(t, []linePositionCase{
-		{"min-content", "", `<n>&zwnj;</>XX YYY<br>X`, "30x30 |0:@0\u200c@0XX |10:@0YYY |20:@0X"},
+		{"min-content", "", `<n>&zwnj;</>XX YYY<br>X`, "30x30 |0:@0\u200cXX |10:@0YYY |20:@0X"},
 	})
 }
 

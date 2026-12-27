@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	textpkg "louis14/pkg/text"
+
 	xbidi "golang.org/x/text/unicode/bidi"
 )
 
@@ -77,7 +79,7 @@ func resolveBidiParagraphs(itemsData *InlineItemsData, baseLevelFn func(content 
 		runes = append(runes, original[next:at]...)
 		next = at
 		neutrals = append(neutrals, neutral{item, len(runes)})
-		runes = append(runes, objectReplacementCharacter)
+		runes = append(runes, textpkg.ObjectReplacementCharacter)
 	}
 	if len(neutrals) > 0 {
 		runes = append(runes, original[next:]...)

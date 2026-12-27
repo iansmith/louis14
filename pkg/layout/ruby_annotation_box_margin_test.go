@@ -34,13 +34,13 @@ func TestRubyAnnotationBoxMargins(t *testing.T) {
 		want       map[string]fragRect
 	}{
 		{"over", column("", "margin:10px"), map[string]fragRect{
-			"c": {0, 0, 400, 44}, "t": {10, 10, 8, 8}, "b": {6, 28, 16, 16},
+			"c": {0, 0, 400, 44}, "t": {10, 10, 8, 8}, "b": {0, 28, 28, 16},
 		}},
 		{"over, line-over margin", column("", "margin-top:10px"), map[string]fragRect{
-			"c": {0, 0, 400, 34}, "t": {4, 10, 8, 8}, "b": {0, 18, 16, 16},
+			"c": {0, 0, 400, 34}, "t": {0, 10, 16, 8}, "b": {0, 18, 16, 16},
 		}},
 		{"over, line-under margin", column("", "margin-bottom:10px"), map[string]fragRect{
-			"c": {0, 0, 400, 34}, "t": {4, 0, 8, 8}, "b": {0, 18, 16, 16},
+			"c": {0, 0, 400, 34}, "t": {0, 0, 16, 8}, "b": {0, 18, 16, 16},
 		}},
 		// Padding alone also makes the box the ruby line's metrics, with
 		// margins of zero. The box's own rect is not pinned: louis14's
@@ -49,10 +49,10 @@ func TestRubyAnnotationBoxMargins(t *testing.T) {
 			"c": {0, 0, 400, 34}, "b": {0, 18, 16, 16},
 		}},
 		{"under", column("ruby-position:under", "margin:10px"), map[string]fragRect{
-			"c": {0, 0, 400, 44}, "b": {6, 0, 16, 16}, "t": {10, 26, 8, 8},
+			"c": {0, 0, 400, 44}, "b": {0, 0, 28, 16}, "t": {10, 26, 8, 8},
 		}},
 		{"vertical-lr", `<div id="v" style="writing-mode:vertical-lr;height:100px">` + column("", "margin:10px") + `</div>`, map[string]fragRect{
-			"v": {0, 0, 44, 100}, "b": {0, 6, 16, 16}, "t": {26, 10, 8, 8},
+			"v": {0, 0, 44, 100}, "b": {0, 0, 16, 28}, "t": {26, 10, 8, 8},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { expectRubyRects(t, tc.body, tc.want) })
@@ -71,6 +71,6 @@ func TestRubyAnnotationBoxMargins(t *testing.T) {
 func TestRubyAnnotationEmHeight_VerticalLROddSize(t *testing.T) {
 	expectRubyRects(t, `<div id="v" style="writing-mode:vertical-lr;height:100px;font:10px Ahem">`+
 		`<ruby><span id="b">X</span><rt id="t">X</rt></ruby></div>`, map[string]fragRect{
-		"v": {0, 0, 15, 100}, "b": {0, 0, 10, 10}, "t": {10, 2.5, 5, 5},
+		"v": {0, 0, 15, 100}, "b": {0, 0, 10, 10}, "t": {10, 0, 5, 10},
 	})
 }

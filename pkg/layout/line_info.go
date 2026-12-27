@@ -49,6 +49,13 @@ type LineInfo struct {
 	// (LineInfo::EndOffsetForJustify, core/layout/inline/line_info.h:221 @
 	// a9f50e52, :215 @ feb46ee8).
 	endOffsetForJustify int
+	// endTextOffset is where in the text a ruby base or annotation line ends:
+	// the start of the item after it (LineInfo::EndTextOffset, core/layout/
+	// inline/line_info.cc:210-218 @ feb46ee8). Set by CreateSubLineInfo.
+	endTextOffset int
+	// isJustified is set on a line that text-align: justify widened to its box
+	// (ApplyJustification); it is at the line-left edge of the box.
+	isJustified bool
 
 	// LineStyle is the style a ruby base or ruby text line is aligned with:
 	// blink::LineInfo::line_style_ as LineBreaker::AddRubyColumnResult
@@ -140,8 +147,64 @@ func (line *LineInfo) GetTextAlign() string {
 
 // textStart returns the offset the line's first result starts at.
 func (line *LineInfo) textStart() int {
-	if first := &line.Results[0]; first.Item.hasTextFragment() {
-		return first.TextStart
+	start, _ := line.Results[0].textRange()
+	return start
+}
+
+// isInflowContent reports whether item is one InflowStartOffset and
+// InflowEndOffset stop at.
+func (item *InlineItem) isInflowContent() bool {
+	return item.Type == InlineItemText || item.Type == InlineItemControl || item.Type == InlineItemAtomicInline
+}
+
+// textRange is the part of the text content r is.
+func (r *InlineItemResult) textRange() (start, end int) {
+	if r.Item.hasTextFragment() {
+		return r.TextStart, r.TextEnd
 	}
-	return line.Results[0].Item.StartOffset
+	return r.Item.StartOffset, r.Item.EndOffset
+}
+
+// inflowStartOffset is where the first in-flow content of the line starts in
+// the text; ok is false for a line without any (LineInfo::InflowStartOffset,
+// core/layout/inline/line_info.cc:181-198 @ feb46ee8, which returns the end of
+// the line then).
+func (line *LineInfo) inflowStartOffset() (offset int, ok bool) {
+	for i := range line.Results {
+		r := &line.Results[i]
+		if r.Item.isInflowContent() && r.Item.StartOffset < r.Item.EndOffset {
+			offset, _ = r.textRange()
+			return offset, true
+		}
+		if r.RubyColumn != nil {
+			if offset, ok := r.RubyColumn.BaseLine.inflowStartOffset(); ok {
+				return offset, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// inflowEndOffset is where the last in-flow content of the line ends in the
+// text, before a forced line break if skipForcedBreak; ok is false for a line
+// without any (LineInfo::InflowEndOffsetInternal, core/layout/inline/
+// line_info.cc:220-246 @ feb46ee8, which returns the start of the line then).
+func (line *LineInfo) inflowEndOffset(skipForcedBreak bool) (offset int, ok bool) {
+	for i := len(line.Results) - 1; i >= 0; i-- {
+		r := &line.Results[i]
+		if skipForcedBreak && (r.Item.TextType == TextItemForcedLineBreak || r.Item.Type == InlineItemText && r.Item.StartOffset == r.Item.EndOffset) {
+			continue
+		}
+		if r.Item.isInflowContent() {
+			_, offset = r.textRange()
+			return offset, true
+		}
+		if r.RubyColumn != nil {
+			base := r.RubyColumn.BaseLine
+			if offset, ok := base.inflowEndOffset(skipForcedBreak); ok && offset != base.textStart() {
+				return offset, true
+			}
+		}
+	}
+	return 0, false
 }

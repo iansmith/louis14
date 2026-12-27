@@ -406,10 +406,7 @@ func (tb *TableBorders) getCellBorders(row, column, rowspan, colspan int) Logica
 		s.BlockStart = max(s.BlockStart, width(startEdge))
 		s.BlockEnd = max(s.BlockEnd, width(startEdge+rowspan*tb.edgesPerRow))
 	}
-	// Halved as LayoutUnit /= 2 does, through its float constructor,
-	// which truncates (layout_unit.h:125-128, :795-798): a whole-pixel
-	// edge splits exactly.
-	half := func(w float64) float64 { return layoutunit.FromFloat64Trunc(w / 2).Float64() }
+	// A whole-pixel edge splits exactly.
 	s.BlockStart = half(s.BlockStart)
 	s.BlockEnd = half(s.BlockEnd)
 	s.InlineStart = half(s.InlineStart)

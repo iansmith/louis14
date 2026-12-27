@@ -87,10 +87,11 @@ func TestNestedRuby_ColumnInBaseIsEmitted(t *testing.T) {
 			if xx.Y != zz.Y {
 				t.Errorf("inner annotation at y %v, want %v, that of a ruby that is not nested", xx.Y, zz.Y)
 			}
-			// Each line of a column is centred in it: 16px of base and of
-			// inner annotation, 8px of outer annotation.
-			if d.X != 0 || xx.X != 0 || y.X != 4 {
-				t.Errorf("d, xx and y at x %v, %v and %v, want 0, 0 and 4", d.X, xx.X, y.X)
+			// Each line of a column is as wide as it: 16px of base and of
+			// inner annotation, 8px of outer annotation that is centred, whose
+			// text has the insets with it (applyLeftAndRightExpansion).
+			if d.X != 0 || xx.X != 0 || y.X != 0 || y.Width != 16 {
+				t.Errorf("d, xx and y at x %v, %v and %v, want 0, and y %v wide, want 16", d.X, xx.X, y.X, y.Width)
 			}
 		})
 	}
@@ -122,9 +123,9 @@ func TestNestedRuby_ColumnInRubyTextIsEmitted(t *testing.T) {
 			}
 			// The column starts after "p" (16px); its annotation, 8px of
 			// "a" and 8px of "q", is centred over 32px of base, and "b"
-			// (4px) over "a".
-			if a.X != 24 || q.X != 32 || b.X != 26 {
-				t.Errorf("a, q and b at x %v, %v and %v, want 24, 32 and 26", a.X, q.X, b.X)
+			// (4px) over "a". The texts have the insets with them.
+			if a.X != 16 || q.X != 32 || b.X != 16 {
+				t.Errorf("a, q and b at x %v, %v and %v, want 16, 32 and 16", a.X, q.X, b.X)
 			}
 		})
 	}

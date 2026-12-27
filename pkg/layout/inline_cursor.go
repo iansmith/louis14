@@ -176,7 +176,7 @@ func (c *lineCursor) addLeaf(r *InlineItemResult, list int) {
 		}
 		return
 	}
-	// The pieces of justified or mixed-orientation text are one fragment item
+	// The pieces of mixed-orientation text are one fragment item
 	// in Blink.
 	slices.SortStableFunc(placed, func(a, b placedFragment) int { return cmp.Compare(a.inlineOffset, b.inlineOffset) })
 	// A soft hyphen is not drawn, but it is text of the item.

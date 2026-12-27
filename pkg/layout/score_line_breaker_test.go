@@ -88,9 +88,8 @@ func TestScoredLines(t *testing.T) {
 		{"80px", "line-break:anywhere", `a ccc bb <b style="border:solid;border-width:0 4px"><b style="margin-right:7px">ccc</b></b>`, "80x20 |0:@0a@20ccc@60b |10:@0b@24ccc"},
 		{"100px", "", `a a a a <i><span style="white-space:nowrap">dddd cc</span> a eeeee</i>`, "100x30 |0:@0a@20a@40a@60a |10:@0dddd@50cc@80a |20:@0eeeee"},
 		// What a space between letters adds at the end of a line does not count.
-		// (It does not show in the places of the words here.)
-		{"80px", "letter-spacing:1px", `bb dddd <span style="padding:0 5px">gg-hh</span> dddd`, "80x30 |0:@0bb@30dddd |10:@5gg-hh |20:@0dddd"},
-		{"130px", "letter-spacing:1px", "ccc eeeee bb ccc bb bb dddd dddd bb a a a", "130x50 |0:@0ccc@40eeeee |10:@0bb@30ccc@70bb |20:@0bb@30dddd |30:@0dddd@50bb |40:@0a@20a@40a"},
+		{"80px", "letter-spacing:1px", `bb dddd <span style="padding:0 5px">gg-hh</span> dddd`, "80x30 |0:@0bb@33dddd |10:@5gg-hh |20:@0dddd"},
+		{"130px", "letter-spacing:1px", "ccc eeeee bb ccc bb bb dddd dddd bb a a a", "130x50 |0:@0ccc@44eeeee |10:@0bb@33ccc@77bb |20:@0bb@33dddd |30:@0dddd@55bb |40:@0a@22a@44a"},
 		// Spaces that hang, and a wrap in words that no line needs.
 		{"100px", "white-space:pre-wrap", scoredText, scoredLines},
 		{"100px", "white-space:pre-wrap", "ccc bb  a ccc   a dddd  dddd", "100x30 |0:@0ccc@40bb@80a |10:@0ccc@60a |20:@0dddd@60dddd"},
