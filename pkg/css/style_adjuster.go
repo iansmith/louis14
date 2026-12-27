@@ -186,7 +186,7 @@ func AdjustComputedStyle(element *html.Node, style, layoutParentStyle *Style) {
 // is, and gives it, as a ::backdrop's, an absolute position unless it has a
 // fixed one, and a box if it is display: contents. An element is rendered in
 // the top layer when it is in it and its overlay is auto; the document element
-// never is. Mirrors StyleAdjuster::AdjustComputedStyle
+// then keeps its style. Mirrors StyleAdjuster::AdjustComputedStyle
 // (core/css/resolver/style_adjuster.cc:1135-1172 @
 // feb46ee808abee961e9321277b70b55697d3f8ad) and
 // ComputedStyle::IsRenderedInTopLayer (core/style/computed_style.cc:3018 @ the
@@ -195,11 +195,11 @@ func AdjustComputedStyle(element *html.Node, style, layoutParentStyle *Style) {
 func adjustStyleForTopLayer(element *html.Node, style *Style) {
 	if element != nil {
 		style.topLayerElement = nil
-		if element.IsInTopLayer() && style.Properties["overlay"] == overlayAuto && !isDocumentElement(element) {
+		if element.IsInTopLayer() && style.Properties["overlay"] == overlayAuto {
 			style.topLayerElement = element
 		}
 	}
-	if !style.IsRenderedInTopLayer() || style.GetDisplay() == DisplayNone {
+	if !style.IsRenderedInTopLayer() || isDocumentElement(element) || style.GetDisplay() == DisplayNone {
 		return
 	}
 	if !style.HasOutOfFlowPosition() {

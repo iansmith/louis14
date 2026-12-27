@@ -90,6 +90,9 @@ func (b *LayoutTreeBuilder) BuildLayoutTree(root *html.Node) *LayoutInputNode {
 	}
 	b.topLayer = make(map[*html.Node]*LayoutInputNode)
 	tree := b.buildNode(root)
+	// The document element stays the first child of the LayoutView in the top
+	// layer too.
+	b.updateBackdrop(root, b.styles[root], nil)
 	tree.topLayerChildren = b.topLayerInOrder(root)
 	for _, child := range tree.topLayerChildren {
 		child.topLayerDocumentElement = tree
@@ -1409,11 +1412,10 @@ func (b *LayoutTreeBuilder) appendElementWithSiblingPseudoElements(nodes []*Layo
 	}
 	if box := b.buildNode(child); inTopLayer {
 		b.topLayer[child] = box
-		b.createBackdrop(child, childStyle, layoutParentStyle)
 	} else {
-		child.ClearPseudoElement(html.PseudoIDBackdrop)
 		nodes = append(nodes, box)
 	}
+	b.updateBackdrop(child, childStyle, layoutParentStyle)
 	if b.hasScrollButtonRules && css.HasScrollButtonStyle(child, b.stylesheets, b.viewportWidth, b.viewportHeight) {
 		for _, button := range css.ScrollButtonPseudoElements {
 			nodes = append(nodes, unboxPseudoIfContents(b.createPseudoElement(child, childStyle, layoutParentStyle, button))...)
@@ -1433,9 +1435,11 @@ func appendNode(nodes []*LayoutInputNode, node *LayoutInputNode) []*LayoutInputN
 	return append(nodes, node)
 }
 
-// createBackdrop creates the box of the ::backdrop of node, an element rendered
-// in the top layer, puts it there too and its pseudo-element in the document's
-// list right before node, unless it is display: none
+// updateBackdrop creates the box of the ::backdrop of node, puts it in the top
+// layer and its pseudo-element in the document's list right before node. Only an
+// element with a box rendered in the top layer has one
+// (Element::CanGeneratePseudoElement, core/dom/element.cc:11900-11917 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and not when it is display: none
 // (Element::AttachSucceedingPseudoElements, core/dom/element.cc:4899-4909,
 // Element::SetAssociatedPseudoElement, :11413-11428 @
 // feb46ee808abee961e9321277b70b55697d3f8ad;
@@ -1444,7 +1448,11 @@ func appendNode(nodes []*LayoutInputNode, node *LayoutInputNode) []*LayoutInputN
 // none, and a list item has no ::marker (LayoutObject::
 // CreateBlockFlowOrListItem, core/layout/layout_object.cc:446-459 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (b *LayoutTreeBuilder) createBackdrop(node *html.Node, style, layoutParentStyle *css.Style) {
+func (b *LayoutTreeBuilder) updateBackdrop(node *html.Node, style, layoutParentStyle *css.Style) {
+	if !style.IsRenderedInTopLayer() || style.GetDisplay() == css.DisplayNone {
+		node.ClearPseudoElement(html.PseudoIDBackdrop)
+		return
+	}
 	pseudoStyle := css.ComputePseudoElementStyle(
 		node, html.PseudoIDBackdrop, b.stylesheets,
 		b.viewportWidth, b.viewportHeight, style,

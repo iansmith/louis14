@@ -2371,9 +2371,11 @@ func newLayoutViewLayer(rootLayer *PaintLayer) *PaintLayer {
 // isInTopLayer mirrors LayoutObject::IsInTopOrViewTransitionLayer
 // (core/layout/layout_object.cc:790 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), without view transitions. Text has
-// the style of its element, but is in no top layer itself.
+// the style of its element, but is in no top layer itself. A document element
+// there is not counted: it is painted first in its view in any case
+// (newLayoutViewLayer).
 func isInTopLayer(box *layout.Box) bool {
-	return box.LayoutNode != nil && box.Style != nil && box.Style.IsRenderedInTopLayer()
+	return box.Style.IsRenderedInTopLayer() && box.LayoutNode != nil && !box.LayoutNode.IsDocumentElement()
 }
 
 // containerBox returns the box that contains box: its parent, but for a child
