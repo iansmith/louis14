@@ -292,6 +292,35 @@ func TestGapResolutionAlignmentAndChildBlockSizes(t *testing.T) {
 	}
 }
 
+// An available size of 0 is a percentage base like any other, so the length in
+// a calc() or max() gap stays (ClampIndefiniteToZero in CalculateGutterSize,
+// grid_track_sizing_algorithm.cc:156-176, and ResolveColumnGapLength,
+// length_utils.cc:1348-1366 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// The expected positions are Chrome 159's. max() and min() are wrapped in
+// calc() because isValidGapValue drops a bare one that holds a percentage.
+func TestGapAtZeroAvailableSize(t *testing.T) {
+	const columns = "display:grid; width:0; grid-template-columns:0px 0px; column-gap:"
+	for _, tc := range []struct {
+		name, style string
+		x, y        float64 // the second item's position
+	}{
+		{"grid calc()", columns + "calc(10% + 4px)", 4, 0},
+		{"grid max()", columns + "calc(max(10%, 4px))", 4, 0},
+		{"grid min()", columns + "calc(min(10%, 4px))", 0, 0},
+		{"grid percentage", columns + "10%", 0, 0},
+		{"grid rows", "display:grid; height:0; grid-template-rows:0px 0px; row-gap:calc(10% + 4px)", 0, 4},
+		{"flex row", "display:flex; width:0; column-gap:calc(10% + 4px)", 4, 0},
+		{"flex column", "display:flex; flex-direction:column; height:0; row-gap:calc(10% + 4px)", 0, 4},
+		{"multicol", "width:0; columns:2; column-fill:auto; height:10px; column-gap:calc(10% + 4px)", 4, 0},
+	} {
+		fl := layoutFallbackHTML(t, `<!DOCTYPE html><body style="margin:0; font-size:0"><div style="`+tc.style+`">`+
+			`<div style="height:10px"></div><div id=b style="height:10px"></div></div></body>`, nil)
+		if b := findBox(fl.root, byID("b")); b == nil || b.X != tc.x || b.Y != tc.y {
+			t.Errorf("%s: #b %s, want at (%v,%v)", tc.name, boxDims(b), tc.x, tc.y)
+		}
+	}
+}
+
 // An item that is not laid out again keeps the layout its row was measured
 // from: nothing in it stays sized to the whole grid. A fieldset's anonymous
 // content box is handed the fieldset's percentage size, block children
