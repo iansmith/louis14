@@ -19,6 +19,10 @@ func TestImageDocument_URL(t *testing.T) {
 		{"dir/a:b.png", "a:b.png (3×2)"},
 		{"/root/a.png", "a.png (3×2)"},
 		{"http://example.test:8000/p/a%20b.png", "a b.png (3×2)"},
+		// A name that is not UTF-8 once decoded reads as Latin-1, all of it.
+		{"caf%C3%A9.png", "café.png (3×2)"},
+		{"caf%E9.png", "café.png (3×2)"},
+		{"%C3%A9%E9.png", "Ã©é.png (3×2)"},
 		{"http://example.test:8000/p/pictures/", "pictures (3×2)"},
 		{"http://example.test:8000/", "example.test (3×2)"},
 		{"data:image/png;base64,AAAA", "png;base64,AAAA (3×2)"},
