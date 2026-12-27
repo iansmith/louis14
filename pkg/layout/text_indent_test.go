@@ -56,8 +56,16 @@ func TestTextIndentOfEachLine(t *testing.T) {
 		// A block-in-inline ends its line with a forced break.
 		{"80px", "text-indent:10px each-line", `<span><div>X</div>X</span>`, "80x20 |0:@10X |10:@10X"},
 		{"80px", "text-indent:10px hanging", `X<div>X</div>X<br>X`, "80x40 |0:@0X |10:@0X |20:@10X |30:@10X"},
+		// An indent that leaves no room beside a float moves its line below
+		// it, where it is still the line after the forced break.
+		{"80px", "text-indent:40px each-line", `a<br>` + wideFloat + `xx xx<br>xxxx`, "80x55 |0:@40a |25:@40xx |35:@0xx |45:@40xxxx"},
+		{"80px", "text-indent:40px hanging", `a<br>` + wideFloat + `xx xx<br>xxxx`, "80x55 |0:@0a |25:@40xx |35:@40xx |45:@40xxxx"},
+		{"80px", "text-indent:40px each-line", `a<br>` + wideFloat + `<br>xx`, "80x45 |0:@40a |35:@40xx"},
 	})
 }
+
+// wideFloat leaves 10px beside it in an 80px block.
+var wideFloat = leftFloat(70, 15)
 
 // TestTextIndentOfAnonymousBlocks checks which anonymous blocks hold a first
 // formatted line (Blink LayoutBlockFlow::CanContainFirstFormattedLine,

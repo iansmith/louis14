@@ -1127,6 +1127,51 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			return lineInlineOffset + offsetForTextAlign
 		}
 
+		// CSS 2.1 §9.5: a line that overflows beside floats is broken again
+		// at the next opportunity, where it may have more room
+		// (InlineLayoutAlgorithm::Layout, inline/inline_layout_algorithm.cc:
+		// 1330-1361 @ a9f50e52, :1343-1374 @ feb46ee8). The opportunities
+		// are those beside the floats that start the line, which Blink
+		// positions first (PositionLeadingFloats); the line overflows the
+		// room left by all the floats on it, as LineBreaker.
+		// availableWidthToFit measures it. A float that starts the line and
+		// did not fit at its top may reach into it: the line moves on from
+		// an opportunity it is taller than, too (:1470-1477 @ feb46ee8).
+		// Empty lines are taken only after this, as in Blink: a line of nothing
+		// but floats, where a text-indent leaves no room beside them, moves
+		// down too.
+		current := passOpportunity
+		next := func() (lineOpportunity, bool) {
+			return opportunities.next(leadingSpace, current)
+		}
+		if len(line.Results) > 0 {
+			if current.blockEnd == current.blockStart {
+				current, _ = next()
+				if current.blockStart != passOpportunity.blockStart ||
+					// A line of a decided end stays in an opportunity too narrow
+					// for it, whose edge can be that of a float further down.
+					len(strategy.points) > 0 && current.inlineStart != finalOpportunity.inlineStart {
+					// Blink breaks the line only now, in its first opportunity.
+					strategy.isFirstUsed = false
+					retry(current)
+					continue
+				}
+			}
+			if containerWraps && line.HasOverflow && current.inlineSize() < contentInlineSize {
+				if o, ok := next(); ok {
+					if lb.afterLeadingFloats {
+						// In Blink the line is all of the floats before it, which
+						// it can break after, and so the first one is created.
+						strategy.didCreateLine()
+					}
+					retry(o)
+					continue
+				}
+				// The last opportunity: "Just let the line to overflow in
+				// that case."
+			}
+		}
+
 		// CSS 2.1 §9.4.2: a line that holds no in-flow content is an empty
 		// line. Its line box has the box fragments of the inline boxes on
 		// it and nothing else, and it takes no space: it is no first line,
@@ -1199,65 +1244,24 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			applyFirstLineStyles(&line, bla.node.FirstLineStyle, bla.style, openInlineStack, fonts)
 		}
 
-		// CSS 2.1 §9.5: a line that overflows beside floats is broken again
-		// at the next opportunity, where it may have more room
-		// (InlineLayoutAlgorithm::Layout, inline/inline_layout_algorithm.cc:
-		// 1330-1361 @ a9f50e52, :1343-1374 @ feb46ee8). The opportunities
-		// are those beside the floats that start the line, which Blink
-		// positions first (PositionLeadingFloats); the line overflows the
-		// room left by all the floats on it, as LineBreaker.
-		// availableWidthToFit measures it. A float that starts the line and
-		// did not fit at its top may reach into it: the line moves on from
-		// an opportunity it is taller than, too (:1470-1477 @ feb46ee8).
-		if len(line.Results) > 0 {
-			current := passOpportunity
-			next := func() (lineOpportunity, bool) {
-				return opportunities.next(leadingSpace, current)
+		if applyTextFit && !bla.isMeasuringTextFit {
+			LineFitter{bla.style.GetTextFit(), itemsData, &line, alignOpportunity.inlineSize(), lb.appliedTextIndent}.Fit(perBlockScale)
+		}
+		if !math.IsInf(current.blockEnd, 1) {
+			lineStyle := bla.style
+			if isFirstLine && bla.node.FirstLineStyle != nil {
+				lineStyle = mergeFirstLineStyle(bla.style, bla.node.FirstLineStyle, fonts)
 			}
-			if current.blockEnd == current.blockStart {
-				current, _ = next()
-				if current.blockStart != passOpportunity.blockStart ||
-					// A line of a decided end stays in an opportunity too narrow
-					// for it, whose edge can be that of a float further down.
-					len(strategy.points) > 0 && current.inlineStart != finalOpportunity.inlineStart {
-					// Blink breaks the line only now, in its first opportunity.
-					strategy.isFirstUsed = false
-					retry(current)
-					continue
-				}
-			}
-			if containerWraps && line.HasOverflow && current.inlineSize() < contentInlineSize {
+			centralBaseline := wdm.UsesCentralBaselineWithStyle(bla.style)
+			ascent, descent, baselineShifts := computeLineMetricsEx(&line, wdm, fonts, centralBaseline, lineStyle, openInlineStack, bla.containerBuilder.ChildAvailableSize().InlineSize)
+			// "Also include the ruby annotations so that they don't
+			// intersect with any floats" (:1399-1420 @ a9f50e52,
+			// :1412-1433 @ feb46ee8).
+			growLineForAnnotations(&line, wdm, fonts, centralBaseline, baselineShifts, &ascent, &descent)
+			if layoutunit.FromFloat64Round(ascent+descent).Float64() > layoutunit.FromFloat64Round(current.blockEnd-current.blockStart).Float64() {
 				if o, ok := next(); ok {
-					if lb.afterLeadingFloats {
-						// In Blink the line is all of the floats before it, which
-						// it can break after, and so the first one is created.
-						strategy.didCreateLine()
-					}
 					retry(o)
 					continue
-				}
-				// The last opportunity: "Just let the line to overflow in
-				// that case."
-			}
-			if applyTextFit && !bla.isMeasuringTextFit {
-				LineFitter{bla.style.GetTextFit(), itemsData, &line, alignOpportunity.inlineSize(), lb.appliedTextIndent}.Fit(perBlockScale)
-			}
-			if !math.IsInf(current.blockEnd, 1) {
-				lineStyle := bla.style
-				if isFirstLine && bla.node.FirstLineStyle != nil {
-					lineStyle = mergeFirstLineStyle(bla.style, bla.node.FirstLineStyle, fonts)
-				}
-				centralBaseline := wdm.UsesCentralBaselineWithStyle(bla.style)
-				ascent, descent, baselineShifts := computeLineMetricsEx(&line, wdm, fonts, centralBaseline, lineStyle, openInlineStack, bla.containerBuilder.ChildAvailableSize().InlineSize)
-				// "Also include the ruby annotations so that they don't
-				// intersect with any floats" (:1399-1420 @ a9f50e52,
-				// :1412-1433 @ feb46ee8).
-				growLineForAnnotations(&line, wdm, fonts, centralBaseline, baselineShifts, &ascent, &descent)
-				if layoutunit.FromFloat64Round(ascent+descent).Float64() > layoutunit.FromFloat64Round(current.blockEnd-current.blockStart).Float64() {
-					if o, ok := next(); ok {
-						retry(o)
-						continue
-					}
 				}
 			}
 		}
