@@ -61,9 +61,17 @@ type typeface struct {
 	// avgCharWidth is OS/2's xAvgCharWidth, and xMin and xMax are head's, in
 	// font units: Font.CharWidths. 0 without the table.
 	avgCharWidth, xMin, xMax int
+	// underline is the post table's, nil when the font has none.
+	underline *underlineUnits
 	// varied is the font at a variation position, for a typeface makeClone
 	// made; nil for any other.
 	varied *variedFace
+}
+
+// underlineUnits are a post table's underlinePosition, positive above the
+// baseline, and underlineThickness, in font units.
+type underlineUnits struct {
+	position, thickness int
 }
 
 // variedFace is a variable font at a position. go-text's face keeps what it
@@ -142,6 +150,7 @@ func (t *typeface) parse(data []byte) {
 	if len(head) >= headXMaxOffset+2 {
 		t.xMin, t.xMax = i16(head, headXMinOffset), i16(head, headXMaxOffset)
 	}
+	t.underline = postUnderline(get(tagPost))
 	if t.axes = getVariationAxes(ld); len(t.axes) > 0 {
 		t.variable = newVariableFont(ld)
 		t.mvar, _, _ = tables.ParseMVAR(get(tagMVAR))
@@ -168,9 +177,9 @@ func newVariableFont(ld *opentype.Loader) (f *font.Font) {
 // it (platform/fonts/font_custom_platform_data.cc:261 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). What changes with the position is
 // the glyphs with their advances and bounds, and the metrics FreeType adds the
-// MVAR deltas to, in whole font units: the x-height and cap-height, and the
-// ascender and descender, whichever table they came from (tt_apply_mvar,
-// src/truetype/ttgxvar.c:1732-1838 @
+// MVAR deltas to, in whole font units: the x-height and cap-height, the
+// underline's position and thickness, and the ascender and descender, whichever
+// table they came from (tt_apply_mvar, src/truetype/ttgxvar.c:1732-1838 @
 // a5877f48fff8dd6cf8d53c505ce055499376aee2). The rest Blink reads from the
 // font's tables as they are: the vertical metrics (OpenTypeVerticalData),
 // OS/2's typographic ascender and descender
@@ -185,6 +194,10 @@ func (t *typeface) makeClone(position []textshape.FontVariation) (clone *typefac
 		glyphYMax: t.glyphYMax, loaded: t.loaded, italic: t.italic,
 		xHeight: t.xHeight, capHeight: t.capHeight,
 		avgCharWidth: t.avgCharWidth, xMin: t.xMin, xMax: t.xMax,
+	}
+	if t.underline != nil {
+		underline := *t.underline
+		clone.underline = &underline
 	}
 	clone.once.Do(func() {}) // nothing to load
 	if t.variable == nil {
@@ -216,17 +229,27 @@ func (t *typeface) makeClone(position []textshape.FontVariation) (clone *typefac
 			clone.xHeight += delta()
 		case mvarCapHeight:
 			clone.capHeight += delta()
+		case mvarUnderlineOffset:
+			if clone.underline != nil {
+				clone.underline.position += delta()
+			}
+		case mvarUnderlineSize:
+			if clone.underline != nil {
+				clone.underline.thickness += delta()
+			}
 		}
 	}
 	return clone
 }
 
-// The MVAR value tags hasc, hdsc, xhgt and cpht.
+// The MVAR value tags hasc, hdsc, xhgt, cpht, undo and unds.
 const (
 	mvarHorizontalAscender  = 0x68617363
 	mvarHorizontalDescender = 0x68647363
 	mvarXHeight             = 0x78686774
 	mvarCapHeight           = 0x63706874
+	mvarUnderlineOffset     = 0x756e646f
+	mvarUnderlineSize       = 0x756e6473
 )
 
 // The offsets of the OS/2 table's xAvgCharWidth and of the head table's xMin
@@ -236,6 +259,23 @@ const (
 	headXMinOffset         = 36
 	headXMaxOffset         = 40
 )
+
+// The post table's tag, and the offsets in it of underlinePosition and
+// underlineThickness.
+const (
+	tagPost                      = 0x706f7374
+	postUnderlinePositionOffset  = 8
+	postUnderlineThicknessOffset = 10
+)
+
+// postUnderline reads the underline from a post table, nil for a font without
+// one.
+func postUnderline(post []byte) *underlineUnits {
+	if len(post) < postUnderlineThicknessOffset+2 {
+		return nil
+	}
+	return &underlineUnits{position: i16(post, postUnderlinePositionOffset), thickness: i16(post, postUnderlineThicknessOffset)}
+}
 
 // The offsets of the OS/2 table's sxHeight and sCapHeight, which a table of
 // version 2 or later has.

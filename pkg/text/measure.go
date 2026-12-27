@@ -881,12 +881,9 @@ func FontXHeightFromFont(fontSize float64, fontPath string) float64 {
 const fontCacheKeyPrecision = 100
 
 // variedHeight is the height that metric reads from the typeface of a varied
-// path, in pixels, false for another path or a font without the metric. It is
-// at the size in hundredths of a pixel, as Blink's
-// (FontDescription::EffectiveFontSize, platform/fonts/font_description.cc:
-// 262-274 @ feb46ee808abee961e9321277b70b55697d3f8ad); textshape opens a font
-// at a whole one. Nor does textshape round the deltas of a variable font to
-// font units, as FreeType does (typeface.makeClone).
+// path, in pixels, false for another path or a font without the metric.
+// textshape opens a font at a whole size, and does not round the deltas of a
+// variable font to font units, as FreeType does (typeface.makeClone).
 func variedHeight(fontPath string, fontSize float64, metric func(*typeface) int) (height float64, ok bool) {
 	if !isVariedFontPath(fontPath) {
 		return 0, false
@@ -896,8 +893,31 @@ func variedHeight(fontPath string, fontSize float64, metric func(*typeface) int)
 	if units == 0 || !face.loaded {
 		return 0, false
 	}
+	return face.pixels(units, fontPath, fontSize), true
+}
+
+// pixels is units, in font units, of the font at fontPath, whose typeface t is,
+// at fontSize. The size is in hundredths of a pixel, as Blink's is
+// (FontDescription::EffectiveFontSize, platform/fonts/font_description.cc:
+// 262-274 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (t *typeface) pixels(units int, fontPath string, fontSize float64) float64 {
 	size := math.Floor(float64(float32(EffectiveFontSize(fontPath, fontSize))*fontCacheKeyPrecision)) / fontCacheKeyPrecision
-	return float64(units) * size / float64(face.upem), true
+	return float64(units) * size / float64(t.upem)
+}
+
+// UnderlineFromFont returns how far below the baseline the top of an underline
+// is for the font at fontPath and fontSize, and its thickness, in pixels, false
+// for a font without a post table: Blink's FontMetrics::UnderlinePosition and
+// UnderlineThickness, which SimpleFontData::PlatformInit has from Skia
+// (platform/fonts/simple_font_data.cc:139-143 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :141-145 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func UnderlineFromFont(fontSize float64, fontPath string) (position, thickness float64, ok bool) {
+	t := typefaceForPath(fontPath)
+	if !t.loaded || t.underline == nil {
+		return 0, 0, false
+	}
+	return t.pixels(-t.underline.position, fontPath, fontSize), t.pixels(t.underline.thickness, fontPath, fontSize), true
 }
 
 // FontCapHeightFromFont returns the font's cap-height in pixels at the given

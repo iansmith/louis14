@@ -20,10 +20,18 @@ import (
 // text-decoration-thickness-underline-001: thickness=4em on a 1em box,
 // `bottom: 3em` lifts the underline center above the box entirely).
 
+// ahemDecorationInfo is the info of an 80px run in box, in Ahem at 20px, whose
+// decorations are in the run's own font.
+func ahemDecorationInfo(box *layout.Box) textDecorationInfo {
+	info := newTextDecorationInfo(box, 80, 20, 16, 4)
+	info.usedFont = usedFont{ascent: 16, typoDescent: 4, scalingFactor: 1}
+	return info
+}
+
 func TestUnderlineRectTop_GrowsDownFromLineY(t *testing.T) {
 	// Ahem-like metrics at font-size 20px: ascent=16, descent=4.
 	box := &layout.Box{Y: 0}
-	info := newTextDecorationInfo(box, 80, 20, 16, 4, nil)
+	info := ahemDecorationInfo(box)
 	td := css.AppliedTextDecoration{
 		Lines: css.TextDecorationLineUnderline,
 		Style: "solid",
@@ -61,7 +69,7 @@ func TestUnderlineRectTop_GrowsDownFromLineY(t *testing.T) {
 // :246-249 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestUnderlineMovesByTheOffsetFromTheDecoratingBox(t *testing.T) {
 	box := &layout.Box{Y: 30}
-	info := newTextDecorationInfo(box, 80, 20, 16, 4, nil)
+	info := ahemDecorationInfo(box)
 	td := css.AppliedTextDecoration{
 		Lines:                   css.TextDecorationLineUnderline,
 		Style:                   "solid",
@@ -85,7 +93,7 @@ func TestOverlineRectTop_GrowsUpFromBoxTop(t *testing.T) {
 	// returns the TextTop position (box.Y); the rect TOP for the SOLID paint
 	// is therefore `box.Y - floor(thickness)` (overlineRectTop).
 	box := &layout.Box{Y: 60} // text fragment shifted by `top: 3em` on a 20px font
-	info := newTextDecorationInfo(box, 80, 20, 16, 4, nil)
+	info := ahemDecorationInfo(box)
 	td := css.AppliedTextDecoration{
 		Lines: css.TextDecorationLineOverline,
 		Style: "solid",
@@ -121,7 +129,7 @@ func TestUnderlineRectCoversBoxBelowAfterRelativeBottomShift(t *testing.T) {
 	// [-84, -4] — entirely above the visible #box (0..20). The Blink-faithful
 	// rect-top semantics paints [-44, +36], covering 0..20 as required.
 	box := &layout.Box{Y: -60}
-	info := newTextDecorationInfo(box, 80, 20, 16, 4, nil)
+	info := ahemDecorationInfo(box)
 	td := css.AppliedTextDecoration{
 		Lines: css.TextDecorationLineUnderline,
 		Style: "solid",
@@ -150,7 +158,7 @@ func TestOverlineRectCoversBoxAboveAfterRelativeTopShift(t *testing.T) {
 	//   #box has visible region 0..20; #text shifted by `top: 3em` (+60).
 	// Overline grows UP from text-top to cover the box.
 	box := &layout.Box{Y: 60}
-	info := newTextDecorationInfo(box, 80, 20, 16, 4, nil)
+	info := ahemDecorationInfo(box)
 	td := css.AppliedTextDecoration{
 		Lines: css.TextDecorationLineOverline,
 		Style: "solid",

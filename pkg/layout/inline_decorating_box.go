@@ -19,6 +19,7 @@ import (
 // (`core/paint/inline_paint_context.h:20-26` @ SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
 type onLineDecorator struct {
 	node      *html.Node
+	style     *css.Style // the inline's style on this line
 	originX   float64
 	endX      float64
 	firstSeen bool
@@ -74,6 +75,19 @@ type onLineDecorator struct {
 // SetLineBox, core/paint/inline_paint_context.cc:318-350 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
+// Each entry's SourceStyle becomes its decorating box's style on this line:
+// the inline box's, and for a block's decorations lineStyle, whichever
+// ancestor declares them (SetLineBox gives them all the line's style,
+// inline_paint_context.cc:317-354 @ the same SHA, :313-348 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Both are the ::first-line ones on
+// a first line. A vertical writing mode has no decorating box, so there it is
+// the text's own.
+//
+// The painters use the item's own vector for a fragment that is not in the
+// result. There SourceStyle is the declaring element's style, which is the
+// decorating box's: any other needs a stamp. The base text of a ruby is not
+// stamped yet (LOU-1152) and always takes the declaring element's.
+//
 // Returns nil when no text fragment on the line carries a non-empty
 // AppliedTextDecorations vector (the common case — no allocation).
 func computeDecoratingBoxMetadataPerLine(
@@ -82,6 +96,7 @@ func computeDecoratingBoxMetadataPerLine(
 	enteringSpanStack []*InlineItem,
 	isFirstLine bool,
 	baselineShifts lineBaselineShifts,
+	lineStyle *css.Style,
 ) map[*InlineItem][]css.AppliedTextDecoration {
 	hasAny := false
 	for _, r := range line.Results {
@@ -107,6 +122,7 @@ func computeDecoratingBoxMetadataPerLine(
 		left, right int
 		// baselineShift: as onLineDecorator's, for the fragment.
 		baselineShift float64
+		style         *css.Style // the fragment's style on this line
 	}
 
 	// allDecorators owns every decorator created on this line (continuing
@@ -127,6 +143,7 @@ func computeDecoratingBoxMetadataPerLine(
 		baseline := baselineShifts.paintedEnteringBox(i)
 		d := &onLineDecorator{
 			node:                   item.Node,
+			style:                  item.Style,
 			isClone:                item.Style.GetBoxDecorationBreak() == css.BoxDecorationBreakClone,
 			originX:                math.Inf(1),
 			endX:                   math.Inf(-1),
@@ -152,6 +169,7 @@ func computeDecoratingBoxMetadataPerLine(
 				baseline := baselineShifts.paintedResult(i)
 				d := &onLineDecorator{
 					node:           r.Item.Node,
+					style:          r.EffectiveStyle(),
 					isClone:        r.Item.Style.GetBoxDecorationBreak() == css.BoxDecorationBreakClone,
 					originX:        math.Inf(1),
 					endX:           math.Inf(-1),
@@ -176,7 +194,7 @@ func computeDecoratingBoxMetadataPerLine(
 		case InlineItemText:
 			xStart := trackX
 			xEnd := trackX + r.textFitScale.apply(r.InlineSize)
-			lineFrags = append(lineFrags, lineFrag{item: r.Item, x: xStart, xEnd: xEnd, left: -1, right: -1, baselineShift: baselineShifts.paintedResult(i).shift})
+			lineFrags = append(lineFrags, lineFrag{item: r.Item, x: xStart, xEnd: xEnd, left: -1, right: -1, baselineShift: baselineShifts.paintedResult(i).shift, style: r.EffectiveStyle()})
 			trackX = xEnd
 		case InlineItemAtomicInline:
 			// Atomic inlines (inline-block, replaced, etc.) are decoration
@@ -268,8 +286,9 @@ func computeDecoratingBoxMetadataPerLine(
 		stamped := make([]css.AppliedTextDecoration, len(vec))
 		copy(stamped, vec)
 		// stampedAny tracks whether the fragment needs its own vector: an
-		// entry needs the decorating-box path, or sits off its decorating
-		// box's baseline (OffsetFromDecoratingBox, which alone leaves
+		// entry needs the decorating-box path, sits off its decorating
+		// box's baseline (OffsetFromDecoratingBox) or takes another style
+		// than its declaring element's (the latter two alone leave
 		// HasDecoratingBox false). When every entry collapses to a single
 		// non-continued fragment on its box's baseline, the painter's
 		// LOU-142 fallback (paint-time textWidth) is the better source of
@@ -325,24 +344,32 @@ func computeDecoratingBoxMetadataPerLine(
 		k := len(inlineContribInnerFirst)
 		nEntries := len(vec)
 
-		// The offset from this fragment's baseline to each decorating box's:
-		// the line's baseline for the external entries, the inline box's for
-		// the rest. Blink does not use the decorating box in a vertical
-		// writing mode (TextDecorationInfo::ResolveDecorationAt,
+		// Each entry's decorating box: its style, and, from this fragment's
+		// baseline, its own, the line's for the external entries. Blink does
+		// not use the decorating box in a vertical writing mode
+		// (TextDecorationInfo::ResolveDecorationAt,
 		// core/paint/text_decoration_info.cc:201-208 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		if !css.IsVerticalWritingMode(item.Style) {
-			for i := range stamped {
-				stamped[i].OffsetFromDecoratingBox = -lf.baselineShift
-				stamped[i].DecoratingBoxScale = line.decoratingBoxScale(nil)
+		isVertical := css.IsVerticalWritingMode(item.Style)
+		for i := range stamped {
+			td := &stamped[i]
+			var d *onLineDecorator // nil for the line
+			boxStyle, boxShift := lineStyle, 0.0
+			if fromInnermost := nEntries - 1 - i; fromInnermost < k {
+				d = inlineContribInnerFirst[fromInnermost]
+				boxStyle, boxShift = d.style, d.baselineShift
 			}
-			for i, d := range inlineContribInnerFirst {
-				stamped[nEntries-1-i].OffsetFromDecoratingBox += d.baselineShift
-				stamped[nEntries-1-i].DecoratingBoxScale = line.decoratingBoxScale(d)
+			if isVertical {
+				boxStyle = lf.style
+			} else {
+				td.OffsetFromDecoratingBox = boxShift - lf.baselineShift
+				td.DecoratingBoxScale = line.decoratingBoxScale(d)
 			}
-			stampedAny = slices.ContainsFunc(stamped, func(td css.AppliedTextDecoration) bool {
-				return td.OffsetFromDecoratingBox != 0 || td.DecoratingBoxScale != 0
-			})
+			if boxStyle == nil {
+				boxStyle = td.SourceStyle
+			}
+			stampedAny = stampedAny || td.OffsetFromDecoratingBox != 0 || td.DecoratingBoxScale != 0 || td.SourceStyle != boxStyle
+			td.SourceStyle = boxStyle
 		}
 
 		// External (block / above-IFC) contributor entries [0..N-K-1].

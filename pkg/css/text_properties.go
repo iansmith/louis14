@@ -3,6 +3,7 @@ package css
 import (
 	"maps"
 	"slices"
+	"strings"
 )
 
 // Typed getters of the CSS text properties whose values need no file of their
@@ -115,4 +116,18 @@ func (s *Style) GetFontLanguageOverride() string {
 		return CSSStringValue(value)
 	}
 	return ""
+}
+
+// UnderlineOffsetIsAuto reports whether td's text-underline-offset is auto,
+// which leaves a gap that a length of zero does not (Length::IsAuto in
+// TextDecorationOffset::ComputeUnderlineOffset, core/layout/
+// text_decoration_offset.cc:105-111 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (td AppliedTextDecoration) UnderlineOffsetIsAuto() bool {
+	if td.declaringStyle == nil {
+		return false
+	}
+	value, ok := td.declaringStyle.Get("text-underline-offset")
+	value = strings.TrimSpace(value)
+	return !ok || value == "" || strings.EqualFold(value, "auto")
 }
