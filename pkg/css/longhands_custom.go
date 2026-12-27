@@ -26,6 +26,9 @@ var longhandValueParsers = map[string]longhandValueParser{
 	"hyphenate-character":     {parse: parseHyphenateCharacter},
 	"hyphenate-limit-chars":   {parse: parseHyphenateLimitChars, computed: computeHyphenateLimitChars},
 	"letter-spacing":          {parse: parseSpacing},
+	"scroll-snap-align":       {parse: parseScrollSnapAlign},
+	"scroll-snap-stop":        {parse: parseKeywordLonghand("scroll-snap-stop")},
+	"scroll-snap-type":        {parse: parseScrollSnapType},
 	"tab-size":                {parse: parseTabSize, computed: computeTabSize},
 	"text-autospace":          {parse: parseKeywordLonghand("text-autospace")},
 	"text-fit":                {parse: parseTextFit, computed: computeTextFit},
@@ -37,6 +40,24 @@ var longhandValueParsers = map[string]longhandValueParser{
 	"text-wrap-style":         {parse: parseKeywordLonghand("text-wrap-style")},
 	"white-space-collapse":    {parse: parseKeywordLonghand("white-space-collapse")},
 	"word-spacing":            {parse: parseSpacing},
+}
+
+// computedLonghands are the longhands with a computed form, as style.Set
+// stores them: not the logical ones, which the cascade makes physical.
+var computedLonghands []string
+
+func init() {
+	margin := longhandValueParser{parse: parseScrollMargin, computed: computeScrollLength}
+	padding := longhandValueParser{parse: parseScrollPadding, computed: computeScrollLength}
+	for _, side := range [...]string{"top", "right", "bottom", "left", "block-start", "block-end", "inline-start", "inline-end"} {
+		longhandValueParsers["scroll-margin-"+side] = margin
+		longhandValueParsers["scroll-padding-"+side] = padding
+	}
+	for property, parser := range longhandValueParsers {
+		if parser.computed != nil && storageKey(property) == property {
+			computedLonghands = append(computedLonghands, property)
+		}
+	}
 }
 
 // parseLonghandValue parses the whole of value, white space aside, as
@@ -58,7 +79,7 @@ func parseDeclaredLonghand(property, value string) (string, bool) {
 	// env() is substituted here, louis14's values being the same for every
 	// element. As with any substitution, a result that does not parse is
 	// invalid at computed-value time: the property is unset.
-	env := containsEnvFunction(value)
+	env := ContainsEnvFunction(value)
 	if env {
 		value = resolveEnvValue(value)
 	}
@@ -93,15 +114,12 @@ func (s *Style) longhandValue(property string) (string, bool) {
 	return parseLonghandValue(property, value)
 }
 
-// computeLonghandValues rewrites each longhand of longhandValueParsers that
-// has a computed form to it.
+// computeLonghandValues rewrites each of computedLonghands to its computed
+// form.
 func computeLonghandValues(style *Style) {
-	for property, parser := range longhandValueParsers {
-		if parser.computed == nil {
-			continue
-		}
+	for _, property := range computedLonghands {
 		if value, ok := style.longhandValue(property); ok {
-			style.Set(property, parser.computed(style, value))
+			style.Set(property, longhandValueParsers[property].computed(style, value))
 		}
 	}
 }

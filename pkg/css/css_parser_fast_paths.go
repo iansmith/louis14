@@ -14,6 +14,7 @@ var keywordPropertyValues = map[string][]string{
 	"caret-shape":           {"auto", "bar", "block", "underscore"},                                                                // :1191-1194
 	"direction":             {string(DirectionLTR), string(DirectionRTL)},                                                          // :1227-1228
 	"font-variant-position": {string(FontVariantPositionNormal), string(FontVariantPositionSub), string(FontVariantPositionSuper)}, // :1599-1601
+	"scroll-snap-stop":      {"normal", "always"},                                                                                  // :1697 @ feb46ee808abee961e9321277b70b55697d3f8ad, where `before` is behind a flag
 	"text-anchor":           textAnchorKeywords[:],                                                                                 // :1406-1408
 	// :1627 and :1630 @ feb46ee808abee961e9321277b70b55697d3f8ad.
 	"text-autospace":    {string(TextAutospaceNormal), string(TextAutospaceNoAutospace)},

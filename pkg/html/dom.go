@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"image"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"unicode/utf16"
 
+	"louis14/pkg/cc/input"
 	"louis14/pkg/weborigin"
 )
 
@@ -97,6 +99,15 @@ type Node struct {
 	// it applies the scroll translation, as Blink re-clamps after an
 	// overflow change (ClampScrollOffsetAfterOverflowChange).
 	ScrollOffset ScrollOffset
+
+	// SnapContainerData is what a scroll of this element may snap to, and
+	// what it is snapped to; nil if it is no scroll container with a
+	// scroll-snap-type. Layout writes it, and clears it when the element is
+	// one no more (Document.SnapContainers). Mirrors
+	// PaintLayerScrollableAreaRareData::snap_container_data_ (core/paint/
+	// paint_layer_scrollable_area.h @
+	// feb46ee808abee961e9321277b70b55697d3f8ad), which outlives layout too.
+	SnapContainerData *input.SnapContainerData
 
 	// MarkerAnimatedStyle holds property values a Web Animation targeting
 	// this element's ::marker pseudo-element (Element.animate with
@@ -391,6 +402,20 @@ type ScrollOffset struct {
 	X, Y float64
 }
 
+// Rounded returns o in whole pixels, half a pixel rounded up on either side of
+// zero. Every offset a scrollable area stores is rounded so, as Chrome's
+// default is with FractionalScrollOffsets off (ScrollableArea::
+// ScrollOffsetChanged, core/scroll/scrollable_area.cc:612-623), and so are the
+// ones script gives before they are snapped (SnapScrollOffsetToPhysicalPixels,
+// core/scroll/scroll_types.h:215-218; louis14 has no device scale factor, so a
+// physical pixel is a CSS pixel). Mirrors gfx::ToRoundedVector2d (ui/gfx/
+// geometry/vector2d_conversions.cc:20-26, all @
+// feb46ee808abee961e9321277b70b55697d3f8ad). NaN and the infinities pass
+// through.
+func (o ScrollOffset) Rounded() ScrollOffset {
+	return ScrollOffset{X: math.Floor(o.X + 0.5), Y: math.Floor(o.Y + 0.5)}
+}
+
 // LayoutDisposition mirrors Blink's HTMLImageElement::LayoutDisposition
 // (html_image_element.h:209-223 @ d4ecdfed88f962439247c2ad36b8fe47805b1520).
 // kCollapsed and kImageReplacement are not ported: louis14 has no
@@ -549,6 +574,11 @@ type Document struct {
 	// below), which also walks the ancestor chain to keep IsFocused /
 	// HasFocusWithin bits coherent.
 	FocusedElement *Node
+
+	// SnapContainers are the nodes with SnapContainerData as the last layout
+	// left them, those of nested documents included. The next layout looks
+	// here for nodes that are no scroll container any more.
+	SnapContainers []*Node
 
 	// CSSResourceFetcher is the per-document fetcher used by pkg/css to
 	// resolve `@import` targets at CSS-parse time. Mirrors Blink's
@@ -1000,6 +1030,18 @@ func (d *Document) NotifyNodeDetached(removed *Node) {
 		return
 	}
 	d.forEachLiveRange(func(r *Range) { adjustRangeForRemoval(r, removed, parent, idx) })
+}
+
+// clearScrollState puts n and its descendants, leaving the document, back at
+// their initial scroll position, with nothing they are snapped to. In Blink
+// both are the scrollable area's, which goes with the LayoutObject, and the
+// offset it saves on the element is reset (Element::RemovedFrom,
+// core/dom/element.cc:4726 @ feb46ee808abee961e9321277b70b55697d3f8ad). An
+// element that only loses its LayoutObject keeps the offset.
+func (n *Node) clearScrollState() {
+	n.ScrollOffset = ScrollOffset{}
+	n.SnapContainerData = nil
+	n.ForEachShadowIncludingChild((*Node).clearScrollState)
 }
 
 // forEachLiveRange calls fn with the selection's range, when there is one,

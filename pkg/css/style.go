@@ -2774,11 +2774,14 @@ func expandShorthand(style *Style, property, value string) {
 	case "margin-inline-start", "margin-inline-end", "margin-block-start", "margin-block-end",
 		"padding-inline-start", "padding-inline-end", "padding-block-start", "padding-block-end",
 		"inset-inline-start", "inset-inline-end", "inset-block-start", "inset-block-end",
+		"scroll-margin-inline-start", "scroll-margin-inline-end", "scroll-margin-block-start", "scroll-margin-block-end",
+		"scroll-padding-inline-start", "scroll-padding-inline-end", "scroll-padding-block-start", "scroll-padding-block-end",
 		"border-inline-start-width", "border-inline-end-width", "border-block-start-width", "border-block-end-width",
 		"border-inline-start-style", "border-inline-end-style", "border-block-start-style", "border-block-end-style",
 		"border-inline-start-color", "border-inline-end-color", "border-block-start-color", "border-block-end-color":
 		style.Set("_"+property, value)
-	case "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block":
+	case "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block",
+		"scroll-margin-inline", "scroll-margin-block", "scroll-padding-inline", "scroll-padding-block":
 		// <start> [<end>]: one value sets both.
 		parts := splitShorthandParts(value)
 		if len(parts) == 0 || len(parts) > 2 {
@@ -2793,6 +2796,8 @@ func expandShorthand(style *Style, property, value string) {
 		expandBorderSides(style, value, "_"+property)
 	case "inset":
 		expandSides(style, "", value, "")
+	case "scroll-margin", "scroll-padding":
+		expandSides(style, property+"-", value, "")
 	case "inline-size", "block-size", "min-inline-size", "min-block-size", "max-inline-size", "max-block-size":
 		style.Set("_"+property, normalizeVendorPrefixedValue(value))
 	case "outline":
