@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -119,42 +118,31 @@ func fetchCSSFontsFont(url string) ([]byte, error) {
 	return os.ReadFile("../visualtest/testdata/wpt-css3/css-fonts/support/fonts/" + url)
 }
 
-// exoWithout is the file of Exo without the tables of tags. Exo has c2sc and
-// smcp in GSUB for Latin and not for Greek, and in morx and feat small capitals
-// for the small letters only.
-func exoWithout(t *testing.T, tags ...string) []byte {
+// exoWebFont is Exo, which has c2sc and smcp in GSUB for Latin and not for
+// Greek, and in morx and feat small capitals for the small letters only.
+func exoWebFont(t *testing.T) *Font {
+	t.Helper()
+	return registeredFont(t, "LOU1313-Exo", "Exo-DemiBold.otf", fetchCSSFontsFont)
+}
+
+// exoWithoutGSUB is the file of Exo with Apple's tables alone.
+func exoWithoutGSUB(t *testing.T) []byte {
 	t.Helper()
 	data, err := fetchCSSFontsFont("Exo-DemiBold.otf")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tag := range tags {
-		fontFrom(t, data, []byte(tag))[0] = 'X' // no reader knows the table by that name
-	}
+	fontFrom(t, data, []byte("GSUB"))[0] = 'X' // no reader knows the table by that name
 	return data
 }
 
-// exoWebFont is exoWithout as a font of @font-face.
-func exoWebFont(t *testing.T, tags ...string) *Font {
-	t.Helper()
-	data := exoWithout(t, tags...)
-	return registeredFont(t, "LOU1313-Exo-without-"+strings.Join(tags, "-"), "Exo-DemiBold.otf", func(string) ([]byte, error) { return data, nil })
-}
-
-// exoOpenTypeFont is Exo as a web font of Chrome's, which leaves out Apple's
-// tables: with them the letters are shaped by morx.
-func exoOpenTypeFont(t *testing.T) *Font {
-	t.Helper()
-	return exoWebFont(t, "morx", "feat")
-}
-
-// exoAATFont is Exo with Apple's tables alone, as a font of the system:
+// exoAATFont is exoWithoutGSUB as a font of the system:
 // typefaceForPath reads the file, and the provider shapes with the buffer of its
 // family. registerFontBuffer would make a web font of it.
 func exoAATFont(t *testing.T) *Font {
 	t.Helper()
 	const family = "LOU1313ExoAAT"
-	data := exoWithout(t, "GSUB")
+	data := exoWithoutGSUB(t)
 	path := filepath.Join(t.TempDir(), family+"-Regular.otf")
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
@@ -268,8 +256,8 @@ func TestSmallCapsFeatureFontsHaveTheFeatures(t *testing.T) {
 	}{
 		{libertineFont(t), "Hb", []string{"smcp", "c2scsmcp"}},
 		{fancyFont(t), fancyText, []string{"pcap", "c2pcpcap", "unic", "titl"}},
-		{exoOpenTypeFont(t), "A", []string{"c2scsmcp"}},
-		{exoOpenTypeFont(t), "b", []string{"c2scsmcp"}},
+		{exoWebFont(t), "A", []string{"c2scsmcp"}},
+		{exoWebFont(t), "b", []string{"c2scsmcp"}},
 		{exoAATFont(t), "b", []string{"smcp"}},
 	} {
 		glyphs := func(features string) []testGlyph {
@@ -286,7 +274,7 @@ func TestSmallCapsFeatureFontsHaveTheFeatures(t *testing.T) {
 // Each script has its own features: Exo has c2sc for Latin and not for Greek,
 // whose all-small-caps are synthesized.
 func TestSmallCapsPerScript(t *testing.T) {
-	checkCaps(t, exoOpenTypeFont(t), FontDescription{Size: 16, VariantCaps: FontVariantCapsAllSmallCaps}, "AbΩ",
+	checkCaps(t, exoWebFont(t), FontDescription{Size: 16, VariantCaps: FontVariantCapsAllSmallCaps}, "AbΩ",
 		[]capsRun{{2, 16, "Ab", "c2scsmcp", nil}, {3, 11, "Ω", "", nil}})
 }
 
@@ -318,7 +306,8 @@ func TestSmallCapsOfAATFont(t *testing.T) {
 // @ feb46ee808abee961e9321277b70b55697d3f8ad, and GetTableAction,
 // src/ots.cc:553-571, OTS @ 46bea9879127d0ff1c6601b078e2ce98e83fcd33).
 func TestSmallCapsOfWebFontWithMorx(t *testing.T) {
-	checkCaps(t, exoWebFont(t, "GSUB"), FontDescription{Size: 16, VariantCaps: FontVariantCapsSmallCaps}, "Ab",
+	font := registeredFont(t, "LOU1313-Exo-without-GSUB", "", func(string) ([]byte, error) { return exoWithoutGSUB(t), nil })
+	checkCaps(t, font, FontDescription{Size: 16, VariantCaps: FontVariantCapsSmallCaps}, "Ab",
 		[]capsRun{{1, 16, "A", "", nil}, {2, 11, "B", "", nil}})
 }
 
