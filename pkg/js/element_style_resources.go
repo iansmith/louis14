@@ -34,21 +34,24 @@ type styleImage struct {
 	hasContent bool
 }
 
-// styleImageKey is the key of the image at url in Engine.styleImages, as the
-// memory cache has it.
+// styleImageKey is the key of the image at url in eventLoop.styleImages, as
+// the memory cache has it.
 func styleImageKey(url string) string { return images.RemoveFragmentIdentifierIfNeeded(url) }
 
 // loadPendingStyleImages requests the images of the styles the last layout
-// computed. Mirrors ElementStyleResources::LoadPendingImages (:443 @
-// feb46ee808abee961e9321277b70b55697d3f8ad, :393 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for the properties whose url() is
-// a CSSImageValue (imageProperties); an element that is not rendered requests
-// none (StyleResolverState::LoadPendingResources, core/css/resolver/
+// computed, which are those of all the page's documents. Each document loads
+// its own images, against its own base URL and from its own origin:
+// StyleImageLoader is made with element_.GetDocument()
+// (element_style_resources.cc:463 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :413 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Mirrors
+// ElementStyleResources::LoadPendingImages (:443 @ feb46ee8, :393 @ a9f50e52)
+// for the properties whose url() is a CSSImageValue (imageProperties); an
+// element that is not rendered requests none
+// (StyleResolverState::LoadPendingResources, core/css/resolver/
 // style_resolver_state.cc:307 @ feb46ee8, :281 @ a9f50e52).
-func (e *Engine) loadPendingStyleImages(ctx *domContext) {
-	if e.isChildFrame {
-		return // the styles are the page's (loadChildFrame)
-	}
+func (l *eventLoop) loadPendingStyleImages() {
+	ctx := l.page.ctx
 	// The elements that inherit a value have the same text: each property's
 	// last one is kept with its URLs.
 	last := make([]struct {
@@ -68,7 +71,7 @@ func (e *Engine) loadPendingStyleImages(ctx *domContext) {
 				continue
 			}
 			for _, url := range last[i].urls {
-				e.loadStyleImage(ctx, node, url)
+				l.loadStyleImage(node, url)
 			}
 		}
 	}
@@ -86,13 +89,15 @@ func imageURLs(value string) []string {
 }
 
 // loadStyleImage requests the image at url for the style of node, unless a
-// style already has.
-func (e *Engine) loadStyleImage(ctx *domContext, node *html.Node, url string) {
+// style of its document already has.
+func (l *eventLoop) loadStyleImage(node *html.Node, url string) {
+	doc := l.page.ctx.documentOf(node)
 	key := styleImageKey(url)
-	image := e.styleImages[key]
+	image := l.styleImages[doc][key]
 	if image == nil {
-		fetcher := images.FetcherForDocument(e.fetcherForURL(url), ctx.doc)
-		request := e.availableImageRequest(ctx, node, url, fetcher)
+		e := l.engineOf(doc)
+		fetcher := images.FetcherForDocument(e.fetcherForURL(url), doc)
+		request := e.availableImageRequest(e.ctx, node, url, fetcher)
 		available, isAvailable := e.availableImages[request.URL]
 		image = &styleImage{
 			url:        url,
@@ -102,25 +107,25 @@ func (e *Engine) loadStyleImage(ctx *domContext, node *html.Node, url string) {
 			hasContent: !e.canRequestImage(url),
 		}
 		if !image.loaded {
-			e.loadingStyleImages = append(e.loadingStyleImages, image)
+			l.loadingStyleImages = append(l.loadingStyleImages, image)
 		}
-		if e.styleImages == nil {
-			e.styleImages = map[string]*styleImage{}
+		if l.styleImages[doc] == nil {
+			l.styleImages[doc] = make(map[string]*styleImage)
 		}
-		e.styleImages[key] = image
+		l.styleImages[doc][key] = image
 	}
 	image.elements[node] = true
 }
 
-// finishStyleImageLoads ends the requests the styles made so far. The engine
+// finishStyleImageLoads ends the requests the styles made so far. The page
 // calls it between two tasks (runPostedTasks) and at the end of a frame
 // (updateAllLifecyclePhases): the task that requested an image does not find
 // it loaded, a later one does.
-func (e *Engine) finishStyleImageLoads() {
-	for _, image := range e.loadingStyleImages {
+func (l *eventLoop) finishStyleImageLoads() {
+	for _, image := range l.loadingStyleImages {
 		image.loaded = true
 	}
-	e.loadingStyleImages = nil
+	l.loadingStyleImages = nil
 }
 
 // loadedContent returns the image, nil while it loads and for a broken one.

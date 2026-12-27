@@ -1,6 +1,7 @@
 package js
 
 import (
+	"cmp"
 	"container/heap"
 	"errors"
 	"fmt"
@@ -39,9 +40,14 @@ type eventLoop struct {
 	// page is the engine of the page's top-level document, and engines the
 	// engines of all its documents that have script, page first, in tree
 	// order. A frame's engine is in it from the start of its document's load
-	// until the frame is gone (Engine.isContextDestroyed).
+	// until the frame is gone for good (Engine.isContextDestroyed).
 	page    *Engine
 	engines []*Engine
+	// documents are the documents of the page, its own first, in tree
+	// order, as the last layout pass left them (noteDocuments): those of the
+	// engines, and those of the frames that have no script or have yet to
+	// load.
+	documents []*html.Document
 
 	// now is the loop's time, lastFrameTime the time of its latest
 	// animation frame, and deadline the time it gives up at
@@ -78,9 +84,15 @@ type eventLoop struct {
 	firstErr   error
 
 	// frameOwners has the element that embeds each document a layout pass
-	// loaded into a frame of the page (noteFrames), or did until another
-	// document replaced it (currentDocument) or the frame was removed.
+	// loaded into a frame of the page (noteDocuments), or did until another
+	// document replaced it (currentDocument). A removed owner embeds it still.
 	frameOwners map[*html.Document]*html.Node
+
+	// styleImages holds the images the styles of each document requested, by
+	// styleImageKey (element_style_resources.go), and loadingStyleImages
+	// those whose request has not ended.
+	styleImages        map[*html.Document]map[string]*styleImage
+	loadingStyleImages []*styleImage
 }
 
 // eventLoopTimeout is the time after which the event loop gives up on a
@@ -102,14 +114,16 @@ func newEventLoop(page *Engine, documentTime time.Duration, timeOrigin int64) *e
 		deadline:      documentTime + eventLoopTimeout,
 		timeOrigin:    timeOrigin,
 		frameOwners:   make(map[*html.Document]*html.Node),
+		styleImages:   make(map[*html.Document]map[string]*styleImage),
 	}
 }
 
-// shutdown ends the script contexts of the page and lets go of all but the
+// shutdown takes the page's documents off the loop and lets go of all but the
 // page's own engine, which its caller may keep.
 func (l *eventLoop) shutdown() {
-	for _, e := range l.engines {
-		e.contextDestroyed()
+	l.stopDocument(l.page.doc)
+	for doc := range l.frameOwners {
+		l.stopDocument(doc)
 	}
 	for len(l.delayedTasks) > 0 {
 		l.unschedule(l.delayedTasks[0])
@@ -131,13 +145,28 @@ func (l *eventLoop) forEachEngine(step func(e *Engine)) {
 	}
 }
 
+// forEachDocument calls step for each of the page's documents, in tree
+// order, less those whose frame is gone, an earlier step's doing included.
+// Mirrors a loop over GetAllDocuments (core/page/page_animator.cc:43 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :42 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (l *eventLoop) forEachDocument(step func(doc *html.Document)) {
+	for _, doc := range l.documents {
+		if l.isCurrent(doc) {
+			step(doc)
+		}
+	}
+}
+
 // delayedTask is a task the event loop runs at a time of its own (schedule):
-// a timer that fires, a message that arrives. It does not run once the
-// context of its engine is destroyed, as a task of a document's
-// FrameScheduler does not.
+// a timer that fires, a message that arrives. It does not run once
+// executionContext, the one its engine's document had when it was made, is
+// destroyed, as a task of a document's FrameScheduler does not; a timer is
+// given the next one (Engine.resume).
 type delayedTask struct {
-	engine *Engine
-	run    func() error
+	engine           *Engine
+	executionContext *html.ExecutionContext
+	run              func() error
 	// due is the time the task is due at, and sequence the order it was
 	// scheduled in among those due at the same time. heapIndex is its place
 	// in the queue, -1 while it is not queued.
@@ -146,9 +175,14 @@ type delayedTask struct {
 	heapIndex int
 }
 
+// compare orders tasks as they run: by due time, then as they were scheduled.
+func (t *delayedTask) compare(other *delayedTask) int {
+	return cmp.Or(cmp.Compare(t.due, other.due), cmp.Compare(t.sequence, other.sequence))
+}
+
 // newDelayedTask returns a task of e that runs step, not yet scheduled.
 func newDelayedTask(e *Engine, step func() error) delayedTask {
-	return delayedTask{engine: e, run: step, heapIndex: -1}
+	return delayedTask{engine: e, executionContext: e.doc.GetExecutionContext(), run: step, heapIndex: -1}
 }
 
 // delayedTaskQueue is a heap of tasks by due time, then by the order they
@@ -158,10 +192,7 @@ type delayedTaskQueue []*delayedTask
 
 func (q delayedTaskQueue) Len() int { return len(q) }
 func (q delayedTaskQueue) Less(i, j int) bool {
-	if q[i].due != q[j].due {
-		return q[i].due < q[j].due
-	}
-	return q[i].sequence < q[j].sequence
+	return q[i].compare(q[j]) < 0
 }
 func (q delayedTaskQueue) Swap(i, j int) {
 	q[i], q[j] = q[j], q[i]
@@ -197,11 +228,12 @@ func (l *eventLoop) unschedule(task *delayedTask) {
 }
 
 // nextDelayedTask returns the task that is due first, or nil when there is
-// none.
+// none. The timers of a frame that is back in the page are due again.
 func (l *eventLoop) nextDelayedTask() *delayedTask {
+	l.forEachEngine((*Engine).resume)
 	for len(l.delayedTasks) > 0 {
 		task := l.delayedTasks[0]
-		if !task.engine.isContextDestroyed() {
+		if !task.engine.isContextDestroyed() && !task.executionContext.IsContextDestroyed() {
 			return task
 		}
 		l.unschedule(task)
@@ -241,15 +273,15 @@ func (l *eventLoop) runReadyTask() bool {
 	return true
 }
 
-// notifyTaskStart tells the animation clocks of all the page's documents with
-// an engine that a new task begins: the task may read the time of any of
+// notifyTaskStart tells the animation clocks of all the page's documents
+// that a new task begins: the task may read the time of any of
 // them, and the count of tasks is one for all clocks in Blink
 // (AnimationClock::NotifyTaskStart and the static currently_running_task_,
 // core/animation/animation_clock.h:86, :101 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (l *eventLoop) notifyTaskStart() {
-	for _, e := range l.engines {
-		e.doc.AnimationClock.NotifyTaskStart()
+	for _, doc := range l.documents {
+		doc.AnimationClock.NotifyTaskStart()
 	}
 }
 
@@ -334,8 +366,10 @@ func (l *eventLoop) runEventLoop() {
 func (l *eventLoop) frameNeeded() bool {
 	needed := l.needsLayoutTreeUpdate
 	l.forEachEngine(func(e *Engine) {
-		needed = needed || len(e.frameCallbacks) > 0 ||
-			e.doc.HasAnimationFrameEvents() || e.doc.Timeline().AnimationsNeedingUpdateCount() > 0
+		needed = needed || len(e.frameCallbacks) > 0
+	})
+	l.forEachDocument(func(doc *html.Document) {
+		needed = needed || doc.HasAnimationFrameEvents() || doc.Timeline().AnimationsNeedingUpdateCount() > 0
 	})
 	return needed
 }
@@ -398,6 +432,11 @@ func (c *domTimerCoordinator) install(timer *domTimer) {
 		c.timers = make(map[int64]*domTimer)
 	}
 	c.timers[timer.id] = timer
+}
+
+// inDueOrder returns the timers in the order they fire in.
+func (c *domTimerCoordinator) inDueOrder() []*domTimer {
+	return slices.SortedFunc(maps.Values(c.timers), func(a, b *domTimer) int { return a.compare(&b.delayedTask) })
 }
 
 // clearTimer is clearTimeout and clearInterval. Mirrors DOMTimer::RemoveByID

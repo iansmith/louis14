@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<style>iframe { display: block; border: 0; width: 200px; height: 50px }</style>
+<div id="log"></div>
+<!-- The animations in a frame that is removed end with its document: they send no cancel event and settle no promise,
+     whether the frame is inserted again later or at once, or gets another document. So do those in a frame of the
+     removed frame, and in one below a removed element or in a shadow tree there. In a frame that is only hidden they
+     are cancelled as usual. The outcomes of a test are sorted: the order of events and promises is not what this is for. -->
+<div id="from">
+<iframe id="plain" srcdoc="<!DOCTYPE html><style>@keyframes fade { from { opacity: 0 } } #box { margin-left: 0; transition: margin-left 100s linear } .fade { animation: fade 100s }</style><div id='box'></div><div id='faded' class='fade'></div>"></iframe>
+<iframe id="moved" srcdoc="<!DOCTYPE html><style>@keyframes fade { from { opacity: 0 } } #box { margin-left: 0; transition: margin-left 100s linear } .fade { animation: fade 100s }</style><div id='box'></div><div id='faded' class='fade'></div>"></iframe>
+<iframe id="scripted" srcdoc="<!DOCTYPE html><style>@keyframes fade { from { opacity: 0 } } #box { margin-left: 0; transition: margin-left 100s linear } .fade { animation: fade 100s }</style><div id='box'></div><div id='faded' class='fade'></div><script>var a = 1;</script>"></iframe>
+<iframe id="navigated" srcdoc="<!DOCTYPE html><style>@keyframes fade { from { opacity: 0 } } #box { margin-left: 0; transition: margin-left 100s linear } .fade { animation: fade 100s }</style><div id='box'></div><div id='faded' class='fade'></div>"></iframe>
+<iframe id="emptied" srcdoc="<!DOCTYPE html><style>@keyframes fade { from { opacity: 0 } } #box { margin-left: 0; transition: margin-left 100s linear } .fade { animation: fade 100s }</style><div id='box'></div><div id='faded' class='fade'></div>"></iframe>
+<iframe id="hidden" srcdoc="<!DOCTYPE html><style>@keyframes fade { from { opacity: 0 } } #box { margin-left: 0; transition: margin-left 100s linear } .fade { animation: fade 100s }</style><div id='box'></div><div id='faded' class='fade'></div>"></iframe>
+<iframe id="nested" srcdoc="<!DOCTYPE html><style>iframe { display: block; border: 0; width: 200px; height: 50px }</style><iframe id='inner' srcdoc=&quot;<!DOCTYPE html><style>@keyframes fade { from { opacity: 0 } } #box { margin-left: 0; transition: margin-left 100s linear } .fade { animation: fade 100s }</style><div id='box'></div><div id='faded' class='fade'></div>&quot;></iframe>"></iframe>
+<iframe id="nestedHidden" srcdoc="<!DOCTYPE html><style>iframe { display: block; border: 0; width: 200px; height: 50px }</style><iframe id='inner' srcdoc=&quot;<!DOCTYPE html><style>@keyframes fade { from { opacity: 0 } } #box { margin-left: 0; transition: margin-left 100s linear } .fade { animation: fade 100s }</style><div id='box'></div><div id='faded' class='fade'></div>&quot;></iframe>"></iframe>
+<div id="subtree"><p><iframe id="below" srcdoc="<!DOCTYPE html><style>@keyframes fade { from { opacity: 0 } } #box { margin-left: 0; transition: margin-left 100s linear } .fade { animation: fade 100s }</style><div id='box'></div><div id='faded' class='fade'></div>"></iframe></p></div>
+<div id="shadowSubtree"><div id="host"><template shadowrootmode="open"><iframe id="inShadow" srcdoc="<!DOCTYPE html><style>@keyframes fade { from { opacity: 0 } } #box { margin-left: 0; transition: margin-left 100s linear } .fade { animation: fade 100s }</style><div id='box'></div><div id='faded' class='fade'></div>"></iframe></template></div></div>
+<div id="cleared"><iframe id="inCleared" srcdoc="<!DOCTYPE html><style>@keyframes fade { from { opacity: 0 } } #box { margin-left: 0; transition: margin-left 100s linear } .fade { animation: fade 100s }</style><div id='box'></div><div id='faded' class='fade'></div>"></iframe></div>
+</div>
+<div id="to"></div>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+async function test(name, act, owner = document.getElementById(name)) {
+  const doc = owner.contentDocument;
+  const box = doc.getElementById("box"), faded = doc.getElementById("faded");
+  const outcomes = [];
+  getComputedStyle(box).marginLeft;
+  box.style.marginLeft = "100px";
+  await wait(50);
+  const animations = [box.getAnimations()[0], faded.getAnimations()[0]];
+  box.addEventListener("transitioncancel", e => outcomes.push("got " + e.type));
+  faded.addEventListener("animationcancel", e => outcomes.push("got " + e.type));
+  animations.forEach((a, i) => a.finished.then(() => outcomes.push("finished " + i), e => outcomes.push("rejected " + i + " " + e.name)));
+  log(name + ": before " + animations.map(a => a.playState));
+  await act(owner);
+  document.body.offsetWidth; // Louis14 loads and hides a frame's document at the next layout.
+  await wait(100);
+  log(name + ": after " + animations.map(a => a.playState) + " " + outcomes.sort());
+}
+const inner = name => document.getElementById(name).contentDocument.getElementById("inner");
+(async () => {
+  await wait(200);
+  await test("plain", async owner => { owner.remove(); await frame(); await frame(); to.append(owner); });
+  await test("moved", async owner => { to.append(owner); });
+  await test("scripted", async owner => { owner.remove(); await frame(); await frame(); to.append(owner); });
+  await test("navigated", async owner => { owner.setAttribute("srcdoc", "<p>another</p>"); });
+  await test("emptied", async owner => { owner.removeAttribute("srcdoc"); });
+  await test("nested", async () => { document.getElementById("nested").remove(); }, inner("nested"));
+  await test("below", async () => { document.getElementById("subtree").remove(); });
+  await test("inShadow", async () => { document.getElementById("shadowSubtree").remove(); }, document.getElementById("host").shadowRoot.getElementById("inShadow"));
+  await test("inCleared", async () => { document.getElementById("cleared").textContent = ""; });
+  await test("hidden", async owner => { owner.style.display = "none"; });
+  await test("nestedHidden", async () => { document.getElementById("nestedHidden").style.display = "none"; }, inner("nestedHidden"));
+  document.documentElement.classList.remove("reftest-wait");
+})();
+</script>

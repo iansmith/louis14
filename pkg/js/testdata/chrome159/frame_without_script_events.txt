@@ -1,0 +1,1 @@
+transitionrun box width 0;transitionstart box width 0;transitionend box width 0.1;animationend fade 0.3;

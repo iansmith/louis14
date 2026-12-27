@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<style>iframe { display: block; border: 0; width: 200px; height: 50px }</style>
+<div id="log"></div><div id="ran"></div>
+<!-- The script of one frame moves the next one while the page loads: the scripts of that one run all the same. -->
+<iframe id="first" srcdoc="<!DOCTYPE html><script>parent.document.getElementById('to').append(parent.document.getElementById('second'));</script>"></iframe>
+<iframe id="second" srcdoc="<!DOCTYPE html><script>parent.document.getElementById('ran').textContent = 'yes';</script>"></iframe>
+<div id="to"></div>
+<script>
+setTimeout(() => {
+  document.getElementById("log").textContent = "second ran: " + document.getElementById("ran").textContent + ";";
+  document.documentElement.classList.remove("reftest-wait");
+}, 400);
+</script>

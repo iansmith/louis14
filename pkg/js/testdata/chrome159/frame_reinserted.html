@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<style>iframe { display: block; border: 0; width: 100%; height: 50px }</style>
+<div id="log"></div>
+<!-- The first style after a frame was removed and inserted again starts no transition, and a change after that does.
+     Chrome may style a new frame's document once at width 0, so the document looks the same there as in the narrow
+     frame, and has no transition until the page adds the class. The page reads offsetWidth after each change of a
+     frame because Louis14 loads a frame's document at the next layout. -->
+<div style="width: 400px">
+<iframe id="plain" srcdoc="<!DOCTYPE html><style>#box { width: 100px; margin-left: 0 } @media (min-width: 300px) { #box { width: 200px } } .animated { transition: width 100s linear, margin-left 100s -50s linear }</style><div id='box'></div>"></iframe>
+<iframe id="scripted" srcdoc="<!DOCTYPE html><style>#box { width: 100px; margin-left: 0 } @media (min-width: 300px) { #box { width: 200px } } .animated { transition: width 100s linear, margin-left 100s -50s linear }</style><div id='box'></div><script>var a = 1;</script>"></iframe>
+</div>
+<div id="narrow" style="width: 200px"></div>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+function box(owner) { return owner.contentDocument.getElementById("box"); }
+function state(owner) { return "width " + getComputedStyle(box(owner)).width + ", animations " + box(owner).getAnimations().length; }
+function move(owner, margin) { box(owner).className = "animated"; box(owner).style.marginLeft = margin; }
+async function test(name) {
+  const frame = document.getElementById(name);
+  log(name + ": first " + state(frame));
+  move(frame, "100px");
+  await wait(100);
+  log(name + ": changed, " + state(frame));
+  frame.remove();
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  narrow.append(frame);
+  frame.offsetWidth;
+  await wait(200);
+  log(name + ": inserted again, " + state(frame));
+  box(frame).addEventListener("transitionrun", e => log(name + ": got " + e.type + " " + e.propertyName));
+  move(frame, "60px");
+  await wait(100);
+  log(name + ": changed again, " + state(frame));
+  frame.setAttribute("srcdoc", frame.getAttribute("srcdoc").replace("100px", "50px"));
+  frame.offsetWidth;
+  await wait(200);
+  move(frame, "20px");
+  await wait(100);
+  log(name + ": navigated, " + state(frame));
+}
+(async () => {
+  await wait(200);
+  await test("plain");
+  await test("scripted");
+  document.documentElement.classList.remove("reftest-wait");
+})();
+</script>

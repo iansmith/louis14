@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"louis14/pkg/geometry"
+	"louis14/pkg/html"
 	"louis14/pkg/images"
 	"louis14/pkg/render"
 	"louis14/pkg/text"
@@ -97,6 +98,15 @@ func TestCSSImageValuePixels(t *testing.T) {
 	}
 }
 
+// expectCanvasPainted reports an error unless the canvas #c of doc has a paint
+// at its first pixel.
+func expectCanvasPainted(t *testing.T, doc *html.Document) {
+	t.Helper()
+	if bitmap := doc.Root.ElementByID("c").CanvasBitmap; bitmap == nil || bitmap.Pix[3] == 0 {
+		t.Error("the canvas is empty, Chrome 159 paints the image")
+	}
+}
+
 // An image a script set has loaded when the load event is dispatched,
 // wherever the page names computedStyleMap: in a script, or only in an event
 // handler content attribute. Chrome 159 painted the image of each of these
@@ -124,9 +134,34 @@ func TestCSSImageValueInEventHandler(t *testing.T) {
 			if err := engine.Execute(doc); err != nil {
 				t.Fatal(err)
 			}
-			if bitmap := doc.Root.ElementByID("c").CanvasBitmap; bitmap == nil || bitmap.Pix[3] == 0 {
-				t.Error("the canvas is empty, Chrome 159 paints the image")
+			expectCanvasPainted(t, doc)
+		})
+	}
+}
+
+// The image of an element in a frame is the one the frame's document loaded,
+// also for the page's script, and also when the frame has no script. Chrome
+// 159 taints the canvas with it.
+func TestCSSImageValueOfAnElementInAFrame(t *testing.T) {
+	for _, c := range []struct{ name, child string }{
+		{"a frame without script", `<div id=x style='background-image: url(plain.png)'></div>`},
+		{"a frame with script", `<div id=x></div><script>document.getElementById('x').style.backgroundImage = 'url(plain.png)';</script>`},
+		{"a style rule", `<style>#x { background-image: url(plain.png) }</style><div id=x></div>`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			doc := parseHTMLAt(t, testPageURL, `<html`+waiting+`><body><iframe id="frame" srcdoc="`+c.child+`"></iframe><canvas id="c"></canvas><script>
+				setTimeout(function() {
+					document.getElementById("c").getContext("2d").drawImage(
+						document.getElementById("frame").contentDocument.getElementById("x").computedStyleMap().get("background-image"), 0, 0);
+					document.documentElement.className = "";
+				}, 100);</script>`)
+			first, newEngine := firstLayout(doc, nil)
+			engine := New()
+			engine.SetImageFetcher(cssImageValueFetcher)
+			if _, err := engine.ExecuteWithLayout(doc, first, newEngine); err != nil {
+				t.Fatal(err)
 			}
+			expectCanvasPainted(t, doc)
 		})
 	}
 }

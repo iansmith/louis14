@@ -80,6 +80,12 @@ func TestTransitionInCascade(t *testing.T) {
 			`#t { font-size: 10px; border: 1em solid; transition: font-size 1s linear, border-top-width 1s steps(1, start); }
 			#t.on { font-size: 20px; }`,
 			[]lengthAt{{"t", "border-top-width", 20, 20}, {"t", "border-left-width", 10, 15}}},
+		// The declared values do not change, their computed values do:
+		// measured in Chrome 159.
+		{"lengths in em when only the font size changes",
+			`#t { font-size: 10px; width: 2em; margin-left: calc(1em + 10px); transition: width 1s linear, margin-left 1s linear; }
+			#t.on { font-size: 20px; }`,
+			[]lengthAt{{"t", "width", 20, 30}, {"t", "margin-left", 20, 25}}},
 		{"inherited lengths",
 			`#t { text-indent: 10px; tab-size: 10px; transition: text-indent 1s linear, tab-size 1s linear; }
 			#t.on { text-indent: 20px; tab-size: 20px; }`,

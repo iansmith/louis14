@@ -1,0 +1,1 @@
+into itself: moved true, in the page false, window closed true, frames 2;into each other: moved true, in the page false false, window closed true, frames 0;back in the page: true false,true false,true false, frames 3;

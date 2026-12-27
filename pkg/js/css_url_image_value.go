@@ -14,6 +14,9 @@ import (
 type cssURLImageValue struct {
 	// url is the URL as computed, absolute.
 	url string
+	// document is the element's: the one whose styles requested the image,
+	// also when the script is of a document that embeds it.
+	document *html.Document
 	// inlineOwner is the element whose own style attribute has the url(),
 	// nil for one of a style rule or inherited. In Blink the image is cached
 	// in the CSSImageValue the parser made (CSSImageValue::CacheImage,
@@ -26,9 +29,9 @@ type cssURLImageValue struct {
 // newCSSURLImageValue returns the image of url, an item of property's
 // computed value in the style of node.
 func (ctx *domContext) newCSSURLImageValue(node *html.Node, property, url string) *cssURLImageValue {
-	value := &cssURLImageValue{url: url}
+	value := &cssURLImageValue{url: url, document: ctx.documentOf(node)}
 	if attr, hasStyle := node.GetAttribute("style"); hasStyle {
-		inline := css.ParseInlineStyle(attr, css.NewParserContextFromDocument(ctx.documentOf(node)))
+		inline := css.ParseInlineStyle(attr, css.NewParserContextFromDocument(value.document))
 		if own := cascadedValue(inline, property); own != "" && own == cascadedValue(ctx.layoutStyles[node], property) {
 			value.inlineOwner = node
 		}
@@ -43,7 +46,7 @@ func (v *cssURLImageValue) getImage(ctx *domContext) *imageContent {
 	if ctx.engine == nil {
 		return nil
 	}
-	image := ctx.engine.styleImages[styleImageKey(v.url)]
+	image := ctx.engine.styleImages[v.document][styleImageKey(v.url)]
 	if image == nil || v.inlineOwner != nil && !image.elements[v.inlineOwner] {
 		return nil
 	}

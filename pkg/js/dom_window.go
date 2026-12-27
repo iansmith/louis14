@@ -51,8 +51,8 @@ func registerDOMWindow(ctx *domContext, window *goja.Object, doc *html.Document)
 		if !ctx.engine.isAttached(doc) {
 			return goja.Null()
 		}
-		if parent := ctx.engine.parentDocument(doc); parent != nil {
-			return ctx.windowProxy(parent)
+		if owner := ctx.engine.frameOwner(doc); owner != nil {
+			return ctx.windowProxy(owner.GetDocument())
 		}
 		return window
 	})
@@ -204,7 +204,7 @@ func (l *eventLoop) scopedChildFrames(doc *html.Document) []*html.Node {
 		return nil
 	}
 	var owners []*html.Node
-	walkFrameOwners(doc.Root, func(owner *html.Node) {
+	doc.ForEachFrameOwner(func(owner *html.Node) {
 		if !owner.IsInShadowTree() {
 			owners = append(owners, owner)
 		}

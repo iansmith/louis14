@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<style>
+body { margin: 0 }
+#parts { width: 700px }
+iframe { border: 0 }
+</style>
+<!-- One layout of the page lays most of these frames out more than once, at
+     different sizes. Only the last one counts. -->
+<div id="parts">
+<div style="display: flex; height: 150px"><iframe id="row" src="frame_transition_sizes/box.html"></iframe><div class="sibling" style="width: 100px"></div></div>
+<div style="display: flex; height: 160px"><iframe id="grow" src="frame_transition_sizes/box.html" style="flex: 1; height: 50%"></iframe><div class="sibling" style="width: 100px"></div></div>
+<div style="display: flex; flex-direction: column; height: 300px"><iframe id="column" src="frame_transition_sizes/box.html" style="flex: 1; width: 100%"></iframe><div class="sibling" style="height: 60px"></div></div>
+<div style="display: grid; height: 200px; grid-template-columns: 1fr auto"><iframe id="grid" src="frame_transition_sizes/box.html" style="width: 100%; height: 100%"></iframe><div class="sibling" style="width: 100px"></div></div>
+<div style="overflow: auto; height: 220px; width: 300px"><iframe id="scroller" src="frame_transition_sizes/box.html" style="width: 100%; height: 200px"></iframe><div style="height: 500px"></div></div>
+<table style="width: 400px; border-spacing: 0"><td style="padding: 0"><iframe id="cell" src="frame_transition_sizes/box.html" style="width: 100%; height: 80px"></iframe><td class="sibling" style="width: 100px; padding: 0"></table>
+</div>
+<!-- The page gets a scrollbar. -->
+<iframe id="page" src="frame_transition_sizes/box.html" style="width: 100%; height: 100px"></iframe>
+<div id="log"></div>
+<script>
+var frames = [...document.querySelectorAll("iframe")];
+var log = document.getElementById("log");
+function report(title) {
+  log.textContent += title + ";";
+  for (const frame of frames) {
+    var d = frame.contentDocument, style = getComputedStyle(d.getElementById("box"));
+    log.textContent += frame.id + ": box " + style.width + " " + style.height + ", runs" + (d.body.getAttribute("data-runs") || " none") + ";";
+    d.body.removeAttribute("data-runs");
+  }
+}
+setTimeout(() => {
+  report("first");
+  // A relayout that leaves every frame its size.
+  log.style.paddingTop = "10px";
+  document.body.append("text");
+  setTimeout(() => {
+    report("same sizes");
+    for (const sibling of document.querySelectorAll(".sibling")) { sibling.style.width = "50px"; sibling.style.height = "50px"; }
+    setTimeout(() => {
+      report("other sizes");
+      document.documentElement.classList.remove("reftest-wait");
+    }, 300);
+  }, 200);
+}, 300);
+</script>

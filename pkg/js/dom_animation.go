@@ -159,15 +159,9 @@ func (w *animationWrapper) Get(key string) goja.Value {
 		w.flushStyles()
 		return vm.ToValue(a.PendingInternal())
 	case "ready":
-		if w.ready == nil {
-			w.ready = w.promise(a.Ready(), func() { w.ready = nil })
-		}
-		return w.ready
+		return w.promise(a.Ready(), &w.ready)
 	case "finished":
-		if w.finished == nil {
-			w.finished = w.promise(a.Finished(), func() { w.finished = nil })
-		}
-		return w.finished
+		return w.promise(a.Finished(), &w.finished)
 	case "effect":
 		if w.effectObject == nil {
 			w.effectObject = w.effect()
@@ -279,13 +273,21 @@ func (w *animationWrapper) flushStyles() {
 	}
 }
 
-// promise returns a JS promise that follows p, the animation's current ready
-// or finished promise: already settled when p is, otherwise settled when p
-// settles. When the Animation resets p, forget runs so the next read builds
-// the new promise. Mirrors ScriptPromiseProperty::Promise
+// promise returns the JS promise that follows p, the animation's current ready
+// or finished promise, and keeps it in jsPromise: already settled when p is,
+// otherwise settled when p settles. When the Animation resets p, jsPromise is
+// forgotten so the next read builds the new promise. There is none, not even
+// one script asked for before, once the animation's document has ended.
+// Mirrors ScriptPromiseProperty::Promise
 // (bindings/core/v8/script_promise_property.h @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (w *animationWrapper) promise(p *html.AnimationPromise, forget func()) goja.Value {
+func (w *animationWrapper) promise(p *html.AnimationPromise, jsPromise *goja.Value) goja.Value {
+	if p.IsContextDestroyed() {
+		return goja.Undefined()
+	}
+	if *jsPromise != nil {
+		return *jsPromise
+	}
 	vm := w.ctx.vm
 	promise, resolve, reject := vm.NewPromise()
 	settle := func() {
@@ -301,8 +303,9 @@ func (w *animationWrapper) promise(p *html.AnimationPromise, forget func()) goja
 		w.ctx.engine.needsLayoutTreeUpdate = true
 	}
 	settle()
-	p.Bind(settle, settle, forget)
-	return vm.ToValue(promise)
+	p.Bind(settle, settle, func() { *jsPromise = nil })
+	*jsPromise = vm.ToValue(promise)
+	return *jsPromise
 }
 
 // effect returns the animation's effect: its target and pseudoElement, and
@@ -440,27 +443,35 @@ func (e *Engine) runInScript(fn func()) {
 //     what computedStyleMap() returns can tell: no update is skipped when
 //     the text of a script or of an event handler attribute names it, or
 //     script has called it (mayReadStyleImages).
+//   - A frame that script navigated has no document until a layout pass
+//     loads one, and one it inserted again is not among the page's
+//     documents, so no update is skipped until then (frameAwaitsLayout).
 //
-// One difference remains. After a skipped frame, the frame that first makes
-// the document able to animate starts no transition for a value that same
-// frame also changed; Blink starts one from the value the skipped frame
-// committed.
+// Two differences remain:
+//
+//   - After a skipped frame, the frame that first makes the document able to
+//     animate starts no transition for a value that same frame also changed;
+//     Blink starts one from the value the skipped frame committed.
+//   - A skipped update loads no document into a frame that script inserted
+//     (see child_frame.go), so an animation that only that document declares
+//     waits for the next layout.
 func (l *eventLoop) updateAllLifecyclePhases() {
 	if l.needsLayoutTreeUpdate {
-		mayChange := false
-		l.forEachEngine(func(e *Engine) {
-			e.doc.UpdateActiveStyleSheets()
-			mayChange = mayChange || e.mayReadStyleImages || css.DocumentMayAnimate(e.doc)
+		mayChange := l.frameAwaitsLayout()
+		l.forEachEngine(func(e *Engine) { mayChange = mayChange || e.mayReadStyleImages })
+		l.forEachDocument(func(doc *html.Document) {
+			doc.UpdateActiveStyleSheets()
+			mayChange = mayChange || css.DocumentMayAnimate(doc)
 		})
 		if mayChange {
 			l.page.ctx.updateStyleAndLayoutTree()
 		} else {
-			l.forEachEngine(func(e *Engine) { e.doc.ForgetComputedStyles() })
+			l.forEachDocument((*html.Document).ForgetComputedStyles)
 		}
 	}
 	l.needsLayoutTreeUpdate = false
-	l.forEachEngine((*Engine).finishStyleImageLoads)
-	l.forEachEngine((*Engine).updateAnimations)
+	l.finishStyleImageLoads()
+	l.forEachDocument(l.updateAnimations)
 }
 
 // updateStyleAndLayout lays the page out again, for a binding that reads
@@ -474,14 +485,14 @@ func (l *eventLoop) updateAllLifecyclePhases() {
 // StyleEngine::UpdateActiveStyleSheets (core/css/style_engine.cc:674 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (l *eventLoop) updateStyleAndLayout() map[*html.Node]*layout.Box {
-	l.forEachEngine(func(e *Engine) { e.doc.UpdateActiveStyleSheets() })
+	l.forEachDocument((*html.Document).UpdateActiveStyleSheets)
 	boxes := l.page.updateLayout()
-	l.noteFrames(l.page.doc)
+	l.noteDocuments(l.page.doc)
 	l.forEachEngine(func(e *Engine) {
 		e.ctx.layoutStyles, e.ctx.layoutBoxes = l.page.layoutStyles, boxes
 		e.ctx.navigateWindowProxies()
 	})
-	l.page.loadPendingStyleImages(l.page.ctx)
+	l.loadPendingStyleImages()
 	return boxes
 }
 
@@ -571,18 +582,18 @@ func (l *eventLoop) runAnimationFrame() {
 			if !finished {
 				e.frameCallbacks = nil
 			}
-			e.doc.AnimationClock.SetAllowedToDynamicallyUpdateTime(true)
 		})
+		l.forEachDocument(func(doc *html.Document) { doc.AnimationClock.SetAllowedToDynamicallyUpdateTime(true) })
 	}()
 	l.lastFrameTime = l.now
 	l.notifyTaskStart()
-	l.forEachEngine(func(e *Engine) {
-		clock := &e.doc.AnimationClock
+	l.forEachDocument(func(doc *html.Document) {
+		clock := &doc.AnimationClock
 		clock.SetAllowedToDynamicallyUpdateTime(false)
 		clock.UpdateTime(l.now)
 	})
-	l.forEachEngine((*Engine).serviceAnimations)
-	l.forEachEngine((*Engine).dispatchAnimationFrameEvents)
+	l.forEachDocument(l.serviceAnimations)
+	l.forEachDocument(l.dispatchAnimationFrameEvents)
 	l.forEachEngine(func(e *Engine) { e.executeFrameCallbacks(frameTimeMs(l.now)) })
 	l.updateAllLifecyclePhases()
 	finished = true
@@ -591,8 +602,9 @@ func (l *eventLoop) runAnimationFrame() {
 // executeFrameCallbacks runs the callbacks registered before it starts, the
 // ones the frame's events registered included, with the frame's time. A
 // callback registered while they run waits for the next frame, one cancelled
-// before its turn is skipped, and none runs once the document's frame is
-// gone or the page is given up. Mirrors
+// before its turn is skipped, and none runs while the document's frame is out
+// of the page (those left wait until it is back) or once the page is given up.
+// Mirrors
 // FrameRequestCallbackCollection::ExecuteFrameCallbacks
 // (core/dom/frame_request_callback_collection.cc:59-99 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -600,8 +612,9 @@ func (e *Engine) executeFrameCallbacks(frameTime float64) {
 	// Callbacks registered from this point on are considered only for the
 	// "next" frame, not this one.
 	e.callbacksToInvoke, e.frameCallbacks = e.frameCallbacks, nil
-	for _, callback := range e.callbacksToInvoke {
+	for i, callback := range e.callbacksToInvoke {
 		if !e.canEnterScript() {
+			e.frameCallbacks = append(e.callbacksToInvoke[i:], e.frameCallbacks...)
 			break
 		}
 		if callback.cancelled {
@@ -613,9 +626,12 @@ func (e *Engine) executeFrameCallbacks(frameTime float64) {
 	e.callbacksToInvoke = nil
 }
 
-// dispatchAnimationFrameEvents dispatches the events queued for this
+// dispatchAnimationFrameEvents dispatches the events queued in doc for this
 // animation frame, the transition and animation events, in queue order; an
-// event queued while they are dispatched waits for the next frame. Mirrors
+// event queued while they are dispatched waits for the next frame, and a
+// listener that takes the document's frame out of the page, or moves it, ends
+// the ones still to come. The listeners of the document's own script hear of an
+// event first, then those of the page's other documents. Mirrors
 // ScriptedAnimationController::DispatchEvents
 // (core/dom/scripted_animation_controller.cc:127-174 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Both kinds of event bubble and
@@ -625,48 +641,69 @@ func (e *Engine) executeFrameCallbacks(frameTime float64) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Both can be canceled
 // (core/events/transition_event.cc:42, core/events/animation_event.cc:50 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func (e *Engine) dispatchAnimationFrameEvents() {
-	for _, event := range e.doc.TakeAnimationFrameEvents() {
-		e.needsLayoutTreeUpdate = true
-		e.runInScript(func() {
-			e.ctx.dispatchEventWithInit(event.EventTarget(), event.EventType(), true, true, func(obj *goja.Object) {
-				switch event := event.(type) {
-				case *html.TransitionEvent:
-					_ = obj.Set("propertyName", event.PropertyName)
-					_ = obj.Set("elapsedTime", event.ElapsedTime.InSecondsF())
-					_ = obj.Set("pseudoElement", event.PseudoElement)
-				case *html.AnimationEvent:
-					_ = obj.Set("animationName", event.AnimationName)
-					_ = obj.Set("elapsedTime", event.ElapsedTime.InSecondsF())
-					_ = obj.Set("pseudoElement", event.PseudoElement)
-				}
-			})
+func (l *eventLoop) dispatchAnimationFrameEvents(doc *html.Document) {
+	events := doc.TakeAnimationFrameEvents()
+	if len(events) == 0 {
+		return
+	}
+	executionContext, own := doc.GetExecutionContext(), l.engineOf(doc)
+	for _, event := range events {
+		dispatch := func(e *Engine) {
+			if !executionContext.IsContextDestroyed() && e.ctx.hasListenerType(event.EventType()) {
+				e.dispatchAnimationFrameEvent(event)
+			}
+		}
+		dispatch(own)
+		l.forEachEngine(func(e *Engine) {
+			if e != own {
+				dispatch(e)
+			}
 		})
-		e.observeRootElement()
 	}
 }
 
-// updateAnimations makes the document's pending animations ready at the
+// dispatchAnimationFrameEvent dispatches event to the listeners of the engine's
+// scripts.
+func (e *Engine) dispatchAnimationFrameEvent(event html.AnimationFrameEvent) {
+	e.needsLayoutTreeUpdate = true
+	e.runInScript(func() {
+		e.ctx.dispatchEventWithInit(event.EventTarget(), event.EventType(), true, true, func(obj *goja.Object) {
+			switch event := event.(type) {
+			case *html.TransitionEvent:
+				_ = obj.Set("propertyName", event.PropertyName)
+				_ = obj.Set("elapsedTime", event.ElapsedTime.InSecondsF())
+				_ = obj.Set("pseudoElement", event.PseudoElement)
+			case *html.AnimationEvent:
+				_ = obj.Set("animationName", event.AnimationName)
+				_ = obj.Set("elapsedTime", event.ElapsedTime.InSecondsF())
+				_ = obj.Set("pseudoElement", event.PseudoElement)
+			}
+		})
+	})
+	e.observeRootElement()
+}
+
+// updateAnimations makes doc's pending animations ready at the
 // timeline's current time. Mirrors DocumentAnimations::UpdateAnimations →
 // PendingAnimations::Update (core/animation/document_animations.cc:224-234 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
 // core/animation/pending_animations.cc:62 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Execute runs it alone for frame
 // 0, whose style and layout the caller's first layout pass computed.
-func (e *Engine) updateAnimations() {
-	e.runInScript(e.doc.Timeline().GetPendingAnimations().Update)
+func (l *eventLoop) updateAnimations(doc *html.Document) {
+	l.engineOf(doc).runInScript(doc.Timeline().GetPendingAnimations().Update)
 }
 
-// serviceAnimations is the start of an animation frame: every animation's
-// finished state is brought up to the new timeline time. Mirrors
+// serviceAnimations is the start of an animation frame: the finished state of
+// doc's animations is brought up to the new timeline time. Mirrors
 // DocumentAnimations::UpdateAnimationTimingForAnimationFrame →
 // AnimationTimeline::ServiceAnimations(kTimingUpdateForAnimationFrame)
 // (core/animation/document_animations.cc @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
 // core/animation/animation_timeline.cc:118 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (e *Engine) serviceAnimations() {
-	e.runInScript(func() {
-		e.doc.Timeline().ServiceAnimations(html.TimingUpdateForAnimationFrame)
+func (l *eventLoop) serviceAnimations(doc *html.Document) {
+	l.engineOf(doc).runInScript(func() {
+		doc.Timeline().ServiceAnimations(html.TimingUpdateForAnimationFrame)
 	})
 }

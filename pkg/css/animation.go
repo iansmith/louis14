@@ -1808,17 +1808,26 @@ var highPriorityProperties = map[string]bool{
 	"zoom":                      false,
 }
 
-// interpolableProperties has the properties with an interpolation type besides
-// CSSDefaultInterpolationType (InterpolationTypesMap::Get,
+// interpolableProperties has the properties of louis14 that
+// css_properties.json5 marks `interpolable`: those with an interpolation type
+// besides CSSDefaultInterpolationType (InterpolationTypesMap::Get,
 // core/animation/interpolation_types_map.cc:132-500 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), of those that louis14 has, and
-// the shorthands of such properties that it holds whole. The value is true
-// when that type converts the property's keywords too, with the exceptions in
-// convertsToOwnType. Which do, and that text-decoration-inset is one of the
-// properties, is measured in Chrome 159 (feb46ee8).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A style also holds some under an
+// alias, a logical name or a shorthand; these are here too, but for the
+// shorthands that shorthandLonghands has. The value is true when the type
+// converts the property's keywords as well, with the exceptions in
+// convertsToOwnType. The first group of each has that measured in Chrome 159
+// (feb46ee8), as is that text-decoration-inset is interpolable.
 var interpolableProperties = func() map[string]bool {
 	properties := make(map[string]bool)
-	for _, property := range strings.Fields(`
+	add := func(keywords bool, names string) {
+		for _, property := range strings.Fields(names) {
+			properties[property] = keywords
+		}
+	}
+
+	// Measured.
+	add(true, `
 	accent-color backdrop-filter background-color background-position background-size
 	border-bottom-color border-bottom-width border-image-outset border-image-slice
 	border-image-width border-left-color border-left-width border-right-color
@@ -1830,10 +1839,35 @@ var interpolableProperties = func() map[string]bool {
 	scale scrollbar-color stop-color stroke text-decoration-color text-decoration-inset
 	text-emphasis-color text-shadow transform transform-origin translate visibility
 	-webkit-text-fill-color width word-spacing zoom
-`) {
-		properties[property] = true
-	}
-	for _, property := range strings.Fields(`
+`)
+	// More, by their type.
+	add(true, `
+	background-position-x background-position-y corner-bottom-left-shape
+	corner-bottom-right-shape corner-top-left-shape corner-top-right-shape dynamic-range-limit
+	mask-size offset-rotate row-rule-color row-rule-width -webkit-mask-box-image-outset
+	-webkit-mask-box-image-slice -webkit-mask-box-image-width -webkit-mask-position-x
+	-webkit-mask-position-y -webkit-text-stroke-color
+`)
+	// Logical names and shorthands.
+	add(true, `
+	border-block-width border-inline-width mask-position row-rule rule rule-color rule-width
+`)
+	// Aliases.
+	add(true, `
+	-epub-text-emphasis-color -webkit-background-size -webkit-border-after
+	-webkit-border-after-color -webkit-border-after-width -webkit-border-before
+	-webkit-border-before-color -webkit-border-before-width -webkit-border-end
+	-webkit-border-end-color -webkit-border-end-width -webkit-border-start
+	-webkit-border-start-color -webkit-border-start-width -webkit-box-shadow
+	-webkit-column-rule -webkit-column-rule-color -webkit-column-rule-width -webkit-flex-basis
+	-webkit-logical-height -webkit-logical-width -webkit-mask-position -webkit-mask-size
+	-webkit-max-logical-height -webkit-max-logical-width -webkit-min-logical-height
+	-webkit-min-logical-width -webkit-perspective-origin -webkit-text-emphasis-color
+	-webkit-transform-origin
+`)
+
+	// Measured.
+	add(false, `
 	aspect-ratio background-image border-bottom-left-radius border-bottom-right-radius
 	border-image-source border-spacing border-top-left-radius border-top-right-radius bottom
 	clip clip-path column-count column-gap column-height column-width contain-intrinsic-height
@@ -1845,11 +1879,54 @@ var interpolableProperties = func() map[string]bool {
 	stroke-miterlimit stroke-opacity stroke-width tab-size text-decoration-thickness
 	text-indent text-size-adjust text-underline-offset top vertical-align
 	-webkit-mask-box-image-source widows x y z-index
-`) {
-		properties[property] = false
-	}
+`)
+	// More, by their type.
+	add(false, `
+	baseline-shift border-shape column-rule-inset-cap-end column-rule-inset-cap-start
+	column-rule-inset-junction-end column-rule-inset-junction-start interest-delay-end
+	interest-delay-start offset-anchor offset-distance reading-order row-rule-inset-cap-end
+	row-rule-inset-cap-start row-rule-inset-junction-end row-rule-inset-junction-start
+	shape-image-threshold shape-margin shape-outside -webkit-border-horizontal-spacing
+	-webkit-border-vertical-spacing -webkit-perspective-origin-x -webkit-perspective-origin-y
+	-webkit-transform-origin-x -webkit-transform-origin-y -webkit-transform-origin-z
+`)
+	// Logical names and shorthands.
+	add(false, `
+	border-end-end-radius border-end-start-radius border-start-end-radius
+	border-start-start-radius column-rule-inset column-rule-inset-cap column-rule-inset-end
+	column-rule-inset-junction column-rule-inset-start mask offset row-rule-inset
+	row-rule-inset-cap row-rule-inset-end row-rule-inset-junction row-rule-inset-start
+	rule-inset rule-inset-cap rule-inset-end rule-inset-junction rule-inset-start
+	-webkit-mask-box-image
+`)
+	// Aliases.
+	add(false, `
+	-webkit-border-bottom-left-radius -webkit-border-bottom-right-radius -webkit-border-image
+	-webkit-border-radius -webkit-border-top-left-radius -webkit-border-top-right-radius
+	-webkit-clip-path -webkit-column-count -webkit-column-gap -webkit-column-width
+	-webkit-columns -webkit-flex -webkit-flex-grow -webkit-flex-shrink -webkit-margin-after
+	-webkit-margin-before -webkit-margin-end -webkit-margin-start -webkit-mask -webkit-opacity
+	-webkit-order -webkit-padding-after -webkit-padding-before -webkit-padding-end
+	-webkit-padding-start -webkit-shape-image-threshold -webkit-shape-margin
+	-webkit-shape-outside -webkit-text-size-adjust
+`)
 	return properties
 }()
+
+// isInterpolable reports whether prop, as a style holds it, interpolates.
+// Mirrors CSSProperty::IsInterpolable (core/css/properties/css_property.h:87 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink marks only longhands; a
+// shorthand held whole counts when one of its longhands does. A custom property
+// counts as registered (see the comment at the top of transition.go).
+func isInterpolable(prop string) bool {
+	if isCustomProperty(prop) {
+		return true
+	}
+	if _, marked := interpolableProperties[prop]; marked {
+		return true
+	}
+	return slices.ContainsFunc(shorthandLonghands[prop], isInterpolable)
+}
 
 // convertsToOwnType reports whether an interpolation type of prop's own
 // converts value (CSSInterpolationType::MaybeConvertValue); one that none
@@ -1874,7 +1951,7 @@ func convertsToOwnType(prop, value string) bool {
 		return displayInterpolableKeywords[keyword]
 	case strings.HasSuffix(prop, "color") || prop == "fill" || prop == "stroke":
 		return keyword != "auto" && keyword != "none"
-	case strings.HasPrefix(prop, "max-") || strings.HasPrefix(prop, "grid-template-"):
+	case strings.HasPrefix(strings.TrimPrefix(prop, "-webkit-"), "max-") || strings.HasPrefix(prop, "grid-template-"):
 		// LengthPropertyFunctions::CanAnimateKeyword
 		// (core/animation/length_property_functions.cc:57-91) and
 		// CSSGridTemplatePropertyInterpolationType::MaybeConvertValue

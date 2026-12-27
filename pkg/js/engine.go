@@ -37,12 +37,8 @@ type Engine struct {
 	// loaded image was fetched with, by its URL as the memory cache keys
 	// it (shouldLoadImmediately in html_image_element.go).
 	availableImages map[string]images.ImageRequest
-	// styleImages holds the images the document's styles requested, by
-	// styleImageKey (element_style_resources.go), and loadingStyleImages
-	// those whose request has not ended. mayReadStyleImages is true for a
-	// page whose script can tell when they load (updateAllLifecyclePhases).
-	styleImages        map[string]*styleImage
-	loadingStyleImages []*styleImage
+	// mayReadStyleImages is true for a document whose script can tell when
+	// the images of styles load (updateAllLifecyclePhases).
 	mayReadStyleImages bool
 	// tasks queues posted tasks (postTask), run after the current one.
 	tasks []*postedTask
@@ -78,8 +74,12 @@ type Engine struct {
 	// isChildFrame is true for the engine of a child frame's document
 	// (loadChildFrame).
 	isChildFrame bool
-	// destroyed is true once that frame is gone (isContextDestroyed).
+	// destroyed is true once that frame has another document, or its owner
+	// another source (isContextDestroyed).
 	destroyed bool
+	// executionContext is the one of the document that its timers run in
+	// (resume).
+	executionContext *html.ExecutionContext
 
 	// frameCallbacks are the requestAnimationFrame callbacks waiting for
 	// their frame, callbacksToInvoke the ones the frame in progress is
@@ -344,7 +344,7 @@ func (e *Engine) postTask(fn func()) *postedTask {
 
 // runPostedTasks runs the queued tasks in order, including any they post. An
 // image a style requested in one task has loaded in the next. The tasks of a
-// document whose frame is gone do not run.
+// document whose frame is out of the page wait until it is back.
 func (e *Engine) runPostedTasks() {
 	e.finishStyleImageLoads()
 	for len(e.tasks) > 0 && !e.isContextDestroyed() {
@@ -355,7 +355,6 @@ func (e *Engine) runPostedTasks() {
 			e.finishStyleImageLoads()
 		}
 	}
-	e.tasks = nil
 }
 
 // CurrentSelection returns the document's current DOM Selection/Range
@@ -429,10 +428,11 @@ func (e *Engine) ExecuteWithLayout(doc *html.Document, first *layout.LayoutEngin
 // needs. The screenshot is taken two frames after the load event whether or
 // not the document has script (waitLoad), and only a playing animation makes
 // that moment differ from the first layout pass, so a document with neither
-// skips Execute. The scripts of the documents its frames embed, loaded by
-// the first layout pass, are the page's work too (loadChildFrames).
+// skips Execute. The work of the documents its frames embed, loaded by the
+// first layout pass, is the page's too.
 func HasScriptWork(doc *html.Document) bool {
-	return hasScriptsInFrameTree(doc) || doc.Timeline().AnimationsNeedingUpdateCount() > 0
+	return hasScripts(doc) || doc.Timeline().AnimationsNeedingUpdateCount() > 0 ||
+		slices.ContainsFunc(childFrames(doc), func(frame childFrame) bool { return HasScriptWork(frame.doc) })
 }
 
 // hasScripts reports whether doc has script of its own to run: its scripts,
@@ -480,7 +480,8 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// with nothing of an earlier document.
 	e.eventLoop = newEventLoop(e, doc.AnimationClock.CurrentTime(), doc.TimeOrigin)
 	defer e.shutdown()
-	e.noteFrames(doc)
+	e.startDocument(doc)
+	e.noteDocuments(doc)
 	e.load(doc)
 	// The page has loaded: the wait for the screenshot begins, and the
 	// event loop runs the page's timers and animation frames until it ends.
@@ -500,6 +501,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 // scripts left waiting is the event loop's.
 func (e *Engine) load(doc *html.Document) {
 	e.doc = doc
+	e.executionContext = doc.GetExecutionContext()
 	// The document starts with nothing of the document an earlier Execute
 	// ran: an ImageLoader belongs to its element, a document's destruction
 	// revokes its blob: URLs (PublicURLManager::ContextDestroyed,
@@ -517,7 +519,8 @@ func (e *Engine) load(doc *html.Document) {
 	clear(e.imageLoaders)
 	e.availableImages = nil
 	e.publicURLs = publicURLManager{}
-	e.styleImages, e.loadingStyleImages = nil, nil
+	// The images a layout pass before the load requested load anew.
+	delete(e.styleImages, doc)
 	e.mayReadStyleImages = scriptNames(doc, "computedStyleMap")
 	// Register document global pointing at this document's DOM
 	ctx := registerDocument(e.vm, doc)
@@ -531,7 +534,7 @@ func (e *Engine) load(doc *html.Document) {
 	ctx.layoutStyles = e.layoutStyles
 	ctx.layoutBoxes = e.layoutBoxes
 	// The images of the parsed document load while its first script runs.
-	e.loadPendingStyleImages(ctx)
+	e.loadPendingStyleImages()
 	// The parser set each element's attributes as it created it.
 	if doc.Root != nil {
 		ctx.parseEventHandlerAttributes(doc.Root)
@@ -560,18 +563,9 @@ func (e *Engine) load(doc *html.Document) {
 	registerMessageEvent(ctx)
 	registerOnMessage(ctx)
 
-	// Animations notify a finished state in a microtask.
-	doc.EnqueueMicrotask = e.enqueueMicrotask
-	// Transitions queue an event only when a listener for it exists.
-	doc.HasListenerType = ctx.hasListenerType
-	// The animation clock follows the event loop's time between frames.
-	clock := &doc.AnimationClock
-	clock.SetTickClock(func() time.Duration { return e.now })
-	clock.SetAllowedToDynamicallyUpdateTime(true)
-
 	// The caller's first layout pass was frame 0: the animations its style
 	// started become ready at timeline time 0.
-	e.updateAnimations()
+	e.updateAnimations(doc)
 
 	// Each step below is a task of the page's load. They run at time 0, in
 	// the frame the first layout pass was: each ends with the rendering
@@ -679,21 +673,6 @@ func (e *Engine) load(doc *html.Document) {
 	// The load event has finished, so the layout that followed it signals
 	// document.fonts.ready.
 	ctx.fonts.signalReady(runLoadTask)
-}
-
-// contextDestroyed ends the script context of the engine's document: Execute
-// has returned, or the document's frame is gone. Mirrors
-// ExecutionContext::NotifyContextDestroyed (core/execution_context/
-// execution_context.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), after
-// which no task, timer or callback of the context runs.
-func (e *Engine) contextDestroyed() {
-	// The tick clock is the event loop's.
-	e.doc.AnimationClock.SetAllowedToDynamicallyUpdateTime(false)
-	e.doc.HasListenerType = nil
-	e.doc.EnqueueMicrotask = nil
-	// For the caller's post-script layout (updateStyleAndLayout), on every
-	// path, including a script error.
-	e.doc.UpdateActiveStyleSheets()
 }
 
 // eventTypeDOMContentLoaded and eventTypeReadystatechange mirror

@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<div id="log"></div>
+<!-- A frame in a frame, an object's frame, and frames without script, whose transitions the page watches. -->
+<iframe id="outer" srcdoc='<!DOCTYPE html>
+<style>#box { width: 100px; transition: width 100ms }</style>
+<div id="box"></div>
+<iframe id="inner" srcdoc="<!DOCTYPE html>
+<script>
+innerWidth; // Lays the page out: Chrome may else style a loading frame before it has a size.
+</script>
+<style>#box { width: 50vw; transition: width 100ms }</style>
+<div id=box></div>
+<script>
+for (const type of [&apos;transitionrun&apos;, &apos;transitionstart&apos;, &apos;transitionend&apos;])
+  document.addEventListener(type, e => { top.document.getElementById(&apos;log&apos;).textContent += &apos;inner &apos; + type + &apos;;&apos;; });
+</script>" style="width: 200px; border: 0"></iframe>'></iframe>
+<object id="object" type="text/html" data="frame_transition_nested/object.html"></object>
+<script>
+function log(s) { document.getElementById("log").textContent += s + ";"; }
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+function state(d) {
+  var box = d.getElementById("box");
+  return getComputedStyle(box).width + " " + box.getAnimations().map(a => a.transitionProperty + " " + a.playState);
+}
+setTimeout(async () => {
+  var outer = document.getElementById("outer").contentDocument, inner = outer.getElementById("inner").contentDocument,
+    object = document.getElementById("object").contentDocument;
+  log("outer " + state(outer) + ", inner " + state(inner) + ", object " + state(object));
+  for (const d of [outer, object]) {
+    d.getElementById("box").style.width = "200px";
+    await wait(50);
+    log(state(d).replace(/^[0-9.]+px/, w => parseFloat(w) > 100 && parseFloat(w) < 200 ? "between" : w));
+    await wait(200);
+    log(state(d));
+  }
+  outer.getElementById("inner").style.width = "300px";
+  await wait(250);
+  log("inner " + state(inner));
+  document.documentElement.classList.remove("reftest-wait");
+}, 500);
+</script>
