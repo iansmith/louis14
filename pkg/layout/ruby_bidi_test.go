@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -141,5 +142,39 @@ func TestRubyInlineBoxBidiSplit(t *testing.T) {
 		if got := describeLayout(t, page, func(m *Box) string { return strings.Join(markedBoxes(m), "") }); got != tc.want {
 			t.Errorf("%q, %s:\n got %s\nwant %s", tc.content, tc.writingMode, got, tc.want)
 		}
+	}
+}
+
+// TestRubyLineReadInTextOrder checks what depends on the order of the text of a
+// ruby base or annotation, whose results are in visual order: the containing
+// block of an absolute box, which an empty inline box taken elsewhere by the
+// reordering leaves alone; the padding at the top and bottom of a ruby text,
+// of which only the margins count if nothing is in it (InlineLayoutStateStack::
+// AnnotationBoxBlockAxisMargins, core/layout/inline/inline_box_state.cc:629-642
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); and which contents of a base are in
+// a box with vertical-align: top. The wants are Chrome 159's.
+func TestRubyLineReadInTextOrder(t *testing.T) {
+	const (
+		absRight = `<span style="position:relative"><b class=q style="position:absolute;right:0;top:0;width:3px;height:5px"></b>`
+		absLeft  = `<span style="position:relative"><b class=q style="position:absolute;left:0;top:0;width:3px;height:5px"></b>`
+		rtl      = "direction:rtl;" + rubyAlignStart
+	)
+	checkLinePositions(t, []linePositionCase{
+		{"300px", rubyAlignStart, `<ruby>` + absRight + `X<span></span></span>אבגד<rt>Y</rt></ruby>`, "300x15 |0:@0Y |5:@0Xדגבא [7,5,3,5]"},
+		{"300px", rtl, `<ruby>` + absLeft + `אב<span></span></span>XY<rt>Y</rt></ruby>`, "300x15 |0:@295Y |5:@269XYבא [289,5,3,5]"},
+		{"300px", rtl, `<ruby>XXXX<rt style="padding:7px 1px 2px 4px"><span></span></rt></ruby>`, "300x24 |14:@260XXXX"},
+		{"300px", rubyAlignStart, `<ruby>XXXX<rt style="padding:7px 1px 2px 4px"><span></span></rt></ruby>`, "300x24 |14:@0XXXX"},
+		{"300px", rtl, `<ruby>XXXX<rt style="padding:7px 0 2px"><span></span></rt></ruby>`, "300x10 |0:@260XXXX"},
+		{"300px", rubyAlignStart, `<ruby>XXXX<rt style="padding:7px 0 2px"></rt></ruby>`, "300x10 |0:@0XXXX"},
+		{"300px", rtl, `<ruby>XXXX<rt style="margin:7px 0 2px;padding:3px 0 1px"><span></span></rt></ruby>`, "300x19 |9:@260XXXX"},
+		{"300px", rubyAlignStart, `<ruby>XXXX<rt class=q style="background:#9f9;margin:7px 0 2px;padding:3px 0 1px"><span></span></rt></ruby>`, "300x19 |9:@0XXXX [0,7,40,0]"},
+		// Edges that add up to nothing are edges.
+		{"300px", rubyAlignStart, `<ruby>XXXX<rt style="padding:7px 5px;margin:0 -5px"></rt></ruby>`, "300x29 |19:@0XXXX"},
+		{"300px", rubyAlignStart, `<ruby>XXXX<rt style="padding:7px 0 2px"><span style="padding-left:3px;margin-left:-3px"></span></rt></ruby>`, "300x24 |14:@0XXXX"},
+	})
+
+	page := ahemBlockPage("line-height:3;"+rubyAlignStart, `<ruby><span style="vertical-align:top">Xאב</span><span style="font-size:40px">גד</span>Y<rt>Y</rt></ruby>`)
+	if got := describeLayout(t, page, func(m *Box) string { return fmt.Sprint(m.Height) }); got != "120" {
+		t.Errorf("vertical-align: top in a base: the line is %spx high, want 120px", got)
 	}
 }
