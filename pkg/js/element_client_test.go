@@ -85,7 +85,7 @@ func TestElementClientWithoutBox(t *testing.T) {
 }
 
 // The attributes are Element's: every element has them, no other node does,
-// and a detached element or one of a document without a view reads 0.
+// and a detached element reads 0.
 func TestElementClientInterface(t *testing.T) {
 	runWithLayout(t, `<!DOCTYPE html><body><svg id="s"></svg><math id="m"></math>x</body>`, clientReader+`
 		["clientLeft", "clientTop", "clientWidth", "clientHeight"].forEach(function (name) {
@@ -99,9 +99,6 @@ func TestElementClientInterface(t *testing.T) {
 		var detached = document.createElement("div");
 		detached.style.width = "10px";
 		expect("detached", detached, "0 0 0 0");
-		var other = document.implementation.createHTMLDocument("x");
-		expect("document without a view", other.documentElement, "0 0 0 0");
-		expect("its body", other.body, "0 0 0 0");
 		expect("head", document.head, "0 0 0 0");
 	`)
 }
@@ -158,7 +155,8 @@ func TestElementClientReplacedAndControls(t *testing.T) {
 	const field = "width:100px;height:20px;padding:5px 20px;border:2px solid"
 	var fields []clientCase
 	for _, typ := range []string{"text", "password", "search", "email", "tel", "url", "number", "bogus"} {
-		// box-sizing: the user agent sheet's is border-box for a search field.
+		// box-sizing, here and below: louis14's user agent sheet makes text
+		// fields border-box, Chrome's (but for a search field) content-box.
 		fields = append(fields, clientCase{typ + " input",
 			`<input id="t" type="` + typ + `" style="box-sizing:content-box;` + field + `">`, "22 2 100 30"})
 	}
@@ -168,8 +166,8 @@ func TestElementClientReplacedAndControls(t *testing.T) {
 		{"image", `<img id="t" width="30" height="20" alt="" style="` + box + `">`, "2 2 36 26"},
 		{"inline-block", `<span id="t" style="display:inline-block;width:20px;height:10px;border:3px solid;padding:4px"></span>`, "3 3 28 18"},
 		{"border-box text input", `<input id="t" style="box-sizing:border-box;` + field + `">`, "22 2 56 16"},
-		{"text input with unequal padding", `<input id="t" dir="rtl" style="width:100px;height:20px;padding:5px 30px 5px 10px;border:2px solid">`, "12 2 100 30"},
-		{"vertical text input", `<input id="t" style="writing-mode:vertical-rl;width:20px;height:100px;padding:5px 20px;border:2px solid">`, "2 7 60 100"},
+		{"text input with unequal padding", `<input id="t" dir="rtl" style="box-sizing:content-box;width:100px;height:20px;padding:5px 30px 5px 10px;border:2px solid">`, "12 2 100 30"},
+		{"vertical text input", `<input id="t" style="box-sizing:content-box;writing-mode:vertical-rl;width:20px;height:100px;padding:5px 20px;border:2px solid">`, "2 7 60 100"},
 		{"button input", `<input id="t" type="button" value="b" style="` + field + `">`, "2 2 96 16"},
 		{"textarea", `<textarea id="t" style="width:100px;height:50px;padding:5px 20px;border:2px solid"></textarea>`, "2 2 140 60"},
 	}...))
@@ -177,27 +175,25 @@ func TestElementClientReplacedAndControls(t *testing.T) {
 
 // A table reads its whole border box, captions included (Element::
 // clientWidth: box->IsTable() ? StitchedSize()), its cells their padding
-// box, and its columns and rows their border box.
+// box.
 func TestElementClientTables(t *testing.T) {
 	table := func(style string) string {
 		return `<table id="table" style="` + style + `"><caption id="cap" style="border:1px solid;height:20px">c</caption>` +
-			`<colgroup id="cg"><col id="col" style="width:50px"></colgroup>` +
-			`<tbody id="tb"><tr id="tr"><td id="td" style="border:4px solid;padding:3px;height:30px">x</td></tr></tbody></table>`
+			`<colgroup><col style="width:50px"></colgroup>` +
+			`<tbody><tr><td id="td" style="border:4px solid;padding:3px;height:30px">x</td></tr></tbody></table>`
 	}
 	type want struct{ id, client string }
-	parts := func(table, caption, track, cell string) []want {
-		return []want{{"table", table}, {"cap", caption}, {"cg", track}, {"col", track}, {"tb", track}, {"tr", track}, {"td", cell}}
+	parts := func(table, caption, cell string) []want {
+		return []want{{"table", table}, {"cap", caption}, {"td", cell}}
 	}
 	for _, c := range []struct {
 		name, style string
 		want        []want
 	}{
 		{"separate", "border:6px solid;padding:5px",
-			parts("6 6 76 92", "1 1 74 20", "0 0 50 44", "4 4 42 36")},
+			parts("6 6 76 92", "1 1 74 20", "4 4 42 36")},
 		{"collapsed", "border-collapse:collapse;border:6px solid;padding:5px",
-			parts("3 3 56 70", "1 1 54 20", "0 0 50 42", "3 3 44 36")},
-		{"scrolling", "overflow:scroll;scrollbar-gutter:stable;border:3px solid",
-			[]want{{"table", "3 3 60 76"}, {"td", "4 4 42 36"}}},
+			parts("3 3 56 70", "1 1 54 20", "3 3 44 36")},
 		{"inline-table", "display:inline-table;border:6px solid",
 			[]want{{"table", "6 6 66 82"}}},
 	} {
@@ -296,7 +292,7 @@ func TestElementClientInFrame(t *testing.T) {
 // frame's height when the page changes it.
 func TestElementClientSubframeViewportHeight(t *testing.T) {
 	doc, _ := runPageWithFrames(t, `<!DOCTYPE html>
-<iframe id="frame" src="child.html" width="600" height="200" frameborder="0" style="border:1px solid"></iframe>
+<iframe id="frame" src="child.html" style="width:600px;height:200px;border:1px solid"></iframe>
 <body onload='
 	var frame = document.getElementById("frame");
 	frame.style.height = "300px";

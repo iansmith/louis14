@@ -1173,6 +1173,12 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		}
 		return goja.Null()
 
+	case "clientLeft", "clientTop", "clientWidth", "clientHeight":
+		if e.node.Type != html.ElementNode {
+			return goja.Undefined()
+		}
+		return vm.ToValue(e.clientInt(key))
+
 	case "focus":
 		// HTMLElement.focus(): make this element the document's focused
 		// element. Mirrors Blink's Element::Focus → Document::SetFocusedElement
@@ -1656,7 +1662,7 @@ func (e *elementAccessor) Has(key string) bool {
 // and not of every node's, and whether this node's is one of them.
 func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 	switch key {
-	case "dataset", "computedStyleMap":
+	case "dataset", "computedStyleMap", "clientLeft", "clientTop", "clientWidth", "clientHeight":
 		return true, e.node.Type == html.ElementNode
 	case "onload", "onerror", "onbeforetoggle", "ontoggle":
 		// The interfaces that include GlobalEventHandlers (core/html/
@@ -1953,6 +1959,7 @@ func (e *elementAccessor) Keys() []string {
 	keys = append(keys, shadowMembers(e.node)...)
 	// The members Has reports for one interface only.
 	for _, key := range []string{"data", "src", "type", "value", "checked", "defaultChecked", "indeterminate", "length", "splitText", "substringData", "appendData", "insertData", "deleteData", "replaceData", "content", "contentDocument", "contentWindow", "name",
+		"clientLeft", "clientTop", "clientWidth", "clientHeight",
 		"onload", "onerror", "onbeforetoggle", "ontoggle", "tabIndex", "contentEditable", "inert", "popover", "showPopover", "hidePopover", "togglePopover", "controls", "href", "disabled", "open",
 		"currentSrc", "crossOrigin", "naturalWidth", "naturalHeight", "complete", "width", "height"} {
 		if e.hasInterfaceMember(key) {
