@@ -101,6 +101,9 @@ var elementFromPointGaps = map[string]string{
 	"clip-path of a box in two columns": "m",
 	// The parser keeps a declaration of clip-rule with an invalid value.
 	"invalid clip-rule": "d",
+	// The cosine of 90 degrees is not exactly 0 in geometry.Rotate, which leaves
+	// the points of one edge next to it.
+	"clip-path of a clipPath rotated about its center": "body d body",
 	// Only clip-path references count for a cycle of <clipPath>s, not one through
 	// a pattern, a mask, a marker or a filter.
 	"cycle through a pattern": "d d body d e body body e",

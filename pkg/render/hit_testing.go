@@ -13,8 +13,8 @@ import (
 	"louis14/pkg/layout/svg"
 )
 
-// Hit testing: which node is at a point. It walks the paint tree back to
-// front, as Blink's PaintLayer::HitTest walks the PaintLayers and
+// Hit testing: which node is at a point. It walks the paint tree front to
+// back, as Blink's PaintLayer::HitTest walks the PaintLayers and
 // BoxFragmentPainter::NodeAtPoint their fragments (core/paint/paint_layer.cc
 // and core/paint/box_fragment_painter.cc). Lines of those two files are cited @
 // feb46ee808abee961e9321277b70b55697d3f8ad (Chrome 159).
@@ -165,8 +165,13 @@ type hitTester struct {
 	clips map[*ClipPaintPropertyNode]bool
 	// floats has the hit of each float tested so far, nil for none.
 	floats map[*PaintLayer]*html.Node
-	// clippers has the <clipPath>s being tested.
-	clippers map[*svg.SVGResourceClipper]bool
+	// clipContents has the results of clipContentContains.
+	clipContents map[clipContentTest]bool
+	// clipPathCycles has, for each <clipPath> and node in one, the state of the
+	// reference that is its clip-path, once one is needed.
+	clipPathCycles map[svg.SVGNode]svg.SVGCycleState
+	// clipPathReferences has the results of clipPathReferencesIn.
+	clipPathReferences map[*svg.SVGResourceClipper][]clipPathReference
 }
 
 // HitTest returns the element the page shows at the point (x, y) of its
@@ -196,12 +201,13 @@ func HitTest(root *layout.Box, x, y float64) *html.Node {
 		Size:   geometry.PhysicalSize{Width: layoutunit.New(1), Height: layoutunit.New(1)},
 	}
 	h := &hitTester{
-		r:        r,
-		root:     newHitTestingTransformState(geometry.PointF{X: x, Y: y}, geometry.QuadFFromRect(pixel.ToRectF()), geometry.Transform{}),
-		state:    make(map[*TransformPaintPropertyNode]*hitTestingTransformState),
-		clips:    make(map[*ClipPaintPropertyNode]bool),
-		floats:   make(map[*PaintLayer]*html.Node),
-		clippers: make(map[*svg.SVGResourceClipper]bool),
+		r:                  r,
+		root:               newHitTestingTransformState(geometry.PointF{X: x, Y: y}, geometry.QuadFFromRect(pixel.ToRectF()), geometry.Transform{}),
+		state:              make(map[*TransformPaintPropertyNode]*hitTestingTransformState),
+		clips:              make(map[*ClipPaintPropertyNode]bool),
+		floats:             make(map[*PaintLayer]*html.Node),
+		clipContents:       make(map[clipContentTest]bool),
+		clipPathReferences: make(map[*svg.SVGResourceClipper][]clipPathReference),
 	}
 	if hit := h.hitTestLayer(layer, nil); hit != nil {
 		return hit
@@ -298,31 +304,98 @@ func (h *hitTester) insideClipPath(layer *PaintLayer) bool {
 	// The user space of a CSS box starts at the top left of its reference box
 	// (UserSpaceToClipPathTransform, core/paint/clip_path_clipper.cc:459-473 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	ref := layer.clipPathReferenceBox()
-	point := h.boxState(layer.Box).location.point
-	return h.clipPathContains(layer.ClipPath, geometry.NewRectF(0, 0, ref.Width(), ref.Height()), geometry.PointF{X: point.X - ref.X(), Y: point.Y - ref.Y()})
+	box := layer.clipPathReferenceBox()
+	ref := geometry.NewRectF(0, 0, box.Width(), box.Height())
+	location := &h.boxState(layer.Box).location
+	p := geometry.PointF{X: location.point.X - box.X(), Y: location.point.Y - box.Y()}
+
+	// The bounds of the clip-path (ClipPathClipper::LocalClipPathBoundingBox,
+	// clip_path_clipper.cc:403-457) are a clip rect of the layer, by its
+	// ClipPathClip or the clip of its mask (UpdateClipPathClip and UpdateEffect,
+	// core/paint/paint_property_tree_builder.cc:2593-2690 and :1990-2006;
+	// PaintLayerClipper::CalculateBackgroundClipRectInternal,
+	// core/paint/paint_layer_clipper.cc:133, all @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Only this test has the right and
+	// bottom edges outside: the one of the clip-path itself has all edges inside.
+	inBounds := func(r geometry.RectF) bool {
+		return location.intersects(fastAndLossyFromRectF(geometry.NewRectF(box.X()+r.X(), box.Y()+r.Y(), r.Width(), r.Height())))
+	}
+	if layer.ClipPath.Type != css.ClipPathReference {
+		shape, ok := resolveClipShape(layer.ClipPath, ref)
+		return !ok || inBounds(shape.bounds) && shape.contains(p)
+	}
+	clipper := h.referencedClipper(layer.ClipPath)
+	if clipper == nil {
+		return true
+	}
+	// LayoutSVGResourceClipper::ResourceBoundingBox and CalculateLocalClipBounds,
+	// which leaves out the clip-paths in the <clipPath> (core/layout/svg/
+	// layout_svg_resource_clipper.cc:283-292 and :216-228 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if bounds, ok := clipChildrenBounds(clipper.Children); ok && !inBounds(clipTransform(clipper, ref).MapRect(bounds)) {
+		return false
+	}
+	return h.clipContentContains(clipper, ref, p)
 }
 
-// clipPathContains reports whether p, in the user space of an element with the
-// reference box ref, is inside clipPath (ClipPathClipper::HitTest,
-// core/paint/clip_path_clipper.cc:489-530 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (h *hitTester) clipPathContains(clipPath *css.ClipPath, ref geometry.RectF, p geometry.PointF) bool {
-	if clipPath.Type == css.ClipPathReference {
-		clipper, _ := h.r.lookupSVGResources().LookupClipper(clipPath.ReferenceID)
-		// A reference that closes a cycle clips nothing, the others in it do: what
-		// LayoutSVGResourceContainer::FindCycle results in (core/layout/svg/
-		// layout_svg_resource_container.cc:211-307 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		if clipper == nil || h.clippers[clipper] {
-			return true
-		}
-		h.clippers[clipper] = true
-		defer delete(h.clippers, clipper)
-		return h.clipContentContains(clipper, ref, p)
+// fastAndLossyFromRectF mirrors PhysicalRect::FastAndLossyFromRectF
+// (core/layout/geometry/physical_rect.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose argument has floats.
+func fastAndLossyFromRectF(r geometry.RectF) geometry.PhysicalRect {
+	unit := func(v float64) layoutunit.LayoutUnit { return layoutunit.FromFloat64Trunc(float64(float32(v))) }
+	return geometry.PhysicalRect{
+		Offset: geometry.PhysicalOffset{Left: unit(r.X()), Top: unit(r.Y())},
+		Size:   geometry.PhysicalSize{Width: unit(r.Width()), Height: unit(r.Height())},
 	}
+}
 
-	p = geometry.PointF{X: p.X - ref.X(), Y: p.Y - ref.Y()}
+// clipChildrenBounds returns the bounds of what children, those of a <clipPath>
+// or of a <use> in one, add to the clip. ok is false when there is text, which
+// has no size before it is painted.
+func clipChildrenBounds(children []svg.SVGNode) (bounds geometry.RectF, ok bool) {
+	for _, child := range children {
+		switch n := child.(type) {
+		case *svg.SVGShape:
+			if styleIsVisible(n.Style) {
+				bounds = bounds.Union(svg.ElementTransform(n, n.Style, n.Viewport).MapRect(n.StrokeBoundingBox()))
+			}
+		case *svg.SVGContainer:
+			if n.TagName == "use" {
+				content, ok := clipChildrenBounds(n.Children)
+				if !ok {
+					return geometry.RectF{}, false
+				}
+				bounds = bounds.Union(svg.ElementTransform(n, n.Style, n.Viewport).MapRect(content))
+			}
+		case *svg.SVGText:
+			if styleIsVisible(n.Style) {
+				return geometry.RectF{}, false
+			}
+		}
+	}
+	return bounds, true
+}
+
+// referencedClipper returns the <clipPath> that clipPath refers to, nil if none.
+func (h *hitTester) referencedClipper(clipPath *css.ClipPath) *svg.SVGResourceClipper {
+	if clipPath == nil || clipPath.Type != css.ClipPathReference {
+		return nil
+	}
+	clipper, _ := h.r.lookupSVGResources().LookupClipper(clipPath.ReferenceID)
+	return clipper
+}
+
+// clipShape is a basic shape of a clip-path: its bounds, and whether a point is
+// in it, on its edge included (HitTestLocation::Intersects(const Path&),
+// core/layout/hit_test_location.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type clipShape struct {
+	bounds   geometry.RectF
+	contains func(p geometry.PointF) bool
+}
+
+// resolveClipShape returns the shape of clipPath in the reference box ref. ok is
+// false when it has none, and clips nothing.
+func resolveClipShape(clipPath *css.ClipPath, ref geometry.RectF) (shape clipShape, ok bool) {
 	cp := clipPath.ResolveClipPath(ref.Width(), ref.Height())
 	switch cp.Type {
 	case css.ClipPathCircle, css.ClipPathEllipse:
@@ -330,90 +403,125 @@ func (h *hitTester) clipPathContains(clipPath *css.ClipPath, ref geometry.RectF,
 		if cp.Type == css.ClipPathCircle {
 			rx, ry = cp.Radius, cp.Radius
 		}
-		return rectContains(geometry.NewRectF(cp.Cx-rx, cp.Cy-ry, 2*rx, 2*ry), p) &&
-			math.Hypot((p.X-cp.Cx)/rx, (p.Y-cp.Cy)/ry) <= 1
+		cx, cy := ref.X()+cp.Cx, ref.Y()+cp.Cy
+		return clipShape{geometry.NewRectF(cx-rx, cy-ry, 2*rx, 2*ry), func(p geometry.PointF) bool {
+			return math.Hypot((p.X-cx)/rx, (p.Y-cy)/ry) <= 1
+		}}, true
 	case css.ClipPathPolygon:
 		if len(cp.Points) < 4 {
-			return true
+			return clipShape{}, false
 		}
 		var polygon svg.Path
-		polygon.MoveTo(cp.Points[0], cp.Points[1])
+		polygon.MoveTo(ref.X()+cp.Points[0], ref.Y()+cp.Points[1])
 		for i := 2; i+1 < len(cp.Points); i += 2 {
-			polygon.LineTo(cp.Points[i], cp.Points[i+1])
+			polygon.LineTo(ref.X()+cp.Points[i], ref.Y()+cp.Points[i+1])
 		}
-		return rectContains(polygon.BoundingBox(), p) && svgPathContains(&polygon, p, false)
+		return clipShape{polygon.BoundingBox(), func(p geometry.PointF) bool { return svgPathContains(&polygon, p, false) }}, true
 	case css.ClipPathInset:
 		top, right, bottom, left := cp.Insets[0], cp.Insets[1], cp.Insets[2], cp.Insets[3]
 		inset := FloatRoundedRect{
-			Rect:  geometry.NewRectF(left, top, max(ref.Width()-left-right, 0), max(ref.Height()-top-bottom, 0)),
+			Rect:  geometry.NewRectF(ref.X()+left, ref.Y()+top, max(ref.Width()-left-right, 0), max(ref.Height()-top-bottom, 0)),
 			Radii: cp.InsetRadii,
 		}
 		inset.ConstrainRadii()
-		return rectContains(inset.Rect, p) && inset.intersectsRect(geometry.NewRectF(p.X, p.Y, 0, 0))
+		return clipShape{inset.Rect, func(p geometry.PointF) bool {
+			return inset.intersectsRect(geometry.NewRectF(p.X, p.Y, 0, 0))
+		}}, true
 	}
-	return true
+	return clipShape{}, false
+}
+
+// clipTransform maps the space of the content of clipper to the user space it is
+// referenced from (LayoutSVGResourceClipper::CalculateClipTransform,
+// core/layout/svg/layout_svg_resource_clipper.cc:237-248 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func clipTransform(clipper *svg.SVGResourceClipper, ref geometry.RectF) geometry.AffineTransform {
+	return clipper.Transform.Compose(resolveGradientPaintTransform(clipper.ClipPathUnits, ref, geometry.Identity()))
+}
+
+// clipContentTest is a call of clipContentContains.
+type clipContentTest struct {
+	clipper *svg.SVGResourceClipper
+	ref     geometry.RectF
+	p       geometry.PointF
 }
 
 // clipContentContains reports whether p, in the user space clipper is referenced
 // from, is inside what the <clipPath> contains (LayoutSVGResourceClipper::
 // HitTestClipContent, core/layout/svg/layout_svg_resource_clipper.cc:250-281 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink tests it again for each
+// reference; the result is kept here, because there can be exponentially many
+// ways from one <clipPath> to another.
 func (h *hitTester) clipContentContains(clipper *svg.SVGResourceClipper, ref geometry.RectF, p geometry.PointF) bool {
-	if !h.insideStyleClipPath(clipper.Style(), ref, ref, p) {
-		return false
-	}
-	// CalculateClipTransform (:238-248).
-	units := resolveGradientPaintTransform(clipper.ClipPathUnits, ref, geometry.Identity())
-	inverse, ok := clipper.Transform.Compose(units).Invert()
+	test := clipContentTest{clipper, ref, p}
+	inside, ok := h.clipContents[test]
 	if !ok {
-		return false
+		content, invertible := inverseMapPoint(clipTransform(clipper, ref), p)
+		inside = invertible && h.insideStyleClipPath(clipper, clipper.Style(), ref, ref, p) &&
+			h.clipChildrenContain(clipper.Children, content)
+		h.clipContents[test] = inside
 	}
-	p = inverse.MapPoint(p)
-	return slices.ContainsFunc(clipper.Children, func(child svg.SVGNode) bool { return h.clipChildContains(child, p) })
+	return inside
 }
 
-// clipChildContains reports whether p, in the space of the <clipPath> node is
-// in, is inside node: a shape, or the <use> of one, that is visible
-// (DetermineClipStrategy, layout_svg_resource_clipper.cc:53-105, and
+// inverseMapPoint maps p by the inverse of m (TransformedHitTestLocation,
+// core/layout/svg/transformed_hit_test_location.cc:14-51 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). ok is false when there is none.
+func inverseMapPoint(m geometry.AffineTransform, p geometry.PointF) (mapped geometry.PointF, ok bool) {
+	inverse, ok := m.Invert()
+	if !ok {
+		return p, false
+	}
+	return toFloatPrecision(inverse.MapPoint(p)), true
+}
+
+// toFloatPrecision returns p with the coordinates of a gfx::PointF, which are
+// floats. A point that a transform puts next to an edge, by the error of the
+// calculation, is on the edge then.
+func toFloatPrecision(p geometry.PointF) geometry.PointF {
+	return geometry.PointF{X: float64(float32(p.X)), Y: float64(float32(p.Y))}
+}
+
+// clipChildrenContain reports whether p, in the space children are in, is inside
+// one of them: a shape, or the <use> of one, that is visible
+// (DetermineClipStrategy, layout_svg_resource_clipper.cc:54-100, and
 // LayoutSVGShape::NodeAtPoint, core/layout/svg/layout_svg_shape.cc:535-573, both
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Text has no size before it is
 // painted, so all points are inside it.
-func (h *hitTester) clipChildContains(node svg.SVGNode, p geometry.PointF) bool {
-	// local maps p into the space of node, and reports whether it is in node's
-	// own clip-path.
-	local := func(style *css.Style, viewport geometry.SizeF) (geometry.PointF, bool) {
-		inverse, ok := svg.ElementTransform(node, style, viewport).Invert()
-		if !ok {
-			return p, false
+func (h *hitTester) clipChildrenContain(children []svg.SVGNode, p geometry.PointF) bool {
+	return slices.ContainsFunc(children, func(node svg.SVGNode) bool {
+		// local maps p into the space of node, and reports whether it is in node's
+		// own clip-path.
+		local := func(style *css.Style, viewport geometry.SizeF) (geometry.PointF, bool) {
+			p, ok := inverseMapPoint(svg.ElementTransform(node, style, viewport), p)
+			return p, ok && h.insideStyleClipPath(node, style, node.ObjectBoundingBox(), node.StrokeBoundingBox(), p)
 		}
-		p := inverse.MapPoint(p)
-		return p, h.insideStyleClipPath(style, node.ObjectBoundingBox(), node.StrokeBoundingBox(), p)
-	}
-	switch n := node.(type) {
-	case *svg.SVGShape:
-		if !styleIsVisible(n.Style) {
-			return false
+		switch n := node.(type) {
+		case *svg.SVGShape:
+			if !styleIsVisible(n.Style) {
+				return false
+			}
+			p, inside := local(n.Style, n.Viewport)
+			return inside && svgPathContains(&n.Path, p, h.inheritedValue(layout.SVGElementDOMNode(n.Element), "clip-rule") == "evenodd")
+		case *svg.SVGContainer:
+			if n.TagName != "use" {
+				return false
+			}
+			p, inside := local(n.Style, n.Viewport)
+			return inside && h.clipChildrenContain(n.Children, p)
+		case *svg.SVGText:
+			return styleIsVisible(n.Style)
 		}
-		p, inside := local(n.Style, n.Viewport)
-		return inside && rectContains(n.FillBoundingBox, p) &&
-			svgPathContains(&n.Path, p, h.inheritedValue(layout.SVGElementDOMNode(n.Element), "clip-rule") == "evenodd")
-	case *svg.SVGContainer:
-		if n.TagName != "use" {
-			return false
-		}
-		p, inside := local(n.Style, n.Viewport)
-		return inside && slices.ContainsFunc(n.Children, func(child svg.SVGNode) bool { return h.clipChildContains(child, p) })
-	case *svg.SVGText:
-		return styleIsVisible(n.Style)
-	}
-	return false
+		return false
+	})
 }
 
-// insideStyleClipPath reports whether p is inside the clip-path of style, if it
-// has one: that of an SVG element, whose reference box is fillBox for a url()
-// and strokeBox for a shape (ClipPathClipper::CalcLocalReferenceBox,
-// clip_path_clipper.cc:364-387 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (h *hitTester) insideStyleClipPath(style *css.Style, fillBox, strokeBox geometry.RectF, p geometry.PointF) bool {
+// insideStyleClipPath reports whether p is inside the clip-path of client, a
+// <clipPath> or a node in one with the given style, if it has one. The reference
+// box is fillBox for a url() and strokeBox for a shape (ClipPathClipper::HitTest
+// and CalcLocalReferenceBox, core/paint/clip_path_clipper.cc:489-530 and
+// :364-387 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (h *hitTester) insideStyleClipPath(client svg.SVGNode, style *css.Style, fillBox, strokeBox geometry.RectF, p geometry.PointF) bool {
 	if style == nil {
 		return true
 	}
@@ -421,25 +529,142 @@ func (h *hitTester) insideStyleClipPath(style *css.Style, fillBox, strokeBox geo
 	if clipPath == nil {
 		return true
 	}
-	ref := strokeBox
-	if clipPath.Type == css.ClipPathReference {
-		ref = fillBox
+	if clipPath.Type != css.ClipPathReference {
+		shape, ok := resolveClipShape(clipPath, strokeBox)
+		return !ok || shape.contains(p)
 	}
-	return h.clipPathContains(clipPath, ref, p)
+	clipper := h.referencedClipper(clipPath)
+	return clipper == nil || h.closesClipPathCycle(clipPathReference{client, clipper}) || h.clipContentContains(clipper, fillBox, p)
 }
 
-// rectContains reports whether p is in r, whose right and bottom edges are
-// outside (gfx::RectF::Contains).
-func rectContains(r geometry.RectF, p geometry.PointF) bool {
-	return p.X >= r.X() && p.X < r.Right() && p.Y >= r.Y() && p.Y < r.Bottom()
+// clipPathReference is the clip-path of client, a <clipPath> or a node in one,
+// that refers to clipper. Blink's SVGResource keeps the state of a cycle check
+// for each client; svg.SolveResourceCycles, which painting uses, for each
+// resource.
+type clipPathReference struct {
+	client  svg.SVGNode
+	clipper *svg.SVGResourceClipper
 }
 
-// svgPathContains reports whether p, a point in the bounds of path, is inside
-// path filled with the rule evenodd or nonzero (Path::Contains,
-// platform/geometry/path.cc:97-110 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
-// which is SkPath::contains). A point on an edge is inside, unless it is on an
-// even number of them that cancel out: all do for evenodd, those of opposite
-// directions for nonzero.
+// closesClipPathCycle reports whether ref is the reference that closes a cycle.
+// It clips nothing; the others in the cycle do.
+func (h *hitTester) closesClipPathCycle(ref clipPathReference) bool {
+	if h.clipPathCycles == nil {
+		h.clipPathCycles = make(map[svg.SVGNode]svg.SVGCycleState)
+		h.findClipPathCycles()
+	}
+	h.findClipPathCycle(ref) // if the walk did not get to it
+	return h.clipPathCycles[ref.client] == svg.SVGCycleHasCycle
+}
+
+// findClipPathCycles checks the references in the <clipPath>s of the page for
+// cycles. Which reference of a cycle closes it depends on where the search
+// starts. Blink checks a reference when it first needs it, in the pre-paint walk,
+// so the elements are visited in the order of the layout tree. Those outside a
+// <clipPath> are in no cycle, but lead to one.
+func (h *hitTester) findClipPathCycles() {
+	resources := h.r.lookupSVGResources()
+	for node := h.r.paintingLayer.Box.Node; node != nil; {
+		style := h.styleOf(node)
+		if style != nil && style.GetDisplay() == css.DisplayNone {
+			node = html.LayoutTreeBuilderTraversalNextSkippingChildren(node, nil)
+			continue
+		}
+		var clipper *svg.SVGResourceClipper
+		if node.HasSVGTagName("clippath") {
+			id, _ := node.GetAttribute("id")
+			clipper, _ = resources.LookupClipper(strings.TrimSpace(id))
+		} else {
+			clipper = h.styleClipper(style)
+		}
+		if clipper != nil {
+			for _, ref := range h.clipPathReferencesIn(clipper) {
+				h.findClipPathCycle(ref)
+			}
+		}
+		node = html.LayoutTreeBuilderTraversalNext(node, nil)
+	}
+}
+
+// findClipPathCycle reports whether ref is being checked already, and otherwise
+// keeps in clipPathCycles whether it closes a cycle (SVGResource::FindCycle and
+// ResourceContainer, core/svg/svg_resource.cc:139-194 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). References of other kinds, such as a
+// pattern in a <clipPath>, are not followed.
+func (h *hitTester) findClipPathCycle(ref clipPathReference) bool {
+	switch h.clipPathCycles[ref.client] {
+	case svg.SVGCyclePerformingCheck:
+		return true
+	case svg.SVGCycleHasCycle, svg.SVGCycleNoCycle:
+		// Blink walks on from a kNoCycle reference, which finds nothing: all it
+		// leads to has been checked, so none of it is being checked now.
+		return false
+	}
+	h.clipPathCycles[ref.client] = svg.SVGCyclePerformingCheck
+	state := svg.SVGCycleNoCycle
+	if slices.ContainsFunc(h.clipPathReferencesIn(ref.clipper), h.findClipPathCycle) {
+		state = svg.SVGCycleHasCycle
+	}
+	h.clipPathCycles[ref.client] = state
+	return false // the cycle, if any, ends at ref
+}
+
+// clipPathReferencesIn returns the references of clipper and the nodes in it, in
+// tree order (LayoutSVGResourceContainer::FindCycle and FindCycleInDescendants,
+// core/layout/svg/layout_svg_resource_container.cc:211-300 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (h *hitTester) clipPathReferencesIn(clipper *svg.SVGResourceClipper) []clipPathReference {
+	refs, ok := h.clipPathReferences[clipper]
+	if !ok {
+		refs = h.appendClipPathReferences(nil, clipper, clipper.Style(), clipper.Children)
+		h.clipPathReferences[clipper] = refs
+	}
+	return refs
+}
+
+// appendClipPathReferences appends to refs those of node, with the given style
+// and children, and its descendants.
+func (h *hitTester) appendClipPathReferences(refs []clipPathReference, node svg.SVGNode, style *css.Style, children []svg.SVGNode) []clipPathReference {
+	if clipper := h.styleClipper(style); clipper != nil {
+		refs = append(refs, clipPathReference{node, clipper})
+	}
+	for _, child := range children {
+		switch n := child.(type) {
+		case *svg.SVGShape:
+			refs = h.appendClipPathReferences(refs, n, n.Style, nil)
+		case *svg.SVGText:
+			refs = h.appendClipPathReferences(refs, n, n.Style, nil)
+		case *svg.SVGImage:
+			refs = h.appendClipPathReferences(refs, n, n.Style, nil)
+		case *svg.SVGForeignObject:
+			refs = h.appendClipPathReferences(refs, n, n.Style, nil)
+		case *svg.SVGContainer:
+			refs = h.appendClipPathReferences(refs, n, n.Style, n.Children)
+		case *svg.SVGViewportContainer:
+			refs = h.appendClipPathReferences(refs, n, n.Style, n.Children)
+		}
+	}
+	return refs
+}
+
+// styleClipper returns the <clipPath> that the clip-path of an element with the
+// given style refers to, nil if none.
+func (h *hitTester) styleClipper(style *css.Style) *svg.SVGResourceClipper {
+	if style == nil {
+		return nil
+	}
+	clipper := h.referencedClipper(style.GetClipPath())
+	if clipper == nil || style.GetDisplay() == css.DisplayContents {
+		return nil
+	}
+	return clipper
+}
+
+// svgPathContains reports whether p is inside path filled with the rule evenodd
+// or nonzero (Path::Contains, platform/geometry/path.cc:97-110 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, which is SkPath::contains). A point
+// on an edge is inside, unless it is on an even number of them that cancel out:
+// all do for evenodd, those of opposite directions for nonzero.
 func svgPathContains(path *svg.Path, p geometry.PointF, evenodd bool) bool {
 	winding, edges := 0, 0
 	var tangents []geometry.PointF // of the edges p is on, but for opposite pairs
@@ -476,6 +701,10 @@ func svgPathContains(path *svg.Path, p geometry.PointF, evenodd bool) bool {
 	curveTo := func(c1, c2, to geometry.PointF) {
 		const steps = 64
 		from := current
+		if p.Y < min(from.Y, c1.Y, c2.Y, to.Y) || p.Y > max(from.Y, c1.Y, c2.Y, to.Y) {
+			current = to // the curve is above or below p
+			return
+		}
 		for i := 1; i < steps; i++ {
 			t := float64(i) / steps
 			u := 1 - t
@@ -488,19 +717,20 @@ func svgPathContains(path *svg.Path, p geometry.PointF, evenodd bool) bool {
 		lineTo(to)
 	}
 	for _, seg := range path.Segments {
+		end := toFloatPrecision(seg.End)
 		switch seg.Kind {
 		case svg.SegMove:
 			lineTo(start) // a subpath is closed for filling
-			start, current = seg.End, seg.End
+			start, current = end, end
 		case svg.SegLine:
-			lineTo(seg.End)
+			lineTo(end)
 		case svg.SegQuad:
 			toward := func(q, end geometry.PointF) geometry.PointF {
 				return geometry.PointF{X: end.X + (q.X-end.X)*2/3, Y: end.Y + (q.Y-end.Y)*2/3}
 			}
-			curveTo(toward(seg.C1, current), toward(seg.C1, seg.End), seg.End)
+			curveTo(toward(seg.C1, current), toward(seg.C1, end), end)
 		case svg.SegCubic:
-			curveTo(seg.C1, seg.C2, seg.End)
+			curveTo(seg.C1, seg.C2, end)
 		case svg.SegClose:
 			lineTo(start)
 		}
