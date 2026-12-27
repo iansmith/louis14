@@ -261,6 +261,36 @@ func TestScoredLinesBesideFloats(t *testing.T) {
 	})
 }
 
+// Blink's text does not have the spaces that start a paragraph, whatever tags,
+// floats and break opportunities are around them, and a space that collapses at
+// the start of a line takes no opportunity from the line.
+func TestScoredLinesOfCollapsedSpaces(t *testing.T) {
+	checkBalancedLines(t, []linePositionCase{
+		{"100px", "", leftFloat(90, 10) + " ccc ccc a", "100x10 |0:@90ccc@130ccc@170a"},
+		{"100px", "", leftFloat(60, 10) + "\n eeeee ccc a ccc", "100x20 |0:@60eeeee@120ccc |10:@0a@20ccc"},
+		{"100px", "direction:rtl", "<b> eeeee ccc gg hhh</b>", "100x20 |0:@10eeeee@70ccc |10:@40gg@70hhh"},
+		{"100px", "direction:rtl", " eeeee ccc gg hhh", "100x20 |0:@10eeeee@70ccc |10:@40gg@70hhh"},
+		{"100px", "direction:rtl", leftFloat(10, 10) + " eeeeegg-hh", "100x20 |0:@20eeeeegg- |10:@80hh"},
+		{"100px", "direction:rtl", leftFloat(10, 10) + " eeeee gg-hh ccc a bb ccc", "100x30 |0:@10eeeee@70gg- |10:@20hh@50ccc@90a |20:@40bb@70ccc"},
+		{"100px", "direction:rtl", "<b> eeeee ccc gg hhh bb a dddd ccc</b>", "100x30 |0:@10eeeee@70ccc |10:@10gg@40hhh@80bb |20:@0a@20dddd@70ccc"},
+		{"130px", "direction:rtl", "<i> <b> ccc bb ccc dddd a bb eeeee ccc</b></i>", "130x30 |0:@30ccc@70bb@100ccc |10:@40dddd@90a@110bb |20:@40eeeee@100ccc"},
+		{"100px", "", `<wbr> <b style="position:absolute"></b>fff&shy;ggg&shy;hhccc`, "100x20 |0:@0fffggg~ |10:@0hhccc"},
+		{"80px", "", `<span style="white-space:pre">cc&shy;cc<wbr></span> fff&shy;ggg&shy;hh`, "80x20 |0:@0cccc |10:@0fffggghh"},
+		{"60px", "", "<ib 60></><wbr> gg-hh eeeee", "60x32 |12:@0gg-hh |22:@0eeeee"},
+		{"80px", "", "<n>aaa<wbr></span> bbbbb ccc dd", "80x30 |0:@0aaa |10:@0bbbbb |20:@0ccc@40dd"},
+		{"60px", "", `<span style="white-space:pre">aaa </span> bbbbb ccc dd`, "60x30 |0:@0aaa |10:@0bbbbb |20:@0ccc@40dd"},
+		{"80px", "", leftFloat(60, 10) + ` <b> cccdddd gg-hhcc cc</b>`, "80x30 |0:@60cccdddd |10:@0gg- |20:@0hhcc@50cc"},
+		{"80px", "", leftFloat(60, 10) + `<b> <i>cccdddd gg-hhcc cc</i></b>`, "80x30 |0:@60cccdddd |10:@0gg- |20:@0hhcc@50cc"},
+		{"80px", "", leftFloat(60, 10) + ` <b> <i>cccdddd gg-hhcc cc</i></b>`, "80x30 |0:@60cccdddd |10:@0gg- |20:@0hhcc@50cc"},
+		{"80px", "", leftFloat(60, 10) + `<span style="display:contents;color:red"> </span>cccdddd gg-hhcc cc`, "80x30 |0:@60cccdddd |10:@0gg- |20:@0hhcc@50cc"},
+		{"80px", "", leftFloat(60, 10) + `<span style="display:contents"> <b>cccdddd gg-hhcc cc</b></span>`, "80x30 |0:@60cccdddd |10:@0gg- |20:@0hhcc@50cc"},
+		{"80px", "", leftFloat(60, 10) + `<span></span> cccdddd gg-hhcc cc`, "80x10 |0:@60cccdddd@140gg-hhcc@220cc"},
+		{"80px", "", leftFloat(60, 10) + ` <b style="position:absolute"></b> cccdddd gg-hhcc cc`, "80x10 |0:@60cccdddd@140gg-hhcc@220cc"},
+		{"100px", "direction:rtl", rightFloat(90, 10) + " ccc bb gg-hh cc", "100x20 |0:@-50ccc@-10bb |10:@20gg-hh@80cc"},
+		{"100px", "text-indent:20px", leftFloat(90, 10) + " ccc fff&shy;ggg&shy;hh bb fff&shy;ggg&shy;hh ccc accc ", "100x40 |0:@90ccc@130fff~ |10:@0ggghh@60bb |20:@0fffggghh |30:@0ccc@40accc"},
+	})
+}
+
 // Where the best first line has only floats, Blink's break point is at the start
 // of the text, which its LineBreaker takes for no break point at all, but with
 // the infinite width that goes with one: all up to a forced break is one line.
