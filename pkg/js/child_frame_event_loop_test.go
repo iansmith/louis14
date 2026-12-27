@@ -252,6 +252,14 @@ func TestChildFrame_TimelineWithoutScript(t *testing.T) {
 	}
 }
 
+// The events of the animations in a frame without script reach the listeners
+// the page adds on the nodes of the frame's document.
+func TestChildFrame_EventsWithoutScript(t *testing.T) {
+	if err := runChrome159Page(t, "frame_without_script_events"); err != nil {
+		t.Error(err)
+	}
+}
+
 // A window is its frame's, not its document's: the reference script holds
 // stays the frame's contentWindow when the frame is pointed at another
 // source, shows the old document until the new one is there and the new one
