@@ -57,7 +57,9 @@ func TestSelectTextControl(t *testing.T) {
 
 	// An <input> that is not a text field has no text to select: select()
 	// only focuses it (SetSelectionRange returns early for !IsTextControl,
-	// text_control_element.cc:579-580), leaving the selection where it was.
+	// text_control_element.cc:579-580 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), leaving the selection where it
+	// was.
 	box := doc.Root.ElementByID("box")
 	kept := doc.Selection
 	doc.SelectTextControl(box)
@@ -75,9 +77,11 @@ func TestSelectTextControl(t *testing.T) {
 // 8305 and :8369 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a
 // form control disabled by itself or by its <fieldset> is not focusable
 // (HTMLFormControlElement::SupportsFocus, core/html/forms/
-// html_form_control_element.cc:344-347).
+// html_form_control_element.cc:344-347 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // SetSelectionRange then only caches the range for an unfocused control
-// (text_control_element.cc:593-598).
+// (text_control_element.cc:593-598 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestSelectTextControlNotFocusable(t *testing.T) {
 	doc := editingTestDoc(t, `<div id=ed contenteditable>edit</div>`+
 		`<textarea id=disabled disabled>a</textarea><input id=hidden type=hidden value=h>`+
@@ -99,7 +103,8 @@ func TestSelectTextControlNotFocusable(t *testing.T) {
 
 	// A disabled <fieldset> does not disable the controls in its first
 	// <legend> (ListedElement::UpdateAncestorDisabledState, core/html/forms/
-	// listed_element.cc:692-720).
+	// listed_element.cc:692-720 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	legend := doc.Root.ElementByID("legend")
 	doc.SelectTextControl(legend)
 	if doc.FocusedElement != legend {

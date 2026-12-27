@@ -263,6 +263,33 @@ func TestFlexItemPercentageMathMinMainSize(t *testing.T) {
 	})
 }
 
+// A sizing keyword in the min or max cross size of an item with an aspect ratio
+// is the inline size the ratio transfers from the item's block size, held to
+// its min and max block sizes (BlockNode::ComputeMinMaxSizes,
+// core/layout/block_node.cc:1029-1043 and :1093-1108). While a column measures
+// the item its block size is indefinite, and in its layout it is the flexed main
+// size (FlexLayoutAlgorithm::BuildSpaceForLayout, core/layout/flex/
+// flex_layout_algorithm.cc:778-788 and :748-764). All @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+func TestFlexItemAspectRatioKeywordCrossLimits(t *testing.T) {
+	const column = "display:flex;flex-direction:column;width:80px"
+	const row = "display:flex;height:80px;width:200px"
+	runItemSizingCases(t, []itemSizingCase{
+		{container: column, style: "aspect-ratio:1;max-width:min-content;max-height:20px", want: "0,0 20x20", wantContainer: "80x20"},
+		{container: column, style: "aspect-ratio:1;max-width:min-content;height:20px", want: "0,0 20x20", wantContainer: "80x20"},
+		{container: column, style: "aspect-ratio:2;max-width:max-content;min-height:25px", want: "0,0 50x25", wantContainer: "80x25"},
+		{container: column, style: "aspect-ratio:1;max-width:min-content;max-height:20px;min-height:min-content", want: "0,0 20x20", wantContainer: "80x20"},
+		{container: column, style: "aspect-ratio:1;max-width:min-content;height:20px;min-height:min-content", want: "0,0 30x30", wantContainer: "80x30"},
+		{container: column, style: "aspect-ratio:4;min-width:min-content;min-height:25px", want: "0,0 100x25", wantContainer: "80x25"},
+		{container: column, style: "aspect-ratio:1;max-width:min-content;max-height:20px;padding:0 5px", want: "0,0 30x20", wantContainer: "80x20"},
+		{container: column + ";align-items:start", style: "aspect-ratio:1;max-width:min-content;height:20px", want: "0,0 20x20", wantContainer: "80x20"},
+		{container: column + ";height:50px", style: "aspect-ratio:1;max-width:min-content;flex-grow:1", want: "0,0 50x50", wantContainer: "80x50"},
+		{container: column + ";height:50px", style: "aspect-ratio:1;max-width:min-content;flex-basis:40px", want: "0,0 40x40", wantContainer: "80x50"},
+		{container: row, style: "writing-mode:vertical-lr;aspect-ratio:1;max-height:min-content;width:20px", want: "0,0 20x20", wantContainer: "200x80"},
+		{container: row, style: "writing-mode:vertical-lr;aspect-ratio:1;max-height:min-content;flex-grow:1", want: "0,0 200x80", wantContainer: "200x80"},
+	})
+}
+
 // layoutTwoFlexItems lays out a flex container with two items and returns where
 // they are from its corner.
 func layoutTwoFlexItems(t *testing.T, container, first, second string) (a, b PhysicalOffset) {
