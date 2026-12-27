@@ -158,29 +158,31 @@ func lazyContentSizes(ctx *LayoutContext, node *LayoutInputNode, space Constrain
 		if node.IsReplaced() {
 			return computeContentMinMaxSizes(ctx, node, space)
 		}
-		sizes := measured()
-		transferAspectRatioSizes(style, wdm, space, geom, &sizes)
-		return sizes
+		return aspectRatioContentSizes(style, wdm, space, geom, measured)
 	})
 	return measured, keyword
 }
 
-// transferAspectRatioSizes replaces or clamps a non-replaced box's content
-// sizes with those its preferred aspect ratio transfers from its block-size,
-// min-block-size and max-block-size. This mirrors Blink's
-// BlockNode::ComputeMinMaxSizes (block_node.cc:1025-1042 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1022-1039 @
+// aspectRatioContentSizes is a non-replaced box's content sizes with its
+// preferred aspect ratio applied: the size that transfers from its block-size
+// where it has one, else the measured sizes, held to what its min-block-size
+// and max-block-size transfer. This mirrors Blink's
+// BlockNode::ComputeMinMaxSizes (block_node.cc:1029-1043, :1093-1108 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1026-1040, :1114-1129 @
 // feb46ee808abee961e9321277b70b55697d3f8ad), which accounts for aspect-ratio
 // before the min and max inline constraints apply.
-func transferAspectRatioSizes(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, sizes *MinMaxSizes) {
+func aspectRatioContentSizes(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, measured func() MinMaxSizes) MinMaxSizes {
 	if !isUsableAspectRatio(style.GetAspectRatio()) {
-		return
+		return measured()
 	}
+	var sizes MinMaxSizes
 	if blockSize, ok := resolveRatioBlockSize(style, wdm, space, geom); ok {
-		inline := transferBlockContentSize(style, wdm, geom, blockSize)
-		*sizes = MinMaxSizes{MinContent: inline, MaxContent: inline}
+		sizes = singleMinMaxSize(transferBlockContentSize(style, wdm, geom, blockSize))
+	} else {
+		sizes = measured()
 	}
-	clampToRatioTransferredLimits(style, wdm, space, geom, sizes)
+	clampToRatioTransferredLimits(style, wdm, space, geom, &sizes)
+	return sizes
 }
 
 // replacedContentSizes are the content-box min-content and max-content inline
@@ -485,7 +487,7 @@ func applyMinMaxInlineSizes(ctx *LayoutContext, node *LayoutInputNode, wdm Writi
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :795-798 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 // Not ported here: the aspect-ratio transfer (louis14 transfers it into the content
-// sizes, transferAspectRatioSizes), LOU-827.
+// sizes, aspectRatioContentSizes), LOU-827.
 func computeMinMaxInlineSizes(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, minProp, maxProp string, content func() MinMaxSizes, mode fitContentMode, available float64, isTable bool) MinMaxSizes {
 	resolve := func(prop string, isMin bool) (float64, bool) {
 		if available != Indefinite && isFitContentKeyword(style, prop) {
