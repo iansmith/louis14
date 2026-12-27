@@ -15,11 +15,17 @@ import (
 	"louis14/pkg/layout"
 
 	"github.com/dop251/goja"
+	"github.com/iansmith/catherine/jsbinding"
 )
 
 // Engine executes JavaScript against an HTML document's DOM.
 type Engine struct {
 	vm *goja.Runtime
+	// bindings is the generated interfaces of vm (registerBindings). It keeps
+	// each object it wraps for as long as the engine lives, also where Execute
+	// goes on to another document, unless the object's type has a
+	// jsbinding.WrapperCache: one that leads to a document is to have it.
+	bindings *jsbinding.Ctx
 	// eventLoop is the event loop of the page the engine's document is in,
 	// one for the page's top-level document and its frames' (event_loop.go).
 	*eventLoop
@@ -122,6 +128,7 @@ func New() *Engine {
 	vm := goja.New()
 	e := &Engine{
 		vm:           vm,
+		bindings:     registerBindings(vm),
 		imageLoaders: make(map[*html.Node]*imageLoader),
 		taskBudget:   defaultTaskBudget,
 	}
@@ -523,7 +530,7 @@ func (e *Engine) load(doc *html.Document) {
 	delete(e.styleImages, doc)
 	e.mayReadStyleImages = scriptNames(doc, "computedStyleMap")
 	// Register document global pointing at this document's DOM
-	ctx := registerDocument(e.vm, doc)
+	ctx := registerDocument(e.vm, doc, e.bindings)
 	// Give the DOM context a reference to the engine so element proxies
 	// can set event handlers and start image requests.
 	ctx.engine = e

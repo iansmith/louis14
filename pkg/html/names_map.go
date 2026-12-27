@@ -16,7 +16,7 @@ func NewNamesMap(source string) *NamesMap {
 	m := &NamesMap{data: map[string][]string{}}
 	for mapping := range strings.SplitSeq(source, ",") {
 		key, value, mapped := strings.Cut(mapping, ":")
-		keys, values := htmlSpaceSeparated(key), htmlSpaceSeparated(value)
+		keys, values := SpaceSplitString(key), SpaceSplitString(value)
 		if !mapped {
 			values = keys
 		}
@@ -32,9 +32,16 @@ func (m *NamesMap) Get(key string) []string {
 	return m.data[key]
 }
 
+// ClassNames returns the names in n's class attribute, repeated ones too
+// (Element::ClassNames has them once, core/dom/element.h:2852 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (n *Node) ClassNames() []string {
+	return SpaceSplitString(n.Attributes["class"])
+}
+
 // PartNames returns the names in n's part attribute (Element::GetPart).
 func (n *Node) PartNames() []string {
-	return htmlSpaceSeparated(n.Attributes["part"])
+	return SpaceSplitString(n.Attributes["part"])
 }
 
 // PartNamesMap returns the part names that n, a shadow host, exports from its
@@ -48,7 +55,8 @@ func (n *Node) PartNamesMap() *NamesMap {
 	return nil
 }
 
-// htmlSpaceSeparated splits s on HTML whitespace.
-func htmlSpaceSeparated(s string) []string {
+// SpaceSplitString returns the names in s, which HTML whitespace separates,
+// repeated ones too (blink::SpaceSplitString has them once).
+func SpaceSplitString(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r < 0x80 && isHTMLSpace(byte(r)) })
 }

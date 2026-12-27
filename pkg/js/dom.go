@@ -16,6 +16,7 @@ import (
 	urlpkg "louis14/pkg/url"
 
 	"github.com/dop251/goja"
+	"github.com/iansmith/catherine/jsbinding"
 )
 
 // domContext holds shared state for DOM bindings within a single execution.
@@ -26,6 +27,9 @@ type domContext struct {
 	doc    *html.Document
 	cache  map[*html.Node]goja.Value
 	engine *Engine // back-reference to register onload callbacks; may be nil
+	// bindings makes the objects of the generated interfaces
+	// (registerBindings).
+	bindings *jsbinding.Ctx
 
 	// window is the Window as an event target: the key of the window's
 	// listeners in eventListeners. It is a node of no tree; Blink's
@@ -233,8 +237,9 @@ func (e *elementAccessor) urlAttribute(name string) string {
 }
 
 // registerDocument sets up the global `document` object on the goja runtime.
-func registerDocument(vm *goja.Runtime, doc *html.Document) *domContext {
+func registerDocument(vm *goja.Runtime, doc *html.Document, bindings *jsbinding.Ctx) *domContext {
 	ctx := newDOMContext(vm, doc)
+	ctx.bindings = bindings
 	ctx.registerPopoverOperations()
 
 	docObj := vm.NewObject()
@@ -344,19 +349,10 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 		return ctx.elementProxy(node)
 	})
 	docObj.Set("getElementsByTagName", func(call goja.FunctionCall) goja.Value {
-		if len(call.Arguments) == 0 {
-			return ctx.elementArray(nil)
-		}
-		nodes := getElementsByTagName(doc.Root, call.Arguments[0].String())
-		return ctx.elementArray(nodes)
+		return ctx.getElementsByTagName(call, doc.Root)
 	})
 	docObj.Set("getElementsByClassName", func(call goja.FunctionCall) goja.Value {
-		if len(call.Arguments) == 0 {
-			return ctx.elementArray(nil)
-		}
-		cls := call.Arguments[0].String()
-		nodes := getElementsByClassName(doc.Root, cls)
-		return ctx.elementArray(nodes)
+		return ctx.getElementsByClassName(call, doc.Root)
 	})
 
 	// nodeProxy is what a factory method returns for node, which it has made.
@@ -475,36 +471,56 @@ func registerNamedElements(ctx *domContext, root *html.Node) {
 	walk(root)
 }
 
-// getElementsByTagName collects all element nodes with the given qualified
-// name, in any case.
-func getElementsByTagName(node *html.Node, tag string) []*html.Node {
-	var result []*html.Node
-	if node.Type == html.ElementNode && strings.EqualFold(node.QualifiedName(), tag) {
-		result = append(result, node)
+// getElementsByTagName is the elements below root with the qualified name that
+// is the call's first argument, in any case.
+func (ctx *domContext) getElementsByTagName(call goja.FunctionCall, root *html.Node) goja.Value {
+	if len(call.Arguments) == 0 {
+		return ctx.elementArray(nil)
 	}
-	for _, child := range node.Children {
-		result = append(result, getElementsByTagName(child, tag)...)
-	}
-	return result
+	name := call.Arguments[0].String()
+	return ctx.descendantsArray(root, func(node *html.Node) bool {
+		return strings.EqualFold(node.QualifiedName(), name)
+	})
 }
 
-// getElementsByClassName collects all element nodes that have the given class.
-func getElementsByClassName(node *html.Node, cls string) []*html.Node {
-	var result []*html.Node
-	if node.Type == html.ElementNode {
-		if classes, ok := node.Attributes["class"]; ok {
-			for _, c := range strings.Fields(classes) {
-				if c == cls {
-					result = append(result, node)
-					break
-				}
-			}
+// getElementsByClassName is ContainerNode::getElementsByClassName
+// (core/dom/container_node.cc:1806 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the elements below root that have
+// every class named in the call's first argument, and none where it names none
+// (ClassCollection, core/dom/class_collection.cc:42, ElementMatches,
+// class_collection.h:66 @ that SHA). Where root's document is in quirks mode
+// ASCII case does not count.
+func (ctx *domContext) getElementsByClassName(call goja.FunctionCall, root *html.Node) goja.Value {
+	if len(call.Arguments) == 0 {
+		return ctx.elementArray(nil)
+	}
+	quirks := root.GetDocument().InQuirksMode()
+	split := func(names string) []string {
+		if quirks {
+			names = asciiLower(names)
 		}
+		return html.SpaceSplitString(names)
 	}
-	for _, child := range node.Children {
-		result = append(result, getElementsByClassName(child, cls)...)
+	wanted := split(call.Arguments[0].String())
+	if len(wanted) == 0 {
+		return ctx.elementArray(nil)
 	}
-	return result
+	return ctx.descendantsArray(root, func(node *html.Node) bool {
+		has := split(node.Attributes["class"])
+		return !slices.ContainsFunc(wanted, func(name string) bool { return !slices.Contains(has, name) })
+	})
+}
+
+// descendantsArray creates a JS array of the elements below root that match.
+func (ctx *domContext) descendantsArray(root *html.Node, match func(*html.Node) bool) goja.Value {
+	var nodes []*html.Node
+	walkTree(root, func(node *html.Node) bool {
+		if node != root && match(node) {
+			nodes = append(nodes, node)
+		}
+		return false
+	})
+	return ctx.elementArray(nodes)
 }
 
 // elementArray creates a JS array of Element proxies.
@@ -600,6 +616,9 @@ type elementAccessor struct {
 	// transform is the element's SVGAnimatedTransformList once script has
 	// asked for it (transformList).
 	transform goja.Value
+	// classList is the element's blink::DOMTokenList once script has asked
+	// for it (classListWrapper).
+	classList *domTokenList
 	// expandos are the properties script has added to the wrapper.
 	expandos map[string]goja.Value
 	// expandoKeys are the keys of expandos in the order they were added.
@@ -995,7 +1014,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 
 	// classList (Phase 3)
 	case "classList":
-		return newClassListProxy(e.ctx, e.node)
+		return e.classListWrapper()
 
 	// Convenience methods (Phase 3)
 	case "remove":
@@ -1039,28 +1058,11 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 
 	case "getElementsByTagName":
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			if len(call.Arguments) == 0 {
-				return e.ctx.elementArray(nil)
-			}
-			tag := call.Arguments[0].String()
-			// Search within this element's children (not including self)
-			var result []*html.Node
-			for _, child := range e.node.Children {
-				result = append(result, getElementsByTagName(child, tag)...)
-			}
-			return e.ctx.elementArray(result)
+			return e.ctx.getElementsByTagName(call, e.node)
 		})
 	case "getElementsByClassName":
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			if len(call.Arguments) == 0 {
-				return e.ctx.elementArray(nil)
-			}
-			cls := call.Arguments[0].String()
-			var result []*html.Node
-			for _, child := range e.node.Children {
-				result = append(result, getElementsByClassName(child, cls)...)
-			}
-			return e.ctx.elementArray(result)
+			return e.ctx.getElementsByClassName(call, e.node)
 		})
 
 	case "contentDocument":
@@ -1417,13 +1419,10 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 	case "classList":
 		// DOMTokenList is `[SameObject, PutForwards=value]` (DOM §7.1):
 		// `element.classList = "x y"` forwards to
-		// `element.classList.value = "x y"`. We update the class attribute
-		// directly with the string form rather than walking through the
-		// proxy, matching the spec contract for PutForwards.
-		if e.node.Attributes == nil {
-			e.node.Attributes = make(map[string]string)
+		// `element.classList.value = "x y"`.
+		if err := e.classListWrapper().(*goja.Object).Set("value", val); err != nil {
+			panic(err)
 		}
-		e.node.Attributes["class"] = val.String()
 		return true
 	case "id":
 		if e.node.Attributes == nil {

@@ -91,7 +91,7 @@ func TestLocationHashAssignmentResolvesTargetTextRanges(t *testing.T) {
 	if len(doc.TargetTextRanges) != 1 {
 		t.Fatalf("doc.TargetTextRanges has %d entries, want 1", len(doc.TargetTextRanges))
 	}
-	p := getElementsByTagName(doc.Root, "p")[0]
+	p := findBodyNode(doc.Root).Children[0]
 	textNode := p.Children[0]
 	rng := doc.TargetTextRanges[0]
 	if rng.StartContainer != textNode || rng.StartOffset != 0 {

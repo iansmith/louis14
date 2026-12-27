@@ -296,11 +296,13 @@ func (e *Engine) runTask(step func() error) (err error) {
 	defer e.guardTask()()
 	// Script entered through a goja call that has no error result (a
 	// value's toString, a getter) unwinds with a panic when it is
-	// interrupted or throws. It is the task's error.
+	// interrupted, throws or overflows the stack. It is the task's error.
 	defer func() {
 		switch r := recover().(type) {
 		case nil:
 		case *goja.InterruptedError:
+			err = r
+		case *goja.StackOverflowError:
 			err = r
 		case *goja.Exception:
 			err = r
@@ -563,7 +565,7 @@ func (l *eventLoop) waitPaints() {
 // taken.
 func (l *eventLoop) screenshotIfReady() {
 	root := documentElement(l.page.doc.Root)
-	if root != nil && slices.Contains(nodeClasses(root), reftestWaitClass) {
+	if root != nil && slices.Contains(root.ClassNames(), reftestWaitClass) {
 		if !l.screenshot.observing {
 			l.screenshot.observing = true
 			l.screenshot.rootAttributes = maps.Clone(root.Attributes)

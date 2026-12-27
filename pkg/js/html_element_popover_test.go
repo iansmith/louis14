@@ -14,9 +14,6 @@ import (
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestPopover(t *testing.T) {
 	runChrome159Scenario(t, "popover",
-		// The DOMExceptions script catches have no code.
-		"NotSupportedError 9:", "NotSupportedError undefined:",
-		"InvalidStateError 11:", "InvalidStateError undefined:",
 		// getComputedStyle has the border box for the used width and height
 		// of any element, and nothing for the initial position and
 		// background-color or for the overflow of an <input>.

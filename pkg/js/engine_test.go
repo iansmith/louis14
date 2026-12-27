@@ -69,6 +69,42 @@ func TestGetElementsByClassName(t *testing.T) {
 	}
 }
 
+// Classes are apart at HTML whitespace, which a no-break space is not.
+func TestGetElementsByClassNameNoBreakSpace(t *testing.T) {
+	doc := parseHTML(t, "<div class=\"a\u00a0b\">one</div><div class=\"b\fa\">two</div>")
+	engine := New()
+	doc.Scripts = append(doc.Scripts, `
+		var a = document.getElementsByClassName("a"), whole = document.getElementsByClassName("a\u00a0b");
+		if (a.length !== 1 || whole.length !== 1) throw new Error("expected 1 and 1 elements, got: " + a.length + " and " + whole.length);
+	`)
+	if err := engine.Execute(doc); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The names asked for are apart at HTML whitespace, and an element has to have
+// them all. In quirks mode their case does not count. What Chrome 159 answers.
+func TestGetElementsByClassNameSeveral(t *testing.T) {
+	names := `["a B", "B a", "a  a", " a\t", "a b", "A", "", "  ", "a\u00a0B"]`
+	for _, tc := range []struct{ mode, doctype, want string }{
+		{"no quirks", "<!DOCTYPE html>", "1,1,1,1,0,0,0,0,0"},
+		{"quirks", "", "1,1,1,1,1,1,0,0,0"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			doc := parseHTML(t, tc.doctype+`<body><div class="a B"></div><div class="b"></div></body>`)
+			doc.Scripts = append(doc.Scripts, `
+				[document, document.body].forEach(function(root) {
+					var got = `+names+`.map(function(c) { return root.getElementsByClassName(c).length }).join();
+					if (got !== "`+tc.want+`") throw new Error(root.nodeName + ": got " + got + ", want `+tc.want+`");
+				});
+			`)
+			if err := New().Execute(doc); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestSetTextContent(t *testing.T) {
 	doc := parseHTML(t, `<p id="target">original</p>`)
 	engine := New()

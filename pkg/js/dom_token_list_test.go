@@ -1,6 +1,12 @@
 package js
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+	"weak"
+
+	"louis14/pkg/html"
+)
 
 func TestClassListAdd(t *testing.T) {
 	doc := parseHTML(t, `<div id="el" class="a"></div>`)
@@ -213,4 +219,100 @@ func TestReplaceWith(t *testing.T) {
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The DOMTokenList interface is the binding generated from its IDL
+// (pkg/js/bindings): what the WPT files in testdata/wpt do not ask of it.
+func TestDOMTokenListInterface(t *testing.T) {
+	for _, tc := range []struct{ name, script string }{
+		{"an interface object that script cannot construct", `
+			is(typeof DOMTokenList, "function");
+			throws(TypeError, function() { new DOMTokenList() });
+			is(list instanceof DOMTokenList, true);
+			is(Object.getPrototypeOf(list), DOMTokenList.prototype)`},
+		{"the members are the prototype's", `
+			is(list.add, DOMTokenList.prototype.add);
+			is(Object.keys(list).join(), "0,1");
+			throws(TypeError, function() { DOMTokenList.prototype.add.call({}, "x") });
+			throws(TypeError, function() { DOMTokenList.prototype.length })`},
+		{"[SameObject]", `
+			is(el.classList, list);
+			is(document.createElement("p").classList === list, false);
+			list.note = 1; is(el.classList.note, 1)`},
+		{"[PutForwards=value]", `
+			el.classList = " x  y x "; is(el.className, " x  y x "); is(list.length, 2);
+			throws(TypeError, function() { el.classList = Symbol() })`},
+		// An undefined force is one not given, and null is false.
+		{"toggle's optional force", `
+			is(list.toggle("a", undefined), false); is(el.className, "b");
+			is(list.toggle("a", undefined), true); is(el.className, "b a");
+			is(list.toggle("a", null), false); is(el.className, "b");
+			is(list.toggle("a", null), false); is(el.className, "b");
+			is(list.toggle("a", 1), true); is(el.className, "b a")`},
+		{"the arguments an operation requires", `
+			throws(TypeError, function() { list.contains() });
+			throws(TypeError, function() { list.item() });
+			throws(TypeError, function() { list.toggle() });
+			throws(TypeError, function() { list.replace("a") });
+			list.add(); is(el.className, "a b")`},
+		{"an exception is a DOMException", `
+			try { list.add("c", "") } catch (e) {
+				is(e instanceof DOMException, true); is(e.name, "SyntaxError"); is(e.code, 12);
+				is(e.message, "Failed to execute 'add' on 'DOMTokenList': The token provided must not be empty.")
+			}
+			try { list.toggle("c d") } catch (e) {
+				is(e.name, "InvalidCharacterError"); is(e.code, 5);
+				is(e.message, "Failed to execute 'toggle' on 'DOMTokenList': The token provided ('c d') contains HTML space characters, which are not valid in tokens.")
+			}
+			is(el.className, "a b")`},
+		{"the indices are read-only", `
+			list[0] = "z"; is(list[0], "a"); is(2 in list, false); is(1 in list, true)`},
+		// U+00A0 and U+3000 are spaces of Unicode's and not of HTML's.
+		{"only HTML spaces separate tokens", `
+			el.className = "a\u00a0b\u3000c"; is(list.length, 1); is(list.contains("a\u00a0b\u3000c"), true)`},
+		{"a structured clone refuses it by name", `
+			try { window.postMessage(list, "*"); throw new Error("cloned") } catch (e) { is(e.name, "DataCloneError"); is(e.message.includes("DOMTokenList object"), true) }`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := parseHTML(t, `<div id="el" class="a b"></div>`)
+			doc.Scripts = append(doc.Scripts, `
+				var el = document.getElementById("el"), list = el.classList;
+				function is(got, want) { if (got !== want) throw new Error("got " + String(got) + ", want " + String(want)); }
+				function throws(type, f) { try { f() } catch (e) { is(e instanceof type, true); return } throw new Error("did not throw: " + f); }
+				`+tc.script)
+			if err := New().Execute(doc); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// An engine that goes on to another document does not keep the ones it has
+// left, though their scripts read classList: a token list and its wrapper are
+// the element's, and are collected with it.
+func TestClassListDoesNotKeepDocument(t *testing.T) {
+	const documents = 10
+	engine := New()
+	var left []weak.Pointer[html.Document]
+	for range documents {
+		doc := parseHTML(t, `<div id="el" class="a"></div>`)
+		doc.Scripts = append(doc.Scripts, `document.getElementById("el").classList.note = document`)
+		if err := engine.Execute(doc); err != nil {
+			t.Fatal(err)
+		}
+		left = append(left, weak.Make(doc))
+	}
+	runtime.GC()
+	runtime.GC() // what a finalizer or a cleanup held in the first
+	alive := 0
+	for _, doc := range left {
+		if doc.Value() != nil {
+			alive++
+		}
+	}
+	// The engine has the last one, and may still have the one before it.
+	if alive > 2 {
+		t.Errorf("%d of %d documents are alive, want at most 2", alive, documents)
+	}
+	runtime.KeepAlive(engine)
 }

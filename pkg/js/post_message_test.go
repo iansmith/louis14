@@ -21,6 +21,11 @@ func TestPostMessageClone(t *testing.T) { runChrome159Scenario(t, "post_message_
 // out of the clone. louis14 has no WeakRef.
 func TestPostMessageCloneBrands(t *testing.T) { runChrome159Scenario(t, "post_message_clone_brands") }
 
+// The clone of a DOMException is one, with its name, message and code.
+func TestPostMessageDOMException(t *testing.T) {
+	runChrome159Scenario(t, "post_message_dom_exception")
+}
+
 // The array buffers a message takes along, and those it cannot.
 func TestPostMessageTransfer(t *testing.T) { runChrome159Scenario(t, "post_message_transfer") }
 

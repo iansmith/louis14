@@ -7,6 +7,7 @@ require (
 	github.com/dop251/goja v0.0.0-20260106131823-651366fbe6e3
 	github.com/fogleman/gg v1.3.0
 	github.com/go-text/typesetting v0.3.4
+	github.com/iansmith/catherine v0.0.0-20261227094309-ef4e9c01ea08
 	github.com/srwiley/oksvg v0.0.0-20221011165216-be6e8873101c
 	github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef
 	golang.org/x/text v0.22.0
