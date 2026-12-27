@@ -374,6 +374,9 @@ func TestTextFitSelectedLineBreakOfLastLine(t *testing.T) {
 		{"line feed before the last line", textFitGrow, "XXX\nX", image.Rect(10, 20, 170, 100)},
 		{"br before the last line", textFitGrow, "XXX<br>X", image.Rect(10, 20, 170, 100)},
 		{"no break", textFitGrow, "XXX", image.Rect(10, 20, 150, 60)},
+		{"no break before a block in an inline box", textFitGrow, "<b>XXX<div>XXX</div></b>", image.Rect(10, 20, 150, 100)},
+		{"br before a block in an inline box", textFitGrow, "<b>XXX<br><div>XXX</div></b>", image.Rect(10, 20, 170, 100)},
+		{"wbr before a block in an inline box", textFitGrow, "<b>XXX<wbr><div>XXX</div></b>", image.Rect(10, 20, 150, 100)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			doc := render.ParsePage(t, `<style>::selection{background:red;color:transparent}</style>`+
