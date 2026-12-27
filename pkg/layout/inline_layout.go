@@ -1012,6 +1012,9 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		if line.IsBlockInInline {
 			break
 		}
+		if quirk != nil {
+			quirk.setLineItems(lb)
+		}
 
 		// A relayout breaks before the predetermined line, before anything is
 		// laid out for it: a line of nothing but floats or out-of-flow boxes
@@ -2842,7 +2845,7 @@ func createLineBoxEx(
 		}
 		return flGroup
 	}
-	lineScale, boxScales := line.textFitScale, line.boxTextFitScales()
+	lineScale, boxScales := line.textFitScale, baselineShifts.boxScales
 	if firstLineStyle != nil && hasVisibleInlinePaint(firstLineStyle) {
 		// The geometry of an inline box (see the Step 3a pre-pass below): its
 		// font's height, on the baseline.
@@ -3737,6 +3740,10 @@ func textFragmentMetrics(style *css.Style, fonts text.FontConfig, wdm WritingDir
 // inline box that is open from an earlier line, for its box fragment.
 type lineBaselineShifts struct {
 	results, entering []float64
+	// boxScales is LineInfo.boxTextFitScales. Under the line-height quirk an open
+	// tag has findTextScale's scale instead, and a text or a control its box's
+	// textMetricsScale. Nil on a line that is not scaled.
+	boxScales []*TextFitScale
 	// textFit is where the baselines are painted, on a line text-fit scales.
 	textFit *textFitBaselines
 }
@@ -3756,35 +3763,6 @@ func (s lineBaselineShifts) enteringBox(i int) float64 {
 		return s.entering[i]
 	}
 	return 0
-}
-
-// findTextScale is the text-fit scale of the first text directly in an inline box
-// that is open where the line starts, and none without one: of the innermost
-// such box for nesting level 0, of its parent for 1, and so on. Mirrors
-// blink::FindTextScale (core/layout/inline/inline_item_result.cc:116-142 @
-// feb46ee808abee961e9321277b70b55697d3f8ad), as boxTextFitScales does for the
-// boxes that open on the line.
-func (line *LineInfo) findTextScale(nestingLevel int) *TextFitScale {
-	if line.textFitScale == nil {
-		return nil
-	}
-	for _, i := range logicalOrder(line.Results) {
-		r := &line.Results[i]
-		switch r.Item.Type {
-		case InlineItemOpenTag:
-			nestingLevel++
-		case InlineItemCloseTag:
-			if nestingLevel == 0 {
-				return nil
-			}
-			nestingLevel--
-		case InlineItemText:
-			if nestingLevel == 0 {
-				return r.textFitScale
-			}
-		}
-	}
-	return nil
 }
 
 // computeLineMetricsEx places a line's items in the block direction: it
@@ -3825,7 +3803,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 		// feb46ee808abee961e9321277b70b55697d3f8ad).
 		if !quirk.useFirstLineStyle && lineStyle != nil && lineStyle.IsListItemDisplay() {
 			box := states.current()
-			states.ComputeTextMetrics(box, lineStyle, cmp.Or(box.style, lineStyle), line.findTextScale(0))
+			states.ComputeTextMetrics(box, lineStyle, cmp.Or(box.style, lineStyle), quirk.findTextScale(line, quirk.startItem, 0))
 		}
 		// LogicalLineBuilder::PlaceListMarker (:683-691, same SHA).
 		states.EnsureTextMetrics(&states.stack[0], quirk.outsideMarker, quirk.outsideMarker, nil)
@@ -4002,6 +3980,16 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 		}
 	}
 
+	// addText adds line.Results[i], a text or a control, which is placed by the
+	// text metrics of its box. Under the quirk an earlier item may have given the
+	// box these, at another scale than this text's.
+	addText := func(i int) {
+		if quirk != nil && boxScales != nil {
+			boxScales[i] = states.current().textMetricsScale
+		}
+		resultItems[i] = states.AddNonEmptyItem()
+	}
+
 	for _, i := range logicalOrder(line.Results) {
 		r := &line.Results[i]
 		rStyle := r.EffectiveStyle()
@@ -4014,6 +4002,11 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 			box := states.OnOpenTag(rStyle, r.Item)
 			resultItems[i] = box.fragmentStart
+			if quirk != nil && boxScales != nil {
+				// LogicalLineBuilder::HandleItemResults (logical_line_builder.cc:281-283
+				// @ feb46ee8).
+				boxScales[i] = quirk.findTextScale(line, r.ItemIndex+1, 0)
+			}
 			scale := boxTextFitScale(boxScales, i)
 			box.textFitScale, box.placeholderScale = scale, scale
 			if rStyle != nil {
@@ -4055,7 +4048,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 				// theirs, not scaled, are not those of the box.
 				states.AccumulateUsedFonts(rStyle, r.usedFonts(), r.textFitScale)
 			}
-			resultItems[i] = states.AddNonEmptyItem()
+			addText(i)
 
 		case InlineItemControl:
 			if r.Item.isGeneratedForLineBreak {
@@ -4069,7 +4062,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			// content has a text line's height (CSS 2.1 §10.8), and a first
 			// line that ends in <br> has its ::first-line strut's.
 			ensureControlMetrics(states.current(), r)
-			resultItems[i] = states.AddNonEmptyItem()
+			addText(i)
 
 		case InlineItemAtomicInline:
 			// blink::LogicalLineBuilder::PlaceAtomicInline
@@ -4138,6 +4131,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	for i, item := range enteringPlaceholders {
 		shifts.entering[i] = blockShift(item)
 	}
+	shifts.boxScales = boxScales
 	shifts.textFit = newTextFitBaselines(line, &states, boxScales, resultItems, enteringPlaceholders)
 	return maxAscent, maxDescent, shifts
 }

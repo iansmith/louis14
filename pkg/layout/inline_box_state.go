@@ -81,6 +81,9 @@ type InlineBoxState struct {
 	// feb46ee808abee961e9321277b70b55697d3f8ad). It differs from textFitScale
 	// only where rebuildTextFitScales changes that.
 	placeholderScale *TextFitScale
+	// textMetricsScale is the text-fit scale of textMetrics and textTop, by
+	// which the text in the box is placed.
+	textMetricsScale *TextFitScale
 }
 
 // inlineBoxData records an inline box that creates a box fragment, for
@@ -143,6 +146,14 @@ type lineHeightQuirk struct {
 	// core/layout/inline/line_info.h:88 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	hasLineEvenIfEmpty bool
+	// itemsData.Items[startItem:endItem] are the items on the line. A text that
+	// collapsed away is on it too, but louis14 has no result for it, where Blink
+	// has an empty one (LineBreaker::HandleEmptyText,
+	// core/layout/inline/line_breaker.cc:2075-2083 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad). With such results these fields
+	// would not be needed.
+	itemsData          *InlineItemsData
+	startItem, endItem int
 }
 
 // newLineHeightQuirk is the line-height quirk of the next line of the block, in
@@ -157,6 +168,83 @@ func (bla *BlockLayoutAlgorithm) newLineHeightQuirk(isFirstLine bool) *lineHeigh
 		}
 	}
 	return quirk
+}
+
+// setLineItems records the items of the line that lb has just broken.
+func (quirk *lineHeightQuirk) setLineItems(lb *LineBreaker) {
+	quirk.itemsData, quirk.startItem, quirk.endItem = lb.itemsData, lb.lineStartItem, lb.currentItemIndex
+	if items := lb.itemsData.Items; quirk.endItem < len(items) && lb.isInsideItem(items[quirk.endItem]) {
+		quirk.endItem++
+	}
+}
+
+// findTextScale is the text-fit scale of the first text from startItem on that
+// is directly in an inline box, and none without one: in the innermost box open
+// at startItem for nesting level 0, in its parent for 1, and so on. Mirrors
+// blink::FindTextScale (core/layout/inline/inline_item_result.cc:116-142 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), in whose results a ruby column is
+// one item. All text of a line has the same scale.
+func (quirk *lineHeightQuirk) findTextScale(line *LineInfo, startItem, nestingLevel int) *TextFitScale {
+	if line.textFitScale == nil {
+		return nil
+	}
+	data := quirk.itemsData
+	for i := startItem; i < quirk.endItem; i++ {
+		isText := false
+		switch data.Items[i].Type {
+		case InlineItemOpenRubyColumn:
+			i = ParseRubyInInlineItems(data.Items, i).ColumnEnd
+		case InlineItemOpenTag:
+			nestingLevel++
+		case InlineItemCloseTag:
+			if nestingLevel == 0 {
+				return nil
+			}
+			nestingLevel--
+		case InlineItemText:
+			isText = data.isInBlinkItems(i)
+		}
+		if nestingLevel == 0 && (isText || i < quirk.endItem && data.hasEmptyTextAfter(i)) {
+			return line.textScale()
+		}
+	}
+	return nil
+}
+
+// hasEmptyTextAfter reports whether Blink has a text without characters right
+// after item i: one that collapsed away (InlineItem.collapsedTextAfter) and has
+// a LayoutText (Text::TextLayoutObjectIsNeeded, core/dom/text.cc:319-364 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; textLayoutObjectIsNeeded here).
+func (data *InlineItemsData) hasEmptyTextAfter(i int) bool {
+	item := data.Items[i]
+	if !item.collapsedTextAfter {
+		return false
+	}
+	switch item.Type {
+	case InlineItemText, InlineItemBlockInInline:
+		return false // It is white space after white space or a block.
+	case InlineItemFloat, InlineItemOutOfFlow:
+		// It depends on what is before the box.
+		parent, next := item.LayoutNode.parent, item.LayoutNode.siblingIndex+1
+		if parent == nil || next >= len(parent.children) {
+			return false
+		}
+		text := parent.children[next]
+		return text.IsText() && data.textLayoutObjectIsNeeded(text)
+	}
+	return true
+}
+
+// textScale is the text-fit scale of the text on the line, which is not the
+// line's where letter- or word-spacing stays unscaled
+// (fitLineWithFixedSpacing). On a line without results of text it is the line's.
+func (line *LineInfo) textScale() *TextFitScale {
+	for i := range line.Results {
+		if r := &line.Results[i]; r.Item.Type == InlineItemText {
+			return r.textFitScale
+		}
+	}
+	return line.textFitScale
 }
 
 // AddItem adds an item to the line and returns its index.
@@ -209,6 +297,7 @@ func (s *InlineLayoutStateStack) fontHeight(style *css.Style) text.FontHeight {
 // box's.
 func (s *InlineLayoutStateStack) ComputeTextMetrics(box *InlineBoxState, style, font *css.Style, scale *TextFitScale) {
 	box.textMetrics, box.textTop = s.scaledTextMetricsOf(style, font, scale)
+	box.textMetricsScale = scale
 	box.metrics.Unite(box.textMetrics)
 	box.includeUsedFonts = s.quirk != nil && style.IsLineHeightNormal()
 }
@@ -381,7 +470,7 @@ func (s *InlineLayoutStateStack) OnBeginPlaceItems(lineStyle *css.Style, enterin
 func (s *InlineLayoutStateStack) rebuildTextFitScales(line *LineInfo) {
 	entering := s.stack[1:]
 	for i := range entering {
-		entering[i].textFitScale = line.findTextScale(len(entering) - 1 - i)
+		entering[i].textFitScale = s.quirk.findTextScale(line, s.quirk.startItem, len(entering)-1-i)
 	}
 }
 
@@ -842,8 +931,15 @@ func (s *InlineLayoutStateStack) MetricsForTopAndBottomAlign(box *InlineBoxState
 		boxMetrics.Ascent -= paddingOver
 		boxMetrics.Descent -= paddingUnder
 		// Include the line-height property. The inline box has the height
-		// of the font metrics without the line-height included.
-		over, under := calculateLeadingSpace(scaledLineHeight(boxData.style, boxData.style, boxData.textFitScale), boxMetrics.LineHeight())
+		// of the font metrics without the line-height included, and the
+		// line-height is not scaled by text-fit (inline_box_state.cc:1435 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad). No-quirks mode still
+		// scales it, unlike Blink.
+		lineHeightScale := boxData.textFitScale
+		if s.quirk != nil {
+			lineHeightScale = nil
+		}
+		over, under := calculateLeadingSpace(scaledLineHeight(boxData.style, boxData.style, lineHeightScale), boxMetrics.LineHeight())
 		boxMetrics.AddLeading(text.FontHeight{Ascent: over, Descent: under})
 		metrics.Unite(boxMetrics)
 	}
