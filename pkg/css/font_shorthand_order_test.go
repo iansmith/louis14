@@ -38,6 +38,7 @@ func TestFontShorthandTakesItsOptionalValuesInAnyOrder(t *testing.T) {
 		{"italic normal bold 20px serif", font{"italic", 700, 100, "normal", 20}},
 		{"NORMAL Condensed OBLIQUE 20px serif", font{"oblique", 400, 75, "normal", 20}},
 		{"bold condensed small-caps 20px serif", font{"normal", 700, 75, "small-caps", 20}},
+		{"oblique 0deg 20px serif", font{"normal", 400, 100, "normal", 20}},
 
 		{"normal normal normal normal normal 20px serif", inherited},
 		{"italic italic 20px serif", inherited},

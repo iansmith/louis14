@@ -141,24 +141,27 @@ func TestUserAgentFontSizesInMonospace(t *testing.T) {
 // them `font: -webkit-small-control` (:424-437 @
 // feb46ee808abee961e9321277b70b55697d3f8ad, :427-440 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a control in a heading is not
-// bold. An author declaration still wins.
-func TestUserAgentFormControlFontStyleAndWeight(t *testing.T) {
+// bold, and every control type has that font's size, 13.3333px. An author
+// declaration still wins.
+func TestUserAgentFormControlFont(t *testing.T) {
 	styles := cascadeHTML(t, `<!DOCTYPE html><body>
-		<h1><i><input id="text"><input id="submit" type="submit"><input id="checkbox" type="checkbox">
+		<h1><i><input id="text"><input id="submit" type="submit"><input id="checkbox" type="checkbox"><input id="radio" type="radio">
 		<textarea id="textarea"></textarea><select id="select"></select><button id="button">a</button>
 		<button id="author" style="font: inherit">a</button></i></h1></body>`, nil)
 	for _, tc := range []struct {
 		id     string
 		weight FontWeight
 		style  FontStyle
+		size   float64
 	}{
-		{"text", FontWeightNormal, FontStyleNormal},
-		{"submit", FontWeightNormal, FontStyleNormal},
-		{"checkbox", FontWeightNormal, FontStyleNormal},
-		{"textarea", FontWeightNormal, FontStyleNormal},
-		{"select", FontWeightNormal, FontStyleNormal},
-		{"button", FontWeightNormal, FontStyleNormal},
-		{"author", FontWeightBold, FontStyleItalic},
+		{"text", FontWeightNormal, FontStyleNormal, 13.3333},
+		{"submit", FontWeightNormal, FontStyleNormal, 13.3333},
+		{"checkbox", FontWeightNormal, FontStyleNormal, 13.3333},
+		{"radio", FontWeightNormal, FontStyleNormal, 13.3333},
+		{"textarea", FontWeightNormal, FontStyleNormal, 13.3333},
+		{"select", FontWeightNormal, FontStyleNormal, 13.3333},
+		{"button", FontWeightNormal, FontStyleNormal, 13.3333},
+		{"author", FontWeightBold, FontStyleItalic, 32},
 	} {
 		style := styleByID(t, styles, tc.id)
 		if got := style.GetFontWeight(); got != tc.weight {
@@ -167,5 +170,6 @@ func TestUserAgentFormControlFontStyleAndWeight(t *testing.T) {
 		if got := style.GetFontStyle(); got != tc.style {
 			t.Errorf("#%s: font-style = %q, want %q", tc.id, got, tc.style)
 		}
+		wantFontSize(t, "#"+tc.id, style, tc.size)
 	}
 }
