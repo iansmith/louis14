@@ -1106,7 +1106,8 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		}
 		alignOpportunity := strategy.opportunityOf(finalOpportunity, wdm)
 		lineInlineOffset := alignOpportunity.inlineStart - bfcInlineOrigin
-		lineAvailableInline := alignOpportunity.inlineSize() - lb.appliedTextIndent
+		lineWidth := alignOpportunity.inlineSize()
+		lineAvailableInline := lineWidth - lb.appliedTextIndent
 		// The text-indent is at the line's own start edge, so it moves the
 		// line only where that is the block's start edge too
 		// (InlineLayoutAlgorithm::CreateLine, inline/
@@ -1338,7 +1339,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			_, line.isJustified = ApplyJustification(space, JustificationTargetNormal, &line, itemsData.TextContent)
 		}
 		if len(line.RubyColumns) > 0 {
-			line.alignRubyColumns(itemsData.TextContent, textAlign, itemsData.isBidiEnabled(), lineAvailableInline)
+			line.alignRubyColumns(itemsData.TextContent, textAlign, itemsData.isBidiEnabled(), lineWidth)
 		}
 		// Reorder line results from logical to visual order (UAX#9 L2)
 		// before positioning. Mirrors Blink's BidiReorder step in

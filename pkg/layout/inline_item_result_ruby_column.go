@@ -82,8 +82,8 @@ type InlineItemResultRubyColumn struct {
 	// offset and size (logical_line_builder.cc:297-309). louis14's sub-line
 	// emitter skips placeholders, and its line box is laid out from the
 	// results' sizes where Blink moves position_, so the column carries
-	// them: the column's InlineItemResult is resultInlineSize(InlineSize)
-	// wide, and its content starts baseInlineStartMargin before it.
+	// them: the column's InlineItemResult is resultInlineSize wide, and its
+	// content starts baseInlineStartMargin before it.
 	baseInlineStartMargin, baseInlineEndMargin float64
 
 	// lastBaseGlyphSpacing is the space justification left on the right of the
@@ -99,11 +99,12 @@ type InlineItemResultRubyColumn struct {
 	baseInsets struct{ left, right float64 }
 }
 
-// resultInlineSize is the inline size of the InlineItemResult of a column
-// whose base and annotation lines are width wide: less by the overhang
-// applied on each side.
-func (c *InlineItemResultRubyColumn) resultInlineSize(width float64) float64 {
-	return width + c.baseInlineStartMargin + c.baseInlineEndMargin
+// resultInlineSize is the inline size of the InlineItemResult of the column:
+// less than the column's by the overhang applied on each side, and by that of
+// the columns in the base where the base's width counts it (computeWidth).
+func (c *InlineItemResultRubyColumn) resultInlineSize() float64 {
+	counted := c.BaseLine.Width - resultsWidth(c.BaseLine.Results)
+	return c.InlineSize + c.baseInlineStartMargin + c.baseInlineEndMargin - counted
 }
 
 // lineLeftMargin is the overhang margin on the column's line-left side in a

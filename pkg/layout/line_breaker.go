@@ -1970,7 +1970,7 @@ func (lb *LineBreaker) handleOverflow(line *LineInfo) {
 			breakBefore = i + 1
 		}
 
-		widthToRewind -= r.advance()
+		widthToRewind -= r.computedInlineSize()
 		if widthToRewind >= 0 || r.Item.Type != InlineItemText || !r.mayBreakInside || r.TextStart == r.TextEnd {
 			continue
 		}
@@ -2121,10 +2121,11 @@ func (lb *LineBreaker) rewindOverflow(line *LineInfo, newEnd int) {
 	lb.position = lb.positionAfter(line)
 }
 
-// positionAfter is where the results on the line end.
+// positionAfter is the position after the results left on the line, which Blink
+// sets to their computeWidth, with any overhang of a ruby in it.
 func (lb *LineBreaker) positionAfter(line *LineInfo) float64 {
 	countLineWork(len(line.Results))
-	return resultsWidth(line.Results)
+	return line.computeWidth()
 }
 
 // rewind takes the results from newEnd on off the line, and the floats among
@@ -2940,7 +2941,7 @@ func (lb *LineBreaker) trailingCollapsibleSpaceWidthIn(line *LineInfo) (width fl
 			for _, a := range c.AnnotationLines {
 				newWidth = max(newWidth, a.Width)
 			}
-			return r.InlineSize - c.resultInlineSize(newWidth), true
+			return c.InlineSize - newWidth, true
 		}
 		if !r.Item.hasTextFragment() || r.TextEnd <= r.TextStart {
 			if r.Item.Type == InlineItemAtomicInline {
@@ -3011,25 +3012,25 @@ func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo) {
 // breaks and empty text are passed over. A tab is preserved white space.
 //
 // A ruby column takes its inline size again from the trimmed base and its
-// annotations. Mirrors ComputeTrailingCollapsibleSpaceHelper and
-// RemoveTrailingCollapsibleSpace's ancestor_ruby_columns loop
-// (core/layout/inline/line_breaker.cc:2669-2747, :2591-2604 @ a9f50e52,
-// :2705-2783, :2627-2640 @ feb46ee8).
+// annotations, and the width of the line is computed again. Mirrors
+// ComputeTrailingCollapsibleSpaceHelper and RemoveTrailingCollapsibleSpace's
+// ancestor_ruby_columns loop (core/layout/inline/line_breaker.cc:2669-2747,
+// :2591-2609 @ a9f50e52, :2705-2783, :2630-2646 @ feb46ee8).
 func (lb *LineBreaker) removeTrailingCollapsibleSpaceIn(line *LineInfo) bool {
 	for i := len(line.Results) - 1; i >= 0; i-- {
 		r := &line.Results[i]
 		if r.RubyColumn != nil {
 			base := r.RubyColumn.BaseLine
-			found := lb.removeTrailingCollapsibleSpaceIn(base)
-			newWidth := maxLineWidth(base, r.RubyColumn.AnnotationLines)
-			newSize := r.RubyColumn.resultInlineSize(newWidth)
-			line.Width -= r.InlineSize - newSize
-			r.InlineSize = newSize
-			r.RubyColumn.InlineSize = newWidth
-			if found {
-				return true
+			if !lb.removeTrailingCollapsibleSpaceIn(base) {
+				continue
 			}
-			continue
+			if lb.trailingWhitespace == whitespaceCollapsed {
+				base.Width = base.computeWidth()
+				r.RubyColumn.InlineSize = maxLineWidth(base, r.RubyColumn.AnnotationLines)
+				r.InlineSize = r.RubyColumn.resultInlineSize()
+				line.Width = line.computeWidth()
+			}
+			return true
 		}
 		if r.Item.hasTextFragment() {
 			if r.TextEnd == r.TextStart {

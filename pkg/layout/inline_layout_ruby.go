@@ -76,12 +76,14 @@ func surfaceSubLineOOFCandidates(
 // (LogicalLineBuilder::PlaceRubyColumn and PlaceRubyAnnotation, core/layout/
 // inline/logical_line_builder.cc:555-680 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). blockTextAlign is the block's
-// text-align, isBidiEnabled its InlineItemsData's, and availableInline the size
-// of the line.
-func (line *LineInfo) alignRubyColumns(textContent, blockTextAlign string, isBidiEnabled bool, availableInline float64) {
+// text-align, isBidiEnabled its InlineItemsData's, and lineWidth the size of
+// the line with its text-indent. Blink's IsLastLine is also set on a line that
+// ends in a forced break (LineBreaker::HandleForcedBreak, line_breaker.cc:2974 @
+// feb46ee8).
+func (line *LineInfo) alignRubyColumns(textContent, blockTextAlign string, isBidiEnabled bool, lineWidth float64) {
 	mayBeOnEdge := !isBidiEnabled &&
-		(line.TextAlign == "justify" || line.IsLastLine && blockTextAlign == "justify")
-	line.Width += line.alignRubyColumnsIn(line.Results, textContent, mayBeOnEdge, availableInline)
+		(line.TextAlign == "justify" || (line.IsLastLine || line.HasForcedBreak) && blockTextAlign == "justify")
+	line.Width += line.alignRubyColumnsIn(line.Results, textContent, mayBeOnEdge, lineWidth)
 }
 
 // alignRubyColumnsIn is alignRubyColumns for results, those of the line or of a

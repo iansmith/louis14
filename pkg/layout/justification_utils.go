@@ -135,8 +135,10 @@ func justifyResults(spacing *text.ShapeResultSpacing, results []InlineItemResult
 			column := r.RubyColumn
 			base := column.BaseLine
 			if column.InlineSize == base.Width {
-				lastGlyphSpacing = base.justify(spacing)
-				r.growRubyColumn(max(base.Width-column.InlineSize, 0))
+				lastGlyphSpacing = justifyResults(spacing, base.Results)
+				base.Width = base.computeWidth()
+				column.InlineSize = max(column.InlineSize, base.Width)
+				r.InlineSize = column.resultInlineSize()
 				column.lastBaseGlyphSpacing = layoutunit.FromFloat64Trunc(lastGlyphSpacing).Float64()
 				continue
 			}
@@ -149,14 +151,6 @@ func justifyResults(spacing *text.ShapeResultSpacing, results []InlineItemResult
 			r.growRubyColumn(r.spacingBefore)
 		}
 	}
-	return lastGlyphSpacing
-}
-
-// justify is justifyResults for all of line, whose width follows.
-func (line *LineInfo) justify(spacing *text.ShapeResultSpacing) (lastGlyphSpacing float64) {
-	size := resultsWidth(line.Results)
-	lastGlyphSpacing = justifyResults(spacing, line.Results)
-	line.Width += resultsWidth(line.Results) - size
 	return lastGlyphSpacing
 }
 
@@ -174,14 +168,33 @@ func (r *InlineItemResult) growRubyColumn(size float64) {
 	r.InlineSize += size
 }
 
-// resultsWidth is the inline size of results on their line
-// (LineInfo::ComputeWidth, core/layout/inline/line_info.cc:418-425 @ a9f50e52 and @
-// feb46ee8).
+// resultsWidth is how far results move the position on their line.
 func resultsWidth(results []InlineItemResult) (width float64) {
 	for i := range results {
 		width += results[i].scaledAdvance()
 	}
 	return width
+}
+
+// computeWidth is the inline size of the results of line, which is not where
+// they end if a ruby annotation overhangs the text beside it: the overhang moved
+// only the position (LineInfo::ComputeWidth, core/layout/inline/line_info.cc:
+// 418-425 @ a9f50e52 and @ feb46ee8; LineBreaker::AddRubyColumnResult,
+// line_breaker.cc:3612-3636 @ a9f50e52).
+func (line *LineInfo) computeWidth() (width float64) {
+	for i := range line.Results {
+		width += line.Results[i].computedInlineSize()
+	}
+	return width
+}
+
+// computedInlineSize is what r adds to computeWidth: the size of a ruby column
+// with its overhang, else scaledAdvance (Blink's InlineItemResult::inline_size).
+func (r *InlineItemResult) computedInlineSize() float64 {
+	if r.RubyColumn != nil {
+		return r.RubyColumn.InlineSize
+	}
+	return r.scaledAdvance()
 }
 
 // applyJustificationInternal spreads space over the opportunities of line and,
@@ -226,7 +239,9 @@ func applyJustificationInternal(space float64, target JustificationTarget, line 
 		if isRuby {
 			divide(space - inset)
 		}
-		line.justify(spacing)
+		size := resultsWidth(line.Results)
+		justifyResults(spacing, line.Results)
+		line.Width += resultsWidth(line.Results) - size
 	}
 	return half(inset), true
 }
