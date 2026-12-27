@@ -35,6 +35,10 @@ type domEvent struct {
 	timeStamp                     float64
 	target, currentTarget         *html.Node
 	eventPhase                    uint16
+	// relatedTarget is the other node the event is about, for whose sake its
+	// path may end early (shrinkForRelatedTarget): the source of a
+	// ToggleEvent. nil for none.
+	relatedTarget *html.Node
 	// path is that of the last dispatch at a node.
 	path                *eventPath
 	stopped, stoppedNow bool
@@ -53,10 +57,6 @@ type domEvent struct {
 }
 
 var (
-	_ event = (*domEvent)(nil)
-	_ event = (*customEvent)(nil)
-	_ event = (*messageEvent)(nil)
-
 	_ bindings.CustomEvent  = (*customEvent)(nil)
 	_ bindings.MessageEvent = (*messageEvent)(nil)
 )
@@ -167,13 +167,13 @@ func (ev *domEvent) ComposedPath() []bindings.EventTarget {
 	switch {
 	case current == nil:
 	case current == ctx.window && ev.path != nil:
-		targets = ev.path.composedPath(ev.path.nodes[len(ev.path.nodes)-1].tree, ctx.window)
+		targets = ev.path.composedPath(ev.path.nodes[len(ev.path.nodes)-1].tree)
 	case current == ctx.window, isEventTargetStandIn(current):
 		targets = []*html.Node{current}
 	default:
 		for _, context := range ev.path.nodes {
 			if context.node == current {
-				targets = ev.path.composedPath(context.tree, ctx.window)
+				targets = ev.path.composedPath(context.tree)
 				break
 			}
 		}
@@ -277,10 +277,14 @@ type eventTargetOperation struct {
 	run    func(ctx *domContext, target *html.Node, call goja.FunctionCall) goja.Value
 }
 
-// eventTargetOperations returns the operations of EventTarget
-// (events/event_target.idl), which every event target has.
-func eventTargetOperations() []eventTargetOperation {
-	return []eventTargetOperation{
+// eventTargetOperations is the operations of EventTarget
+// (events/event_target.idl), which every event target has. It is filled in
+// init, since the operations refer to it: a listener can be given a document
+// that is made for it.
+var eventTargetOperations []eventTargetOperation
+
+func init() {
+	eventTargetOperations = []eventTargetOperation{
 		{"addEventListener", 2, (*domContext).addEventListener},
 		{"removeEventListener", 2, (*domContext).removeEventListener},
 		{"dispatchEvent", 1, (*domContext).dispatchEventForBindings},

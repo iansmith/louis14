@@ -240,11 +240,10 @@ func registerDocument(vm *goja.Runtime, doc *html.Document, bindings *jsbinding.
 	docObj := vm.NewObject()
 	registerDocumentNodeMethods(ctx, docObj, doc)
 
-	// EventTarget's operations on the document, and as globals on the window,
-	// which is the global object. louis14 renders once, with no user
-	// interaction: the events that fire are the engine's own and script's.
-	for _, op := range eventTargetOperations() {
-		docObj.Set(op.name, op.function(ctx, doc.Root))
+	// EventTarget's operations as globals on the window, which is the global
+	// object. louis14 renders once, with no user interaction: the events that
+	// fire are the engine's own and script's.
+	for _, op := range eventTargetOperations {
 		vm.Set(op.name, op.function(ctx, ctx.window))
 	}
 
@@ -314,9 +313,13 @@ func registerDocument(vm *goja.Runtime, doc *html.Document, bindings *jsbinding.
 // (contentDocument) documents: getElementById / getElementsByTagName /
 // getElementsByClassName and createElement / createElementNS /
 // createTextNode / createDocumentFragment / createEvent (core/dom/document.idl @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the operations of
+// EventTarget.
 func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html.Document) {
 	vm := ctx.vm
+	for _, op := range eventTargetOperations {
+		docObj.Set(op.name, op.function(ctx, doc.Root))
+	}
 	docObj.Set("getElementById", func(call goja.FunctionCall) goja.Value {
 		if len(call.Arguments) == 0 {
 			return goja.Null()
@@ -660,7 +663,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 			return vm.ToValue(media)
 		}
 	case "addEventListener", "removeEventListener", "dispatchEvent":
-		for _, op := range eventTargetOperations() {
+		for _, op := range eventTargetOperations {
 			if op.name == key {
 				return op.function(e.ctx, e.node)
 			}

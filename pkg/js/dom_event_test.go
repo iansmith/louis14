@@ -49,7 +49,6 @@ var eventBindingMessages = func() []string {
 		messages = append(messages,
 			construct+noArgument, iface+" constructor: "+noArgument2,
 			execute+noArgument, iface+".init"+iface+": "+noArgument2,
-			execute+"parameter 7 is not of type 'EventTarget'.", notAnObject,
 			construct+"Please use the 'new' operator, this DOM object constructor cannot be called as a function.", "Class constructor cannot be invoked without 'new'",
 			construct+"The provided value is not of type '"+iface+"Init'.", notAnObject+": it cannot be the dictionary "+iface+"Init",
 			construct+"Cannot convert a Symbol value to a string", notAString,
@@ -62,6 +61,7 @@ var eventBindingMessages = func() []string {
 		return "Failed to construct 'MessageEvent': Failed to read the '" + name + "' property from 'MessageEventInit': "
 	}
 	return append(messages,
+		"Failed to execute 'initMessageEvent' on 'MessageEvent': parameter 7 is not of type 'EventTarget'.", notAnObject,
 		member("ports")+"The provided value cannot be converted to a sequence.", "the value is not a sequence: it is not an object that can be iterated",
 		"1 TypeError: "+member("ports")+"Failed to convert value to 'MessagePort'.", "1 TypeError: "+notAnObject,
 		"4 TypeError: "+member("userActivation")+"Failed to convert value to 'UserActivation'.", "4 TypeError: "+notAnObject,

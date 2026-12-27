@@ -12,8 +12,8 @@ import "louis14/pkg/html"
 type eventPath struct {
 	nodes []nodeEventContext
 	trees []*treeScopeEventContext
-	// window is whether the path goes on to the window.
-	window bool
+	// window is the window the path goes on to, nil if it does not.
+	window *html.Node
 	// windowTarget is the target of the event at the window, and what the
 	// event has as its target after the dispatch.
 	windowTarget *html.Node
@@ -39,17 +39,17 @@ type treeScopeEventContext struct {
 // newEventPath is the path of an event of type typ dispatched at target: a
 // node's parent is next, but a slotted node's slot comes first, and a shadow
 // root's host. An event that is not composed does not leave the tree of its
-// target. Mirrors EventPath::CalculatePath and CalculateAdjustedTargets
-// (event_path.cc:128-180, :248-266).
-func (ctx *domContext) newEventPath(target *html.Node, typ string, composed bool) *eventPath {
+// target, and one with a relatedTarget, which may be nil, ends as
+// shrinkForRelatedTarget says. Mirrors EventPath::CalculatePath and
+// CalculateAdjustedTargets (event_path.cc:128-180, :248-266).
+func (ctx *domContext) newEventPath(target *html.Node, typ string, composed bool, relatedTarget *html.Node) *eventPath {
 	path := &eventPath{}
 	tree := path.treeScope(target)
 	targetRoot := tree.root
 	for node := target; node != nil; {
 		path.nodes = append(path.nodes, nodeEventContext{node: node, tree: tree})
 		if shadow := node.ParentElementShadowRoot(); shadow != nil {
-			shadow.GetSlotAssignment().RecalcAssignment()
-			if slot := node.AssignedSlot(); slot != nil {
+			if slot := shadow.AssignedSlotFor(node); slot != nil {
 				node, tree = slot, path.treeScope(slot)
 				continue
 			}
@@ -64,15 +64,38 @@ func (ctx *domContext) newEventPath(target *html.Node, typ string, composed bool
 			tree = path.treeScope(node)
 		}
 	}
+	path.shrinkForRelatedTarget(target, relatedTarget)
 	// WindowEventContext's constructor (window_event_context.cc:39-62): a load
 	// event does not reach the window, and is left with no target, as is an
 	// event whose path ends in a shadow tree.
 	top := path.nodes[len(path.nodes)-1]
 	if typ != eventTypeLoad && !top.node.IsInShadowTree() {
-		path.window = top.node == ctx.doc.Root
+		if top.node == ctx.doc.Root {
+			path.window = ctx.window
+		}
 		path.windowTarget = top.tree.target
 	}
 	return path
+}
+
+// shrinkForRelatedTarget ends the path of an event dispatched at target before
+// the first node whose listeners would see the event's target and its
+// relatedTarget as one node, except where both are in the tree they are in.
+// Mirrors EventPath::AdjustForRelatedTarget, ShouldStopEventPath and
+// ShrinkForRelatedTarget (event_path.cc:267-340 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (path *eventPath) shrinkForRelatedTarget(target, relatedTarget *html.Node) {
+	if relatedTarget == nil || target.GetDocument() != relatedTarget.GetDocument() {
+		return
+	}
+	for i, context := range path.nodes {
+		adjusted := context.tree.target
+		if adjusted == retarget(context.tree.root.TreeScope(), relatedTarget) &&
+			(adjusted.TreeScope() != target.TreeScope() || adjusted.TreeScope() != relatedTarget.TreeScope()) {
+			path.nodes = path.nodes[:i]
+			return
+		}
+	}
 }
 
 // treeScope returns the context of the tree of node, at which the path enters
@@ -124,20 +147,20 @@ func (tree *treeScopeEventContext) isIn(outer *treeScopeEventContext) bool {
 // nodes of tree: no closed shadow tree that other is not in holds tree.
 // Mirrors IsUnclosedTreeOf (tree_scope_event_context.cc:41-67).
 func (tree *treeScopeEventContext) isUnclosedTreeOf(other *treeScopeEventContext) bool {
-	return other.isIn(tree) || tree.closed == nil || other.isIn(tree.closed)
+	return tree.closed == nil || other.isIn(tree.closed)
 }
 
 // composedPath returns the targets of the path that a listener of tree is
 // told of (EnsureEventPath, tree_scope_event_context.cc:69-86).
-func (path *eventPath) composedPath(tree *treeScopeEventContext, window *html.Node) []*html.Node {
+func (path *eventPath) composedPath(tree *treeScopeEventContext) []*html.Node {
 	var targets []*html.Node
 	for _, context := range path.nodes {
 		if context.tree.isUnclosedTreeOf(tree) {
 			targets = append(targets, context.node)
 		}
 	}
-	if path.window {
-		targets = append(targets, window)
+	if path.window != nil {
+		targets = append(targets, path.window)
 	}
 	return targets
 }

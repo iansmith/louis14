@@ -348,10 +348,8 @@ func (ctx *domContext) nodeOrDocumentValue(node *html.Node) goja.Value {
 // is not a document.
 func (ctx *domContext) documentValue(node *html.Node) goja.Value {
 	if node.Parent == nil {
-		for doc, proxy := range ctx.documentProxies {
-			if doc.Root == node {
-				return proxy
-			}
+		if doc := ctx.documentOf(node); doc.Root == node {
+			return ctx.documentProxy(doc)
 		}
 	}
 	return nil

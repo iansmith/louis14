@@ -78,10 +78,11 @@ func (ctx *domContext) constructMessageEvent(typ string, init bindings.MessageEv
 	if *init.UserActivation != nil {
 		notConverted("userActivation", "UserActivation")
 	}
-	// Once every member is converted: MessageEvent::Create and IsValidSource (message_event.cc:235-244 and
-	// :47-50 @ feb46ee808abee961e9321277b70b55697d3f8ad, :232-241 and
-	// :47-50 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 has no
-	// MessagePort and no ServiceWorker.
+	// Once every member is converted: MessageEvent::Create and IsValidSource
+	// (message_event.cc:235-244 and :47-50 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad, :232-241 and :47-50 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 has no MessagePort and
+	// no ServiceWorker.
 	if source, ok := (*init.Source).(*goja.Object); ok && !ctx.isWindow(source) {
 		throwTypeError(vm, context+"The optional 'source' property is neither a Window nor MessagePort.")
 	}

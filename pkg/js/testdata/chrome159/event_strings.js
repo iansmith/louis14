@@ -1,6 +1,9 @@
 // The strings of an event are UTF-16: a surrogate that is not half of a pair
 // is kept, but in a USVString.
-function units(s) { return s.split("").map(function (c) { return c.charCodeAt(0).toString(16); }).join(" "); }
+function units(s) {
+  for (var codes = [], i = 0; i < s.length; i++) codes.push(s.charCodeAt(i).toString(16));
+  return codes.join(" ");
+}
 log("type " + units(new Event("a\ud800").type));
 log("CustomEvent " + units(new CustomEvent("\udfff\ud800").type));
 var e = new MessageEvent("m", {origin: "\ud800", lastEventId: "a\udc00", data: "\ud801"});

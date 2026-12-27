@@ -431,7 +431,8 @@ func retarget(scope *html.TreeScope, node *html.Node) *html.Node {
 // it was canceled. The source the event shows is for the listener that reads
 // it, and for the document's when there is none (ToggleEvent::source,
 // core/events/toggle_event.cc:67-69, and Event::Retarget,
-// core/dom/events/event.cc:296-307).
+// core/dom/events/event.cc:296-307 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (ctx *domContext) dispatchToggleEvent(element *html.Node, typ string, cancelable bool, oldState, newState string, source *html.Node) (canceled bool) {
 	event := ctx.newDOMEvent(typ, false, cancelable)
 	object := ctx.eventObject(event)
@@ -440,14 +441,14 @@ func (ctx *domContext) dispatchToggleEvent(element *html.Node, typ string, cance
 	if source == nil {
 		readOnlyAttribute(object, "source", goja.Null())
 	} else {
-		event.composed = true
-		_ = object.DefineAccessorProperty("source", newFunction(ctx.vm, "get source", 0, func(goja.FunctionCall) goja.Value {
+		event.composed, event.relatedTarget = true, source
+		defineReadOnlyAttribute(ctx.vm, object, goja.FLAG_FALSE, "source", func() goja.Value {
 			current := event.currentTarget
 			if current == nil || current == ctx.window {
 				current = ctx.documentOf(source).Root
 			}
 			return ctx.elementProxy(retarget(current.TreeScope(), source))
-		}), nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
+		})
 	}
 	ctx.dispatchDOMEvent(element, event)
 	return event.defaultPrevented

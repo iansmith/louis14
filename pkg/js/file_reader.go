@@ -303,7 +303,7 @@ func registerFileReader(ctx *domContext) {
 			func(r *fileReader, value goja.Value) { ctx.setAttributeEventListener(r.target, typ, value) })
 	}
 	// EventTarget, which FileReader inherits.
-	for _, op := range eventTargetOperations() {
+	for _, op := range eventTargetOperations {
 		info.method(op.name, op.length, func(r *fileReader, call goja.FunctionCall) goja.Value {
 			return op.run(ctx, r.target, call)
 		})

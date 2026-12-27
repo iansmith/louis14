@@ -6,6 +6,7 @@ import (
 	"github.com/dop251/goja"
 	"github.com/dop251/goja/ast"
 	"github.com/dop251/goja/parser"
+	"github.com/iansmith/catherine/jsbinding"
 
 	"louis14/pkg/html"
 	"louis14/pkg/js/bindings"
@@ -51,20 +52,30 @@ func eventListenerOption(options goja.Value, name string) bool {
 	return options != nil && options.ToBoolean()
 }
 
+// eventListenerArguments converts the first two arguments of a call of method,
+// addEventListener or removeEventListener: the event type, and the listener,
+// which is an object or null or undefined (core/dom/events/event_target.idl @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (ctx *domContext) eventListenerArguments(method string, call goja.FunctionCall) (typ string, listener goja.Value) {
+	context := failedToExecute(method, "EventTarget")
+	requireArgumentCount(ctx.vm, context, call.Arguments, 2)
+	typ = jsbinding.ToDOMString[string](ctx.bindings, toDOMString(ctx.vm, context, call.Arguments[0]))
+	listener = call.Arguments[1]
+	if _, isObject := listener.(*goja.Object); !isObject && !goja.IsNull(listener) && !goja.IsUndefined(listener) {
+		throwTypeError(ctx.vm, context+"parameter 2 is not of type 'Object'.")
+	}
+	return typ, listener
+}
+
 // addEventListener registers call's (type, callback, options) on target,
-// ignoring a registration with the same callback and capture flag. Mirrors
+// ignoring a registration with the same callback and capture flag. A callback
+// that is an object and no function, whose handleEvent Blink calls, is not
+// ported, and is ignored as null is. Mirrors
 // EventTarget::AddEventListenerInternal (event_target.cc:583-) over
 // EventListenerMap::Add.
 func (ctx *domContext) addEventListener(target *html.Node, call goja.FunctionCall) goja.Value {
-	if len(call.Arguments) < 2 {
-		return goja.Undefined()
-	}
-	raw := call.Arguments[1]
-	fn, ok := goja.AssertFunction(raw)
-	if !ok {
-		return goja.Undefined()
-	}
-	typ := call.Arguments[0].String()
+	typ, raw := ctx.eventListenerArguments("addEventListener", call)
+	fn, callable := goja.AssertFunction(raw)
 	options := call.Argument(2)
 	listener := &registeredEventListener{
 		raw:     raw,
@@ -72,6 +83,9 @@ func (ctx *domContext) addEventListener(target *html.Node, call goja.FunctionCal
 		capture: eventListenerOption(options, "capture"),
 		once:    eventListenerOption(options, "once"),
 		passive: eventListenerOption(options, "passive"),
+	}
+	if !callable {
+		return goja.Undefined()
 	}
 	for _, l := range ctx.eventListeners[target][typ] {
 		if !l.attribute && l.capture == listener.capture && l.raw.StrictEquals(raw) {
@@ -320,11 +334,7 @@ func (ctx *domContext) hasListenerType(typ string) bool {
 // with the same capture flag. Mirrors EventTarget::removeEventListener
 // (event_target.cc:728-770).
 func (ctx *domContext) removeEventListener(target *html.Node, call goja.FunctionCall) goja.Value {
-	if len(call.Arguments) < 2 {
-		return goja.Undefined()
-	}
-	typ := call.Arguments[0].String()
-	raw := call.Arguments[1]
+	typ, raw := ctx.eventListenerArguments("removeEventListener", call)
 	capture := eventListenerOption(call.Argument(2), "capture")
 	ctx.removeRegisteredListener(target, typ, func(l *registeredEventListener) bool {
 		return !l.attribute && l.capture == capture && l.raw.StrictEquals(raw)
@@ -355,12 +365,7 @@ func (ctx *domContext) eventTargetValue(node *html.Node) goja.Value {
 	if node == ctx.window {
 		return ctx.vm.GlobalObject()
 	}
-	if node.Parent == nil {
-		if doc := ctx.documentOf(node); doc.Root == node {
-			return ctx.documentProxy(doc)
-		}
-	}
-	return ctx.elementProxy(node)
+	return ctx.nodeOrDocumentValue(node)
 }
 
 // dispatchEvent dispatches a typ event at target. No event louis14 dispatches
@@ -397,12 +402,11 @@ func (ctx *domContext) dispatchDOMEvent(target *html.Node, ev event) {
 // event with.
 func (ctx *domContext) dispatchEventInternal(target *html.Node, ev event) {
 	state := ev.state()
-	state.target = target
 	if target == ctx.window || isEventTargetStandIn(target) {
-		state.eventPhase = bindings.EventATTARGET
+		state.target, state.eventPhase = target, bindings.EventATTARGET
 		ctx.fireEventListeners(target, ev)
 	} else {
-		state.path = ctx.newEventPath(target, state.typ, state.composed)
+		state.path = ctx.newEventPath(target, state.typ, state.composed, state.relatedTarget)
 		if !state.stopped {
 			ctx.dispatchAlongPath(state.path, ev)
 		}
@@ -424,9 +428,9 @@ func (ctx *domContext) dispatchEventInternal(target *html.Node, ev event) {
 func (ctx *domContext) dispatchAlongPath(path *eventPath, ev event) {
 	state := ev.state()
 	fireAtWindow := func(phase uint16) {
-		if path.window {
+		if path.window != nil {
 			state.target, state.eventPhase = path.windowTarget, phase
-			ctx.fireEventListeners(ctx.window, ev)
+			ctx.fireEventListeners(path.window, ev)
 		}
 	}
 	fireAtWindow(bindings.EventCAPTURINGPHASE)
@@ -480,9 +484,9 @@ func (l *registeredEventListener) shouldFire(ev *domEvent) bool {
 // fireEventListeners calls node's listeners for ev in its phase (shouldFire), in
 // registration order, with node as `this` and currentTarget. A listener
 // removed while the event is dispatched does not run; a once listener is
-// removed before it runs; an exception in one listener is reported and does
-// not stop the others; none runs once one has removed the document's frame
-// (canEnterScript). Mirrors EventTarget::FireEventListeners
+// removed before it runs; an exception in one listener does not stop the
+// others, and is dropped, where Blink reports it; none runs once one has
+// removed the document's frame (canEnterScript). Mirrors EventTarget::FireEventListeners
 // (event_target.cc:977-1113 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 //
 // An event handler, unlike a listener, cancels the event by returning false
@@ -494,12 +498,13 @@ func (ctx *domContext) fireEventListeners(node *html.Node, ev event) {
 	state := ev.state()
 	state.currentTarget = node
 	listeners := ctx.eventListeners[node][state.typ]
-	if len(listeners) == 0 || !ctx.canEnterScript() {
+	shouldFire := func(l *registeredEventListener) bool { return l.shouldFire(state) }
+	if !slices.ContainsFunc(listeners, shouldFire) || !ctx.canEnterScript() {
 		return
 	}
 	currentTarget, object := ctx.eventTargetValue(node), ctx.eventObject(ev)
-	for _, l := range append([]*registeredEventListener(nil), listeners...) {
-		if l.removed || !l.shouldFire(state) {
+	for _, l := range slices.Clone(listeners) {
+		if l.removed || !shouldFire(l) {
 			continue
 		}
 		if state.stoppedNow || !ctx.canEnterScript() {
