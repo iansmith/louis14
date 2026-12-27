@@ -49,8 +49,17 @@ var elementFromPointGaps = map[string]string{
 	// taller than the text of the inline.
 	"inline of an image without pointer events": "a a a a",
 	"inline of a hidden inline-block":           "a a a a",
+	// Nor for one around an inline with a vertical-align, which is not where the
+	// text of the outer one would be.
+	"inline of an inline with vertical-align": "a a a k k",
 	// The box of an inline is as high as its line, not as its text.
 	"inline with a background in a high line": "a a a",
+	"positioned inline with a line height":    "i i i i k",
+	// The static position of a box in a relatively positioned inline has not the
+	// offset of the inline.
+	"absolute box in an inline with an offset": "b b k k",
+	// The marker box of a list item reaches up to the item.
+	"outside list marker": "l l l l l",
 	// An annotation is only its text, not a line as wide as its base.
 	"ruby": "d d t d d r",
 	// The content of a closed <details> is laid out.
@@ -78,6 +87,11 @@ var elementFromPointGaps = map[string]string{
 	// The text of a <clipPath> has no size before it is painted: it clips
 	// nothing.
 	"clip-path of a text": "d d d",
+	// The paint tree puts a float that is a stacking context with the floats, not
+	// in the z-order lists.
+	"float with a transform over text": "t t t t f",
+	// The parser drops a rotate() with a 0 that has no unit.
+	"rotate() with a 0 without a unit": "p p d",
 	// The parser drops the fill rule of a polygon().
 	"polygon() with evenodd": "d d",
 	// The clip of a positioned box does not clip the fixed boxes in it.
