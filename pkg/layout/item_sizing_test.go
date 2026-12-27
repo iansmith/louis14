@@ -116,3 +116,32 @@ func TestFlexContainerContainIntrinsicBlockSize(t *testing.T) {
 		{container: "display:grid;width:200px", style: "display:flex;contain:size;contain-intrinsic-size:40px 50px", want: "0,0 200x50", wantContainer: "200x50"},
 	})
 }
+
+// The items of a row are aligned in, and stretched to, the block size the
+// container ends up with, which size containment, min-height and max-height
+// decide: the total block size is computed before the items get their final
+// positions (FlexLayoutAlgorithm::LayoutInternal, core/layout/flex/
+// flex_layout_algorithm.cc:1267-1269, and GiveItemsFinalPositionAndSize,
+// :1724-1752, both @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFlexRowItemsInFinalBlockSize(t *testing.T) {
+	const contained = ";contain:size;contain-intrinsic-size:40px 50px"
+	runItemSizingCases(t, []itemSizingCase{
+		{container: "display:flex" + contained, want: "0,0 30x50", wantContainer: "600x50"},
+		{container: "display:flex;align-items:center" + contained, want: "0,20 30x10", wantContainer: "600x50"},
+		{container: "display:flex;align-items:center" + contained, style: "height:50%", want: "0,20 30x10", wantContainer: "600x50"},
+		{container: "display:flex;align-items:end" + contained, want: "0,40 30x10", wantContainer: "600x50"},
+		{container: "display:flex;align-items:center;padding:3px;border:2px solid" + contained, want: "5,25 30x10", wantContainer: "600x60"},
+		{container: "display:flex;align-items:center;max-height:30px" + contained, want: "0,10 30x10", wantContainer: "600x30"},
+		{container: "display:flex;align-items:center;min-height:70px" + contained, want: "0,30 30x10", wantContainer: "600x70"},
+		{container: "display:flex;align-items:center;height:24px" + contained, want: "0,7 30x10", wantContainer: "600x24"},
+		{container: "display:flex;align-items:center;contain:size", want: "0,-5 30x10", wantContainer: "600x0"},
+		{container: "display:flex;align-items:center;writing-mode:vertical-rl" + contained, want: "5,0 30x10", wantContainer: "40x50"},
+		{container: "display:flex;flex-direction:column;justify-content:center" + contained, want: "0,0 600x10", wantContainer: "600x50"},
+		{container: "display:flex;flex-wrap:wrap" + contained, want: "0,0 30x50", wantContainer: "600x50"},
+		{container: "display:flex;flex-wrap:wrap;align-items:center" + contained, want: "0,20 30x10", wantContainer: "600x50"},
+		{container: "display:flex;flex-wrap:wrap;align-content:end" + contained, want: "0,40 30x10", wantContainer: "600x50"},
+		{container: "display:flex;flex-wrap:wrap;align-items:center;contain:size", want: "0,0 30x10", wantContainer: "600x0"},
+		{container: "display:flex;flex-wrap:wrap;min-height:70px", want: "0,0 30x70", wantContainer: "600x70"},
+		{container: "display:flex;flex-wrap:wrap;align-items:center;min-height:70px", want: "0,30 30x10", wantContainer: "600x70"},
+	})
+}

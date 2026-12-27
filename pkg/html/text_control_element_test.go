@@ -73,17 +73,19 @@ func TestSelectTextControl(t *testing.T) {
 // take focus changes neither focus nor the selection. Element::Focus returns
 // for a node that is not connected or not focusable (core/dom/element.cc:
 // 8305 and :8369 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a
-// disabled form control is not focusable (HTMLFormControlElement::
-// SupportsFocus, core/html/forms/html_form_control_element.cc:344-347).
+// form control disabled by itself or by its <fieldset> is not focusable
+// (HTMLFormControlElement::SupportsFocus, core/html/forms/
+// html_form_control_element.cc:344-347).
 // SetSelectionRange then only caches the range for an unfocused control
 // (text_control_element.cc:593-598).
 func TestSelectTextControlNotFocusable(t *testing.T) {
 	doc := editingTestDoc(t, `<div id=ed contenteditable>edit</div>`+
-		`<textarea id=disabled disabled>a</textarea><input id=hidden type=hidden value=h>`)
+		`<textarea id=disabled disabled>a</textarea><input id=hidden type=hidden value=h>`+
+		`<fieldset disabled><legend><textarea id=legend>l</textarea></legend><textarea id=fieldset>f</textarea></fieldset>`)
 	ed := doc.Root.ElementByID("ed")
 	detached := &Node{Type: ElementNode, TagName: "textarea"}
 	detached.AppendText("x")
-	for _, control := range []*Node{doc.Root.ElementByID("disabled"), doc.Root.ElementByID("hidden"), detached} {
+	for _, control := range []*Node{doc.Root.ElementByID("disabled"), doc.Root.ElementByID("hidden"), doc.Root.ElementByID("fieldset"), detached} {
 		doc.FocusElement(ed, false, true)
 		before := *doc.Selection
 		doc.SelectTextControl(control)
@@ -93,6 +95,15 @@ func TestSelectTextControlNotFocusable(t *testing.T) {
 		if *doc.Selection != before {
 			t.Errorf("select() on <%s> changed the selection to %+v", control.TagName, *doc.Selection)
 		}
+	}
+
+	// A disabled <fieldset> does not disable the controls in its first
+	// <legend> (ListedElement::UpdateAncestorDisabledState, core/html/forms/
+	// listed_element.cc:692-720).
+	legend := doc.Root.ElementByID("legend")
+	doc.SelectTextControl(legend)
+	if doc.FocusedElement != legend {
+		t.Errorf("select() in the legend of a disabled fieldset left focus on %v", doc.FocusedElement)
 	}
 }
 
