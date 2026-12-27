@@ -8,6 +8,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
+	"louis14/pkg/graphics"
 	"louis14/pkg/html"
 	"louis14/pkg/images"
 	"louis14/pkg/text"
@@ -418,9 +419,19 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 	if container := owner.GetDocument(); container != nil {
 		cssFetcher = container.CSSResourceFetcher
 	}
-	doc, err := html.ParseDocumentWithBaseURL(htmlContent, mimeType, baseDir, cssFetcher, scriptFetcher)
-	if err != nil {
-		return nil
+	// An image response makes an image document instead of being parsed
+	// (DocumentInit::ComputeDocumentType, core/dom/document_init.cc @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	isImage := src.URL != "" && html.IsImageDocumentType(mimeType)
+	var doc *html.Document
+	if isImage {
+		doc = html.NewImageDocument(mimeType, baseDir)
+		doc.CSSResourceFetcher = cssFetcher
+	} else {
+		var err error
+		if doc, err = html.ParseDocumentWithBaseURL(htmlContent, mimeType, baseDir, cssFetcher, scriptFetcher); err != nil {
+			return nil
+		}
 	}
 	src.Container = owner.GetDocument()
 	doc.Source = src
@@ -430,9 +441,53 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 		container = ctx.ImageFetcher.CreateRequest("").RequestorOrigin
 	}
 	doc.CommitSecurityOrigin(container)
+	// A response without bytes leaves the image document empty
+	// (ImageDocumentParser::AppendBytes, core/html/image_document.cc:140-143
+	// @ feb46ee8).
+	if isImage && htmlContent != "" {
+		loadImageDocument(ctx, doc, src.URL, []byte(htmlContent))
+	}
 	owner.DisconnectContentFrame()
 	owner.NestedDocument = doc
 	return doc
+}
+
+// loadImageDocument gives the image document doc of the response data from url
+// its elements and title. The image is decoded from that response into the
+// image caches, under the request the <img> makes for it, so a network, data:,
+// file: or absolute URL whose response decodes is not requested again; a
+// relative one is still asked whether it is SVG on every layout pass
+// (LOU-633).
+// ImageDocumentParser::AppendBytes hands the bytes it received to the image
+// element's resource (core/html/image_document.cc:140-182), and ::Finish
+// titles the document when the image has decoded (:184-197), both @
+// feb46ee808abee961e9321277b70b55697d3f8ad.
+func loadImageDocument(ctx *LayoutContext, doc *html.Document, url string, data []byte) {
+	imgSrc := doc.CreateImageDocumentStructure(url)
+	response := responseImageFetcher{images.FetcherForDocument(ctx.ImageFetcher, doc), data}
+	// Sizing it as the <img> does fills the caches the <img> reads. A broken
+	// image has no size, which gives no title.
+	info, _ := imageNaturalSizingInfo(urlpkg.CompleteURL(imgSrc, doc.BaseDir), response, graphics.RespectImageOrientation)
+	doc.SetImageDocumentTitle(url, int(info.Size.Width), int(info.Size.Height))
+}
+
+// responseImageFetcher answers an image request with a response already
+// received, making the request as requests does (nil: as a request nothing
+// says anything about).
+type responseImageFetcher struct {
+	requests images.ImageFetcher
+	data     []byte
+}
+
+func (f responseImageFetcher) CreateRequest(url string) images.ImageRequest {
+	if f.requests == nil {
+		return images.NewImageRequest(url)
+	}
+	return f.requests.CreateRequest(url)
+}
+
+func (f responseImageFetcher) Fetch(images.ImageRequest) (images.ImageResponse, error) {
+	return images.ImageResponse{Data: f.data}, nil
 }
 
 // isSelfReferentialURL reports whether a frame must not be loaded from uri

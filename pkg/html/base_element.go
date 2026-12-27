@@ -259,8 +259,7 @@ func (s StylesheetSource) CreationBaseURL() (string, bool) {
 func ParseDocumentWithBaseURL(htmlContent, mimeType, fallbackBaseURL string, cssFetcher CSSFetcher, scriptFetcher ScriptFetcher) (*Document, error) {
 	parser := NewParser(htmlContent)
 	parser.doc.fallbackBaseURL, parser.doc.BaseDir = fallbackBaseURL, fallbackBaseURL
-	mimeType, _, _ = strings.Cut(mimeType, ";") // a Content-Type's parameters
-	if mimeType = strings.ToLower(strings.TrimSpace(mimeType)); mimeType != "" {
+	if mimeType = mimeEssence(mimeType); mimeType != "" {
 		parser.setXML(mime.IsXMLMIMEType(mimeType))
 		parser.doc.MIMEType = mimeType
 	}
@@ -271,4 +270,11 @@ func ParseDocumentWithBaseURL(htmlContent, mimeType, fallbackBaseURL string, css
 		doc.CSSResourceFetcher = cssFetcher
 	}
 	return doc, err
+}
+
+// mimeEssence returns the type and subtype of a Content-Type, in lower case
+// and without its parameters.
+func mimeEssence(contentType string) string {
+	essence, _, _ := strings.Cut(contentType, ";")
+	return strings.ToLower(strings.TrimSpace(essence))
 }
