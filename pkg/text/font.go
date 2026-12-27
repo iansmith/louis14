@@ -159,13 +159,13 @@ func (f *Font) WithStyle(s *css.Style) *Font {
 // characters it has: FontPathForFamilyWithSynthesis. The primary font line
 // metrics and paint use is FontPathForCharacter(' ').
 func (f *Font) PrimaryFontPath() string {
-	return f.fontFallbackList.determinePrimarySimpleFontData(0)
+	return f.fontFallbackList.determinePrimarySimpleFontData(0, false)
 }
 
 // FontPathForCharacter is the path of the first font of the list that can
 // serve c: FontPathForCovering.
 func (f *Font) FontPathForCharacter(c rune) string {
-	return f.fontFallbackList.determinePrimarySimpleFontData(c)
+	return f.fontFallbackList.determinePrimarySimpleFontData(c, false)
 }
 
 // fontListKeyIDs interns the keys of cacheKeyID.

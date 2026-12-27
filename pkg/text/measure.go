@@ -575,7 +575,7 @@ func (fc FontConfig) FontPathForCovering(family string, request fontselection.Fo
 // FontFallbackList.determinePrimarySimpleFontData. The returned path stands
 // in for Blink's SimpleFontData.
 func (fc FontConfig) determinePrimarySimpleFontData(family string, request fontselection.FontSelectionRequest, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue, lookupChar rune) string {
-	return fc.newFontFallbackList(family, request, ahem, synthBold, synthStyle).determinePrimarySimpleFontData(lookupChar)
+	return fc.newFontFallbackList(family, request, ahem, synthBold, synthStyle).determinePrimarySimpleFontData(lookupChar, false)
 }
 
 // ParseFontFamilyList splits a CSS `font-family` value into individual

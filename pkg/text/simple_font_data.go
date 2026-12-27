@@ -180,17 +180,19 @@ func (f *Font) TextAutoSpaceInlineSize(description FontDescription) float64 {
 	}.TextAutoSpaceInlineSize()
 }
 
-// ShapeSpace is the space of the primary font at the description's size, which
-// tab stops are measured with: no small capital, without the description's
-// features and without letter and word spacing, and with its horizontal advance
-// in upright vertical text too (SimpleFontData::SpaceWidth and SpaceGlyph,
-// platform/fonts/simple_font_data.h:149-150, set at simple_font_data.cc:239-241
-// and read by Font::TabWidth, font.cc:404-426 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). It is a shape result, where Blink
-// returns a float: the run of a tab takes the glyph and the font from it too.
+// ShapeSpace is the space of the first font of the list that has one, at the
+// description's size, which tab stops are measured with (FontFallbackList::
+// PrimarySimpleFontDataForTabSize, platform/fonts/font_fallback_list.h:104-113).
+// It is no small capital, has neither the description's features nor letter and
+// word spacing, and has its horizontal advance in upright vertical text too
+// (SimpleFontData::SpaceWidth and SpaceGlyph, platform/fonts/
+// simple_font_data.h:149-150, set at simple_font_data.cc:239-241 and read by
+// Font::TabWidth, font.cc:404-426 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// It is a shape result, where Blink returns a float: the run of a tab takes the
+// glyph and the font from it too.
 func (f *Font) ShapeSpace(description FontDescription) *ShapeResult {
 	const space = string(kSpace)
-	path := f.FontPathForCharacter(kSpace)
+	path := f.fontFallbackList.determinePrimarySimpleFontData(kSpace, true)
 	result := newShapeResult(0, len(space), geometry.DirectionLTR)
 	result.insertRun(ShapeResultRun{
 		FontPath: path, FontSize: description.Size, NumCharacters: len(space), script: language.Common,
