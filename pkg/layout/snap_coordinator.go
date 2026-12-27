@@ -1,0 +1,301 @@
+package layout
+
+import (
+	"math"
+	"slices"
+	"strings"
+
+	"louis14/pkg/cc/input"
+	"louis14/pkg/css"
+	"louis14/pkg/geometry"
+	"louis14/pkg/geometry/layoutunit"
+	"louis14/pkg/html"
+)
+
+// Line numbers without a file are of core/page/scrolling/snap_coordinator.cc @
+// feb46ee808abee961e9321277b70b55697d3f8ad.
+
+// snapProximityRatio is the part of the snapport a scroll may be moved by to
+// snap with the strictness proximity (kProximityRatio, :42).
+const snapProximityRatio = 1.0 / 3.0
+
+// flipSnapAlignment swaps start and end (AdjustForRtlWritingMode, :44-52).
+func flipSnapAlignment(align input.SnapAlignment) input.SnapAlignment {
+	switch align {
+	case input.SnapAlignmentStart:
+		return input.SnapAlignmentEnd
+	case input.SnapAlignmentEnd:
+		return input.SnapAlignmentStart
+	}
+	return align
+}
+
+// physicalSnapType returns style's scroll-snap-type with its axis physical
+// (GetPhysicalSnapType, :56-76).
+func physicalSnapType(style *css.Style, wdm WritingDirectionMode) input.ScrollSnapType {
+	snapType := style.GetScrollSnapType()
+	switch {
+	case snapType.Axis == input.SnapAxisInline && wdm.IsHorizontal(),
+		snapType.Axis == input.SnapAxisBlock && !wdm.IsHorizontal():
+		snapType.Axis = input.SnapAxisX
+	case snapType.Axis == input.SnapAxisInline, snapType.Axis == input.SnapAxisBlock:
+		snapType.Axis = input.SnapAxisY
+	}
+	return snapType
+}
+
+// newSnapContainerData returns the snap data of the scroll container a, nil
+// if it does not snap. old is its data before this layout, or nil: an area
+// snapped to stays so while it exists. Mirrors
+// SnapCoordinator::UpdateSnapContainerData (:81-222).
+func (a *PaintLayerScrollableArea) newSnapContainerData(old *input.SnapContainerData) *input.SnapContainerData {
+	style, wdm := a.fragment.Style, a.fragment.WritingDirection
+	snapType := physicalSnapType(style, wdm)
+	if !snapType.Snaps {
+		return nil
+	}
+	data := input.NewSnapContainerData(snapType)
+	minimum, maximum := a.MinimumScrollOffset(), a.MaximumScrollOffset()
+	data.MaxPosition = geometry.PointF{X: maximum.X - minimum.X, Y: maximum.Y - minimum.Y}
+
+	snapport := a.overflowClipRect()
+	padding := style.ScrollPadding()
+	// The range of a scroll-padding calc() is not negative.
+	resolve := func(length css.Length, extent geometry.LayoutUnit) geometry.LayoutUnit {
+		return layoutunit.Max(layoutunit.Zero, length.MinimumValueForLength(extent))
+	}
+	snapport = snapport.Contract(geometry.PhysicalBoxStrut{
+		Top:    resolve(padding.Top, snapport.Size.Height),
+		Right:  resolve(padding.Right, snapport.Size.Width),
+		Bottom: resolve(padding.Bottom, snapport.Size.Height),
+		Left:   resolve(padding.Left, snapport.Size.Width),
+	})
+	data.Rect = snapport.ToRectF()
+	data.HasHorizontalWritingMode = wdm.IsHorizontal()
+	if snapType.Strictness == input.SnapStrictnessProximity {
+		data.ProximityRange = geometry.PointF{
+			X: layoutunit.FromFloat64Trunc(snapport.Size.WidthF64() * snapProximityRatio).Float64(),
+			Y: layoutunit.FromFloat64Trunc(snapport.Size.HeightF64() * snapProximityRatio).Float64(),
+		}
+	}
+
+	var oldTargets input.TargetSnapAreaElementIDs
+	if old != nil {
+		oldTargets = old.TargetSnapAreaElementIDs
+	}
+	areas := collectSnapAreas(a.fragment)
+	for i, area := range areas {
+		area.index = i
+		areaData := a.calculateSnapAreaData(area)
+		if area.parent != nil {
+			areaData.ParentSnapAreaOffset = i - area.parent.index
+		}
+		if oldTargets.X == areaData.ElementID {
+			data.TargetSnapAreaElementIDs.X = oldTargets.X
+		}
+		if oldTargets.Y == areaData.ElementID {
+			data.TargetSnapAreaElementIDs.Y = oldTargets.Y
+		}
+		data.SnapAreaList = append(data.SnapAreaList, areaData)
+	}
+	return data
+}
+
+// overflowClipRect returns the scrollport: the padding box less the
+// scrollbars, in the border box (LayoutBox::OverflowClipRect).
+func (a *PaintLayerScrollableArea) overflowClipRect() geometry.PhysicalRect {
+	border, scrollbar := a.borderScrollbarOutsets()
+	return geometry.PhysicalRect{
+		Offset: geometry.PhysicalOffsetFromF64Round(border.Left+scrollbar.Left, border.Top+scrollbar.Top),
+		Size:   geometry.PhysicalSizeFromF64Round(a.clientWidth, a.clientHeight),
+	}
+}
+
+// snapArea is a box with a scroll-snap-align below a scroll container.
+// Mirrors SnapArea (core/layout/snap_area.h @
+// feb46ee808abee961e9321277b70b55697d3f8ad); a scroll container takes both
+// axes of its areas, as with SingleAxisScrollContainersForScrollSnap off,
+// Chrome's default.
+type snapArea struct {
+	node  *LayoutInputNode
+	style *css.Style
+	// rect bounds the border boxes of the node's fragments, in the scroll
+	// container's border box at scroll offset 0.
+	rect geometry.PhysicalRect
+	// parent is the nearest snap area around this one in the container.
+	parent *snapArea
+	// index is the area's place in the container's SnapAreaList.
+	index int
+}
+
+// collectSnapAreas returns the snap areas of the scroll container fragment
+// in flat tree order: the boxes for which it is the nearest scroll container
+// among their containing blocks.
+//
+// Blink's fragments carry their areas up as they are built
+// (FragmentBuilder::PropagateSnapAreas, core/layout/fragment_builder.cc:243,
+// and ResolveSnapArea, :487 @ feb46ee808abee961e9321277b70b55697d3f8ad);
+// louis14 walks the container's fragments once they are complete. The boxes
+// are mapped as LayoutBox::QuadsInAncestor does with kIgnoreScrollOffset,
+// with the limits of transformForChildFragment. A sticky box is where it is
+// without sticking: louis14 moves it once fragments are boxes.
+func collectSnapAreas(container *PhysicalFragment) []*snapArea {
+	var areas []*snapArea
+	byNode := map[*LayoutInputNode]*snapArea{}
+	var walk func(f *PhysicalFragment, toContainer geometry.AffineTransform, parent *snapArea)
+	walk = func(f *PhysicalFragment, toContainer geometry.AffineTransform, parent *snapArea) {
+		contentOrigin := f.contentOrigin()
+		for _, link := range f.Children {
+			child := link.Fragment
+			// The document of a frame has its own scroll containers.
+			if child == nil || child.LayoutNode.IsDocumentElement() {
+				continue
+			}
+			offset := contentOrigin.Add(link.Offset)
+			childToContainer := toContainer.Compose(geometry.Translate(offset.LeftF64(), offset.TopF64()))
+			if child.IsCSSBox() {
+				if transform, ok := transformForChildFragment(child); ok {
+					childToContainer = childToContainer.Compose(transform)
+				}
+			}
+			childParent := parent
+			if child.isSnapArea() {
+				area := byNode[child.LayoutNode]
+				if area == nil {
+					area = &snapArea{node: child.LayoutNode, style: child.Style, parent: parent}
+					byNode[child.LayoutNode] = area
+					areas = append(areas, area)
+				}
+				rect := childToContainer.MapRect(geometry.PhysicalRect{Size: child.Size}.ToRectF())
+				area.rect = area.rect.UniteIfNonZero(geometry.PhysicalRectEnclosingRect(rect))
+				childParent = area
+			}
+			if child.IsCSSBox() && isScrollContainerObject(child.Style, child.Node, child.LayoutNode) {
+				continue
+			}
+			walk(child, childToContainer, childParent)
+		}
+	}
+	walk(container, geometry.Identity(), nil)
+	slices.SortStableFunc(areas, func(a, b *snapArea) int { return a.node.DOMIndex - b.node.DOMIndex })
+	return areas
+}
+
+// isSnapArea reports whether f is a box a scroll may snap to: one with a
+// scroll-snap-align that is no inline box. Mirrors
+// PhysicalFragment::IsSnapArea (core/layout/physical_fragment.h:219-223 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (f *PhysicalFragment) isSnapArea() bool {
+	return f.IsCSSBox() && f.Node != nil && f.Style != nil &&
+		f.LayoutNode != nil && !f.LayoutNode.IsAnonymous() && !f.IsInlineBox() &&
+		f.Style.GetScrollSnapAlign() != input.ScrollSnapAlign{}
+}
+
+// calculateSnapAreaData mirrors SnapCoordinator::CalculateSnapAreaData
+// (:325-397).
+func (a *PaintLayerScrollableArea) calculateSnapAreaData(area *snapArea) input.SnapAreaData {
+	margin := area.style.ScrollMarginStrut()
+	rect := area.rect.ExpandEdges(margin.Top, margin.Right, margin.Bottom, margin.Left)
+	rect.Offset = rect.Offset.Add(geometry.PhysicalOffsetFromF64Round(a.scrollOriginX, a.scrollOriginY))
+	node := area.node.DOMNode
+	return input.SnapAreaData{
+		ScrollSnapAlign: physicalSnapAlign(area.style, a.fragment, rect.Size),
+		Rect:            rect.ToRectF(),
+		SnapStop:        area.style.ScrollSnapStop(),
+		HasFocusWithin:  node.HasFocusWithin,
+		ElementID:       snapElementID(node),
+	}
+}
+
+// physicalSnapAlign returns the scroll-snap-align of an area with areaStyle
+// and areaSize: Inline on the x axis and Block on the y axis, start being
+// left or top. The container's writing mode decides the axes and the sides,
+// but an area larger than the container has its own sides. Mirrors
+// GetPhysicalAlignment (:277-322).
+func physicalSnapAlign(areaStyle *css.Style, container *PhysicalFragment, areaSize geometry.PhysicalSize) input.ScrollSnapAlign {
+	align, wdm := areaStyle.GetScrollSnapAlign(), container.WritingDirection
+	areaWDM := NewWritingDirectionMode(areaStyle)
+	flipX, flipY := hasLeftOverflow(wdm), hasTopOverflow(wdm)
+	if areaSize.WidthF64() > container.Size.WidthF64() {
+		flipX = hasLeftOverflow(areaWDM)
+	}
+	if areaSize.HeightF64() > container.Size.HeightF64() {
+		flipY = hasTopOverflow(areaWDM)
+	}
+	if !wdm.IsHorizontal() {
+		align.Inline, align.Block = align.Block, align.Inline
+	}
+	if flipX {
+		align.Inline = flipSnapAlignment(align.Inline)
+	}
+	if flipY {
+		align.Block = flipSnapAlignment(align.Block)
+	}
+	return align
+}
+
+// pseudoElementID identifies a pseudo-element, whose node every layout
+// creates anew.
+type pseudoElementID struct {
+	parent *html.Node
+	name   string
+}
+
+// snapElementID returns the identity of node as a snap area, the same after
+// another layout. Mirrors CompositorElementIdFromDOMNodeId.
+func snapElementID(node *html.Node) input.ElementID {
+	if strings.HasPrefix(node.TagName, "::") {
+		return pseudoElementID{node.Parent, node.TagName}
+	}
+	return node
+}
+
+// snapAfterLayout brings the snap data on the container's node up to date
+// and, if it changed, scrolls box to the snap position. Mirrors
+// LocalFrameView::ExecutePendingSnapUpdates
+// (core/frame/local_frame_view.cc:6024), which every forced layout ends with
+// (Document::UpdateStyleAndLayout, core/dom/document.cc:3222), and
+// ScrollableArea::SnapAfterLayout (core/scroll/scrollable_area.cc:1282 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (a *PaintLayerScrollableArea) snapAfterLayout(box *Box) {
+	node := a.fragment.Node
+	if node == nil {
+		return
+	}
+	old := node.SnapContainerData
+	node.SnapContainerData = a.newSnapContainerData(old)
+	if node.SnapContainerData == nil || node.SnapContainerData.Equal(old) {
+		return
+	}
+	position := box.ScrollOffsetToPosition(box.ScrollOffset)
+	if offset, ok := box.SnapOffsetAndSetTarget(input.CreateForTargetElement(position)); ok {
+		box.ScrollOffset = offset
+		node.ScrollOffset = offset
+	}
+}
+
+// SnapOffsetAndSetTarget returns the scroll offset strategy snaps the box
+// to, and records what it snaps to. ok is false if it does not snap. Mirrors
+// PaintLayerScrollableArea::GetSnapPositionAndSetTarget
+// (core/paint/paint_layer_scrollable_area.cc:2124 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The offset is one a scrollable
+// area stores: in range and whole pixels (ScrollableArea::
+// ScrollOffsetChanged, core/scroll/scrollable_area.cc, same SHA). A box that
+// is no scroll container has no area; its node may still have the data of a
+// layout in which it was one.
+func (b *Box) SnapOffsetAndSetTarget(strategy input.SnapSelectionStrategy) (offset html.ScrollOffset, ok bool) {
+	if b.Node == nil || !b.IsScrollContainer() {
+		return html.ScrollOffset{}, false
+	}
+	data := b.Node.SnapContainerData
+	if data == nil || len(data.SnapAreaList) == 0 {
+		return html.ScrollOffset{}, false
+	}
+	snap := data.FindSnapPosition(strategy)
+	data.TargetSnapAreaElementIDs = snap.TargetElementIDs
+	if !snap.Found {
+		return html.ScrollOffset{}, false
+	}
+	offset = b.scrollPositionToOffset(snap.Position)
+	return b.ClampScrollOffset(html.ScrollOffset{X: math.Round(offset.X), Y: math.Round(offset.Y)}), true
+}

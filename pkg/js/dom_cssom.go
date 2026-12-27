@@ -236,7 +236,7 @@ func (s *ruleStyleAccessor) Set(key string, val goja.Value) bool {
 	prop := camelToKebab(key)
 	if v := val.String(); strings.TrimSpace(v) == "" {
 		s.sheet.RemoveRuleDeclaration(s.rule, prop)
-	} else if cssomValueAccepted(prop, v) {
+	} else if _, ok := specifiedValue(prop, v); ok {
 		s.sheet.SetRuleDeclaration(s.rule, prop, v)
 	}
 	return true

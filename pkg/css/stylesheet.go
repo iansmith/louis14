@@ -3850,6 +3850,18 @@ var supportedCSSProperties = map[string]struct{}{
 	"user-select":       {},
 	"resize":            {},
 	"scroll-behavior":   {},
+	// Scroll snap
+	"scroll-snap-type": {}, "scroll-snap-align": {}, "scroll-snap-stop": {},
+	"scroll-margin": {}, "scroll-margin-block": {}, "scroll-margin-inline": {},
+	"scroll-margin-top": {}, "scroll-margin-right": {},
+	"scroll-margin-bottom": {}, "scroll-margin-left": {},
+	"scroll-margin-block-start": {}, "scroll-margin-block-end": {},
+	"scroll-margin-inline-start": {}, "scroll-margin-inline-end": {},
+	"scroll-padding": {}, "scroll-padding-block": {}, "scroll-padding-inline": {},
+	"scroll-padding-top": {}, "scroll-padding-right": {},
+	"scroll-padding-bottom": {}, "scroll-padding-left": {},
+	"scroll-padding-block-start": {}, "scroll-padding-block-end": {},
+	"scroll-padding-inline-start": {}, "scroll-padding-inline-end": {},
 	// CSS3 sizing keywords / logical props
 	"inline-size":     {},
 	"block-size":      {},
@@ -5000,6 +5012,16 @@ func (d *DeclarationResult) SetDeclaration(property, value string) bool {
 	return true
 }
 
+// SpecifiedValue returns the text of property set to value, as CSSOM reads it
+// back, false when value is not one valid value of it.
+func SpecifiedValue(property, value string) (string, bool) {
+	d := newDeclarationResult()
+	if !d.SetDeclaration(property, value) {
+		return "", false
+	}
+	return d.Value(property)
+}
+
 // declarationKeys is what a declaration of property can store, in
 // longhand order: a shorthand's longhands (shorthandLonghands, Blink's
 // shorthandForProperty @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) or the
@@ -5505,6 +5527,16 @@ func parseDeclarations(declStr string, dropImportant ...bool) *DeclarationResult
 		style := NewStyle()
 		expandShorthand(style, property, value)
 
+		// A scroll-margin or scroll-padding shorthand takes no value when one
+		// of its parts is invalid
+		// (ConsumeShorthandVia2Longhands and ConsumeShorthandVia4Longhands,
+		// core/css/properties/css_parsing_utils.cc:4157 and :4196 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad). Other shorthands drop just that
+		// longhand below (LOU-841).
+		if len(shorthandLonghands[property]) > 0 && IsScrollSnapProperty(property) && !hasOnlyValidLonghands(style) {
+			continue
+		}
+
 		// Copy all expanded properties to declarations, validating each.
 		for _, k := range expandedDeclarationKeys(style, property) {
 			v, ok := validateDeclaredLonghand(k, style.Properties[k])
@@ -5589,11 +5621,11 @@ func validateDeclaredLonghand(prop, value string) (string, bool) {
 		value = strings.TrimSpace(value)
 		return value, isDeferredOrCSSWideValue(value) || strings.EqualFold(value, "auto") ||
 			isQuotedStringValue(value) && CSSStringValue(value) != value
-	case longhandValueParsers[prop].parse != nil:
+	case longhandValueParsers[longhandOfStorageKey(prop)].parse != nil:
 		if isDeferredOrCSSWideValue(value) {
 			return value, true
 		}
-		return parseDeclaredLonghand(prop, value)
+		return parseDeclaredLonghand(longhandOfStorageKey(prop), value)
 	case keywordPropertyValues[prop] != nil:
 		if isDeferredOrCSSWideValue(value) {
 			return value, true

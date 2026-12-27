@@ -333,8 +333,8 @@ test("absolutely positioned areas",
 	});
 
 test("display none",
-	"#c{scroll-snap-type:y mandatory} #i{height:60px;margin:200px 0 400px;scroll-snap-align:start}",
-	"<div id=c><div id=i></div></div>",
+	"#c{scroll-snap-type:y mandatory} #i{height:60px;margin:200px;scroll-snap-align:start}" + room,
+	oneArea,
 	({ c, i }) => {
 		c.scrollTop=100; at();
 		i.style.display='none'; at();

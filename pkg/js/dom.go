@@ -8,7 +8,9 @@ import (
 	"strings"
 	"unicode"
 
+	"louis14/pkg/cc/input"
 	"louis14/pkg/css"
+	"louis14/pkg/geometry"
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
 	urlpkg "louis14/pkg/url"
@@ -1129,16 +1131,22 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		}
 		return vm.ToValue(math.Round(box.ScrollSize.Height))
 
-	case "scrollTo":
+	case "scroll", "scrollTo", "scrollBy":
 		// Element.scrollTo(x, y) and scrollTo(options) (Element::scrollTo,
 		// dom/element.cc:3011-3046 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the two-number
 		// overload is scrollTo({left: x, top: y}); an option left out
-		// keeps that axis. Blink returns a promise; louis14 scrolls
-		// synchronously and returns undefined.
+		// keeps that axis. scroll is the same method, and scrollBy takes
+		// the distance to scroll (core/dom/element.idl:156-161, same SHA).
+		// Blink returns a promise; louis14 scrolls synchronously and
+		// returns undefined.
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			left, top := scrollToOptionsArguments(vm, "Element", "scrollTo", call)
-			e.scrollLayoutBoxTo(left, top)
+			left, top := scrollToOptionsArguments(vm, "Element", key, call)
+			if key == "scrollBy" {
+				e.scrollLayoutBoxBy(left, top)
+			} else {
+				e.scrollLayoutBoxTo(left, top)
+			}
 			return goja.Undefined()
 		})
 
@@ -1650,7 +1658,7 @@ func (e *elementAccessor) Has(key string) bool {
 		"cloneNode", "contains", "hasChildNodes",
 		"getElementsByTagName", "getElementsByClassName",
 		"focus", "blur",
-		"scrollLeft", "scrollTop", "scrollTo", "scrollIntoView", "scrollIntoViewIfNeeded", "scrollWidth", "scrollHeight",
+		"scrollLeft", "scrollTop", "scroll", "scrollTo", "scrollBy", "scrollIntoView", "scrollIntoViewIfNeeded", "scrollWidth", "scrollHeight",
 		"getBoundingClientRect", "getClientRects",
 		"animate", "getAnimations", "addEventListener", "removeEventListener":
 		return true
@@ -2025,22 +2033,26 @@ func getTextContent(node *html.Node) string {
 	return sb.String()
 }
 
-// cssomValueAccepted reports whether a CSSOM write of value to property
-// parses. Blink's setters parse the value first and leave the declaration
-// untouched on kParseError (AbstractPropertySetCSSStyleDeclaration::
-// SetPropertyInternal, core/css/abstract_property_set_css_style_declaration.cc:
-// 254-282 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Only display is
-// validated here; other properties are stored as written (LOU-684).
-// A value carrying a priority annotation (`red !important`) is invalid: the
-// priority comes only through setProperty's third argument.
-func cssomValueAccepted(property, value string) bool {
+// specifiedValue returns the text a CSSOM write of value to property stores,
+// false if value does not parse. Blink's setters parse the value first and
+// leave the declaration untouched on kParseError
+// (AbstractPropertySetCSSStyleDeclaration::SetPropertyInternal,
+// core/css/abstract_property_set_css_style_declaration.cc:254-282 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Only display and the scroll
+// snap properties are validated here; other properties are stored as written
+// (LOU-684). A value carrying a priority annotation (`red !important`) is
+// invalid: the priority comes only through setProperty's third argument.
+func specifiedValue(property, value string) (string, bool) {
 	property = css.ResolveCSSPropertyID(property)
-	// A comment is not syntax: `5px /* !important */` is 5px.
-	value = css.StripComments(value)
-	if _, important, ok := css.SplitPriority(value); !ok || important {
-		return false
+	if css.IsScrollSnapProperty(property) {
+		return css.SpecifiedValue(property, value)
 	}
-	return property != "display" || css.IsValidDisplayValue(value)
+	// A comment is not syntax: `5px /* !important */` is 5px.
+	stripped := css.StripComments(value)
+	if _, important, ok := css.SplitPriority(stripped); !ok || important {
+		return "", false
+	}
+	return value, property != "display" || css.IsValidDisplayValue(stripped)
 }
 
 // newStyleProxy creates a goja DynamicObject that maps JS camelCase
@@ -2088,8 +2100,8 @@ func (s *styleAccessor) Get(key string) goja.Value {
 			// CSSOM §6.7.3 step 4: an empty value means removeProperty.
 			if strings.TrimSpace(val) == "" {
 				styles = styles.remove(prop)
-			} else if cssomValueAccepted(prop, val) {
-				styles = styles.set(prop, val, important)
+			} else if specified, ok := specifiedValue(prop, val); ok {
+				styles = styles.set(prop, specified, important)
 			} else {
 				return goja.Undefined()
 			}
@@ -2148,8 +2160,8 @@ func (s *styleAccessor) Set(key string, val goja.Value) bool {
 	// (CSSStyleDeclaration attribute setter; `el.style.counterSet = ""`).
 	if v := val.String(); strings.TrimSpace(v) == "" {
 		styles = styles.remove(cssProp)
-	} else if cssomValueAccepted(cssProp, v) {
-		styles = styles.set(cssProp, v, false)
+	} else if specified, ok := specifiedValue(cssProp, v); ok {
+		styles = styles.set(cssProp, specified, false)
 	} else {
 		return true
 	}
@@ -2202,10 +2214,11 @@ type cssDeclarations []cssDeclaration
 
 // parseDeclarationList splits a CSS declaration list into its
 // declarations in source order, the priority split off each value
-// (css.SplitPriority), comments stripped. A declaration without a colon or
-// with a malformed priority is skipped; a later one replaces an earlier one
-// of the same name, unless that one is important and it is not (as the
-// cascade orders a block, CSS Cascade 4 §6.4).
+// (css.SplitPriority), comments stripped. A declaration without a colon,
+// with a malformed priority or an invalid value (specifiedValue) is
+// skipped; a later one replaces an earlier one of the same name, unless
+// that one is important and it is not (as the cascade orders a block, CSS
+// Cascade 4 §6.4).
 func parseDeclarationList(s string) cssDeclarations {
 	var decls cssDeclarations
 	for _, decl := range css.SplitDeclarations(css.StripComments(s)) {
@@ -2219,6 +2232,9 @@ func parseDeclarationList(s string) cssDeclarations {
 		}
 		name := strings.TrimSpace(decl[:idx])
 		if decls.get(name).important && !important {
+			continue
+		}
+		if value, ok = specifiedValue(name, value); !ok {
 			continue
 		}
 		decls = decls.set(name, value, important)
@@ -2641,6 +2657,37 @@ func (e *elementAccessor) scrollLayoutBoxTo(left, top *float64) {
 	e.ctx.setProgrammaticScrollOffset(e.node, left, top)
 }
 
+// scrollLayoutBoxBy scrolls the element by dx and dy, nil and non-finite
+// distances being 0: Element::ScrollLayoutBoxBy, or ScrollFrameBy for the
+// document's scrolling element (dom/element.cc:3096-3135, 3204-3241 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (e *elementAccessor) scrollLayoutBoxBy(dx, dy *float64) {
+	var displacement geometry.Vector2dF
+	if dx != nil {
+		displacement.X = normalizeNonFiniteScroll(*dx)
+	}
+	if dy != nil {
+		displacement.Y = normalizeNonFiniteScroll(*dy)
+	}
+	node := e.node
+	document := e.scrollingElementDocument()
+	if document != nil {
+		node = document
+	}
+	moved := func(offset html.ScrollOffset) html.ScrollOffset {
+		offset.X += displacement.X
+		offset.Y += displacement.Y
+		if document != nil {
+			offset.X = snapScrollOffsetToPhysicalPixels(offset.X)
+			offset.Y = snapScrollOffsetToPhysicalPixels(offset.Y)
+		}
+		return offset
+	}
+	e.ctx.scrollWithSnap(node, moved, func(box *layout.Box, _ html.ScrollOffset) input.SnapSelectionStrategy {
+		return input.CreateForDisplacement(box.ScrollOffsetToPosition(box.ScrollOffset), displacement)
+	})
+}
+
 // snapScrollOffsetToPhysicalPixels rounds a scroll coordinate to a whole
 // pixel, as the web-exposed offsets are with FractionalScrollOffsets off,
 // Chrome's default. Mirrors SnapScrollOffsetToPhysicalPixels
@@ -2687,29 +2734,47 @@ func (ctx *domContext) viewportScrollOffset(document *html.Node) html.ScrollOffs
 // setProgrammaticScrollOffset sets the scroll offset of node's scrollable
 // area on the axes given (nil keeps that axis); node is an element, or the
 // Document node for the layout viewport. Non-finite values scroll to 0.
-// Mirrors the tail Element::ScrollLayoutBoxTo, Element::ScrollFrameTo and
-// LocalDOMWindow::scrollTo share: the new offset built from
-// GetScrollOffset, then ScrollableArea::SetProgrammaticScrollOffset
-// (dom/element.cc:3149-3174, 3229-3253; frame/local_dom_window.cc:2031-2063
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// Mirrors what Element::setScrollLeft, Element::ScrollLayoutBoxTo,
+// Element::ScrollFrameTo and LocalDOMWindow::scrollTo share: the new offset
+// built from GetScrollOffset, snapped on the axes given
+// (dom/element.cc:2873-2888, 3170-3202 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (ctx *domContext) setProgrammaticScrollOffset(node *html.Node, left, top *float64) {
-	previous := node.ScrollOffset
-	if left != nil {
-		node.ScrollOffset.X = normalizeNonFiniteScroll(*left)
-	}
-	if top != nil {
-		node.ScrollOffset.Y = normalizeNonFiniteScroll(*top)
-	}
-	if ctx.updateLayout != nil {
-		// SetProgrammaticScrollOffset stores the clamped offset: keep
-		// what layout clamped the request to. A box-less node has no
-		// scrollable area, so the call is a no-op.
-		if box, ok := ctx.layoutBoxForScrolling(node); ok {
-			node.ScrollOffset = box.ScrollOffset
-		} else {
-			node.ScrollOffset = previous
+	replaced := func(offset html.ScrollOffset) html.ScrollOffset {
+		if left != nil {
+			offset.X = normalizeNonFiniteScroll(*left)
 		}
+		if top != nil {
+			offset.Y = normalizeNonFiniteScroll(*top)
+		}
+		return offset
 	}
+	ctx.scrollWithSnap(node, replaced, func(box *layout.Box, end html.ScrollOffset) input.SnapSelectionStrategy {
+		return input.CreateForEndPosition(box.ScrollOffsetToPosition(end), left != nil, top != nil)
+	})
+}
+
+// scrollWithSnap scrolls node's scrollable area from its current offset to
+// the one target gives for it, or to where strategy, given the area's box
+// and that offset, snaps. The offset is stored clamped to the area's range
+// (ScrollableArea::SetProgrammaticScrollOffset). A box-less node has no
+// scrollable area and does not scroll. With no layout updater the requested
+// offset is stored.
+func (ctx *domContext) scrollWithSnap(node *html.Node, target func(html.ScrollOffset) html.ScrollOffset, strategy func(*layout.Box, html.ScrollOffset) input.SnapSelectionStrategy) {
+	if ctx.updateLayout == nil {
+		node.ScrollOffset = target(node.ScrollOffset)
+		return
+	}
+	box, ok := ctx.layoutBoxForScrolling(node)
+	if !ok {
+		return
+	}
+	offset := target(box.ScrollOffset)
+	snapped, ok := box.SnapOffsetAndSetTarget(strategy(box, offset))
+	if !ok {
+		snapped = box.ClampScrollOffset(offset)
+	}
+	node.ScrollOffset = snapped
 }
 
 // scrollingElementDocument returns the Document node of the document the

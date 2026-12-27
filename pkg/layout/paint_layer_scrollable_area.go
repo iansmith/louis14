@@ -30,8 +30,8 @@ import (
 // client size are given, and its scroll offset is kept on the Document
 // node (html.Document.Root), the LayoutView's node.
 //
-// Not ported: scrollbars as widgets (including the viewport's), snapping,
-// scroll anchoring and the root scroller.
+// Not ported: scrollbars as widgets (including the viewport's), snapping
+// of the viewport, scroll anchoring and the root scroller.
 type PaintLayerScrollableArea struct {
 	// fragment is the scroll container's fragment; nil for the LayoutView.
 	fragment *PhysicalFragment
@@ -182,7 +182,16 @@ func (a *PaintLayerScrollableArea) MaximumScrollOffset() html.ScrollOffset {
 // (scroll/scrollable_area.cc:1029-1035 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *PaintLayerScrollableArea) ClampScrollOffset(offset html.ScrollOffset) html.ScrollOffset {
-	lo, hi := a.MinimumScrollOffset(), a.MaximumScrollOffset()
+	return clampScrollOffset(offset, a.MinimumScrollOffset(), a.MaximumScrollOffset())
+}
+
+// ClampScrollOffset clamps offset into the box's scroll range, as
+// PaintLayerScrollableArea.ClampScrollOffset does.
+func (b *Box) ClampScrollOffset(offset html.ScrollOffset) html.ScrollOffset {
+	return clampScrollOffset(offset, b.MinimumScrollOffset, b.MaximumScrollOffset)
+}
+
+func clampScrollOffset(offset, lo, hi html.ScrollOffset) html.ScrollOffset {
 	return html.ScrollOffset{
 		X: max(min(offset.X, hi.X), lo.X),
 		Y: max(min(offset.Y, hi.Y), lo.Y),
@@ -215,7 +224,9 @@ func applyScrollableArea(fragment *PhysicalFragment, box *Box) (dx, dy float64) 
 		requested = fragment.Node.ScrollOffset
 	}
 	box.HasHorizontalScrollbar, box.HasVerticalScrollbar = scrollbarExistence(fragment.LayoutNode, fragment.Style)
-	return area.applyTo(box, requested)
+	area.applyTo(box, requested)
+	area.snapAfterLayout(box)
+	return ScrolledContentOffset(box.ScrollOffset)
 }
 
 // applyTo records the area's scroll range on box with the requested offset
@@ -232,18 +243,27 @@ func (a *PaintLayerScrollableArea) applyTo(box *Box, requested html.ScrollOffset
 }
 
 // ScrollPosition mirrors ScrollableArea::ScrollPosition
-// (ScrollOffsetToPosition, scroll/scrollable_area.h @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the scroll offset measured
-// from the overflow rect's left/top edge, ScrollOffset + ScrollOrigin.
-// MinimumScrollOffset is −ScrollOrigin on every scrollable axis, and a
-// scroll container never has a non-scrollable (overflow:clip) axis, so
-// this is ScrollOffset − MinimumScrollOffset. Zero for a box that is not
-// a scroll container.
+// (scroll/scrollable_area.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
+// the position of the scroll offset.
 func (b *Box) ScrollPosition() html.ScrollOffset {
-	return html.ScrollOffset{
-		X: b.ScrollOffset.X - b.MinimumScrollOffset.X,
-		Y: b.ScrollOffset.Y - b.MinimumScrollOffset.Y,
-	}
+	return html.ScrollOffset(b.ScrollOffsetToPosition(b.ScrollOffset))
+}
+
+// ScrollOffsetToPosition mirrors ScrollableArea::ScrollOffsetToPosition
+// (scroll/scrollable_area.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
+// the scroll offset measured from the overflow rect's left/top edge,
+// ScrollOffset + ScrollOrigin. MinimumScrollOffset is −ScrollOrigin on every
+// scrollable axis, and a scroll container never has a non-scrollable
+// (overflow:clip) axis, so this is offset − MinimumScrollOffset. The offset
+// itself for a box that is not a scroll container.
+func (b *Box) ScrollOffsetToPosition(offset html.ScrollOffset) geometry.PointF {
+	return geometry.PointF{X: offset.X - b.MinimumScrollOffset.X, Y: offset.Y - b.MinimumScrollOffset.Y}
+}
+
+// scrollPositionToOffset is the inverse of ScrollOffsetToPosition
+// (ScrollableArea::ScrollPositionToOffset).
+func (b *Box) scrollPositionToOffset(position geometry.PointF) html.ScrollOffset {
+	return html.ScrollOffset{X: position.X + b.MinimumScrollOffset.X, Y: position.Y + b.MinimumScrollOffset.Y}
 }
 
 // scrollbarExistence reports which scrollbars the box has: an

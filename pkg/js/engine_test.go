@@ -458,7 +458,7 @@ func TestElementScrollOffsetClampedByLayout(t *testing.T) {
 		// Stand-in layout: clamps #s's requested offset to [0, 50].
 		off := s.ScrollOffset
 		off.Y = max(0, min(off.Y, 50))
-		return map[*html.Node]*layout.Box{s: {Node: s, ScrollOffset: off}}
+		return map[*html.Node]*layout.Box{s: {Node: s, ScrollOffset: off, MaximumScrollOffset: html.ScrollOffset{Y: 50}}}
 	})
 	doc.Scripts = append(doc.Scripts, `
 		var s = document.getElementById("s");
@@ -495,7 +495,7 @@ func TestElementScrollTo(t *testing.T) {
 		off := s.ScrollOffset
 		off.X = max(0, min(off.X, 50))
 		off.Y = max(0, min(off.Y, 50))
-		return map[*html.Node]*layout.Box{s: {Node: s, ScrollOffset: off}}
+		return map[*html.Node]*layout.Box{s: {Node: s, ScrollOffset: off, MaximumScrollOffset: html.ScrollOffset{X: 50, Y: 50}}}
 	})
 	doc.Scripts = append(doc.Scripts, `
 		var s = document.getElementById("s");
@@ -555,8 +555,9 @@ func TestScrollingElementScrollsViewport(t *testing.T) {
 		off.X = max(0, min(off.X, 272))
 		off.Y = 0
 		return map[*html.Node]*layout.Box{doc.Root: {
-			ScrollOffset: off,
-			ScrollSize:   layout.PhysicalSize{Width: 1072, Height: 600},
+			ScrollOffset:        off,
+			MaximumScrollOffset: html.ScrollOffset{X: 272},
+			ScrollSize:          layout.PhysicalSize{Width: 1072, Height: 600},
 		}}
 	})
 	doc.Scripts = append(doc.Scripts, `
@@ -642,7 +643,7 @@ func TestWindowScrollToAndScrollBy(t *testing.T) {
 		off := doc.Root.ScrollOffset
 		off.X = max(0, min(off.X, 200))
 		off.Y = max(0, min(off.Y, 1400))
-		return map[*html.Node]*layout.Box{doc.Root: {ScrollOffset: off}}
+		return map[*html.Node]*layout.Box{doc.Root: {ScrollOffset: off, MaximumScrollOffset: html.ScrollOffset{X: 200, Y: 1400}}}
 	})
 	doc.Scripts = append(doc.Scripts, `
 		var se = document.scrollingElement;

@@ -38,6 +38,16 @@ func (d *DeclarationResult) serializeShorthand(property string) string {
 	return getShorthandValue(values, " ")
 }
 
+// SerializeShorthand serializes property from its longhands' values, "" when
+// they are no value of it (StylePropertySerializer::SerializeShorthand).
+func SerializeShorthand(property string, longhandValue func(longhand string) string) string {
+	d := newDeclarationResult()
+	for _, longhand := range shorthandLonghands[property] {
+		d.Set(storageKey(longhand), longhandValue(longhand), false)
+	}
+	return d.serializeShorthand(property)
+}
+
 // commonShorthandChecks is CommonShorthandChecks (:522-588): every longhand
 // declared, with one importance, and no CSS-wide keyword other than an
 // implicit initial unless they are all the same keyword, and no pending
@@ -109,12 +119,14 @@ var (
 	isFourValueShorthand = map[string]bool{
 		"margin": true, "padding": true, "inset": true,
 		"border-width": true, "border-style": true, "border-color": true,
+		"scroll-margin": true, "scroll-padding": true,
 	}
 	isTwoValueShorthand = map[string]bool{
 		"gap": true, "inset-block": true, "inset-inline": true,
 		"margin-block": true, "margin-inline": true, "padding-block": true,
 		"padding-inline": true, "place-content": true, "place-items": true,
-		"place-self": true,
+		"place-self": true, "scroll-margin-block": true, "scroll-margin-inline": true,
+		"scroll-padding-block": true, "scroll-padding-inline": true,
 	}
 	isBorderSideShorthand = map[string]bool{
 		"border-top": true, "border-right": true, "border-bottom": true, "border-left": true,

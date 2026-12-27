@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
+	"louis14/pkg/cc/input"
 	"louis14/pkg/weborigin"
 )
 
@@ -97,6 +98,14 @@ type Node struct {
 	// it applies the scroll translation, as Blink re-clamps after an
 	// overflow change (ClampScrollOffsetAfterOverflowChange).
 	ScrollOffset ScrollOffset
+
+	// SnapContainerData is what a scroll of this element may snap to, and
+	// what it is snapped to; nil if it is no scroll container with a
+	// scroll-snap-type. Layout writes it. Mirrors
+	// PaintLayerScrollableAreaRareData::snap_container_data_ (core/paint/
+	// paint_layer_scrollable_area.h @
+	// feb46ee808abee961e9321277b70b55697d3f8ad), which outlives layout too.
+	SnapContainerData *input.SnapContainerData
 
 	// MarkerAnimatedStyle holds property values a Web Animation targeting
 	// this element's ::marker pseudo-element (Element.animate with

@@ -270,6 +270,17 @@ var cssProperties = append([]cssProperty{
 	{"scroll-marker-group", false, nil},          // :5469
 	{"scrollbar-gutter", false, nil},             // :5501
 	{"scrollbar-width", false, nil},              // :5518
+	{"scroll-margin-bottom", false, nil},         // :5573
+	{"scroll-margin-left", false, nil},           // :5609
+	{"scroll-margin-right", false, nil},          // :5625
+	{"scroll-margin-top", false, nil},            // :5641
+	{"scroll-padding-bottom", false, nil},        // :5687
+	{"scroll-padding-left", false, nil},          // :5735
+	{"scroll-padding-right", false, nil},         // :5753
+	{"scroll-padding-top", false, nil},           // :5771
+	{"scroll-snap-align", false, nil},            // :5789
+	{"scroll-snap-stop", false, nil},             // :5802
+	{"scroll-snap-type", false, nil},             // :5810
 	{"box-decoration-break", false, nil},         // :2901
 	{"initial-letter", false, nil},               // :4070
 	{"-webkit-box-align", false, nil},            // :6941
@@ -310,26 +321,32 @@ var cssProperties = append([]cssProperty{
 	{"font", false, []string{"font-style", "font-variant-ligatures", "font-variant-caps", "font-variant-numeric", "font-variant-east-asian", "font-variant-alternates", "font-variant-position", "font-variant-emoji", "font-weight", "font-stretch", "font-size", "line-height", "font-family", "font-optical-sizing", "font-size-adjust", "font-kerning", "font-feature-settings", "font-variation-settings", "font-language-override"}}, // :9642
 	{"font-variant", false, []string{"font-variant-ligatures", "font-variant-caps", "font-variant-alternates", "font-variant-numeric", "font-variant-east-asian", "font-variant-position", "font-variant-emoji"}},                                                                                                                                                                                                                          // :9658
 	{"font-synthesis", false, []string{"font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps", "font-synthesis-position"}},                                                                                                                                                                                                                                                                                           // :9671; + font-synthesis-position (CSS Fonts 4 §6.5; no Blink longhand)
-	{"flex", false, []string{"flex-grow", "flex-shrink", "flex-basis"}},                                      // :9628
-	{"flex-flow", false, []string{"flex-direction", "flex-wrap"}},                                            // :9637
-	{"list-style", false, []string{"list-style-position", "list-style-image", "list-style-type"}},            // :9765
-	{"contain-intrinsic-size", false, []string{"contain-intrinsic-width", "contain-intrinsic-height"}},       // :9355
-	{"gap", false, []string{"row-gap", "column-gap"}},                                                        // :9705
-	{"place-items", false, []string{"align-items", "justify-items"}},                                         // :9694
-	{"place-content", false, []string{"align-content", "justify-content"}},                                   // :9689
-	{"place-self", false, []string{"align-self", "justify-self"}},                                            // :9699
-	{"columns", false, []string{"column-width", "column-count", "column-height", "column-wrap"}},             // :10094
-	{"margin-inline", false, []string{"margin-inline-start", "margin-inline-end"}},                           // :9788
-	{"margin-block", false, []string{"margin-block-start", "margin-block-end"}},                              // :9780
-	{"padding-inline", false, []string{"padding-inline-start", "padding-inline-end"}},                        // :9846
-	{"padding-block", false, []string{"padding-block-start", "padding-block-end"}},                           // :9840
-	{"inset", false, []string{"top", "right", "bottom", "left"}},                                             // :9744
-	{"inset-inline", false, []string{"inset-inline-start", "inset-inline-end"}},                              // :9758
-	{"inset-block", false, []string{"inset-block-start", "inset-block-end"}},                                 // :9751
-	{"grid-area", false, []string{"grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"}}, // :9710
-	{"grid-column", false, []string{"grid-column-start", "grid-column-end"}},                                 // :9718
-	{"grid-row", false, []string{"grid-row-start", "grid-row-end"}},                                          // :9730
-	{"grid-template", false, []string{"grid-template-rows", "grid-template-columns", "grid-template-areas"}}, // :9735
+	{"flex", false, []string{"flex-grow", "flex-shrink", "flex-basis"}},                                                               // :9628
+	{"flex-flow", false, []string{"flex-direction", "flex-wrap"}},                                                                     // :9637
+	{"list-style", false, []string{"list-style-position", "list-style-image", "list-style-type"}},                                     // :9765
+	{"contain-intrinsic-size", false, []string{"contain-intrinsic-width", "contain-intrinsic-height"}},                                // :9355
+	{"gap", false, []string{"row-gap", "column-gap"}},                                                                                 // :9705
+	{"place-items", false, []string{"align-items", "justify-items"}},                                                                  // :9694
+	{"place-content", false, []string{"align-content", "justify-content"}},                                                            // :9689
+	{"place-self", false, []string{"align-self", "justify-self"}},                                                                     // :9699
+	{"columns", false, []string{"column-width", "column-count", "column-height", "column-wrap"}},                                      // :10094
+	{"margin-inline", false, []string{"margin-inline-start", "margin-inline-end"}},                                                    // :9788
+	{"margin-block", false, []string{"margin-block-start", "margin-block-end"}},                                                       // :9780
+	{"padding-inline", false, []string{"padding-inline-start", "padding-inline-end"}},                                                 // :9846
+	{"padding-block", false, []string{"padding-block-start", "padding-block-end"}},                                                    // :9840
+	{"inset", false, []string{"top", "right", "bottom", "left"}},                                                                      // :9744
+	{"inset-inline", false, []string{"inset-inline-start", "inset-inline-end"}},                                                       // :9758
+	{"inset-block", false, []string{"inset-block-start", "inset-block-end"}},                                                          // :9751
+	{"scroll-margin", false, []string{"scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left"}},      // :9985
+	{"scroll-margin-block", false, []string{"scroll-margin-block-start", "scroll-margin-block-end"}},                                  // :9990
+	{"scroll-margin-inline", false, []string{"scroll-margin-inline-start", "scroll-margin-inline-end"}},                               // :9995
+	{"scroll-padding", false, []string{"scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"}}, // :10000
+	{"scroll-padding-block", false, []string{"scroll-padding-block-start", "scroll-padding-block-end"}},                               // :10008
+	{"scroll-padding-inline", false, []string{"scroll-padding-inline-start", "scroll-padding-inline-end"}},                            // :10013
+	{"grid-area", false, []string{"grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"}},                          // :9710
+	{"grid-column", false, []string{"grid-column-start", "grid-column-end"}},                                                          // :9718
+	{"grid-row", false, []string{"grid-row-start", "grid-row-end"}},                                                                   // :9730
+	{"grid-template", false, []string{"grid-template-rows", "grid-template-columns", "grid-template-areas"}},                          // :9735
 	{"grid", false, []string{ // :9679
 		"grid-template-rows", "grid-template-columns", "grid-template-areas",
 		"grid-auto-flow", "grid-auto-rows", "grid-auto-columns",
@@ -407,6 +424,14 @@ var logicalLonghands = []cssProperty{
 	{"inset-inline-end", false, nil},              // :8546
 	{"inset-block-start", false, nil},             // :8560
 	{"inset-block-end", false, nil},               // :8574
+	{"scroll-margin-inline-start", false, nil},    // :5599
+	{"scroll-margin-inline-end", false, nil},      // :5589
+	{"scroll-margin-block-start", false, nil},     // :5563
+	{"scroll-margin-block-end", false, nil},       // :5553
+	{"scroll-padding-inline-start", false, nil},   // :5720
+	{"scroll-padding-inline-end", false, nil},     // :5705
+	{"scroll-padding-block-start", false, nil},    // :5672
+	{"scroll-padding-block-end", false, nil},      // :5657
 }
 
 // logicalLonghandStorageKeys maps the internal key each logical longhand is

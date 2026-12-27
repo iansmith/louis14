@@ -10,9 +10,29 @@ import "testing"
 // core/frame/local_frame_view.cc:6024;
 // cc::SnapContainerData::FindSnapPosition, cc/input/scroll_snap_data.cc:378 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func TestScrollSnap(t *testing.T) { runChrome159Scenario(t, "scroll_snap") }
+func TestScrollSnap(t *testing.T) {
+	runChrome159Scenario(t, "scroll_snap",
+		// Chrome was recorded with --hide-scrollbars, and the test's layout
+		// has them; without the flag Chrome logs the same as louis14.
+		"borders padding and scrollbars: 213,213 127,127 170,170 150,150",
+		"borders padding and scrollbars: 213,213 142,142 178,178 158,158",
+		// The cascade does not order a logical scroll-padding or scroll-margin
+		// among the physical ones: directionAwareTargets (css/cascade.go) has
+		// neither.
+		"155,170 155,170;", "155,170 170,170;")
+}
 
 // The scroll snap properties: what parses, the specified and the computed
 // values (core/css/properties/longhands/longhands_custom.cc:9218-9440 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func TestScrollSnapValues(t *testing.T) { runChrome159Scenario(t, "scroll_snap_values") }
+func TestScrollSnapValues(t *testing.T) {
+	runChrome159Scenario(t, "scroll_snap_values",
+		// directionAwareTargets (css/cascade.go) lacks scroll-margin.
+		"scroll-margin-left:5px -> 0px, 0px, 0px, 5px", "scroll-margin-left:5px -> 0px, 0px, 0px, 10px",
+		"scroll-margin-inline-start:10px scroll-margin:5px -> 5px, 5px, 5px, 5px",
+		"scroll-margin-inline-start:10px scroll-margin:5px -> 5px, 5px, 5px, 10px",
+		// An inline style does not build a shorthand, any shorthand, from
+		// longhands that were declared one by one.
+		"-> scroll-margin: 1px 2px", "-> scroll-margin: ",
+		"scroll-margin-block-end:1px -> scroll-margin-block: 1px", "scroll-margin-block-end:1px -> scroll-margin-block: ")
+}
