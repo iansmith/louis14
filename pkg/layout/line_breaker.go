@@ -97,7 +97,7 @@ type LineBreaker struct {
 	// isForcedBreak is set when the line being broken ends with a forced break,
 	// and previousLineHadForcedBreak when the line before it did
 	// (LineBreaker::is_forced_break_ and previous_line_had_forced_break_, core/
-	// layout/inline/line_breaker.h @ feb46ee8).
+	// layout/inline/line_breaker.h:417-418 @ feb46ee8).
 	isForcedBreak, previousLineHadForcedBreak bool
 	// lineNeedsAccurateEnd is lineNeedsAccurateEndPosition of the container's
 	// style, which is the same for every line.
@@ -534,6 +534,8 @@ type lineBreakSettings struct {
 	// breakAnywhereIfOverflow lets a line that would overflow break at any
 	// character (Blink's break_anywhere_if_overflow_).
 	breakAnywhereIfOverflow bool
+	// needsAccurateEnd is what needsAccurateEndPosition says of the style.
+	needsAccurateEnd bool
 }
 
 // withoutBreakableSpaces returns the part of segment, which ends at a break
@@ -595,6 +597,7 @@ func (lb *LineBreaker) newLineBreakSettings(style *css.Style) lineBreakSettings 
 		wordBreak = style.GetWordBreak()
 		overflowWrap = style.GetOverflowWrap()
 		hyphens = style.GetHyphens()
+		settings.needsAccurateEnd = hasBoxDecorationBackground(style) || len(style.GetAppliedTextDecorations()) > 0
 		if style.GetWhiteSpace() == css.WhiteSpaceBreakSpaces {
 			settings.breakSpace = text.BreakAfterEverySpace
 		}
@@ -1868,7 +1871,7 @@ func (lb *LineBreaker) handleTrailingSpaces(item *InlineItem, line *LineInfo) {
 			spaces = lb.itemTextAt(item, lb.position, offset, end)
 		} else {
 			// UpdateShapeResult (:2444-2453, :2542-2547 @ feb46ee8).
-			spaces = lb.truncateText(item, lb.shapedTextOf(item, offset, item.EndOffset).result, offset, end)
+			spaces = lb.truncateText(item, lb.shapeResultOf(item), offset, end)
 		}
 		if lb.mode == LineBreakerMinContent {
 			spaces.size = 0
@@ -2207,6 +2210,17 @@ func (lb *LineBreaker) rewind(line *LineInfo, newEnd int) {
 	}
 	lb.position = lb.positionAfter(line)
 	line.Width = lb.position
+}
+
+// rewindForRetry is rewind for the line to be started again, in another line
+// opportunity: the line before it is still the same. Blink makes a new
+// LineBreaker from the break token of that line (InlineLayoutAlgorithm::Layout,
+// core/layout/inline/inline_layout_algorithm.cc:1246 @ feb46ee8, and
+// line_breaker.cc:558 @ feb46ee8).
+func (lb *LineBreaker) rewindForRetry(line *LineInfo, newEnd int) {
+	lb.rewind(line, newEnd)
+	// prepareNextLine makes it previousLineHadForcedBreak again.
+	lb.isForcedBreak = lb.previousLineHadForcedBreak
 }
 
 // indentOverflows reports whether the text-indent alone does not fit beside
@@ -3317,9 +3331,9 @@ func (r *InlineItemResult) setText(text shapedText) {
 	r.shapeResult, r.InlineSize = text.result, max(text.size, 0)
 }
 
-// subView is the part of view from offset start to end.
-func subView(view *text.ShapeResultView, start, end int) *text.ShapeResultView {
-	return text.NewShapeResultView(text.ShapeResultViewSegment{Result: view, StartIndex: start, EndIndex: end})
+// subView is the part of source from offset start to end.
+func subView(source text.ShapeResultSource, start, end int) *text.ShapeResultView {
+	return text.NewShapeResultView(text.ShapeResultViewSegment{Result: source, StartIndex: start, EndIndex: end})
 }
 
 // truncateLineEnd is the text of r up to the offset end, inside it, where it
@@ -3335,7 +3349,7 @@ func (lb *LineBreaker) truncateLineEnd(r *InlineItemResult, end int) shapedText 
 
 // truncateText is truncateLineEnd of the text of item, no tab, that starts at
 // offset start and has the shape result source.
-func (lb *LineBreaker) truncateText(item *InlineItem, source *text.ShapeResultView, start, end int) shapedText {
+func (lb *LineBreaker) truncateText(item *InlineItem, source text.ShapeResultSource, start, end int) shapedText {
 	item = item.onLine(lb.useFirstLineStyle)
 	if !lb.needsAccurateEndPosition(item) {
 		return newShapedText(subView(source, start, end))
@@ -3354,7 +3368,7 @@ func (lb *LineBreaker) truncateText(item *InlineItem, source *text.ShapeResultVi
 // or by what is painted around or along the text (NeedsAccurateEndPosition,
 // core/layout/inline/line_breaker.cc:256-269 @ feb46ee8).
 func (lb *LineBreaker) needsAccurateEndPosition(item *InlineItem) bool {
-	return lb.lineNeedsAccurateEnd || hasBoxDecorationBackground(item.Style) || len(item.Style.GetAppliedTextDecorations()) > 0
+	return lb.lineNeedsAccurateEnd || lb.lineBreakSettingsFor(item.Style).needsAccurateEnd
 }
 
 // lineNeedsAccurateEndPosition reports whether the alignment of the lines of a
@@ -3407,11 +3421,15 @@ func newShapedText(result *text.ShapeResultView) shapedText {
 	return shapedText{result, result.SnappedWidth().Float64()}
 }
 
+// shapeResultOf is the shape result of item, no tab, as the line has it.
+func (lb *LineBreaker) shapeResultOf(item *InlineItem) *text.ShapeResult {
+	return item.onLine(lb.useFirstLineStyle).TextShapeResult
+}
+
 // shapedTextOf is the text of item, no tab, from offset start to end as the
 // item's shape result has it, whether the edges are safe to break or not.
 func (lb *LineBreaker) shapedTextOf(item *InlineItem, start, end int) shapedText {
-	return newShapedText(text.NewShapeResultView(text.ShapeResultViewSegment{
-		Result: item.onLine(lb.useFirstLineStyle).TextShapeResult, StartIndex: start, EndIndex: end}))
+	return newShapedText(subView(lb.shapeResultOf(item), start, end))
 }
 
 // cachedTextSize is the size of the text of item, no tab, from offset start to
@@ -3419,13 +3437,13 @@ func (lb *LineBreaker) shapedTextOf(item *InlineItem, start, end int) shapedText
 // (ShapeResult::CachedWidth, platform/fonts/shaping/shape_result.cc:2364 @
 // a9f50e52, :2649 @ feb46ee8).
 func (lb *LineBreaker) cachedTextSize(item *InlineItem, start, end int) float64 {
-	return widthInResult(item.onLine(lb.useFirstLineStyle).TextShapeResult, start, end)
+	return widthInResult(lb.shapeResultOf(item), start, end)
 }
 
-// positionedResultOf is the shape result of item, no tab, as the line has it,
-// with the position data its Cached functions read.
+// positionedResultOf is shapeResultOf with the position data its Cached
+// functions read.
 func (lb *LineBreaker) positionedResultOf(item *InlineItem) *text.ShapeResult {
-	result := item.onLine(lb.useFirstLineStyle).TextShapeResult
+	result := lb.shapeResultOf(item)
 	result.EnsurePositionData()
 	return result
 }

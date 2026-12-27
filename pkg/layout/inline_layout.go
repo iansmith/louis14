@@ -1102,7 +1102,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			if leading > 0 {
 				retryAfterFloats = lb.resultCanBreakAfter(&line, leading-1)
 			}
-			lb.rewind(&line, leading)
+			lb.rewindForRetry(&line, leading)
 			retryOpportunity = &o
 			if o.blockStart != passOpportunity.blockStart {
 				blockOffset = o.blockStart - bfcBlockOrigin

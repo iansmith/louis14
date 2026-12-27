@@ -42,13 +42,14 @@ type runInfoPart struct {
 	width         float64
 }
 
-// shapeResultSource is a ShapeResult or a ShapeResultView, for the functions
+// ShapeResultSource is a ShapeResult or a ShapeResultView, for the functions
 // that are templates of ShapeResultType in Blink.
-type shapeResultSource interface {
+type ShapeResultSource interface {
 	StartIndex() int
 	EndIndex() int
 	Direction() geometry.Direction
 	HasVerticalOffsets() bool
+	PreviousSafeToBreakOffset(index int) int
 	// numParts and part give the runs or parts in visual order
 	// (RunsOrParts); numParts is 0 without any.
 	numParts() int
@@ -72,14 +73,14 @@ func (v *ShapeResultView) part(i int) runInfoPart      { return v.parts[i] }
 // ShapeResultViewSegment is the text from StartIndex to before EndIndex of a
 // result or a view: ShapeResultView::Segment.
 type ShapeResultViewSegment struct {
-	Result               shapeResultSource // *ShapeResult or *ShapeResultView
+	Result               ShapeResultSource // *ShapeResult or *ShapeResultView
 	StartIndex, EndIndex int
 }
 
 // textRange limits start and end to the text of source, not to that of its
 // parts, which may miss characters. A range outside of the text becomes an
 // empty one; Blink's callers never give one.
-func textRange(source shapeResultSource, start, end int) (int, int) {
+func textRange(source ShapeResultSource, start, end int) (int, int) {
 	start = max(start, source.StartIndex())
 	return start, max(start, min(end, source.EndIndex()))
 }

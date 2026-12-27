@@ -123,7 +123,8 @@ func TestLineBreakStateAtLineEnd(t *testing.T) {
 // before it ended with a forced break: the first has none before it, and the
 // lines of a ruby column are asked for the line the column is on
 // (previous_line_had_forced_break_, LineBreaker::PrepareNextLine, core/layout/
-// inline/line_breaker.cc:814-829 @ feb46ee8).
+// inline/line_breaker.cc:814-829 @ feb46ee8). A line that is started again, as
+// in another line opportunity, knows the same.
 func TestPreviousLineHadForcedBreak(t *testing.T) {
 	for _, c := range []canBreakAfterCase{
 		{50, "", `XXX XXX`, "false false"},
@@ -132,8 +133,16 @@ func TestPreviousLineHadForcedBreak(t *testing.T) {
 		{50, preWrapStyle, "XX\nYY", "false true"},
 	} {
 		var got []string
-		c.breakIntoLines(t, LineBreakerContent, false, func(lb *LineBreaker, _ *LineInfo) {
-			got = append(got, fmt.Sprint(lb.previousLineHadForcedBreak))
+		c.breakIntoLines(t, LineBreakerContent, false, func(lb *LineBreaker, line *LineInfo) {
+			first, ended := lb.previousLineHadForcedBreak, lb.isForcedBreak
+			got = append(got, fmt.Sprint(first))
+			for range 2 {
+				lb.rewindForRetry(line, 0)
+				lb.NextLine(line)
+				if lb.previousLineHadForcedBreak != first || lb.isForcedBreak != ended {
+					t.Errorf("%q, line %d: it differs when it is started again", c.markup, len(got))
+				}
+			}
 			sub := NewLineBreaker(lb.itemsData, lb.ctx, lb.space, lb.fonts, LineBreakerMaxContent)
 			sub.parent = lb
 			sub.prepareNextLine(&LineInfo{})
