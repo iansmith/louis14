@@ -2099,7 +2099,7 @@ func (gla *GridLayoutAlgorithm) itemSpaceBuilder(item *gridItem, available, perc
 		SetAvailableSize(available).
 		SetPercentageResolutionSize(percentage).
 		SetPercentageResolutionInlineSize(percentage.InlineSize).
-		SetIsFixedInlineSize(stretchInline && !gla.implicitStretchYieldsToAspectRatio(item, true))
+		SetIsFixedInlineSize(gla.stretchFixesInlineSize(item))
 }
 
 // itemAreaSpaceBuilder starts the constraint space of an item laid out in

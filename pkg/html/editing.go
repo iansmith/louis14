@@ -100,7 +100,7 @@ func SupportsFocus(element *Node, hasFocusEventListeners, isKeyboardFocusableScr
 		switch element.TagName {
 		// html/forms/html_form_control_element.cc:344-347.
 		case "button", "input", "select", "textarea":
-			return isFocusableFormControl(element) && !hasDisabledFieldsetAncestor(element)
+			return isFocusableFormControl(element)
 		// html/forms/html_option_element.cc:142-167, html/forms/
 		// html_opt_group_element.cc:82-88.
 		case "option", "optgroup":

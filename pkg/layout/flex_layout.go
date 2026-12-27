@@ -786,16 +786,6 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 		lines[0].crossSize = containerCrossSize
 	}
 
-	// For single-line wrapping containers with align-content:stretch (the default),
-	// grow the line cross-size to the container cross-size. This must happen before
-	// lineOffsets computation so that wrap-reverse offset flipping uses the correct
-	// (stretched) line size. Matches Blink's behavior.
-	alignContent := fla.getAlignContent()
-	if wrapMode != "nowrap" && len(lines) == 1 && hasDefiniteCross &&
-		alignContent == "stretch" && containerCrossSize > lines[0].crossSize {
-		lines[0].crossSize = containerCrossSize
-	}
-
 	// §9.5 — Compute total cross-size of all lines.
 	totalLinesCross := 0.0
 	for i, line := range lines {
@@ -805,10 +795,18 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 		}
 	}
 
+	// Under size containment the contained size replaces the lines' total before
+	// the items get their final positions (FlexLayoutAlgorithm::PlaceFlexItems,
+	// core/layout/flex/flex_layout_algorithm.cc:1589-1591 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	containedBlockSize, hasContainedLength, contained := overrideIntrinsicContentBlockSize(fla.style, wdm)
+
 	// §9.6 — Determine container cross-size.
 	if !hasDefiniteLineCross {
 		containerCrossSize = totalLinesCross
-		hasDefiniteCross = true
+		if contained {
+			containerCrossSize = containedBlockSize
+		}
 	}
 
 	// Apply min/max cross constraints BEFORE the §9.8 re-layout and stretch
@@ -823,10 +821,15 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 	}
 	// else: cross = inline, already constrained via contentInlineSize.
 
-	// §9.4 step 8: for single-line containers the flex line's cross-size is
-	// clamped to the container's min/max cross sizes — i.e. it always tracks
-	// the container's resolved cross-size.
-	if wrapMode == "nowrap" && len(lines) == 1 {
+	// §9.4 step 8: the line of a nowrap container always has the container's
+	// (clamped) cross size, and the one line of a wrapping container with
+	// align-content:stretch (the default) grows to it. totalLinesCross keeps the
+	// unstretched size, which is the intrinsic one. Mirrors FlexLayoutAlgorithm::
+	// GiveItemsFinalPositionAndSize (core/layout/flex/flex_layout_algorithm.cc:
+	// 1724-1752 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	alignContent := fla.getAlignContent()
+	if len(lines) == 1 && (wrapMode == "nowrap" ||
+		alignContent == "stretch" && containerCrossSize > lines[0].crossSize) {
 		lines[0].crossSize = containerCrossSize
 	}
 
@@ -873,28 +876,27 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 			}
 		}
 		// Don't shrink the line below its first-pass size — UNLESS this is
-		// a single-line container with a definite cross-size, in which case
-		// the line cross-size was already fixed to the container's cross-size
-		// in §9.4 step 8 and must not grow.
-		isSingleLineDefinite := wrapMode == "nowrap" && len(lines) == 1 && hasDefiniteCross
-		if !isSingleLineDefinite && lineCrossMax > line.crossSize {
+		// a single-line container, in which case the line cross-size was
+		// already fixed to the container's cross-size in §9.4 step 8 and must
+		// not grow.
+		isSingleLine := wrapMode == "nowrap" && len(lines) == 1
+		if !isSingleLine && lineCrossMax > line.crossSize {
 			line.crossSize = lineCrossMax
 		}
 	}
 
 	// §9.6 — align-content: distribute lines within container cross-size.
-	// Check for "safe" keyword before getAlignContent strips it.
+	// Check for the "safe" keyword, which getAlignContent strips.
 	rawAlignContent := ""
 	if v, ok := fla.style.Get("align-content"); ok {
 		rawAlignContent = strings.TrimSpace(v)
 	}
 	alignContentSafe := strings.Contains(rawAlignContent, "safe")
-	alignContent = fla.getAlignContent()
 	var lineOffsets []float64
 	if wrapMode == "nowrap" && len(lines) == 1 {
 		// Single-line (nowrap) container: no multi-line alignment needed.
 		// But still respect reverseCross for single line.
-		if reverseCross && hasDefiniteCross {
+		if reverseCross {
 			lineOffsets = []float64{containerCrossSize - lines[0].crossSize}
 		} else {
 			lineOffsets = []float64{0}
@@ -1288,8 +1290,8 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 	// the contain-intrinsic one, or 0 when no explicit block-size is set
 	// (CalculateIntrinsicBlockSizeIgnoringChildren, core/layout/
 	// length_utils.cc:1943-1947 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if size, hasLength, contained := overrideIntrinsicContentBlockSize(fla.style, wdm); contained && (hasLength || !hasExplicitBlock) {
-		intrinsicBlockSize = size
+	if contained && (hasContainedLength || !hasExplicitBlock) {
+		intrinsicBlockSize = containedBlockSize
 	}
 
 	_, finalBlockSize := ComputeBlockSizeForFragment(fla.style, wdm, fla.space, geom, intrinsicBlockSize)
@@ -2914,8 +2916,7 @@ func computeAlignContent(
 	case "stretch":
 		if freeSpace > 0 && len(lines) > 1 {
 			// Distribute positive free space to lines (multi-line only).
-			// For single-line wrapping containers, the stretch pass
-			// (stretchFlexItems) handles item stretching separately.
+			// Layout has already grown the one line of a wrapping container.
 			extra := freeSpace / float64(len(lines))
 			for i := range lines {
 				lines[i].crossSize += extra

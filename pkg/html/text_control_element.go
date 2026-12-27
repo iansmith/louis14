@@ -100,12 +100,9 @@ func IsDisabledFormControl(control *Node) bool {
 // core/html/forms/html_form_control_element.cc:344-347 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and, for an <input>, not in
 // the Hidden state, which has no box (IsFocusable needs a layout object).
-// A disabled ancestor <fieldset> is not considered.
 func isFocusableFormControl(control *Node) bool {
-	if _, disabled := control.GetAttribute("disabled"); disabled {
-		return false
-	}
-	return control.TagName != "input" || InputTypeName(control) != "hidden"
+	return !IsDisabledFormControl(control) &&
+		(control.TagName != "input" || InputTypeName(control) != "hidden")
 }
 
 // SetTextAreaValue replaces a <textarea>'s text with value. Mirrors
