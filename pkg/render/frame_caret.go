@@ -189,11 +189,17 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 		// Between characters the caret is where the glyphs drawn have it
 		// (FragmentItem::CaretInlinePositionForOffset, core/layout/inline/
 		// fragment_item.cc:1099-1130 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An offset inside a
+		// grapheme moves to its end for the caret's width below too: Blink's
+		// canonical position is never inside one (InRenderedText,
+		// core/editing/visible_units.cc:524-547 @ the same commit).
 		clusterEnds := text.GraphemeClusterEnds(tb.Text)
-		caretLeft = tb.TextShapeResult.CaretPositionForOffset(adjustOffsetMidCluster(clusterEnds, local, adjustMidClusterToEnd), clusterEnds)
+		local = adjustOffsetMidCluster(clusterEnds, local, adjustMidClusterToEnd)
+		caretLeft = tb.TextShapeResult.CaretPositionForOffset(local, clusterEnds)
 	default:
-		// Text that is drawn as strings.
+		// Text that is drawn as strings. An offset inside a grapheme stays
+		// there: the string measure gives each character letter spacing, so
+		// it is wrong at the grapheme's end.
 		caretLeft = r.measureSegmentAdvance(layer.visualText(tb.Text[:local]), fontID, layer)
 		if rtl {
 			caretLeft = inlineLen - caretLeft
