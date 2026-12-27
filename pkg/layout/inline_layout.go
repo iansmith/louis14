@@ -1127,6 +1127,86 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			return lineInlineOffset + offsetForTextAlign
 		}
 
+		// CSS 2.1 §9.4.2: a line that holds no in-flow content is an empty
+		// line. Its line box has the box fragments of the inline boxes on
+		// it and nothing else, and it takes no space: it is no first line,
+		// it has no baseline and what follows starts where it does
+		// (LineInfo::IsEmptyLine; InlineLayoutAlgorithm::CreateLine returns
+		// after CreateBoxFragments, inline/inline_layout_algorithm.cc:567-572
+		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :576-581 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		if lineHasOnlyOutOfFlow(&line, itemsData, wdm, lineSpace.PercentageResolutionInlineSize) {
+			// Also where the line was broken again further down
+			// (BlockLayoutAlgorithm::ComputeInflowPosition,
+			// block_layout_algorithm.cc:2895-2898 @ a9f50e52, :2942-2945 @
+			// feb46ee8).
+			blockOffset = lineStartBlockOffset
+			// The base items of a ruby without ruby-text are this line's
+			// own (forEachLineItemResult); a column with ruby-text never
+			// reaches here, as it makes lineHasOnlyOutOfFlow false.
+			emptyLine := line
+			emptyLine.Results = make([]InlineItemResult, 0, len(line.Results))
+			forEachLineItemResult(line.Results, func(r *InlineItemResult) bool {
+				emptyLine.Results = append(emptyLine.Results, *r)
+				return true
+			})
+			lineFragment, _, _, lineOffsetForTextAlign, _ := createLineBoxEx(
+				itemsData, &emptyLine, effectiveWDM, lineAvailableInline, fonts, wdm.UsesCentralBaselineWithStyle(bla.style),
+				bla.containerBuilder.ChildAvailableSize(), bla.style, openInlineStack, nil, isFirstLine, atomicInlineContainers, nil, true, textOffsets,
+			)
+			lineOffset := LogicalOffset{InlineOffset: lineBoxInlineOffset(lineOffsetForTextAlign, 0), BlockOffset: blockOffset}
+			for i := range emptyLine.Results {
+				r := &emptyLine.Results[i]
+				if r.Item.Type == InlineItemOutOfFlow && r.Item.LayoutNode != nil {
+					// The line is empty, wherever text-align puts it.
+					offset := 0.0
+					if r.Item.Style != nil && r.Item.Style.IsOriginalDisplayInlineType() {
+						offset = lineOffset.InlineOffset
+					}
+					bla.containerBuilder.AddOutOfFlowCandidate(inlineOOFCandidate(
+						r.Item, wdm, offset, blockOffset, positionedInlineMap[r.Item],
+					))
+				} else if r.Item.Type == InlineItemFloat {
+					if pf, ok := pendingFloats[r.Item]; ok {
+						exclusionSpace, _ = placeFloat(pf, bfcBlockOrigin+blockOffset, exclusionSpace)
+						delete(pendingFloats, r.Item)
+					}
+				}
+			}
+			// Blink keeps the line box of every empty line
+			// (InlineLayoutAlgorithm::Layout,
+			// core/layout/inline/inline_layout_algorithm.cc:1500-1505 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad; :1487-1492 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			bla.containerBuilder.AddChild(lineFragment, lineOffset)
+			strategy.didCreateLine()
+			// Blink breaks an overflowing empty line again at the next
+			// opportunity (:1343-1374 @ feb46ee8). This one takes no space, so
+			// it stays, but the next line must still see how the line before it
+			// ended (text-indent's each-line and hanging). Unlike Blink, an
+			// out-of-flow box ahead of its floats stays too.
+			if line.HasOverflow {
+				lb.keepPreviousForcedBreak()
+			}
+			continue
+		}
+
+		// CSS Pseudo-Elements §3: Apply ::first-line styles to items on the
+		// first formatted line. We override item styles after line breaking so
+		// that color, text-decoration, background, etc. take effect at paint
+		// time. Font properties that affect WHERE the line breaks (font-size,
+		// letter-spacing, word-spacing) were already fed into the breaker above
+		// via lb.useFirstLineStyle (WI-1), so the break position and the paint
+		// metrics agree on the first-line font. The line's height, which can
+		// send it below floats, is the first line's too: Blink's line has
+		// these styles from the start (LineBreaker::use_first_line_style_,
+		// core/layout/inline/line_breaker.cc:481-485 @ a9f50e52, :487-491 @
+		// feb46ee8).
+		isFirstLineForBox := isFirstLine && bla.node.FirstLineStyle != nil
+		if isFirstLineForBox {
+			applyFirstLineStyles(&line, bla.node.FirstLineStyle, bla.style, openInlineStack, fonts)
+		}
+
 		// CSS 2.1 §9.5: a line that overflows beside floats is broken again
 		// at the next opportunity, where it may have more room
 		// (InlineLayoutAlgorithm::Layout, inline/inline_layout_algorithm.cc:
@@ -1137,16 +1217,11 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// availableWidthToFit measures it. A float that starts the line and
 		// did not fit at its top may reach into it: the line moves on from
 		// an opportunity it is taller than, too (:1470-1477 @ feb46ee8).
-		// Empty lines are taken only after this, as in Blink: one that
-		// overflows, such as floats alone that the text-indent of a line past
-		// the first does not fit beside, moves down too. Any other stays where
-		// it starts.
-		emptyLine := lineHasOnlyOutOfFlow(&line, itemsData, wdm, lineSpace.PercentageResolutionInlineSize)
-		current := passOpportunity
-		next := func() (lineOpportunity, bool) {
-			return opportunities.next(leadingSpace, current)
-		}
-		if len(line.Results) > 0 && (!emptyLine || line.HasOverflow) {
+		if len(line.Results) > 0 {
+			current := passOpportunity
+			next := func() (lineOpportunity, bool) {
+				return opportunities.next(leadingSpace, current)
+			}
 			if current.blockEnd == current.blockStart {
 				current, _ = next()
 				if current.blockStart != passOpportunity.blockStart ||
@@ -1172,98 +1247,25 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 				// The last opportunity: "Just let the line to overflow in
 				// that case."
 			}
-		}
-
-		// CSS 2.1 §9.4.2: a line that holds no in-flow content is an empty
-		// line. Its line box has the box fragments of the inline boxes on
-		// it and nothing else, and it takes no space: it is no first line,
-		// it has no baseline and what follows starts where it does
-		// (LineInfo::IsEmptyLine; InlineLayoutAlgorithm::CreateLine returns
-		// after CreateBoxFragments, inline/inline_layout_algorithm.cc:567-572
-		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :576-581 @
-		// feb46ee808abee961e9321277b70b55697d3f8ad).
-		if emptyLine {
-			// Also where the line was broken again further down
-			// (BlockLayoutAlgorithm::ComputeInflowPosition,
-			// block_layout_algorithm.cc:2895-2898 @ a9f50e52, :2942-2945 @
-			// feb46ee8).
-			blockOffset = lineStartBlockOffset
-			// The base items of a ruby without ruby-text are this line's
-			// own (forEachLineItemResult); a column with ruby-text never
-			// reaches here, as it makes lineHasOnlyOutOfFlow false.
-			flatLine := line
-			flatLine.Results = make([]InlineItemResult, 0, len(line.Results))
-			forEachLineItemResult(line.Results, func(r *InlineItemResult) bool {
-				flatLine.Results = append(flatLine.Results, *r)
-				return true
-			})
-			lineFragment, _, _, lineOffsetForTextAlign, _ := createLineBoxEx(
-				itemsData, &flatLine, effectiveWDM, lineAvailableInline, fonts, wdm.UsesCentralBaselineWithStyle(bla.style),
-				bla.containerBuilder.ChildAvailableSize(), bla.style, openInlineStack, nil, isFirstLine, atomicInlineContainers, nil, true, textOffsets,
-			)
-			lineOffset := LogicalOffset{InlineOffset: lineBoxInlineOffset(lineOffsetForTextAlign, 0), BlockOffset: blockOffset}
-			for i := range flatLine.Results {
-				r := &flatLine.Results[i]
-				if r.Item.Type == InlineItemOutOfFlow && r.Item.LayoutNode != nil {
-					// The line is empty, wherever text-align puts it.
-					offset := 0.0
-					if r.Item.Style != nil && r.Item.Style.IsOriginalDisplayInlineType() {
-						offset = lineOffset.InlineOffset
-					}
-					bla.containerBuilder.AddOutOfFlowCandidate(inlineOOFCandidate(
-						r.Item, wdm, offset, blockOffset, positionedInlineMap[r.Item],
-					))
-				} else if r.Item.Type == InlineItemFloat {
-					if pf, ok := pendingFloats[r.Item]; ok {
-						exclusionSpace, _ = placeFloat(pf, bfcBlockOrigin+blockOffset, exclusionSpace)
-						delete(pendingFloats, r.Item)
-					}
+			if applyTextFit && !bla.isMeasuringTextFit {
+				LineFitter{bla.style.GetTextFit(), itemsData, &line, alignOpportunity.inlineSize(), lb.appliedTextIndent}.Fit(perBlockScale)
+			}
+			if !math.IsInf(current.blockEnd, 1) {
+				lineStyle := bla.style
+				if isFirstLine && bla.node.FirstLineStyle != nil {
+					lineStyle = mergeFirstLineStyle(bla.style, bla.node.FirstLineStyle, fonts)
 				}
-			}
-			// Blink keeps the line box of every empty line
-			// (InlineLayoutAlgorithm::Layout,
-			// core/layout/inline/inline_layout_algorithm.cc:1500-1505 @
-			// feb46ee808abee961e9321277b70b55697d3f8ad; :1487-1492 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			bla.containerBuilder.AddChild(lineFragment, lineOffset)
-			strategy.didCreateLine()
-			continue
-		}
-
-		// CSS Pseudo-Elements §3: Apply ::first-line styles to items on the
-		// first formatted line. We override item styles after line breaking so
-		// that color, text-decoration, background, etc. take effect at paint
-		// time. Font properties that affect WHERE the line breaks (font-size,
-		// letter-spacing, word-spacing) were already fed into the breaker above
-		// via lb.useFirstLineStyle (WI-1), so the break position and the paint
-		// metrics agree on the first-line font. The line's height, which can
-		// send it below floats, is the first line's too: Blink's line has
-		// these styles from the start (LineBreaker::use_first_line_style_,
-		// core/layout/inline/line_breaker.cc:481-485 @ a9f50e52, :487-491 @
-		// feb46ee8).
-		isFirstLineForBox := isFirstLine && bla.node.FirstLineStyle != nil
-		if isFirstLineForBox {
-			applyFirstLineStyles(&line, bla.node.FirstLineStyle, bla.style, openInlineStack, fonts)
-		}
-
-		if applyTextFit && !bla.isMeasuringTextFit {
-			LineFitter{bla.style.GetTextFit(), itemsData, &line, alignOpportunity.inlineSize(), lb.appliedTextIndent}.Fit(perBlockScale)
-		}
-		if !math.IsInf(current.blockEnd, 1) {
-			lineStyle := bla.style
-			if isFirstLine && bla.node.FirstLineStyle != nil {
-				lineStyle = mergeFirstLineStyle(bla.style, bla.node.FirstLineStyle, fonts)
-			}
-			centralBaseline := wdm.UsesCentralBaselineWithStyle(bla.style)
-			ascent, descent, baselineShifts := computeLineMetricsEx(&line, wdm, fonts, centralBaseline, lineStyle, openInlineStack, bla.containerBuilder.ChildAvailableSize().InlineSize)
-			// "Also include the ruby annotations so that they don't
-			// intersect with any floats" (:1399-1420 @ a9f50e52,
-			// :1412-1433 @ feb46ee8).
-			growLineForAnnotations(&line, wdm, fonts, centralBaseline, baselineShifts, &ascent, &descent)
-			if layoutunit.FromFloat64Round(ascent+descent).Float64() > layoutunit.FromFloat64Round(current.blockEnd-current.blockStart).Float64() {
-				if o, ok := next(); ok {
-					retry(o)
-					continue
+				centralBaseline := wdm.UsesCentralBaselineWithStyle(bla.style)
+				ascent, descent, baselineShifts := computeLineMetricsEx(&line, wdm, fonts, centralBaseline, lineStyle, openInlineStack, bla.containerBuilder.ChildAvailableSize().InlineSize)
+				// "Also include the ruby annotations so that they don't
+				// intersect with any floats" (:1399-1420 @ a9f50e52,
+				// :1412-1433 @ feb46ee8).
+				growLineForAnnotations(&line, wdm, fonts, centralBaseline, baselineShifts, &ascent, &descent)
+				if layoutunit.FromFloat64Round(ascent+descent).Float64() > layoutunit.FromFloat64Round(current.blockEnd-current.blockStart).Float64() {
+					if o, ok := next(); ok {
+						retry(o)
+						continue
+					}
 				}
 			}
 		}

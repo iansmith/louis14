@@ -2221,6 +2221,12 @@ func (lb *LineBreaker) rewind(line *LineInfo, newEnd int) {
 // line_breaker.cc:558 @ feb46ee8).
 func (lb *LineBreaker) rewindForRetry(line *LineInfo, newEnd int) {
 	lb.rewind(line, newEnd)
+	lb.keepPreviousForcedBreak()
+}
+
+// keepPreviousForcedBreak has the next line disregard how the line just broken
+// ended: it follows a forced break if the line before that one ended with one.
+func (lb *LineBreaker) keepPreviousForcedBreak() {
 	// prepareNextLine makes it previousLineHadForcedBreak again.
 	lb.isForcedBreak = lb.previousLineHadForcedBreak
 }
@@ -2255,8 +2261,7 @@ func (lb *LineBreaker) indentOverflows(line *LineInfo) bool {
 // endsAfterIndent reports whether the line is over because of indentOverflows.
 // One left empty does not overflow where the indent is all that does not fit:
 // Blink takes the indent back (:4285-4305 @ feb46ee8). The next line is then
-// still the first formatted one. An empty line that overflows by more is left
-// to layout, which moves it to where there is more room.
+// still the first formatted one.
 func (lb *LineBreaker) endsAfterIndent(line *LineInfo) bool {
 	return lb.indentOverflows(line) && (lb.availableWidthToFit()+lb.appliedTextIndent >= 0 ||
 		!lb.startsWithEmptyResults(line, lb.rewindableOpenTagsStart(line)))
