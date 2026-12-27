@@ -3272,6 +3272,7 @@ var nonDefaultInitialValues = map[string]string{
 	"word-break":                  "normal",        // :8136
 	"word-spacing":                "normal",        // :8150
 	"writing-mode":                "horizontal-tb", // :1944
+	"-webkit-text-security":       "none",          // :8140 @ feb46ee808abee961e9321277b70b55697d3f8ad
 }
 
 // applyDeclarationWithVisitedFilter expands `property: value` into `style`,

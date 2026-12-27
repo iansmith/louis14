@@ -855,7 +855,12 @@ func (ctx *domContext) scrollFocusedElementIntoView(boxes map[*html.Node]*layout
 	}
 	// FrameSelection::RevealSelection with its default alignment
 	// (core/editing/frame_selection.cc:1441-1478, frame_selection.h:317-319).
-	scrollRectToVisible(boxes, target.box, innerEditorCaretRect(target.box), params)
+	// It scrolls from the box the caret is in, so the inner editor first.
+	from := target.box
+	if editor := boxes[html.InnerEditor(element)]; editor != nil {
+		from = editor
+	}
+	scrollRectToVisible(boxes, from, innerEditorCaretRect(target.box), params)
 }
 
 // isLayoutEmbeddedContent reports whether the layout object of element, which
@@ -924,16 +929,23 @@ func (ctx *domContext) hidesContents(boxes map[*html.Node]*layout.Box, element *
 // innerEditorCaretRect is the caret at the start of the text field whose box is
 // box, at whole pixels: before its text, or without one in the middle of the
 // content box, where its line would be, as tall as the font. It is 1px wide
-// (LocalFrameView::BarCaretWidth). Mirrors LayoutBoxModelObject::
+// (LocalFrameView::BarCaretWidth). Text against the direction of the field has
+// it where the line starts (AdjustInlineCaretPositionForBidiText, core/editing/
+// bidi_adjustment.cc:437-456 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// Mirrors LayoutBoxModelObject::
 // LocalCaretRectForEmptyElement (core/layout/layout_box_model_object.cc:
 // 849-965). Not ported: a selection that is not at the start of the text.
 func innerEditorCaretRect(box *layout.Box) geometry.RectF {
 	if editor := html.InnerEditor(box.Node); editor != nil && len(editor.Children) > 0 {
 		if text, _ := layout.ComputeInlineCaretPosition(box, editor.Children[0], 0); text != nil {
+			// The value is one line, all of it laid out, which the text at its
+			// start starts.
+			isRTL := text.Parent.IsRTLLine()
+			text = layout.LastLogicalLeaf(text.Parent.FragmentItems(), !isRTL, true)
 			rect := geometry.NewRectF(text.X, text.Y, text.Width, text.Height)
 			size := layout.ToLogicalSize(layout.PhysicalSize{Width: text.Width, Height: text.Height}, layout.NewWritingDirectionMode(text.Style).WM)
 			var start layout.LogicalOffset
-			if layout.DirectionFromLevel(text.BidiLevel) == layout.DirectionRTL {
+			if isRTL {
 				start.InlineOffset = size.InlineSize
 			}
 			return wholePixelRect(lineRelativeRect(rect, text.Style, start, layout.LogicalSize{InlineSize: 1, BlockSize: size.BlockSize}))

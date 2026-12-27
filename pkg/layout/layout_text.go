@@ -644,12 +644,12 @@ func (data *InlineItemsData) lastTransformedCharacter(text *LayoutInputNode) run
 }
 
 // transformedTextAfter is the text of the text n as its text-transform
-// makes it after the character previous, without the walk for that
-// character.
+// makes it after the character previous, and masked, without the walk for
+// that character.
 func (n *LayoutInputNode) transformedTextAfter(previous rune) string {
 	original := originalText(n.DOMNode)
 	if style := n.textStyle(); style != nil {
-		return style.ApplyTextTransform(original, previous, nil)
+		return transformAndSecureTextAfter(previous, style, original, nil)
 	}
 	return original
 }
@@ -690,6 +690,12 @@ func (data *InlineItemsData) transformAndSecureText(text *LayoutInputNode, style
 	if previousCharacterMatters(style, original) {
 		previous = data.previousCharacter(text)
 	}
+	return transformAndSecureTextAfter(previous, style, original, offsetMap)
+}
+
+// transformAndSecureTextAfter is transformAndSecureText for a text after the
+// character previous.
+func transformAndSecureTextAfter(previous rune, style *css.Style, original string, offsetMap *wtf.TextOffsetMap) string {
 	mask := textSecurityMask(style)
 	if mask == 0 {
 		return style.ApplyTextTransform(original, previous, offsetMap)
@@ -756,6 +762,9 @@ func previousCharacterMatters(style *css.Style, original string) bool {
 // the map kept is that of the transform of Text: the transform of the one
 // is the transform of the other but for its white space.
 //
+// White space that Blink has no LayoutText for (textLayoutObjectIsNeeded)
+// has no mask either, and is dropped.
+//
 // A text without a transform or a mask, as most are, keeps nothing but the
 // removal of the map of an earlier layout: lastTransformedCharacter transforms
 // it when a text after it asks.
@@ -764,6 +773,10 @@ func (data *InlineItemsData) transformLayoutText(layoutText *LayoutInputNode, st
 	if style == nil || style.GetTextTransform() == css.TextTransformNone && textSecurityMask(style) == 0 {
 		layoutText.setVariableLengthTransformResult(len(node.Text), nil)
 		return content
+	}
+	if textSecurityMask(style) != 0 && !data.textLayoutObjectIsNeeded(layoutText) {
+		layoutText.setVariableLengthTransformResult(len(node.Text), nil)
+		return ""
 	}
 	var offsetMap wtf.TextOffsetMap
 	transformed := data.transformAndSecureText(layoutText, style, content, &offsetMap)

@@ -10,8 +10,9 @@ import (
 // editor in its user-agent shadow tree. Line numbers are @
 // feb46ee808abee961e9321277b70b55697d3f8ad.
 
-// textSecurityProperty is the `-webkit-text-security` property, which is not
-// in cssProperties: only a password's and its inner editor's is read.
+// textSecurityProperty is the `-webkit-text-security` property
+// (css_properties.json5:8140), which any text is masked by and which an inner
+// editor inherits from its field.
 const textSecurityProperty = "-webkit-text-security"
 
 // GetTextSecurity returns -webkit-text-security: none, disc, circle or square.
@@ -66,7 +67,7 @@ func adjustInnerEditorStyle(node *html.Node, style *Style, styles map[*html.Node
 		return
 	}
 	field := styles[input]
-	for _, property := range []string{"direction", "unicode-bidi", "text-overflow", textSecurityProperty} {
+	for _, property := range []string{"direction", "unicode-bidi", "text-overflow"} {
 		if value, ok := field.Get(property); ok {
 			style.Set(property, value)
 		}

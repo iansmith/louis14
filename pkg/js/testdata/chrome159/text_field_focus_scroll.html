@@ -8,17 +8,19 @@
 <input id="ltr" value="X  XpX"><input id="rtl" dir="rtl" value="XpX  X"><input id="end" style="text-align: end" value="X  XpX">
 <input id="short" value="X"><input id="password" type="password" value="abcdefghijkl">
 <input id="vertical" style="writing-mode: vertical-rl; width: 30px; height: 160px" value="X  XpX">
+<input id="ellipsis" style="text-overflow: ellipsis" value="X  XpX"><input id="rtl-ellipsis" dir="rtl" style="text-overflow: ellipsis" value="XpX  X"><input id="rtl-override" dir="rtl" style="text-overflow: ellipsis" value="&#x202e;X  XpX">
+<input id="override" value="&#x202e;X  XpX">
 <pre id="log"></pre>
 <script>
 	function id(name) { return document.getElementById(name); }
 	var entries = [];
 
 	// Each is scrolled to its end, and then what is named happens to it.
-	["ltr", "rtl", "end", "short", "password", "vertical"].forEach(function(name) {
+	["ltr", "rtl", "end", "short", "password", "vertical", "ellipsis", "rtl-ellipsis", "rtl-override", "override"].forEach(function(name) {
 		var field = id(name);
 		function after(action, act) {
 			field.blur();
-			field.scrollLeft = name === "rtl" ? -1000 : 1000;
+			field.scrollLeft = field.dir === "rtl" ? -1000 : 1000;
 			field.scrollTop = 1000;
 			var before = field.scrollLeft + "," + field.scrollTop;
 			act();

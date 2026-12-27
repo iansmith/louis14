@@ -78,7 +78,7 @@ func adjustInputStyle(node *html.Node, style *Style, hasAuthorLook bool) {
 	if html.IsTextButton(node) && !hasAuthorLook && !strings.EqualFold(appearance, "button") {
 		style.Set("line-height", "normal")
 	}
-	if _, hasShadow := style.Get("box-shadow"); html.IsTextField(node) && !hasAuthorLook && !hasShadow {
+	if html.IsTextField(node) && !hasAuthorLook && len(style.GetBoxShadow()) == 0 {
 		for _, side := range physicalSides {
 			style.Set("border-"+side+"-style", "solid")
 		}
