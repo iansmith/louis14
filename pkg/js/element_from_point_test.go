@@ -43,6 +43,12 @@ var elementFromPointGaps = map[string]string{
 	"inline padding above the line": "s d d d",
 	"inline box snapped":            "d d d d d d d",
 	"text snapped before a gap":     "b b b b b s s d d",
+	// Nor for one whose only content is a replaced or atomic inline box, which is
+	// taller than the text of the inline.
+	"inline of an image without pointer events": "a a a a",
+	"inline of a hidden inline-block":           "a a a a",
+	// The box of an inline is as high as its line, not as its text.
+	"inline with a background in a high line": "a a a",
 	// An annotation is only its text, not a line as wide as its base.
 	"ruby": "d d t d d r",
 	// The content of a closed <details> is laid out.
@@ -70,6 +76,10 @@ var elementFromPointGaps = map[string]string{
 	// The text of a <clipPath> has no size before it is painted: it clips
 	// nothing.
 	"clip-path of a text": "d d d",
+	// The parser drops the fill rule of a polygon().
+	"polygon() with evenodd": "d d",
+	// The clip of a positioned box does not clip the fixed boxes in it.
+	"fixed box in a clip": "f f",
 }
 
 // document.elementFromPoint returns the element Chrome 159 returns, for boxes
