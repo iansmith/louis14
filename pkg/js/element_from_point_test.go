@@ -107,6 +107,15 @@ var elementFromPointGaps = map[string]string{
 	// Only clip-path references count for a cycle of <clipPath>s, not one through
 	// a pattern, a mask, a marker or a filter.
 	"cycle through a pattern": "d d body d e body body e",
+	// The boxes inside a form control, which are flex items or text and so hit
+	// before a block over the control, are not laid out.
+	"block over a block-level select": "d d i",
+	"value of an input under a block": "d d d d",
+	"block over a block-level meter":  "d d i",
+	// An image input without an image is a block with its alt text.
+	"block over an image input without an image": "d i i",
+	// The resizer of a box is not laid out.
+	"resizer of a textarea under a block": "d d d",
 }
 
 // elementsFromPoints returns the names of what document.elementFromPoint

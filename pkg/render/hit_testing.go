@@ -405,7 +405,9 @@ func resolveClipShape(clipPath *css.ClipPath, ref geometry.RectF) (shape clipSha
 		}
 		cx, cy := ref.X()+cp.Cx, ref.Y()+cp.Cy
 		return clipShape{geometry.NewRectF(cx-rx, cy-ry, 2*rx, 2*ry), func(p geometry.PointF) bool {
-			return math.Hypot((p.X-cx)/rx, (p.Y-cy)/ry) <= 1
+			// Rounded as in toFloatPrecision, so that the error of the calculation
+			// does not put a point on the edge outside.
+			return float32(math.Hypot((p.X-cx)/rx, (p.Y-cy)/ry)) <= 1
 		}}, true
 	case css.ClipPathPolygon:
 		if len(cp.Points) < 4 {
@@ -897,7 +899,27 @@ func isReplacedForHitTest(layer *PaintLayer) bool {
 // layout_block.h:212, layout_box.h:448 and layout_replaced.h:139 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func isHitInForeground(layer *PaintLayer) bool {
-	return isInlineItemOfLine(layer) || isReplacedForHitTest(layer)
+	return isInlineItemOfLine(layer) || isReplacedForHitTest(layer) && !isBlockLevelControl(layer)
+}
+
+// isBlockLevelControl reports whether layer is of a block-level form control
+// that is hit as a block: louis14 sizes it as a replaced element, and Blink lays
+// it out as a block. One on a line or in a flex or grid container is hit
+// atomically (PhysicalFragment::IsPaintedAtomically).
+func isBlockLevelControl(layer *PaintLayer) bool {
+	node, parent := layer.Box.Node, layer.Box.Parent
+	if node == nil || !node.IsHTMLElement() || !html.IsSemiReplacedElementTag(node.TagName) {
+		return false
+	}
+	if node.TagName == "input" {
+		switch html.InputTypeName(node) {
+		case "image": // a LayoutImage
+			return false
+		case "range": // its slider container, which has no box here, fills it and is a flex item
+			return false
+		}
+	}
+	return parent != nil && !parent.IsLineBox && !isFlexOrGridContainer(parent.Style)
 }
 
 // hitTestChildren hit tests layer's flow children, line boxes and floats.
@@ -973,7 +995,7 @@ func (h *hitTester) hitTestFlowChild(c *PaintLayer, phase hitTestPhase) *html.No
 	if isFrameDocumentRoot(c.Box) {
 		return nil
 	}
-	if paintsAsLayer(c) {
+	if hitsAsLayer(c) {
 		if phase == hitTestForeground {
 			return h.hitTestLayer(c, nil)
 		}
@@ -994,6 +1016,17 @@ func (h *hitTester) hitTestFlowChild(c *PaintLayer, phase hitTestPhase) *html.No
 	return hit
 }
 
+// hitsAsLayer reports whether the flow child c is hit as a whole. It is
+// paintsAsLayer but for a block-level form control whose overflow is not
+// visible: isAtomicInlineForPaint takes it for a replaced element and paints it
+// as a layer, and Blink paints and hits it in phases, as any block.
+func hitsAsLayer(c *PaintLayer) bool {
+	if isBlockLevelControl(c) {
+		return createsStackingContext(c.Box) || isOutOfFlowForPaint(c)
+	}
+	return paintsAsLayer(c)
+}
+
 // hitTestSelf hit tests layer's own box, or its text. A table cell that
 // empty-cells hides is hidden for paint and not hit.
 func (h *hitTester) hitTestSelf(layer *PaintLayer) *html.Node {
@@ -1006,6 +1039,9 @@ func (h *hitTester) hitTestSelf(layer *PaintLayer) *html.Node {
 	// The box's own rect is tested first, as few boxes are at the point.
 	location := &h.boxState(box).location
 	border := fragmentRect(box)
+	if box.IsColumnBox {
+		border = columnTextRect(box)
+	}
 	rect := border
 	inline := isInlineItemOfLine(layer)
 	if inline {
@@ -1027,6 +1063,27 @@ func (h *hitTester) hitTestSelf(layer *PaintLayer) *html.Node {
 		return nil
 	}
 	return nodeForHitTest(box)
+}
+
+// columnTextRect returns the area of column that is hit. A column is not hit
+// itself (PhysicalFragment::IsInSelfHitTestingPhase, core/layout/
+// physical_fragment.h:355 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), but the
+// anonymous block that Blink puts around text in a multicol container is
+// (AllowsInlineChildren, core/layout/layout_block_flow.cc:82 @ the same).
+// Layout makes no such block and puts the line boxes in the column. The block
+// fills all columns but the last.
+func columnTextRect(column *layout.Box) geometry.PhysicalRect {
+	lines := lineBoxes(column)
+	if len(lines) == 0 {
+		return geometry.PhysicalRect{}
+	}
+	rect := fragmentRect(column)
+	siblings := column.Parent.Children
+	next := slices.Index(siblings, column) + 1
+	if !slices.ContainsFunc(siblings[next:], func(b *layout.Box) bool { return b.IsColumnBox }) {
+		rect.Size.Height = fragmentRect(lines[len(lines)-1]).Bottom().Sub(rect.Offset.Top)
+	}
+	return rect
 }
 
 // isInlineItemOfLine reports whether layer is of a text or an inline box
