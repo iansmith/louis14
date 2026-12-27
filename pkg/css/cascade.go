@@ -191,11 +191,10 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		style.Set("_margin-block-end", "1em")
 	}
 
-	// Non-rendered elements should be hidden by default. Author CSS can
-	// override this (e.g., Acid2 sets display:block on head). Tag set is
-	// html.NonRenderedTextContainerTag's single source of truth (also used
-	// by pkg/html's :~:text= search-corpus exclusion) rather than a
-	// separate hard-coded switch here.
+	// The elements with no box by default (html.css's hidden-elements rule,
+	// and <noscript>). Author CSS can override this (e.g., Acid2 sets
+	// display:block on head). The tag set is pkg/html's, which its :~:text=
+	// search uses too.
 	if html.NonRenderedTextContainerTag(node.TagName) {
 		style.Set("display", "none")
 	}
@@ -369,10 +368,8 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 	// inside one is inlinified instead (blink::StyleAdjuster::
 	// AdjustStyleForDisplay, core/css/resolver/style_adjuster.cc:789-806 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
-	// louis14: AdjustStyleForDisplay). `rp` is hidden by the flat
-	// hidden-elements rule (`base, basefont, datalist, head, link, meta,
-	// noembed, noframes, param, rp, script, style, template, title
-	// { display: none }`, :983-986), whatever its parent.
+	// louis14: AdjustStyleForDisplay). `rp` is hidden by the hidden-elements
+	// rule above, whatever its parent.
 	switch node.TagName {
 	case "ruby":
 		if _, ok := style.Get("display"); !ok {
@@ -417,8 +414,6 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 			// takes the initial value, inline.
 			stampInitialDisplay(style)
 		}
-	case "rp":
-		style.Set("display", "none")
 	}
 
 	// Form controls take no style, weight, size or language override from their
@@ -536,6 +531,9 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		style.Set("display", "table")
 		style.Set("border-collapse", "separate")
 		style.Set("border-spacing", "2px")
+		// `text-indent: initial` (html.css:248-254 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		style.Set("text-indent", "0")
 		// CSS Tables: table 'width' effectively specifies border-box width.
 		// Matches browser behavior where table width includes padding/border.
 		style.Set("box-sizing", "border-box")
@@ -924,7 +922,8 @@ type revertLayerResolver struct {
 	// starts holds the style at the start of each layer entered. The normal
 	// pass enters every layer first.
 	starts map[cascadeLayerKey]cascadeStart
-	// first is the start of the first layer entered, the origin; empty once
+	// first is the start of the first layer entered, the origin with the
+	// hidden attribute's hint; empty once
 	// that layer has it, or a style attribute was applied before any.
 	first cascadeStart
 	// deferred holds, under its storage key, each property that a declaration
@@ -1487,6 +1486,11 @@ func (r *styleResolver) collectDeclarations(node *html.Node, frame *styleScopeFr
 	// privacy. Mirrors Blink's StyleResolverState IsVisitedDependentProperty
 	// gating at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 	layers := newRevertLayerResolver(node, finalStyle, revertSnap)
+	// The hidden attribute's hint is over what `revert` goes to and under
+	// every layer.
+	if applyHiddenPresentationalHint(node, finalStyle) {
+		layers.first = layers.startHere()
+	}
 	var look authorLook
 	if html.IsTextButton(node) || html.IsTextField(node) {
 		look = make(authorLook)
@@ -3597,7 +3601,8 @@ func stampInitialDisplay(style *Style) {
 // a custom/unknown element (including the synthetic hooks WPT reference
 // pages use), or one html.css leaves at the initial display (bdo :1812, bdi
 // :1808, ins :1523, del/strike :1564, tt :1539, big :1556, nobr :1578; data,
-// font, acronym, picture, rb, rbc, rtc in no rule; core/html/resources/html.css @
+// font, acronym, picture, rb, rbc, rtc, source, track in no rule; html.css sets
+// `map { display: inline }`; core/html/resources/html.css @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) — takes inline rather than
 // louis14's block fallback (LOU-846). Synthetic "::marker"/"first-letter"
 // style nodes are handled by their own UA branches before this is consulted.
@@ -3613,15 +3618,15 @@ var knownHTMLElements = map[string]bool{
 	"header": true, "hgroup": true, "hr": true, "html": true, "i": true,
 	"iframe": true, "img": true, "input": true, "kbd": true,
 	"label": true, "legend": true, "li": true, "link": true, "listing": true,
-	"main": true, "map": true, "mark": true, "menu": true, "meta": true,
+	"main": true, "mark": true, "menu": true, "meta": true,
 	"meter": true, "nav": true, "noscript": true, "object": true, "ol": true,
 	"optgroup": true, "option": true, "output": true, "p": true, "pre": true, "progress": true, "q": true, "rp": true,
 	"rt": true, "ruby": true, "s": true, "samp": true, "script": true,
 	"section": true, "select": true, "slot": true, "small": true,
-	"source": true, "span": true, "strong": true, "style": true, "sub": true,
+	"span": true, "strong": true, "style": true, "sub": true,
 	"summary": true, "sup": true, "table": true, "tbody": true, "td": true,
 	"template": true, "textarea": true, "tfoot": true, "th": true,
-	"thead": true, "time": true, "title": true, "tr": true, "track": true, "u": true, "ul": true, "var": true, "video": true,
+	"thead": true, "time": true, "title": true, "tr": true, "u": true, "ul": true, "var": true, "video": true,
 	"wbr": true, "xmp": true,
 	// Obsolete-but-known HTML elements: these must NOT fall into the
 	// unknown-element inline default — e.g. <center> is block and <dir>
@@ -5664,6 +5669,34 @@ func unicodeBidiForDirAuto(node *html.Node) string {
 		}
 	}
 	return "isolate"
+}
+
+// applyHiddenPresentationalHint maps the hidden attribute of an HTML element:
+// display: none, or content-visibility: hidden for until-found
+// (HTMLElement::CollectStyleForPresentationAttribute,
+// core/html/html_element.cc:419-428 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A hidden <embed> keeps its box,
+// at no size (HTMLEmbedElement's override, core/html/html_embed_element.cc:
+// 81-93 @ same SHA). It reports whether node has the attribute. `revert`
+// passes over the hint, so it is applied after the snapshot `revert` goes to.
+func applyHiddenPresentationalHint(node *html.Node, style *Style) bool {
+	if !node.IsHTMLElement() {
+		return false
+	}
+	value, ok := node.GetAttribute("hidden")
+	if !ok {
+		return false
+	}
+	switch {
+	case node.TagName == "embed":
+		style.Set("width", "0px")
+		style.Set("height", "0px")
+	case asciiToLower(value) == "until-found":
+		style.Set("content-visibility", "hidden")
+	default:
+		style.Set("display", "none")
+	}
+	return true
 }
 
 // applyLanguagePresentationalHint maps the language attributes of an HTML or

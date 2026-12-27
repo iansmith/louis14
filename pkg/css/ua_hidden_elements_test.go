@@ -45,7 +45,10 @@ func TestHiddenAttribute(t *testing.T) {
 		{"universal selector", `<style>* { display: inline-block }</style><div id=t hidden>x</div>`, DisplayInlineBlock},
 		{"revert", `<div id=t hidden style="display:revert">x</div>`, DisplayBlock},
 		{"all revert", `<style>#t { all: revert }</style><div id=t hidden>x</div>`, DisplayBlock},
-		{"revert through var", `<div id=t hidden style="--d:revert; display:var(--d)">x</div>`, DisplayBlock},
+		{"revert through var", `<div id=t hidden style="display:var(--m, revert)">x</div>`, DisplayBlock},
+		{"revert-layer through var", `<div id=t hidden style="display:var(--m, revert-layer)">x</div>`, DisplayNone},
+		// The custom property reverts itself here, so display is unset.
+		{"var of a reverted custom property", `<div id=t hidden style="--d:revert; display:var(--d)">x</div>`, DisplayInline},
 		{"revert of a span", `<span id=t hidden style="display:revert">x</span>`, DisplayInline},
 		{"revert-layer in a sheet", `<style>#t { display: revert-layer }</style><div id=t hidden>x</div>`, DisplayNone},
 		{"revert-layer in the style attribute", `<div id=t hidden style="display:revert-layer">x</div>`, DisplayNone},

@@ -157,8 +157,10 @@ func collectTextRuns(root *Node) (runs []textRun, corpus string) {
 // NonRenderedTextContainerTag reports whether tag names an element whose
 // ENTIRE subtree must be excluded from FindTextFragmentMatches's search
 // corpus — mirrors Blink's TextIterator, which by default only visits
-// nodes that have an associated LayoutObject; head/style/script/title/
-// meta/link/base never get one (UA `display: none`), nor does noscript,
+// nodes that have an associated LayoutObject. The elements of html.css's
+// hidden-elements rule never get one (UA `display: none`,
+// core/html/resources/html.css:1070-1074 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), nor does noscript,
 // scripting being on (HTMLNoScriptElement::LayoutObjectIsNeeded, which no
 // author `display` overrides; here it is the same overridable UA default
 // as the others), so their text
@@ -179,7 +181,9 @@ func collectTextRuns(root *Node) (runs []textRun, corpus string) {
 // pkg/html would cycle.
 func NonRenderedTextContainerTag(tag string) bool {
 	switch tag {
-	case "head", "style", "script", "meta", "title", "link", "base", "noscript":
+	case "area", "base", "basefont", "datalist", "head", "link", "meta", "noembed",
+		"noframes", "param", "rp", "script", "style", "template", "title",
+		"noscript":
 		return true
 	}
 	return false
