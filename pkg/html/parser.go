@@ -1155,14 +1155,14 @@ func (p *Parser) popUntil(marker func(*Node) bool) {
 }
 
 // inScopeCommon mirrors HTMLElementStack's InScopeCommon template
-// (html_element_stack.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the
-// index of the topmost open element named one of tags, searching down to the
-// first element satisfying marker (inclusive), or -1.
+// (html_element_stack.cc:420-454 @ feb46ee808abee961e9321277b70b55697d3f8ad):
+// the index of the topmost open HTML element named one of tags, searching down
+// to the first element satisfying marker (inclusive), or -1.
 func (p *Parser) inScopeCommon(marker func(*Node) bool, tags ...string) int {
 	for i := len(p.stack) - 1; i >= 1; i-- {
 		n := p.stack[i]
 		for _, t := range tags {
-			if n.TagName == t {
+			if n.HasHTMLTagName(t) {
 				return i
 			}
 		}
@@ -1436,7 +1436,7 @@ func (p *Parser) processEndTagInTableScope(tags ...string) bool {
 // ProcessColgroupEndTagForInColumnGroup, html_tree_builder.cc:1312-1323 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (p *Parser) processColgroupEndTagForInColumnGroup() bool {
-	if p.currentParent().TagName != "colgroup" {
+	if !p.currentParent().HasHTMLTagName("colgroup") {
 		return false
 	}
 	p.pop()
@@ -1458,7 +1458,7 @@ func (p *Parser) takesOnlyWhiteSpace() bool {
 	case inFramesetMode:
 		return true
 	case inColumnGroupMode:
-		return p.currentParent().TagName != "colgroup"
+		return !p.currentParent().HasHTMLTagName("colgroup")
 	}
 	return false
 }
@@ -1594,13 +1594,9 @@ func isScopeMarker(n *Node) bool {
 // inScope ports blink::HTMLElementStack::InScope
 // (third_party/blink/renderer/core/html/parser/html_element_stack.cc:476-478
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): whether an HTML element
-// named tag is open with no scope marker above it. InScopeCommon (:419-431)
-// matches HTML-namespace elements only; louis14's inScopeCommon matches by
-// name alone because closeTag also uses it for foreign end tags, so the
-// namespace is checked here.
+// named tag is open with no scope marker above it.
 func (p *Parser) inScope(tag string) bool {
-	i := p.inScopeCommon(isScopeMarker, tag)
-	return i >= 0 && p.stack[i].NamespaceURI() == XHTMLNamespaceURI
+	return p.inScopeCommon(isScopeMarker, tag) >= 0
 }
 
 // autoCloseP closes an open <p> element if one is on the stack

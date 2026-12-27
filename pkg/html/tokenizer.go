@@ -489,9 +489,9 @@ func (t *Tokenizer) skipTo(target byte) error {
 }
 
 // ReadRawUntil reads the content of a raw text or RCDATA element (<script>,
-// <style>, <title>, <noscript>), where '<' starts no tag, up to its end tag,
-// and consumes the end tag: `</endTag` in any case, followed by white
-// space, `/` or `>`, through the next `>`. That is the tokenizer's
+// <style>, <title>, <noscript>, <noframes>), where '<' starts no tag, up to
+// its end tag, and consumes the end tag: `</endTag` in any case, followed by
+// white space, `/` or `>`, through the next `>`. That is the tokenizer's
 // "appropriate end tag" (HTML §13.2.5.11-13.2.5.17; HTMLTokenizer's RCDATA
 // / RAWTEXT / script-data end tag name states, core/html/parser/
 // html_tokenizer.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b — the file
