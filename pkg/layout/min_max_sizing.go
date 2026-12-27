@@ -1717,7 +1717,9 @@ func measureBlockMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constra
 
 		// Any other child ends the open float row
 		// (block_layout_algorithm.cc:540-545 @
-		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		// feb46ee808abee961e9321277b70b55697d3f8ad). Not ported: before that, a
+		// new formatting context goes beside the floats (child_is_new_fc,
+		// :499-524), so with one this max-content size is too small.
 		flushFloatRowForClear(css.ClearBoth, &floatStartMaxSum, &floatEndMaxSum, &result.MaxContent)
 		result.MaxContent = math.Max(result.MaxContent, childMax)
 	}
