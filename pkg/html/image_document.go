@@ -3,6 +3,9 @@ package html
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/charmap"
 
 	"louis14/pkg/network/mime"
 	urlpkg "louis14/pkg/url"
@@ -128,7 +131,19 @@ func imageDocumentFileName(url string) string {
 	if name == "" {
 		return urlpkg.NewKURL(url).Host()
 	}
-	return stdnet.LenientPercentDecode(name)
+	return utf8OrIsomorphic(stdnet.LenientPercentDecode(name))
+}
+
+// utf8OrIsomorphic returns s if it is UTF-8, else the string whose code points
+// are the bytes of s (DecodeUrlEscapeSequences with kUtf8OrIsomorphic,
+// url/url_util.cc:833 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func utf8OrIsomorphic(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	// Every byte has a code point, so there is no error to report.
+	latin1, _ := charmap.ISO8859_1.NewDecoder().String(s)
+	return latin1
 }
 
 func withoutQueryAndFragment(url string) string {
