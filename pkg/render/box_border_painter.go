@@ -75,7 +75,8 @@ func newBorderEdge(width int, color css.Color, style css.BorderStyle, isPresent 
 }
 
 // effectiveBorderStyle paints a double border narrower than 3px, and a ridge
-// or groove of 1px, as solid (BorderEdge::EffectiveStyle, border_edge.cc:23-30).
+// or groove of 1px, as solid (BorderEdge::EffectiveStyle, border_edge.cc:23-30
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func effectiveBorderStyle(style css.BorderStyle, width int) css.BorderStyle {
 	if style == css.BorderStyleDouble && width < 3 || borderStyleIsRidgeOrGroove(style) && width <= 1 {
 		return css.BorderStyleSolid
@@ -184,7 +185,8 @@ func borderStyleFillsBorderArea(style css.BorderStyle) bool {
 	return style != css.BorderStyleDotted && style != css.BorderStyleDashed && style != css.BorderStyleDouble
 }
 
-// borderStyleHasInnerDetail (box_border_painter.cc:69-72).
+// borderStyleHasInnerDetail (box_border_painter.cc:69-72 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func borderStyleHasInnerDetail(style css.BorderStyle) bool {
 	return borderStyleIsRidgeOrGroove(style) || style == css.BorderStyleDouble
 }
@@ -202,7 +204,8 @@ func borderStyleIsDottedOrDashed(style css.BorderStyle) bool {
 
 // borderStyleHasUnmatchedColorsAtCorner reports whether a three-dimensional
 // style lights one of two adjacent sides and darkens the other: they match at
-// the top/left and bottom/right corners only (box_border_painter.cc:81-97).
+// the top/left and bottom/right corners only (box_border_painter.cc:81-97 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func borderStyleHasUnmatchedColorsAtCorner(style css.BorderStyle, side, adjacentSide BoxSide) bool {
 	if !borderStyleIsRidgeOrGroove(style) && style != css.BorderStyleInset && style != css.BorderStyleOutset {
 		return false
@@ -227,7 +230,8 @@ func willOverdraw(side BoxSide, style css.BorderStyle, completed borderEdgeFlags
 	return borderStyleFillsBorderArea(style)
 }
 
-// borderStylesRequireMiter (box_border_painter.cc:117-135).
+// borderStylesRequireMiter (box_border_painter.cc:117-135 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func borderStylesRequireMiter(side, adjacentSide BoxSide, style, adjacentStyle css.BorderStyle) bool {
 	if style == css.BorderStyleDouble || borderStyleHasInnerDetail(adjacentStyle) {
 		return true
@@ -1248,8 +1252,9 @@ func (r *Renderer) drawDoubleBoxSide(x1, y1, x2, y2, length int, side BoxSide, c
 }
 
 // drawRidgeOrGrooveBoxSide paints a straight ridge or groove side as an
-// inset and an outset half, the outer one taking an odd pixel, each mitered
-// toward the adjacent sides when they are given (DrawRidgeOrGrooveBoxSide,
+// inset and an outset half, each mitered toward the adjacent sides when they
+// are given. An odd pixel goes to the outer half of a top or left side and
+// the inner half of a bottom or right one (DrawRidgeOrGrooveBoxSide,
 // box_border_painter.cc:773-843 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *Renderer) drawRidgeOrGrooveBoxSide(x1, y1, x2, y2 int, side BoxSide, c css.Color, style css.BorderStyle, adj1, adj2 int) {
 	outer, inner := ridgeOrGrooveHalves(style)

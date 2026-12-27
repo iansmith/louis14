@@ -153,8 +153,8 @@ func TableBordersBorderWidth(style *css.Style, side TableBordersEdgeSide) float6
 }
 
 // TableBordersBorderStyle mirrors the static TableBorders::BorderStyle
-// (table_borders.h:115-138): the source side's border style through
-// ComputedStyle::CollapsedBorderStyle.
+// (table_borders.h:115-138 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the
+// source side's border style through ComputedStyle::CollapsedBorderStyle.
 func TableBordersBorderStyle(style *css.Style, side TableBordersEdgeSide) css.BorderStyle {
 	if style == nil || side == TableBordersEdgeSideDoNotFill {
 		return css.BorderStyleNone

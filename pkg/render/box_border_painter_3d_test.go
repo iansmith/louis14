@@ -186,8 +186,8 @@ func TestBoxBorderPainter_InsetPaintsAsSolidSides(t *testing.T) {
 }
 
 // Straight sides, on a 6x6 padding box. A groove or ridge one pixel wide
-// is solid (BorderEdge::EffectiveStyle); wider ones give the odd pixel to
-// the outer half (DrawRidgeOrGrooveBoxSide).
+// is solid (BorderEdge::EffectiveStyle); for the odd pixel of wider ones see
+// drawRidgeOrGrooveBoxSide.
 func TestBoxBorderPainter_Straight3DBorders(t *testing.T) {
 	inset1 := []string{
 		"DDDDDDD/",

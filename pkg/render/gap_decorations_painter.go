@@ -166,7 +166,8 @@ func (r *Renderer) paintGapDecorationsForDirection(layer *PaintLayer, direction 
 	if layer.ColumnRuleStyle == "none" || layer.ColumnRuleStyle == "hidden" || ruleThickness <= 0 {
 		return
 	}
-	// Rules take the collapsing model's styles (gap_decorations_painter.cc:314).
+	// Rules take the collapsing model's styles
+	// (gap_decorations_painter.cc:313-314 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	ruleStyle := string(css.CollapsedBorderStyle(css.BorderStyle(layer.ColumnRuleStyle)))
 	isMain := gg.IsMainDirection(direction)
 	gapCount := len(gg.CrossGaps)
