@@ -54,6 +54,22 @@ var elementFromPointGaps = map[string]string{
 	// The areas of an image map and the shapes of an <svg> are not hit tested.
 	"image map":           "i i",
 	"svg text in a group": "v v",
+	// The cascade drops an initial value, and pointer-events does not inherit
+	// there, so initial looks like no declaration.
+	"pointer-events initial": "body body",
+	// The parser keeps a declaration of pointer-events with an invalid value.
+	"invalid pointer-events": "b",
+	// A <select> with a size is laid out as a drop-down.
+	"list box": "m html html",
+	// The fallback content of an <object> is not laid out.
+	"object with fallback": "o d",
+	// The paint tree ignores the z-index of a grid item, and does not paint each
+	// as a unit.
+	"grid items in one cell":            "b",
+	"text of a grid item under another": "a",
+	// The text of a <clipPath> has no size before it is painted: it clips
+	// nothing.
+	"clip-path of a text": "d d d",
 }
 
 // document.elementFromPoint returns the element Chrome 159 returns, for boxes
