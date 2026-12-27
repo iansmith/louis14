@@ -114,6 +114,9 @@ var elementFromPointGaps = map[string]string{
 	"block over a block-level meter":  "d d i",
 	// An image input without an image is a block with its alt text.
 	"block over an image input without an image": "d i i",
+	// Layout takes a replaced element or a form control with the display of a row
+	// or a row group for that part of a table, and gives it no size.
+	"input with display: table-row-group": "d d html html html",
 	// The resizer of a box is not laid out.
 	"resizer of a textarea under a block": "d d d",
 }

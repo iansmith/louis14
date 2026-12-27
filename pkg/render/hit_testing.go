@@ -905,12 +905,13 @@ func isHitInForeground(layer *PaintLayer) bool {
 // isBlockLevelControl reports whether layer is of a block-level form control
 // that is hit as a block: louis14 sizes it as a replaced element, and Blink lays
 // it out as a block. One on a line or in a flex or grid container is hit
-// atomically (PhysicalFragment::IsPaintedAtomically).
+// atomically (PhysicalFragment::IsPaintedAtomically, core/layout/
+// physical_fragment.h:290 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func isBlockLevelControl(layer *PaintLayer) bool {
-	node, parent := layer.Box.Node, layer.Box.Parent
-	if node == nil || !node.IsHTMLElement() || !html.IsSemiReplacedElementTag(node.TagName) {
+	if !isFormControl(layer.Box) || isInlineBlockControl(layer.Box) {
 		return false
 	}
+	node, parent := layer.Box.Node, layer.Box.Parent
 	if node.TagName == "input" {
 		switch html.InputTypeName(node) {
 		case "image": // a LayoutImage
@@ -920,6 +921,38 @@ func isBlockLevelControl(layer *PaintLayer) bool {
 		}
 	}
 	return parent != nil && !parent.IsLineBox && !isFlexOrGridContainer(parent.Style)
+}
+
+// isFormControl reports whether box is of a form control that louis14 sizes as a
+// replaced element.
+func isFormControl(box *layout.Box) bool {
+	return box.Node != nil && box.Node.IsHTMLElement() && html.IsSemiReplacedElementTag(box.Node.TagName)
+}
+
+// isInlineBlockControl reports whether box is of a form control with the display
+// of a part of a table, which Blink makes an inline-block if the theme draws the
+// control (LayoutTheme::AdjustStyle, core/layout/layout_theme.cc:290-308 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). layoutObjectDisplay of pkg/layout
+// does so only for a table column, by the test of isThemedFormControl there.
+func isInlineBlockControl(box *layout.Box) bool {
+	if !isFormControl(box) || box.Style == nil {
+		return false
+	}
+	switch box.Style.GetDisplay() {
+	case css.DisplayTableCell, css.DisplayTableRow, css.DisplayTableRowGroup,
+		css.DisplayTableHeaderGroup, css.DisplayTableFooterGroup, css.DisplayTableCaption:
+	default:
+		return false
+	}
+	if box.Node.TagName == "input" {
+		if t := html.InputTypeName(box.Node); t == "image" || t == "file" {
+			return false
+		}
+	}
+	return !slices.ContainsFunc([]string{"appearance", "-webkit-appearance"}, func(property string) bool {
+		value, _ := box.Style.Get(property)
+		return strings.EqualFold(value, "none")
+	})
 }
 
 // hitTestChildren hit tests layer's flow children, line boxes and floats.
@@ -1017,11 +1050,19 @@ func (h *hitTester) hitTestFlowChild(c *PaintLayer, phase hitTestPhase) *html.No
 }
 
 // hitsAsLayer reports whether the flow child c is hit as a whole. It is
-// paintsAsLayer but for a block-level form control whose overflow is not
-// visible: isAtomicInlineForPaint takes it for a replaced element and paints it
-// as a layer, and Blink paints and hits it in phases, as any block.
+// paintsAsLayer but for
+//   - a form control that Blink makes an inline-block, which is atomic;
+//   - a block-level form control, and the legend and the anonymous content box
+//     of a <fieldset>: isAtomicInlineForPaint may take them for a replaced
+//     element or a flex item, and Blink hits them in phases, as any block
+//     (HitTestBlockChildren, core/paint/box_fragment_painter.cc:2870 @
+//     a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func hitsAsLayer(c *PaintLayer) bool {
-	if isBlockLevelControl(c) {
+	if isInlineBlockControl(c.Box) {
+		return true
+	}
+	parent := c.Box.Parent
+	if isBlockLevelControl(c) || (parent != nil && parent.IsFieldsetContainer) {
 		return createsStackingContext(c.Box) || isOutOfFlowForPaint(c)
 	}
 	return paintsAsLayer(c)
@@ -1031,17 +1072,17 @@ func hitsAsLayer(c *PaintLayer) bool {
 // empty-cells hides is hidden for paint and not hit.
 func (h *hitTester) hitTestSelf(layer *PaintLayer) *html.Node {
 	box := layer.Box
-	// Table rows and row groups are never hit (box_fragment_painter.cc:2524-2530).
-	if layer.inlinePaintGroup != nil || layer.documentElementLayer != nil || layer.EmptyCellHide ||
-		isTableRow(box) || isTableRowGroup(box.Style) {
+	if layer.inlinePaintGroup != nil || layer.documentElementLayer != nil {
+		return nil
+	}
+	// Table rows and row groups are never hit (box_fragment_painter.cc:2524-2530),
+	// but a replaced element or a form control is no part of a table.
+	if (layer.EmptyCellHide || isTableRow(box) || isTableRowGroup(box.Style)) && !html.IsReplacedOrFormControl(box.Node) {
 		return nil
 	}
 	// The box's own rect is tested first, as few boxes are at the point.
 	location := &h.boxState(box).location
-	border := fragmentRect(box)
-	if box.IsColumnBox {
-		border = columnTextRect(box)
-	}
+	border := blockRectForHitTest(box)
 	rect := border
 	inline := isInlineItemOfLine(layer)
 	if inline {
@@ -1065,25 +1106,45 @@ func (h *hitTester) hitTestSelf(layer *PaintLayer) *html.Node {
 	return nodeForHitTest(box)
 }
 
+// blockRectForHitTest returns the border box that Blink tests for box.
+func blockRectForHitTest(box *layout.Box) geometry.PhysicalRect {
+	if box.IsColumnBox {
+		return columnTextRect(box)
+	}
+	return fragmentRect(box)
+}
+
 // columnTextRect returns the area of column that is hit. A column is not hit
 // itself (PhysicalFragment::IsInSelfHitTestingPhase, core/layout/
 // physical_fragment.h:355 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), but the
 // anonymous block that Blink puts around text in a multicol container is
 // (AllowsInlineChildren, core/layout/layout_block_flow.cc:82 @ the same).
 // Layout makes no such block and puts the line boxes in the column. The block
-// fills all columns but the last.
+// reaches the end of its last line, and also fills each column but the last
+// before a spanner or the end of the container.
 func columnTextRect(column *layout.Box) geometry.PhysicalRect {
 	lines := lineBoxes(column)
 	if len(lines) == 0 {
 		return geometry.PhysicalRect{}
 	}
-	rect := fragmentRect(column)
-	siblings := column.Parent.Children
-	next := slices.Index(siblings, column) + 1
-	if !slices.ContainsFunc(siblings[next:], func(b *layout.Box) bool { return b.IsColumnBox }) {
-		rect.Size.Height = fragmentRect(lines[len(lines)-1]).Bottom().Sub(rect.Offset.Top)
+	rect, lastLine := fragmentRect(column), fragmentRect(lines[len(lines)-1])
+	text := rect
+	switch wdm := layout.NewWritingDirectionMode(column.Parent.Style); {
+	case wdm.IsHorizontal():
+		text.Size.Height = lastLine.Bottom().Sub(rect.Offset.Top)
+	case wdm.IsFlippedBlocks():
+		text.Offset.Left = lastLine.Offset.Left
+		text.Size.Width = rect.Right().Sub(lastLine.Offset.Left)
+	default:
+		text.Size.Width = lastLine.Right().Sub(rect.Offset.Left)
 	}
-	return rect
+	siblings := column.Parent.Children
+	rest := siblings[slices.Index(siblings, column)+1:]
+	next := slices.IndexFunc(rest, func(b *layout.Box) bool { return !isOutOfFlow(b) })
+	if next >= 0 && rest[next].IsColumnBox {
+		return text.UniteEvenIfEmpty(rect)
+	}
+	return text
 }
 
 // isInlineItemOfLine reports whether layer is of a text or an inline box
@@ -1145,13 +1206,15 @@ func nodeForHitTest(box *layout.Box) *html.Node {
 }
 
 // isVisibleToHitTest reports whether layer's box is visible and takes pointer
-// events (ComputedStyle::VisibleToHitTesting).
+// events (ComputedStyle::VisibleToHitTesting, core/style/computed_style.h:2046 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (h *hitTester) isVisibleToHitTest(layer *PaintLayer) bool {
 	return layer.Visible && h.takesPointerEvents(nodeForHitTest(layer.Box))
 }
 
 // takesPointerEvents reports whether the used pointer-events of node is not
-// none (ComputedStyle::UsedPointerEvents): an inert element has none.
+// none (ComputedStyle::UsedPointerEvents, core/style/computed_style.h:1859 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): an inert element has none.
 func (h *hitTester) takesPointerEvents(node *html.Node) bool {
 	return !html.IsInert(node) && h.inheritedValue(node, "pointer-events") != "none"
 }
@@ -1265,7 +1328,7 @@ func (h *hitTester) hitTestLineBox(layer *PaintLayer, line *layout.Box) *html.No
 	// HitTestClippedOutByBorder (box_fragment_painter.cc:3196) puts the block's
 	// border box at the line box, so of a line box larger than its block only
 	// that much is hit.
-	border := geometry.PhysicalRect{Offset: rect.Offset, Size: fragmentRect(box).Size}
+	border := geometry.PhysicalRect{Offset: rect.Offset, Size: blockRectForHitTest(box).Size}
 	if !location.intersectsRounded(PixelSnappedContouredBorder(layer.BorderRadius, border)) ||
 		hasBorderRadius(layer) && !location.intersectsRounded(PixelSnappedContouredBorder(layer.BorderRadius, rect)) {
 		return nil
