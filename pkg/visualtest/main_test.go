@@ -10,10 +10,14 @@ import (
 )
 
 // TestMain runs the package's tests with text as wptrunner's Chrome draws it.
-// The feature NoFontAntialiasing is on there, so glyphs are not anti-aliased
+// wptrunner turns the feature NoFontAntialiasing on
+// (third_party/wpt_tools/wpt/tools/wptrunner/wptrunner/browsers/chrome.py:209 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), so glyphs are not anti-aliased
 // (FontPlatformData::CreateSkFont, platform/fonts/font_platform_data.cc:275-278 @
-// feb46ee808abee961e9321277b70b55697d3f8ad), and the monochrome hinting that goes
-// with that makes their advances whole pixels. We don't hint; turning subpixel
+// feb46ee808abee961e9321277b70b55697d3f8ad). For such glyphs Skia uses monochrome
+// hinting, and rounds the hinted advances to whole pixels
+// (src/ports/SkTypeface_fontations.cpp:410-418,600-606 @
+// 0426edc17189413179d678b2cb18ba27d97a364b). We don't hint; turning subpixel
 // positioning off makes them whole here.
 //
 // l14render-file -web-test-text draws a page the same way.
