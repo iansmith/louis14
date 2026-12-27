@@ -187,8 +187,8 @@ type LineBreaker struct {
 	// isScoring is whether scoreLineBreaker breaks these lines, which needs
 	// disableScoreLineBreak of them, and counts a line of only floats that its
 	// text-indent leaves no room beside as Blink does (endsAfterIndent). A text
-	// that collapses at the start of such a line has an empty result, for its
-	// candidates.
+	// that collapses at the start of such a line has an empty result, and one
+	// whose end is trimmed keeps its CanBreakAfter, for its candidates.
 	isScoring bool
 	// textIndent is the text-indent of the first formatted line, and
 	// hasFirstLineStyle whether it has a ::first-line style
@@ -1240,8 +1240,9 @@ func (lb *LineBreaker) breakLine(line *LineInfo) bool {
 		}
 		item := items[lb.currentItemIndex]
 		// The line ends before an item that is not trailable, still in this
-		// state (:1102-1105 @ a9f50e52, :1117-1120 @ feb46ee8).
-		if lb.state == lineBreakTrailing && !isTrailableItemType(item.Type) {
+		// state (:1102-1105 @ a9f50e52, :1117-1120 @ feb46ee8). A greedy line that
+		// is broken again has all of the items that it had.
+		if lb.state == lineBreakTrailing && !isTrailableItemType(item.Type) && !(lb.breakAt != nil && lb.breakAt.isGreedy) {
 			break
 		}
 
@@ -3021,6 +3022,11 @@ func (lb *LineBreaker) isEmptyResult(r *InlineItemResult) bool {
 	return false
 }
 
+// isEmptyItem is isEmptyResult for the part of an item before textEnd.
+func (lb *LineBreaker) isEmptyItem(item *InlineItem, textEnd int) bool {
+	return lb.isEmptyResult(&InlineItemResult{Item: item, TextStart: item.StartOffset, TextEnd: textEnd})
+}
+
 // isPastNonEmptyItem reports whether an item before the place the line breaker
 // is at makes a line box: a line before it is not empty
 // (LineInfo::IsEmptyLine, core/layout/inline/line_info.h:84 @ a9f50e52 and
@@ -3034,7 +3040,7 @@ func (lb *LineBreaker) isPastNonEmptyItem() bool {
 			}
 			end = lb.currentTextOffset
 		}
-		if !lb.isEmptyResult(&InlineItemResult{Item: item, TextStart: item.StartOffset, TextEnd: end}) {
+		if !lb.isEmptyItem(item, end) {
 			return true
 		}
 	}
@@ -3219,8 +3225,9 @@ func (lb *LineBreaker) trimResultText(line *LineInfo, i, end int) {
 	// :4105-4112 @ feb46ee8), and sets no can_break_after where it removes the
 	// trailing space (RemoveTrailingCollapsibleSpace, :2564-2613 @ a9f50e52,
 	// :2600-2649 @ feb46ee8). A ruby base line's results are its own
-	// breaker's, whose items they index: lb sets no flag of theirs.
-	if !line.IsRubyBase && i < lb.known.breaksEnd {
+	// breaker's, whose items they index: lb sets no flag of theirs. A line that is
+	// scored keeps the flag as Blink does, which ends its candidate there.
+	if !line.IsRubyBase && !lb.isScoring && i < lb.known.breaksEnd {
 		r.CanBreakAfter = lb.canBreakAfterOf(line, i)
 	}
 }

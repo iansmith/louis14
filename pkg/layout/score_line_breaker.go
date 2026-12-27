@@ -73,7 +73,7 @@ func (s scoreLineBreaker) balanceBreakPoints() (points []lineBreakPoint, areGree
 		// A line after one of only floats is past the first line for the breaker
 		// that broke both (PrepareNextLine, inline/line_breaker.cc:836-839 @ feb46ee8).
 		lb.setLineOpportunity(width, len(lines) == 0)
-		line := brokenLine{textIndent: lb.appliedTextIndent}
+		line := brokenLine{width: width, textIndent: lb.appliedTextIndent}
 		if !lb.NextLine(&line.LineInfo) {
 			break
 		}
@@ -98,36 +98,40 @@ func (s scoreLineBreaker) balanceBreakPoints() (points []lineBreakPoint, areGree
 	return points, false
 }
 
-// brokenLine is a line that was broken greedily, with the text-indent on it and
-// where the next one starts.
+// brokenLine is a line that was broken greedily, with the inline size it was
+// broken for, the text-indent on it and where the next one starts.
 type brokenLine struct {
 	LineInfo
-	textIndent float64
-	next       InlineItemTextIndex
+	width, textIndent float64
+	next              InlineItemTextIndex
+}
+
+// breakPoint returns the point that breaks the line again as it is.
+func (l *brokenLine) breakPoint() lineBreakPoint {
+	point := lineBreakPoint{offset: l.next, end: l.next, isGreedy: true, greedyWidth: l.width, overflows: l.HasOverflow}
+	for _, r := range slices.Backward(l.Results) {
+		if isNonVisibleInlineItem(r.Item) {
+			continue
+		}
+		if r.Item.Type == InlineItemText {
+			point.end = InlineItemTextIndex{r.ItemIndex, r.TextEnd}
+			point.hyphenated = r.hyphen.added
+		}
+		break
+	}
+	return point
 }
 
 // greedyBreakPoints returns the ends of the greedy lines that are used although
-// they are not scored, up to one that overflows. Blink keeps them
-// (ScoreLineBreakContext::GetLineInfoList; LineInfoList::Get, core/layout/inline/
-// line_info_list.h:93-110 @ feb46ee8), and they need not be those of the layout where
-// their widths are estimates.
+// they are not scored, up to and including one that overflows. Blink keeps them
+// (ScoreLineBreakContext::GetLineInfoList), and they need not be those of the
+// layout where their widths are estimates.
 func (s scoreLineBreaker) greedyBreakPoints(lines []brokenLine) (points []lineBreakPoint) {
-	if s.lineWidths.numExcludedLines == 0 {
-		return nil
-	}
 	for i := range lines {
+		points = append(points, lines[i].breakPoint())
 		if lines[i].HasOverflow {
 			break
 		}
-		point := lineBreakPoint{offset: lines[i].next, end: lines[i].next, isGreedy: true}
-		for _, r := range slices.Backward(lines[i].Results) {
-			if r.Item.Type == InlineItemText {
-				point.end = InlineItemTextIndex{r.ItemIndex, r.TextEnd}
-				point.hyphenated = r.hyphen.added
-				break
-			}
-		}
-		points = append(points, point)
 	}
 	return points
 }
@@ -160,7 +164,7 @@ func (s scoreLineBreaker) optimize(lb *LineBreaker, lines []brokenLine) []lineBr
 		if data.placeInBlinkItems(points[i].offset) != data.placeInBlinkItems(lines[i].next) {
 			break
 		}
-		points[i].offset, points[i].isGreedy = lines[i].next, true
+		points[i] = lines[i].breakPoint()
 	}
 	return points
 }

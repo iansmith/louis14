@@ -101,7 +101,7 @@ func uniformLineHeight(lb *LineBreaker) (lineHeight float64, ok bool) {
 		case InlineItemAtomicInline, InlineItemBlockInInline:
 			return 0, false
 		}
-		isEmptySoFar = isEmptySoFar && lb.isEmptyResult(&InlineItemResult{Item: item, TextStart: item.StartOffset, TextEnd: item.EndOffset})
+		isEmptySoFar = isEmptySoFar && lb.isEmptyItem(item, item.EndOffset)
 	}
 	return lineBox.LineHeight(), true
 }
