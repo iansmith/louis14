@@ -35,7 +35,8 @@ import (
 // line-box top. See LOU-161 findings.md "Ruby annotation Y-positioning
 // bug" section.
 //
-// lineBox is the line box the base's atomic inlines are aligned in. A side is
+// lineBox is the line box the base's atomic inlines are aligned in
+// (rubyBaseAtomicInlineBlockOffset). A side is
 // negative if all items end short of the baseline there, and negative infinity
 // if there are none (logicalRubyColumnBuilder.baseEmHeight). The result's
 // hasHeight reports whether any item has an em height at all, which

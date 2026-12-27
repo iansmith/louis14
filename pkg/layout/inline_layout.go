@@ -3617,8 +3617,8 @@ func (s *InlineLayoutStateStack) textMetricsWithUsedFonts(style *css.Style, used
 // annotations (LineInfo::ComputeTotalBlockSize, inline/line_info.cc:536-544 @
 // a9f50e52, :525-533 @ feb46ee8). It returns where the ruby lines are, and the
 // line box before it grew: Blink's line_box_metrics, which ruby lines are
-// placed against and the atomic inlines of a ruby base are aligned in (see
-// rubyLineBoxMetrics).
+// placed against and the atomic inlines of a ruby base are aligned in
+// (rubyBaseAtomicInlineBlockOffset).
 func growLineForAnnotations(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, quirk *lineHeightQuirk, baselineShifts lineBaselineShifts, maxAscent, maxDescent *float64) (rbpc RubyBlockPositionCalculator, lineBox rubyLineBoxMetrics) {
 	lineBox = rubyLineBoxMetrics{ascent: *maxAscent, descent: *maxDescent}
 
