@@ -434,6 +434,54 @@ func TestHighlightRangeRect_TabDecorations(t *testing.T) {
 	}
 }
 
+// Only the ::selection background is as high as the line, and only it covers
+// a selected soft line break: every other highlight's is its characters' part
+// of the text fragment's own rect, on a selected line too
+// (HighlightPainter::PaintHighlightOverlays asks
+// ComputeBackgroundRectForSelection for the selection layer and
+// ComputeBackgroundRect, FragmentItem::LocalRect, for the others,
+// core/paint/highlight_painter.cc:901-905 and :850-861 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :885-889 and :829-845 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The numbers are Chrome 159's.
+func TestHighlightRangeRect_OnlySelectionIsAsHighAsTheLine(t *testing.T) {
+	for _, tt := range []struct {
+		name, divRules, text string
+		start, end           int
+		highlight, selection image.Rectangle
+	}{
+		{"line higher than the text", "line-height: 40px", "XXXX", 1, 3,
+			image.Rect(20, 10, 60, 30), image.Rect(20, 0, 60, 40)},
+		{"line lower than the text", "margin-top: 10px; line-height: 10px", "XXXX", 1, 3,
+			image.Rect(20, 5, 60, 25), image.Rect(20, 5, 60, 25)},
+		{"vertical line wider than the text", "line-height: 40px; writing-mode: vertical-lr", "XXXX", 1, 3,
+			image.Rect(10, 20, 30, 60), image.Rect(0, 20, 40, 60)},
+		{"soft line break", "line-height: 20px; width: 100px", "XXX XXX", 0, 7,
+			image.Rect(0, 0, 60, 40), image.Rect(0, 0, 80, 40)},
+	} {
+		for _, kind := range highlightKinds {
+			t.Run(tt.name+"/"+kind, func(t *testing.T) {
+				doc := render.ParsePage(t, `<!DOCTYPE html><style>
+	body { margin: 0 }
+	div { font: 20px Ahem; `+tt.divRules+` }
+	div::selection { background-color: transparent; color: transparent }
+	div::`+kind+` { background-color: lime; color: transparent }
+</style><div id="d">`+tt.text+`</div>`)
+				node := doc.Root.ElementByID("d").Children[0]
+				highlightRange(doc, "selection", node, tt.start, tt.end)
+				highlightRange(doc, kind, node, tt.start, tt.end)
+				img, _ := render.RenderDocument(t, doc, 100, 100, render.WithEditingState())
+				want := tt.highlight
+				if kind == "selection" {
+					want = tt.selection
+				}
+				if got := pixelBounds(img, func(p color.RGBA) bool { return p == inlineLayerLime }); got != want {
+					t.Errorf("the background is %v, want %v", got, want)
+				}
+			})
+		}
+	}
+}
+
 // highlightTextPage renders text in a div at the page's origin, in the
 // font family, with [start, end) of it under the highlight kind, which
 // paints a lime background and the given text color. It returns the image
