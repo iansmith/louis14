@@ -921,14 +921,24 @@ func (ctx *domContext) hidesContents(boxes map[*html.Node]*layout.Box, element *
 	return true
 }
 
-// innerEditorCaretRect is the caret at the start of the inner editor of an
-// <input> whose box is box, at whole pixels: in the middle of the content box,
-// as tall as the font, and 1px wide (LocalFrameView::BarCaretWidth). louis14
-// lays out no text in an <input>, so it is the caret of an empty line. Mirrors
-// LayoutBoxModelObject::
+// innerEditorCaretRect is the caret at the start of the text field whose box is
+// box, at whole pixels: before its text, or without one in the middle of the
+// content box, where its line would be, as tall as the font. It is 1px wide
+// (LocalFrameView::BarCaretWidth). Mirrors LayoutBoxModelObject::
 // LocalCaretRectForEmptyElement (core/layout/layout_box_model_object.cc:
-// 849-965).
+// 849-965). Not ported: a selection that is not at the start of the text.
 func innerEditorCaretRect(box *layout.Box) geometry.RectF {
+	if editor := html.InnerEditor(box.Node); editor != nil && len(editor.Children) > 0 {
+		if text, _ := layout.ComputeInlineCaretPosition(box, editor.Children[0], 0); text != nil {
+			rect := geometry.NewRectF(text.X, text.Y, text.Width, text.Height)
+			size := layout.ToLogicalSize(layout.PhysicalSize{Width: text.Width, Height: text.Height}, layout.NewWritingDirectionMode(text.Style).WM)
+			var start layout.LogicalOffset
+			if layout.DirectionFromLevel(text.BidiLevel) == layout.DirectionRTL {
+				start.InlineOffset = size.InlineSize
+			}
+			return wholePixelRect(lineRelativeRect(rect, text.Style, start, layout.LogicalSize{InlineSize: 1, BlockSize: size.BlockSize}))
+		}
+	}
 	content, style := contentBoxRect(box), box.Style
 	size := layout.ToLogicalSize(layout.PhysicalSize{Width: content.Width(), Height: content.Height()}, layout.NewWritingDirectionMode(style).WM)
 	caret := layout.LogicalSize{InlineSize: 1, BlockSize: box.LayoutNode.DocumentElement().LayoutView().PrimaryFontHeight(style)}
@@ -950,7 +960,12 @@ func innerEditorCaretRect(box *layout.Box) geometry.RectF {
 			offset = maxOffset
 		}
 	}
-	r := geometry.ToEnclosingRect(lineRelativeRect(content, style,
+	return wholePixelRect(lineRelativeRect(content, style,
 		layout.LogicalOffset{InlineOffset: offset, BlockOffset: (size.BlockSize - caret.BlockSize) / 2}, caret))
+}
+
+// wholePixelRect is the smallest rect at whole pixels around rect.
+func wholePixelRect(rect geometry.RectF) geometry.RectF {
+	r := geometry.ToEnclosingRect(rect)
 	return geometry.NewRectF(float64(r.Min.X), float64(r.Min.Y), float64(r.Dx()), float64(r.Dy()))
 }

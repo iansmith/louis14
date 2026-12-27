@@ -58,6 +58,9 @@ type typeface struct {
 	// xHeight and capHeight are OS/2's sxHeight and sCapHeight in font units,
 	// 0 when the table has none.
 	xHeight, capHeight int
+	// avgCharWidth is OS/2's xAvgCharWidth, and xMin and xMax are head's, in
+	// font units: Font.CharWidths. 0 without the table.
+	avgCharWidth, xMin, xMax int
 	// varied is the font at a variation position, for a typeface makeClone
 	// made; nil for any other.
 	varied *variedFace
@@ -133,6 +136,12 @@ func (t *typeface) parse(data []byte) {
 	t.typoAscender, t.typoDescender = typoAscenderAndDescender(os2)
 	t.italic = isItalicFace(head, os2)
 	t.xHeight, t.capHeight = os2XHeightAndCapHeight(os2)
+	if len(os2) >= os2XAvgCharWidthOffset+2 {
+		t.avgCharWidth = i16(os2, os2XAvgCharWidthOffset)
+	}
+	if len(head) >= headXMaxOffset+2 {
+		t.xMin, t.xMax = i16(head, headXMinOffset), i16(head, headXMaxOffset)
+	}
 	if t.axes = getVariationAxes(ld); len(t.axes) > 0 {
 		t.variable = newVariableFont(ld)
 		t.mvar, _, _ = tables.ParseMVAR(get(tagMVAR))
@@ -163,16 +172,19 @@ func newVariableFont(ld *opentype.Loader) (f *font.Font) {
 // ascender and descender, whichever table they came from (tt_apply_mvar,
 // src/truetype/ttgxvar.c:1732-1838 @
 // a5877f48fff8dd6cf8d53c505ce055499376aee2). The rest Blink reads from the
-// font's tables as they are: the vertical metrics (OpenTypeVerticalData) and
+// font's tables as they are: the vertical metrics (OpenTypeVerticalData),
 // OS/2's typographic ascender and descender
 // (SimpleFontData::TypoAscenderAndDescender, platform/fonts/
-// simple_font_data.cc:362-374 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// simple_font_data.cc:362-374 @ feb46ee808abee961e9321277b70b55697d3f8ad), and
+// the average character width and the font's bounds, which FreeType leaves as
+// they are too.
 func (t *typeface) makeClone(position []textshape.FontVariation) (clone *typeface) {
 	clone = &typeface{
 		vertical: t.vertical, upem: t.upem, ascender: t.ascender, descender: t.descender,
 		typoAscender: t.typoAscender, typoDescender: t.typoDescender,
 		glyphYMax: t.glyphYMax, loaded: t.loaded, italic: t.italic,
 		xHeight: t.xHeight, capHeight: t.capHeight,
+		avgCharWidth: t.avgCharWidth, xMin: t.xMin, xMax: t.xMax,
 	}
 	clone.once.Do(func() {}) // nothing to load
 	if t.variable == nil {
@@ -215,6 +227,14 @@ const (
 	mvarHorizontalDescender = 0x68647363
 	mvarXHeight             = 0x78686774
 	mvarCapHeight           = 0x63706874
+)
+
+// The offsets of the OS/2 table's xAvgCharWidth and of the head table's xMin
+// and xMax.
+const (
+	os2XAvgCharWidthOffset = 2
+	headXMinOffset         = 36
+	headXMaxOffset         = 40
 )
 
 // The offsets of the OS/2 table's sxHeight and sCapHeight, which a table of

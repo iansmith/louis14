@@ -28,35 +28,50 @@ func (d *Document) updateInputShadowTrees() {
 
 // updateInputShadowTree makes input's user-agent shadow tree a text with its
 // label when it is an input button (BaseButtonInputType::CreateShadowSubtree,
-// base_button_input_type.cc:56-60) and a slider when it is a range input
-// (createSliderShadowSubtree), and takes out what its type before had there
-// (InputTypeView::DestroyShadowSubtree, input_type_view.cc:171-174).
+// base_button_input_type.cc:56-60), a slider when it is a range input
+// (createSliderShadowSubtree) and an inner editor with its value when it is a
+// text field (TextFieldInputType::CreateShadowSubtree and UpdateView,
+// text_field_input_type.cc:471-517, 847-859 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and takes out what its type
+// before had there (InputTypeView::DestroyShadowSubtree, input_type_view.cc:
+// 171-174).
 func (d *Document) updateInputShadowTree(input *Node) {
-	isTextButton, isRange := IsTextButton(input), IsRangeInput(input)
-	if isTextButton || isRange {
+	isTextButton, isRange, isTextField := IsTextButton(input), IsRangeInput(input), IsTextField(input)
+	if isTextButton || isRange || isTextField {
 		d.EnsureUserAgentShadowRoot(input, SlotAssignmentModeNamed)
 	}
 	root := input.UserAgentShadowRoot()
 	if root == nil {
 		return
 	}
-	// Of the types only these two have a tree here: a text, and an element.
+	// Of the types only these three have a tree here.
 	var child *Node
 	if len(root.rootNode.Children) > 0 {
 		child = root.rootNode.Children[0]
 	}
-	if child != nil && !(isTextButton && child.Type == TextNode || isRange && child.Type == ElementNode) {
-		root.rootNode.RemoveChild(child)
+	if child != nil && !(isTextButton && child.Type == TextNode ||
+		isRange && child.Type == ElementNode && !isInnerEditorSubtree(child) ||
+		isTextField && isInnerEditorSubtree(child)) {
+		d.RemoveChildren(root.rootNode) // takes the selection out of an inner editor
 		child = nil
 	}
-	if child == nil && isRange {
-		root.rootNode.AddChild(createSliderShadowSubtree())
-	}
-	if isTextButton {
-		if child == nil {
+	if child == nil {
+		switch {
+		case isTextButton:
 			child = &Node{Type: TextNode}
-			root.rootNode.AddChild(child)
+		case isRange:
+			child = createSliderShadowSubtree()
+		case isTextField:
+			child = &Node{Type: ElementNode, TagName: "div"}
+		default:
+			return
 		}
+		root.rootNode.AddChild(child)
+	}
+	switch {
+	case isTextButton:
 		child.Text = ValueOrDefaultLabel(input)
+	case isTextField:
+		d.setInnerEditorValue(input, child, innerEditorValue(input))
 	}
 }

@@ -71,15 +71,14 @@ func (r *Renderer) updateFrameCaret() {
 // and the focused element contains it (FrameSelection::SelectionHasFocus).
 // Caret browsing is not supported.
 //
-// A position in a <textarea> shows its caret while the control itself is
+// A position in a text control shows its caret while the control itself is
 // focused (frame_selection.cc:753-756 @
 // feb46ee808abee961e9321277b70b55697d3f8ad), readonly included but not
 // disabled (EnclosingCaretNavigableTextControl, editing_utilities.cc:
-// 1910-1920 @ feb46ee808abee961e9321277b70b55697d3f8ad). Other text controls
-// do not render their value yet.
+// 1910-1920 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *Renderer) shouldShowCaret(sel *html.Range) bool {
 	if control := sel.TextControl; control != nil {
-		return control == r.focusedElement && control.HasHTMLTagName("textarea") &&
+		return control == r.focusedElement && html.IsTextControl(control) &&
 			html.SupportsFocus(control, false, false)
 	}
 	node := sel.StartContainer
@@ -292,8 +291,8 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 	return c
 }
 
-// caretInEmptyBlock returns the caret in an empty editable element or
-// <textarea>.
+// caretInEmptyBlock returns the caret in an empty editable element, <textarea>
+// or inner editor.
 // Mirrors LayoutBlock::LocalCaretRect → LocalCaretRectForEmptyElement
 // (core/layout/layout_block.cc:508-526, layout_box_model_object.cc:842-971
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), for a block without in-flow

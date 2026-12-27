@@ -16,9 +16,8 @@ func TestPopover(t *testing.T) {
 	runChrome159Scenario(t, "popover",
 		// getComputedStyle has the border box for the used width and height
 		// of any element, and nothing for the initial position and
-		// background-color or for the overflow of an <input>.
+		// background-color.
 		"0px 0px 293px", "14px 14px 293px",
-		"clip clip", " ",
 		"inline static", "inline ",
 		"rgba(0, 0, 0, 0)", "",
 		// The font size of a form control is 13.3333px, not 40px / 3.

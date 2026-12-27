@@ -1575,16 +1575,20 @@ func IsReplacedElementTag(tag string) bool {
 
 // IsReplacedElement reports whether the element n is laid out as a replaced
 // element: its tag is replaced (IsReplacedElementTag) and it is no <img>
-// showing fallback content, no input button and no range input. A fallback
-// <img> gets a LayoutBlockFlow rather than a LayoutImage (HTMLImageElement::
-// CreateLayoutObject, html_image_element.cc:517-543 @
+// showing fallback content, no input button, no range input and no text field.
+// A fallback <img> gets a LayoutBlockFlow rather than a LayoutImage
+// (HTMLImageElement::CreateLayoutObject, html_image_element.cc:517-543 @
 // d4ecdfed88f962439247c2ad36b8fe47805b1520), so it is an ordinary block
 // container holding its alt text. An <input> of type button, submit or reset
 // (IsTextButton) gets a LayoutBlockFlow holding its label
 // (BaseButtonInputType::CreateLayoutObject, core/html/forms/
 // base_button_input_type.cc:86-89), and one of type range a LayoutFlexibleBox
 // holding its slider (RangeInputType::CreateLayoutObject, range_input_type.cc:
-// 293-296, both @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// 293-296, both @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A text field
+// (IsTextField) gets a LayoutTextControlSingleLine, a LayoutBlockFlow holding
+// its inner editor (TextFieldInputType::CreateLayoutObject,
+// text_field_input_type.cc:455-458 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 //
 // An HTML <audio> is replaced too (a LayoutMedia). Outside HTML only the SVG
 // <svg> is replaced (LayoutSVGRoot): an SVG or MathML element named img is no
@@ -1595,7 +1599,7 @@ func IsReplacedElement(n *Node) bool {
 	}
 	return (IsReplacedElementTag(n.TagName) || n.TagName == "audio") &&
 		!(n.TagName == "img" && n.LayoutDisposition == LayoutDispositionFallbackContent) &&
-		!IsTextButton(n) && !IsRangeInput(n)
+		!IsTextButton(n) && !IsRangeInput(n) && !IsTextField(n)
 }
 
 // NeverScrolls reports whether n's box is no scroll container whatever its
@@ -1711,10 +1715,10 @@ func IsSemiReplacedElementTag(tag string) bool {
 // IsReplacedOrFormControl reports whether n is a replaced element or a
 // semi-replaced form control. Either kind is an atomic inline-level box
 // whatever its display, never stretches an auto inline-size in a block
-// container, and establishes a new formatting context. <button> is the one
-// form control louis14 does not also lay out as replaced (it is a
+// container, and establishes a new formatting context. A <button> (a
 // LayoutBlockFlow, html_button_element.cc:59-74 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), an input button, a range input and
+// a text field are the form controls louis14 does not also lay out as replaced.
 func IsReplacedOrFormControl(n *Node) bool {
 	return n != nil && n.Type == ElementNode && (IsReplacedElement(n) || IsSemiReplacedElementTag(n.TagName))
 }

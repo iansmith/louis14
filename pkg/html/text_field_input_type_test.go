@@ -14,9 +14,10 @@ func innerEditorOfTest(t *testing.T, input *Node) *Node {
 }
 
 // The inner editor holds the value as the type sanitizes it (SanitizeValue of
-// TextFieldInputType, core/html/forms/text_field_input_type.cc:645-655;
-// NumberInputType, number_input_type.cc:367-373; EmailInputType,
-// email_input_type.cc:284-294; URLInputType, url_input_type.cc:59-62, all @
+// TextFieldInputType, core/html/forms/text_field_input_type.cc:645-655, and
+// NumberInputType, number_input_type.cc:367-373, both @
+// feb46ee808abee961e9321277b70b55697d3f8ad; EmailInputType,
+// email_input_type.cc:284-294, and URLInputType, url_input_type.cc:59-62, both @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and nothing when that is empty.
 func TestInnerEditorValue(t *testing.T) {
 	for _, tc := range []struct{ kind, value, want string }{
@@ -62,8 +63,8 @@ func TestInnerEditorValue(t *testing.T) {
 
 // select() selects the content of the inner editor, which it may be the first
 // to need. A new value puts the selection in the field at its end
-// (TextFieldSelectionBehavior::kSetSelectionToEnd, text_field_input_type.cc @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the same value leaves it alone.
+// (TextFieldSelectionBehavior::kSetSelectionToEnd, text_field_input_type.cc:
+// 209-212 @ feb46ee808abee961e9321277b70b55697d3f8ad); the same value leaves it alone.
 func TestSelectionInTextField(t *testing.T) {
 	doc := editingTestDoc(t, `<input id=in value=abc><input id=empty>`)
 	in, empty := doc.Root.ElementByID("in"), doc.Root.ElementByID("empty")

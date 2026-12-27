@@ -66,7 +66,7 @@ func TestTextFieldBox(t *testing.T) {
 		{attributes: "size=5", style: "width:100%", before: "xx", want: "0,25 408x26", after: "0,53 20x20"},
 		{attributes: "size=5", style: "width:max-content", before: "xx", want: "40,0 108x26", after: "148,3 20x20"},
 		{attributes: "size=5", style: "width:fit-content", before: "xx", want: "40,0 108x26", after: "148,3 20x20"},
-		{attributes: "size=5", style: "width:stretch", before: "xx", want: "0,25 400x26", after: "0,53 20x20"},
+		{attributes: "size=5", style: "width:stretch;box-sizing:border-box", before: "xx", want: "0,25 400x26", after: "0,53 20x20"},
 		{attributes: "size=5", style: "align-content:end;height:80px", before: "xx", want: "40,0 108x86", after: "148,33 20x20"},
 		{attributes: "size=5", style: "align-content:start;height:80px", before: "xx", want: "40,0 108x86", after: "148,33 20x20"},
 		{attributes: "size=5", style: "aspect-ratio:2", before: "xx", want: "40,0 108x56", after: "148,18 20x20"},
@@ -252,8 +252,10 @@ func TestTextFieldTextPlacement(t *testing.T) {
 // and by the width of its "0" when the font's average is not to be used
 // (LayoutTextControl::HasValidAvgCharWidth, core/layout/forms/
 // layout_text_control.cc:95-190 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-// The widths are Chrome 159's, of the content with size=20 and size=1.
+// The widths are Chrome 159's, of the content with size=20 and size=1. A
+// variable font has the same ones wherever its axes are.
 func TestTextFieldWidthByFont(t *testing.T) {
+	faces := fontFaceRule("DejaVu Sans", "DejaVuSans.ttf", "") + fontFaceRule("Noto Serif", notoSerifVF, "")
 	for _, tc := range []struct {
 		family, size string
 		twenty, one  float64
@@ -263,12 +265,14 @@ func TestTextFieldWidthByFont(t *testing.T) {
 		{"Liberation Serif", "13.3333px", 164, 24}, {"Liberation Serif", "20px", 245, 36}, {"Liberation Serif", "10px", 123, 18},
 		{"Liberation Mono", "13.3333px", 168, 16}, {"Liberation Mono", "16px", 210, 20}, {"Liberation Mono", "20px", 253, 24},
 		{"DejaVu Sans", "13.3333px", 171, 38}, {"DejaVu Sans", "16px", 200, 45}, {"DejaVu Sans", "10px", 125, 28},
+		{"Noto Serif", "13.3333px", 199, 47}, {"Noto Serif", "20px", 298, 70},
+		{"Noto Serif", "20px;font-variation-settings:'wdth' 62.5", 298, 70}, {"Noto Serif", "20px;font-variation-settings:'wght' 900", 298, 70},
 	} {
 		t.Run(tc.family+" "+tc.size, func(t *testing.T) {
-			style := `style="padding:0;border:0;font:` + tc.size + ` '` + tc.family + `'"`
-			fl := layoutFallbackHTML(t, inputButtonPage("width:2000px", `<input id=twenty `+style+`><input id=one size=1 `+style+`>`), nil)
+			style := `style="padding:0;border:0;font-family:'` + tc.family + `';font-size:` + tc.size + `"`
+			root := layoutWithFontFaces(t, faces, inputButtonPage("width:2000px", `<input id=twenty `+style+`><input id=one size=1 `+style+`>`))
 			for id, want := range map[string]float64{"twenty": tc.twenty, "one": tc.one} {
-				if got := findBox(fl.root, byID(id)).Width; got != want {
+				if got := findBoxByID(root, id).Width; got != want {
 					t.Errorf("%s: the field is %v wide, Chrome 159 has %v", id, got, want)
 				}
 			}

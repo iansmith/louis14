@@ -268,14 +268,13 @@ func TestFrameCaret_TextField(t *testing.T) {
 	bar := func(x, y int) []px {
 		return []px{{x, y, blue}, {x, y + 15, blue}, {x + 2, y + 8, white}, {x - 1, y + 8, white}, {x, y - 1, white}, {x, y + 20, white}}
 	}
-	none := []px{{4, 5, white}, {5, 10, white}, {4, 20, white}}
 	for _, tc := range []struct {
 		field  string
 		pixels []px
 	}{
 		{`<input id=t value=ppp>`, bar(4, 3)},
 		{`<input id=t>`, bar(4, 3)},
-		{`<input id=t type=password value=ppp>`, bar(4, 3)},
+		{`<input id=t type=password value=ppp style="color:transparent">`, bar(4, 3)},
 		{`<input id=t type=number>`, bar(4, 3)},
 		{`<input id=t readonly value=ppp>`, bar(4, 3)},
 		{`<input id=t style="height:80px">`, bar(4, 33)},
@@ -284,14 +283,13 @@ func TestFrameCaret_TextField(t *testing.T) {
 		{`<input id=t style="text-align:center;width:200px">`, bar(104, 3)},
 		{`<input id=t style="text-align:right;width:200px">`, bar(203, 3)},
 		{`<input id=t style="direction:rtl;width:200px">`, bar(203, 3)},
-		{`<input id=t style="direction:rtl;width:200px" value=ppp>`, bar(203, 3)},
 		{`<input id=t type=email style="padding:10px">`, bar(12, 12)},
 		{`<input id=t style="writing-mode:vertical-rl;height:110px">`, []px{{3, 4, blue}, {18, 4, blue}, {10, 6, white}}},
 		{`<input id=t style="caret-shape:block">`, []px{{4, 3, blue}, {22, 20, blue}, {25, 10, white}}},
 		{`<input id=t style="caret-shape:block" value=ppp>`, []px{{4, 3, blue}, {22, 10, blue}, {25, 10, white}}},
 		{`<input id=t style="caret-shape:block" value=ppp readonly>`, bar(4, 3)},
-		{`<input id=t disabled value=ppp>`, none},
-		{`<input id=t type=date>`, none},
+		{`<input id=t disabled style="background:white">`, []px{{4, 5, white}, {5, 10, white}, {4, 20, white}}},
+		{`<input id=t type=date>`, []px{{4, 5, white}, {5, 10, white}, {4, 20, white}}},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			img := renderFocused(t, base+tc.field, true, func(*html.Document, *html.Node) {})

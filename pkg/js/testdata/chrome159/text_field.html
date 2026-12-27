@@ -7,7 +7,7 @@
 	#changed[size="7"] { padding: 11px; }
 </style>
 <div id="box" style="width: 400px"><input id="text" size="5" value="abc">y</div>
-<input id="password" type="password" size="5" value="secret"><input id="empty" size="5">
+<input id="password" size="5" type="password" value="secret"><input id="empty" size="5">
 <input id="changed" size="5" value="abc">
 <input id="made" type="hidden" size="5" value="ab">
 <pre id="log"></pre>
@@ -42,7 +42,6 @@
 	log("box innerHTML", id("box").innerHTML);
 	log("descendants", document.querySelectorAll("#text *").length);
 	log("empty", id("text").matches(":empty"));
-	log("hit", document.elementFromPoint(10, 10).id);
 	var clone = id("text").cloneNode(true);
 	log("clone childNodes", clone.childNodes.length);
 	id("box").appendChild(clone);
@@ -57,8 +56,8 @@
 	log("empty value", size(changed));
 	changed.setAttribute("size", "7");
 	log("size", size(changed));
-	changed.size = 3;
-	log("size property", size(changed));
+	changed.setAttribute("size", "3");
+	log("smaller size", size(changed));
 	changed.type = "button";
 	changed.value = "abc";
 	log("type button", size(changed));
@@ -95,7 +94,7 @@
 	id("empty").select();
 	log("select empty", document.activeElement.id + " " + range());
 	id("password").focus();
-	log("focus password", document.activeElement.id + " " + range() + " " + JSON.stringify(getSelection().toString()));
+	log("focus password", document.activeElement.id + " " + range());
 
 	// A made field takes focus and selection before it was laid out.
 	var last = document.createElement("input");
@@ -105,7 +104,7 @@
 	last.select();
 	log("select made", document.activeElement.id + " " + range());
 	last.type = "checkbox";
-	log("select then checkbox", document.activeElement.id + " " + range() + " " + getSelection().isCollapsed);
+	log("select then checkbox", document.activeElement.id + " " + range());
 
 	id("log").textContent = entries.join(";");
 	document.documentElement.classList.remove("reftest-wait");

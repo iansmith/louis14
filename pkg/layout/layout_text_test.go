@@ -868,6 +868,27 @@ func TestVariableLengthTransformResult_MapsOffsetsOfNodeText(t *testing.T) {
 	wantTransformResult(t, view, text, wtf.TextOffsetMapEntry{Source: 5, Target: 4})
 }
 
+// A masked text registers the map from its own offsets to those of the marks,
+// through the change of length of its transform: a caret or selection in
+// "a\ufb01b" is before the first, second or last of the marks of "AFIB".
+func TestVariableLengthTransformResult_MaskedAfterTransform(t *testing.T) {
+	text := makeTextNode("aﬁb")
+	div := makeNode("div", text)
+	view := &LayoutView{}
+	style := makeStyle("display", "block", "text-transform", "uppercase", "-webkit-text-security", "disc")
+	collectInView(div, style, view)
+	got := view.GetVariableLengthTransformResult(text)
+	if got == nil {
+		t.Fatal("no result is registered for a masked text")
+	}
+	mark := len("•")
+	for _, offsets := range [][2]int{{0, 0}, {1, mark}, {4, 3 * mark}, {5, 4 * mark}} {
+		if mapped := got.OffsetMap.MapOffset(offsets[0]); mapped != offsets[1] {
+			t.Errorf("offset %d is at %d of the marks, want %d", offsets[0], mapped, offsets[1])
+		}
+	}
+}
+
 // The registry is safe without a view and before anything is registered.
 func TestVariableLengthTransformResult_NilViewAndEmptyRegistry(t *testing.T) {
 	text := makeTextNode("aﬁb")

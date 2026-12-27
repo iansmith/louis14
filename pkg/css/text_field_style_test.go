@@ -8,7 +8,7 @@ import "testing"
 func TestTextFieldComputedStyle(t *testing.T) {
 	cases := []struct{ attributes, property, want string }{
 		{``, "display", "inline-block"},
-		{``, "white-space", "pre"},
+		{`style="white-space:nowrap"`, "white-space", "nowrap"},
 		{``, "text-align", "start"},
 		{``, "cursor", "text"},
 		{``, "box-sizing", "content-box"},

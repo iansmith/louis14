@@ -2178,7 +2178,11 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// AlignBlockContent aligns (Blink's unconstrained_intrinsic_block_size,
 	// block_layout_algorithm.cc:1504 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	unconstrainedIntrinsicBlockSize := intrinsicBlockSize
-	intrinsicBlockSize = sizeContainedIntrinsicBlockSize(bla.style, hasExplicitBlock, intrinsicBlockSize)
+	if size, ok := intrinsicBlockSizeIgnoringChildren(bla.node, wdm); ok {
+		intrinsicBlockSize = size
+	} else {
+		intrinsicBlockSize = sizeContainedIntrinsicBlockSize(bla.style, hasExplicitBlock, intrinsicBlockSize)
+	}
 	// In a quirks-mode document the html and body boxes fill the viewport
 	// (ClampIntrinsicBlockSize in FinishLayout, block_layout_algorithm.cc:
 	// 1376-1380 @ feb46ee808abee961e9321277b70b55697d3f8ad, :1377-1381 @
@@ -3638,7 +3642,7 @@ func (bla *BlockLayoutAlgorithm) fragmentainerCapacityForChildren() float64 {
 // block_layout_algorithm.cc:51-99) over LayoutBlock::HasLineIfEmpty
 // (layout_block.cc:361-368), both @ feb46ee808abee961e9321277b70b55697d3f8ad.
 // Not ported: root editable elements, and a node whose inline children are
-// all out of flow, which an input button cannot have.
+// all out of flow, which an input button or inner editor cannot have.
 func hasLineEvenIfEmpty(node *LayoutInputNode, style *css.Style) bool {
 	return len(node.children) == 0 && style.HasLineIfEmpty()
 }

@@ -581,14 +581,14 @@ func handlesSizeContainmentItself(node *LayoutInputNode, style *css.Style) bool 
 
 // measureNodeContentMinMax measures the content-based min/max intrinsic sizes
 // of a node (ignoring its own declared inline-size, min-width, and max-width).
-// A range input under a percentage inline-size takes its min-content from
-// contentMinimumInlineSize, whatever the measure, size containment included
-// (BlockNode::ComputeMinMaxSizes, block_node.cc:1070-1081 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// A range input or text field under a percentage inline-size takes its
+// min-content from contentMinimumInlineSize, whatever the measure, size
+// containment included (BlockNode::ComputeMinMaxSizes, block_node.cc:1070-1081
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // isInColumnBfc: see computeMinMaxSizesImpl.
 func measureNodeContentMinMax(node *LayoutInputNode, ctx *LayoutContext, style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, isInColumnBfc bool) MinMaxSizes {
 	sizes := computeMinMaxSizesWithAlgorithm(node, ctx, style, wdm, space, isInColumnBfc)
-	if node.IsSlider() {
+	if node.IsSlider() || html.IsTextField(node.DOMNode) {
 		if minSize, ok := contentMinimumInlineSize(node, wdm, NodeFragmentGeometry(node, style, wdm)); ok {
 			sizes.MinContent = minSize
 		}
@@ -621,7 +621,7 @@ func computeMinMaxSizesWithAlgorithm(node *LayoutInputNode, ctx *LayoutContext, 
 	}
 	// A default size does not come from the children either (length_utils.cc:
 	// 1917-1926 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if size, ok := defaultIntrinsicContentInlineSize(node); ok {
+	if size, ok := defaultIntrinsicContentInlineSize(node, ctx.FontConfig); ok {
 		return singleMinMaxSize(size)
 	}
 	if contained && !handlesSizeContainmentItself(node, style) {
