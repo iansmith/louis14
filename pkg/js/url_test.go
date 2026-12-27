@@ -122,6 +122,10 @@ func TestURLInterface(t *testing.T) { runChrome159Scenario(t, "url_statics") }
 // and :325 @ feb46ee8, :411 and :344 @ a9f50e52).
 func TestSymbolIsNoString(t *testing.T) { runChrome159Scenario(t, "symbol_to_string") }
 
+// An object that does not become a string or a number is a TypeError that says
+// where the conversion was. What script throws in it is not changed (LOU-1623).
+func TestObjectThatIsNoPrimitive(t *testing.T) { runChrome159Scenario(t, "object_to_primitive") }
+
 // URL.createObjectURL registers a blob under a new blob: URL of the
 // document's origin, and URL.revokeObjectURL takes it away
 // (URLFileAPI::createObjectURL and revokeObjectURL,
