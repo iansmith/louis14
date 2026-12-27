@@ -630,13 +630,7 @@ func (e *Engine) executeFrameCallbacks(frameTime float64) {
 // event first, then those of the page's other documents. Mirrors
 // ScriptedAnimationController::DispatchEvents
 // (core/dom/scripted_animation_controller.cc:127-174 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Both kinds of event bubble and
-// carry elapsedTime in seconds and pseudoElement; a TransitionEvent has
-// propertyName and an AnimationEvent animationName
-// (core/events/transition_event.idl, core/events/animation_event.idl @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Both can be canceled
-// (core/events/transition_event.cc:42, core/events/animation_event.cc:50 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (l *eventLoop) dispatchAnimationFrameEvents(doc *html.Document) {
 	events := doc.TakeAnimationFrameEvents()
 	if len(events) == 0 {
@@ -663,18 +657,7 @@ func (l *eventLoop) dispatchAnimationFrameEvents(doc *html.Document) {
 func (e *Engine) dispatchAnimationFrameEvent(event html.AnimationFrameEvent) {
 	e.needsLayoutTreeUpdate = true
 	e.runInScript(func() {
-		e.ctx.dispatchEventWithInit(event.EventTarget(), event.EventType(), true, true, func(obj *goja.Object) {
-			switch event := event.(type) {
-			case *html.TransitionEvent:
-				_ = obj.Set("propertyName", event.PropertyName)
-				_ = obj.Set("elapsedTime", event.ElapsedTime.InSecondsF())
-				_ = obj.Set("pseudoElement", event.PseudoElement)
-			case *html.AnimationEvent:
-				_ = obj.Set("animationName", event.AnimationName)
-				_ = obj.Set("elapsedTime", event.ElapsedTime.InSecondsF())
-				_ = obj.Set("pseudoElement", event.PseudoElement)
-			}
-		})
+		e.ctx.dispatchDOMEvent(event.EventTarget(), e.ctx.newAnimationFrameEvent(event))
 	})
 	e.observeRootElement()
 }

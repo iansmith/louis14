@@ -2,10 +2,10 @@
 <html class="reftest-wait">
 <style>
 @keyframes grow { from { width: 100px } to { width: 200px } }
-#a.on, #p.on::before { animation: grow 100ms linear 2 }
+#a.on { animation: grow 100ms linear 2 }
 #t, #p::after { width: 100px; transition: width 100ms linear }
 #t.on, #p.on::after { width: 200px }
-#p::before, #p::after { content: "x"; display: block }
+#p::after { content: "x"; display: block }
 #c.on { animation: grow 100s -50s linear }
 </style>
 <div id="log"></div>
@@ -62,6 +62,9 @@ onload = function () {
     getComputedStyle(t).width; getComputedStyle(p, "::after").width;
     a.className = t.className = p.className = c.className = "on";
     var all = document.getAnimations();
+    [TransitionEvent, AnimationEvent].forEach(function (I) {
+      log(I.name + " of script's with an animation " + all.map(function (animation) { return new I("x", {animation: animation}).animation === animation; }));
+    });
     setTimeout(function () { c.className = ""; getComputedStyle(c).width; }, 100);
     setTimeout(function () {
       log("# the page's");

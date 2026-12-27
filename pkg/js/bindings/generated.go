@@ -2,6 +2,31 @@
 
 package bindings
 
+type Animation = any
+
+type AnimationEvent interface {
+	Event
+	AnimationNameAttr() string
+	ElapsedTimeAttr() float64
+	PseudoElementAttr() string
+	PseudoTargetAttr() CSSPseudoElement
+	AnimationAttr() Animation
+}
+
+func NewAnimationEvent(Type string, EventInitDict AnimationEventInit) AnimationEvent {
+	panic("NewAnimationEvent: not implemented")
+}
+
+type AnimationEventInit struct {
+	EventInit
+	AnimationName *string    `json:"animationName,omitempty"`
+	ElapsedTime   *float64   `json:"elapsedTime,omitempty"`
+	PseudoElement *string    `json:"pseudoElement,omitempty"`
+	Animation     *Animation `json:"animation,omitempty"`
+}
+
+type CSSPseudoElement = any
+
 type CustomEvent interface {
 	Event
 	DetailAttr() any
@@ -138,6 +163,27 @@ type ToggleEventInit struct {
 	OldState *string  `json:"oldState,omitempty"`
 	NewState *string  `json:"newState,omitempty"`
 	Source   *Element `json:"source,omitempty"`
+}
+
+type TransitionEvent interface {
+	Event
+	PropertyNameAttr() string
+	ElapsedTimeAttr() float64
+	PseudoElementAttr() string
+	PseudoTargetAttr() CSSPseudoElement
+	AnimationAttr() Animation
+}
+
+func NewTransitionEvent(Type string, EventInitDict TransitionEventInit) TransitionEvent {
+	panic("NewTransitionEvent: not implemented")
+}
+
+type TransitionEventInit struct {
+	EventInit
+	PropertyName  *string    `json:"propertyName,omitempty"`
+	ElapsedTime   *float64   `json:"elapsedTime,omitempty"`
+	PseudoElement *string    `json:"pseudoElement,omitempty"`
+	Animation     *Animation `json:"animation,omitempty"`
 }
 
 type UserActivation = any

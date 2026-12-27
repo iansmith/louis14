@@ -1,0 +1,19 @@
+// https://drafts.csswg.org/css-animations-2/#interface-animationevent (Blink:
+// core/events/animation_event.idl and animation_event_init.idl @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+[Exposed=Window]
+interface AnimationEvent : Event {
+  constructor(DOMString type, optional AnimationEventInit eventInitDict = {});
+  readonly attribute DOMString animationName;
+  readonly attribute double elapsedTime;
+  readonly attribute DOMString pseudoElement;
+  readonly attribute CSSPseudoElement? pseudoTarget;
+  readonly attribute Animation? animation;
+};
+
+dictionary AnimationEventInit : EventInit {
+  DOMString animationName = "";
+  double elapsedTime = 0.0;
+  DOMString pseudoElement = "";
+  Animation? animation = null;
+};

@@ -256,7 +256,7 @@ func iterationElapsedTime(timing Timing, previousIteration, currentIteration flo
 // animation frame when the document has a listener for it. It targets the
 // animation target's originating element
 // (EventPath::EventTargetRespectingTargetRules) and names the pseudo-element.
-func (d *animationEventDelegate) maybeDispatch(eventType string, elapsedTime float64) {
+func (d *animationEventDelegate) maybeDispatch(eventType string, elapsedTime float64, animation *html.Animation) {
 	if d.document == nil || d.document.HasListenerType == nil || !d.document.HasListenerType(eventType) {
 		return
 	}
@@ -272,6 +272,7 @@ func (d *animationEventDelegate) maybeDispatch(eventType string, elapsedTime flo
 		AnimationName: d.name,
 		ElapsedTime:   html.AnimationTimeDelta(elapsedTime),
 		PseudoElement: d.animationTarget.PseudoElementNameForEvents(),
+		Animation:     animation,
 	})
 }
 
@@ -302,7 +303,7 @@ func (d *animationEventDelegate) onEventCondition(effect *ResolvedAnimation, cur
 		if wasAfter {
 			elapsedTime = intervalEnd(timing)
 		}
-		d.maybeDispatch(eventTypeAnimationStart, elapsedTime)
+		d.maybeDispatch(eventTypeAnimationStart, elapsedTime, effect.owner)
 	}
 
 	// The following phase transitions trigger an animationend event:
@@ -316,13 +317,13 @@ func (d *animationEventDelegate) onEventCondition(effect *ResolvedAnimation, cur
 		if isAfter {
 			elapsedTime = intervalEnd(timing)
 		}
-		d.maybeDispatch(eventTypeAnimationEnd, elapsedTime)
+		d.maybeDispatch(eventTypeAnimationEnd, elapsedTime, effect.owner)
 	}
 
 	// The following phase transitions trigger an animationcancel event:
 	//   not idle and not after --> idle
 	if phaseChange && currentPhase == PhaseNone && d.previousPhase != PhaseAfter {
-		d.maybeDispatch(eventTypeAnimationCancel, effect.cancelTime)
+		d.maybeDispatch(eventTypeAnimationCancel, effect.cancelTime, effect.owner)
 	}
 
 	if !phaseChange && currentPhase == PhaseActive &&
@@ -331,7 +332,7 @@ func (d *animationEventDelegate) onEventCondition(effect *ResolvedAnimation, cur
 		// between a single pair of samples. See http://crbug.com/275263. For
 		// compatibility with the existing implementation, this event uses
 		// the elapsedTime for the first iteration in question.
-		d.maybeDispatch(eventTypeAnimationIteration, iterationElapsedTime(timing, d.previousIteration, currentIteration))
+		d.maybeDispatch(eventTypeAnimationIteration, iterationElapsedTime(timing, d.previousIteration, currentIteration), effect.owner)
 	}
 
 	d.previousIteration, d.hasPreviousIteration = currentIteration, hasCurrentIteration
