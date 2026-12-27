@@ -126,7 +126,7 @@ func TestBoxBorderPainter_InsetOutsetColor(t *testing.T) {
 
 // currentcolor in a three-dimensional border is rgb(238,238,238) whatever
 // the element's color, except on the table display types
-// (ComputedStyleUtils::BorderSideColor).
+// (see currentColorFor in pkg/css/style.go).
 func TestBoxBorderPainter_CurrentColorOf3DBorders(t *testing.T) {
 	grayDark, grayLit := color.RGBA{154, 154, 154, 255}, color.RGBA{238, 238, 238, 255}
 	redDark, redLit := color.RGBA{108, 36, 36, 255}, color.RGBA{255, 85, 85, 255}
@@ -186,7 +186,7 @@ func TestBoxBorderPainter_InsetPaintsAsSolidSides(t *testing.T) {
 }
 
 // Straight sides, on a 6x6 padding box. A groove or ridge one pixel wide
-// is solid (BorderEdge::EffectiveStyle); for the odd pixel of wider ones see
+// is solid (see effectiveBorderStyle); for the odd pixel of wider ones see
 // drawRidgeOrGrooveBoxSide.
 func TestBoxBorderPainter_Straight3DBorders(t *testing.T) {
 	inset1 := []string{
@@ -451,7 +451,7 @@ func TestBoxBorderPainter_Rounded3DBorders(t *testing.T) {
 }
 
 // The collapsing border model and column rules paint outset as groove and
-// inset as ridge (ComputedStyle::CollapsedBorderStyle).
+// inset as ridge (see css.CollapsedBorderStyle).
 func TestCollapsedBordersAndColumnRules3DStyles(t *testing.T) {
 	collapsedGroove := []string{
 		"DDDDDDDDDDDDDDLL",

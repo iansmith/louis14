@@ -6817,8 +6817,8 @@ func (s *Style) VisitedDependentColor(property string) Color {
 // border side with a three-dimensional style, except on the table display
 // types. getComputedStyle still reports the element's color. Mirrors
 // ComputedStyleUtils::BorderSideColor (core/css/properties/
-// computed_style_utils.cc:210-238 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
-// :220-246 @ feb46ee808abee961e9321277b70b55697d3f8ad, where the table
+// computed_style_utils.cc:210-236 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :220-245 @ feb46ee808abee961e9321277b70b55697d3f8ad, where the table
 // exception no longer has a runtime flag).
 func (s *Style) currentColorFor(property string) Color {
 	switch property {
