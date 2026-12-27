@@ -7,9 +7,10 @@ import (
 )
 
 // TestPseudoElementFontLanguageOverride checks that a ::first-letter,
-// ::first-line or ::marker rule's font-language-override is dropped, the reset
-// by the font shorthand included, so the pseudo-element keeps the one it
-// inherits. computePseudoElementStyle's filter cites Blink.
+// ::first-line or ::marker pseudo-element keeps the font-language-override it
+// inherits, whatever its own rules declare: the property itself, the reset of
+// it by the font or all shorthand, or an animation of it.
+// computePseudoElementStyle cites Blink.
 func TestPseudoElementFontLanguageOverride(t *testing.T) {
 	for _, pseudo := range []string{"first-letter", "first-line", "marker"} {
 		for _, tc := range []struct {
@@ -20,8 +21,12 @@ func TestPseudoElementFontLanguageOverride(t *testing.T) {
 			{"declared normal", "font-language-override: 'MOL'", "font-language-override: normal", "MOL"},
 			{"important", "font-language-override: 'MOL'", "font-language-override: 'ROM' !important", "MOL"},
 			{"font shorthand", "font-language-override: 'MOL'", "font: 10px serif", "MOL"},
+			{"all shorthand", "font-language-override: 'MOL'", "all: initial", "MOL"},
+			{"important all shorthand", "font-language-override: 'MOL'", "all: initial !important", "MOL"},
+			{"animation", "font-language-override: 'MOL'", "animation: k 10s", "MOL"},
 		} {
-			doc, err := html.Parse(`<style>#d { display: list-item; ` + tc.element + ` }
+			doc, err := html.Parse(`<style>@keyframes k { from, to { font-language-override: 'ROM' } }
+#d { display: list-item; ` + tc.element + ` }
 #d::` + pseudo + ` { ` + tc.rule + ` }</style><div id="d">x</div>`)
 			if err != nil {
 				t.Fatalf("html.Parse: %v", err)
