@@ -510,9 +510,6 @@ type Animation struct {
 	// finished at its last animation-frame update and needs no further
 	// servicing until it is played or seeked again.
 	inactive bool
-	// attached is true while the animation is in its timeline's animations
-	// (AnimationTimeline::animations_).
-	attached bool
 
 	// owningElement mirrors Animation::OwningElement(): the element whose
 	// style created a CSS animation, nil once the animation is cancelled by
@@ -525,6 +522,25 @@ type Animation struct {
 	// cssTransition is the CSSTransition this Animation is the base of, nil
 	// for any other kind (Blink DynamicTo<CSSTransition>).
 	cssTransition *CSSTransition
+
+	// ScriptObject is the object the scripts of the animation's document have
+	// for it, nil until they read it and after the document has ended
+	// (Document.Shutdown). The animation keeps it, and it the animation, so
+	// the two live as long as one of them is held, as an Animation and its
+	// wrapper do in Blink (ScriptWrappable,
+	// platform/bindings/script_wrappable.h:53 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is pkg/js's, which this
+	// package cannot import.
+	ScriptObject any
+}
+
+// GetDocument returns the document of the animation's timeline, nil for an
+// animation with none.
+func (a *Animation) GetDocument() *Document {
+	if a.timeline == nil {
+		return nil
+	}
+	return a.timeline.document
 }
 
 // nextSequenceNumber mirrors Blink NextSequenceNumber (animation.cc:148).

@@ -83,6 +83,11 @@ func (d *Document) Shutdown() {
 	if d.Root != nil {
 		d.Root.removedFrom()
 	}
+	// Nothing lists these animations again, and script of another document
+	// that holds one is not to keep the engine of this one's.
+	for _, animation := range d.Timeline().GetAnimations() {
+		animation.ScriptObject = nil
+	}
 	d.timeline = nil
 }
 

@@ -53,20 +53,34 @@ func (ctx *domContext) animationArray(animations []*html.Animation) goja.Value {
 	return ctx.vm.NewArray(items...)
 }
 
-// animationWrapper returns the JS wrapper of animation, the same object each
-// time.
+// animationWrapper returns the JS wrapper of animation in ctx, the same object
+// each time. An animation of ctx's document keeps it (html.Animation.
+// ScriptObject), until the document ends. One of another document, which script reaches through a
+// frame, has the object of its own document's runtime there, so ctx keeps the
+// one of its own: for as long as ctx lives, as nothing says when the animation
+// goes. Blink's animation has one wrapper for all the windows that can reach
+// it, which share an isolate.
 func (ctx *domContext) animationWrapper(animation *html.Animation) goja.Value {
-	if v, ok := ctx.animationWrappers[animation]; ok {
+	own := animation.GetDocument() == ctx.doc && !animation.GetExecutionContext().IsContextDestroyed()
+	if own {
+		// A document can be run by another engine after this one's.
+		if w, ok := animation.ScriptObject.(*animationWrapper); ok && w.ctx == ctx {
+			return w.self
+		}
+	} else if v, ok := ctx.animationWrappers[animation]; ok {
 		return v
 	}
-	if ctx.animationWrappers == nil {
-		ctx.animationWrappers = make(map[*html.Animation]goja.Value)
-	}
 	w := &animationWrapper{ctx: ctx, animation: animation}
-	v := ctx.vm.NewDynamicObject(w)
-	w.self = v
-	ctx.animationWrappers[animation] = v
-	return v
+	w.self = ctx.vm.NewDynamicObject(w)
+	if own {
+		animation.ScriptObject = w
+	} else {
+		if ctx.animationWrappers == nil {
+			ctx.animationWrappers = make(map[*html.Animation]goja.Value)
+		}
+		ctx.animationWrappers[animation] = w.self
+	}
+	return w.self
 }
 
 // animationWrapper is the JS wrapper of an html.Animation: the Animation
