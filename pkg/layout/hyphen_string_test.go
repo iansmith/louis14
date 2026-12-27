@@ -85,7 +85,7 @@ func TestHyphenStringAutoWithoutHyphenGlyph(t *testing.T) {
 	if text.GlyphForCharacter("../../fonts/"+font, 10, '\u2010') != 0 {
 		t.Fatalf("%s has a glyph for U+2010", font)
 	}
-	div, _ := layoutWithFontFace(t, `@font-face { font-family: nohyphen; src: url(`+font+`) }`, "nohyphen",
+	div, _ := layoutWithFontFace(t, `@font-face { font-family: nohyphen; src: url(`+font+`) }`,
 		`<div id="t" style="font:10px/1 nohyphen;width:min-content">re&shy;al</div><div id="r"></div>`)
 	var got []string
 	for _, b := range collectTextBoxes(div, nil) {
