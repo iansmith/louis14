@@ -40,3 +40,25 @@ func TestPseudoElementFontLanguageOverride(t *testing.T) {
 		}
 	}
 }
+
+// TestFormControlFontLanguageOverride checks that a form control does not take
+// the font-language-override of its ancestors, while its own rules still set
+// it. applyUserAgentStyles cites Blink.
+func TestFormControlFontLanguageOverride(t *testing.T) {
+	styles := cascadeHTML(t, `<style>body { font-language-override: 'TRK' }
+#inherit { font-language-override: inherit } select.author { font-language-override: 'TRK' }</style>
+<body><input id="input"><input id="checkbox" type="checkbox"><input id="submit" type="submit"><input id="date" type="date">
+<button id="button">b</button><textarea id="textarea"></textarea>
+<select id="select"><optgroup id="optgroup" label="g"><option id="option">o</option></optgroup></select>
+<textarea id="inherit"></textarea><label id="label">l</label>
+<div style="font-language-override: 'ROM'"><select id="nested"></select><select id="author" class="author"></select></div></body>`, nil)
+	for id, want := range map[string]string{
+		"input": "", "checkbox": "", "submit": "", "date": "", "button": "", "textarea": "",
+		"select": "", "optgroup": "", "option": "", "nested": "",
+		"author": "TRK", "inherit": "TRK", "label": "TRK",
+	} {
+		if got := styleByID(t, styles, id).GetFontLanguageOverride(); got != want {
+			t.Errorf("#%s: GetFontLanguageOverride() = %q, want %q", id, got, want)
+		}
+	}
+}
