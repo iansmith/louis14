@@ -461,6 +461,8 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 			if _, ok := style.Get("background-color"); !ok {
 				style.Set("background-color", "white")
 			}
+		case "button", "submit", "reset":
+			applyInputButtonUserAgentStyles(node, style)
 		default:
 			// text, password, email, number, search, etc.
 			// UA uses border-box sizing (matches real browser UA stylesheets)
@@ -512,35 +514,10 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		}
 		style.Set("overflow", "hidden")
 	case "button":
-		// Blink's <button> is an inline-block block container whose content
-		// is centered in the block axis by the internal
-		// -internal-align-content-block: center (html.css:422-440 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), applied by
-		// AlignBlockContent; it is laid out as a LayoutBlockFlow
-		// (html_button_element.cc:59-74).
 		if _, ok := style.Get("display"); !ok {
 			style.Set("display", "inline-block")
 		}
-		style.Set(InternalAlignContentBlockProperty, "center")
-		// HTMLButtonElement::AdjustStyle (core/html/forms/
-		// html_button_element.cc:76-80 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a baseline-less
-		// <button> synthesizes off its content box, and its overflow does
-		// not force synthesis. Button-type <input>s keep the defaults
-		// (InputTypeView::AdjustStyle is empty, input_type_view.h:116).
-		if node.HasHTMLTagName("button") {
-			style.Set(InternalInlineBlockBaselineEdgeProperty, "content-box")
-			style.Set(InternalIgnoreOverflowForInlineBlockBaselineProperty, "true")
-		}
-		style.Set("box-sizing", "border-box")
-		setFormPadding(style, "1px", "6px", "1px", "6px")
-		setFormBorder(style, "2px", "solid", "#767676")
-		if _, ok := style.Get("background-color"); !ok {
-			style.Set("background-color", "#efefef")
-		}
-		if _, ok := style.Get("text-align"); !ok {
-			style.Set("text-align", "center")
-		}
+		applyButtonUserAgentStyles(node, style)
 	}
 
 	// Phase 23: Default styles for table elements
@@ -808,6 +785,13 @@ func layerPriority(layerName string, layerOrder []string) int {
 //	dialog:modal, [popover]:popover-open {                    (:2046-2048)
 //	  overlay: auto !important;
 //	}
+//	input:not([type="range" i], [type="checkbox" i], [type="radio" i]) {
+//	  overflow: clip !important;                             (:1061-1064)
+//	  overflow-clip-margin: 0px !important;
+//	}
+//
+// The last is only applied to the input buttons (html.IsTextButton); the
+// other inputs here are replaced and have an overflow of their own.
 //
 // No dialog is modal here (html.TopLayerReason).
 //
@@ -819,6 +803,7 @@ func layerPriority(layerName string, layerOrder []string) int {
 // off them.
 func applyUserAgentImportantStyles(node *html.Node, style *Style) []string {
 	var set []string
+	overflowClipMargin := ""
 	switch node.TagName {
 	case "audio":
 		if _, controls := node.GetAttribute("controls"); !controls && node.HasHTMLTagName("audio") {
@@ -826,11 +811,18 @@ func applyUserAgentImportantStyles(node *html.Node, style *Style) []string {
 			style.Set("display", "none")
 		}
 	case "iframe", "embed", "object", "fencedframe":
+		overflowClipMargin = "content-box"
+	case "input":
+		if html.IsTextButton(node) {
+			overflowClipMargin = "0px"
+		}
+	}
+	if overflowClipMargin != "" {
 		set = []string{"overflow", "overflow-x", "overflow-y", "overflow-clip-margin"}
 		for _, p := range set[:3] {
 			style.Set(p, "clip")
 		}
-		style.Set("overflow-clip-margin", "content-box")
+		style.Set("overflow-clip-margin", overflowClipMargin)
 	}
 	if isPopover := hasAttribute(node, "popover"); isPopover || node.HasHTMLTagName("dialog") {
 		set = append(set, "overlay")
@@ -1400,6 +1392,8 @@ type collectedDeclarations struct {
 	resolver  *styleResolver
 	layers    *revertLayerResolver
 	collector elementRuleCollector
+	// authorLook is of an input button (html.IsTextButton) only.
+	authorLook authorLook
 	// importantProps are the properties an !important declaration won, which
 	// no animation overrides.
 	importantProps map[string]bool
@@ -1462,10 +1456,17 @@ func (r *styleResolver) collectDeclarations(node *html.Node, frame *styleScopeFr
 	// privacy. Mirrors Blink's StyleResolverState IsVisitedDependentProperty
 	// gating at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 	layers := newRevertLayerResolver(node, finalStyle, revertSnap)
+	var look authorLook
+	if html.IsTextButton(node) {
+		look = make(authorLook)
+	}
 	applyRules := func(rules []Rule, important bool, rank int8) {
 		layers.applyRules(rules, important, importantProps, nil, func(rule *Rule, property string) {
 			finalStyle.setCascadePosition(property, rank)
 			collector.recordNameScope(finalStyle, property, rule)
+			if look != nil {
+				look.record(property, rule.Declarations[property])
+			}
 		})
 	}
 
@@ -1503,6 +1504,9 @@ func (r *styleResolver) collectDeclarations(node *html.Node, frame *styleScopeFr
 			finalStyle.setCascadePosition(property, rank)
 			collector.recordNameScope(finalStyle, property, nil)
 			layers.deferRevertLayer(property, inline.Declarations[property], layerSnap)
+			if look != nil {
+				look.record(property, inline.Declarations[property])
+			}
 		})
 	}
 
@@ -1554,6 +1558,7 @@ func (r *styleResolver) collectDeclarations(node *html.Node, frame *styleScopeFr
 		resolver:       r,
 		layers:         layers,
 		collector:      collector,
+		authorLook:     look,
 		importantProps: importantProps,
 	}
 }
@@ -4330,6 +4335,9 @@ func (r *styleResolver) finishStyle(declarations *collectedDeclarations, styles 
 	// AdjustComputedStyle order (style_adjuster.cc:1196-1199 vs :1278 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	AdjustComputedStyle(node, style, LayoutParentStyle(parent, styles))
+	if html.IsTextButton(node) {
+		adjustTextButtonStyle(style, declarations.authorLook.hasBackgroundOrBorder())
+	}
 	// CSS Text Decor 3 §2: accumulate AppliedTextDecorations from parent.
 	// Must run AFTER longhand resolution so this element's contribution sees
 	// final text-decoration-line/style/color/thickness values. Mirrors
@@ -4677,7 +4685,7 @@ func applyPresentationalAttributes(node *html.Node, style *Style) {
 	// intrinsic dimensions and aspect-ratio, NOT CSS width/height. This lets
 	// CSS height override the attribute height and have the width transfer
 	// through the aspect ratio correctly.
-	if val, ok := node.GetAttribute("width"); ok {
+	if val, ok := node.GetAttribute("width"); ok && respectsHeightAndWidthAttributes(node) {
 		switch node.TagName {
 		case "img", "iframe", "embed", "object":
 			addHTMLLengthToStyle(style, "width", val)
@@ -4698,7 +4706,7 @@ func applyPresentationalAttributes(node *html.Node, style *Style) {
 	// Excluding canvas/video from the height→CSS height mapping ensures that
 	// CSS Containment (contain:size) can correctly use the intrinsic aspect ratio
 	// to determine block-size from an author-set inline-size.
-	if val, ok := node.GetAttribute("height"); ok {
+	if val, ok := node.GetAttribute("height"); ok && respectsHeightAndWidthAttributes(node) {
 		switch node.TagName {
 		case "img", "iframe", "embed", "object":
 			addHTMLLengthToStyle(style, "height", val)
@@ -5658,7 +5666,7 @@ func applyDirPresentationalHint(node *html.Node, dir dirAttribute, style *Style)
 		case dir.value == "ltr" || dir.value == "rtl":
 			style.Set("direction", dir.value)
 		case hasDirectionAuto(node, dir.value):
-			style.Set("direction", string(elementDirectionality(node)))
+			style.Set("direction", string(textButtonOrElementDirectionality(node)))
 			if dir.value == "auto" && !uaSetsDirAutoBidi(node.TagName) {
 				style.Set("unicode-bidi", unicodeBidiForDirAuto(node))
 			}

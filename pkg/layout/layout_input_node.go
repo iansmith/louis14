@@ -382,10 +382,7 @@ func (n *LayoutInputNode) IsButtonOrInputButton() bool {
 	case "button":
 		return true
 	case "input":
-		switch html.InputTypeName(n.DOMNode) {
-		case "button", "submit", "reset", "image":
-			return true
-		}
+		return html.IsTextButton(n.DOMNode) || html.InputTypeName(n.DOMNode) == "image"
 	}
 	return false
 }

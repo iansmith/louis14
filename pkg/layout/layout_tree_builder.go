@@ -264,6 +264,8 @@ func layoutObjectDisplay(node *html.Node, style *css.Style) css.DisplayType {
 		return css.DisplayInline
 	case node.HasSVGTagName("foreignobject"):
 		return css.DisplayBlock
+	case html.IsTextButton(node):
+		return css.TextButtonLayoutDisplay(display)
 	case !isTableColumnDisplay(display):
 		return display
 	case isThemedFormControl(node, style):
@@ -316,7 +318,39 @@ func isThemedFormControl(node *html.Node, style *css.Style) bool {
 	default:
 		return false
 	}
-	return hasToggleThemePart(style)
+	return style.HasAppearance()
+}
+
+// canHaveGeneratedChildren reports whether node's box can have a ::before,
+// ::after or ::first-letter: an input button's cannot. Mirrors
+// CanHaveGeneratedChildren (core/layout/generated_children.h:18-35 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Not ported: media elements, text
+// controls and menu lists, which are replaced here.
+func canHaveGeneratedChildren(node *html.Node) bool {
+	return !html.IsTextButton(node)
+}
+
+// canHaveFirstLine reports whether ::first-line rules apply to the box of node
+// with style: it is a block container, and not an input button, which is a
+// TextControlElement. Mirrors LayoutObject::CanHaveFirstLineOrLetter
+// (core/layout/layout_object.cc:4842-4854 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func canHaveFirstLine(node *html.Node, style *css.Style) bool {
+	return isBlockContainerStyle(style) && !html.IsTextButton(node)
+}
+
+// isTextLayoutObjectNeeded reports whether text, a child of parent whose box
+// has parentStyle, makes a layout object. An empty text makes none, and
+// neither does white space as the whole label of an input button unless its
+// breaks are preserved. Mirrors Text::TextLayoutObjectIsNeeded
+// (core/dom/text.cc:279-325 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the
+// white space it leaves out elsewhere is dropped later here.
+func isTextLayoutObjectNeeded(text, parent *html.Node, parentStyle *css.Style) bool {
+	if text.Text == "" && text.RawText == "" {
+		return false
+	}
+	return !html.IsTextButton(parent) || !containsOnlyWhitespaceOrEmpty(text.Text) ||
+		whiteSpacePreservesBreaks(parentStyle.GetWhiteSpace())
 }
 
 // canHaveChildren reports whether a layout object with parentStyle can have any
@@ -607,10 +641,10 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 		}
 		switch child.Type {
 		case html.TextNode:
-			if !isChildAllowed(style, css.DisplayInline) {
+			if !isChildAllowed(style, css.DisplayInline) || !isTextLayoutObjectNeeded(child, node, style) {
 				continue
 			}
-			// Text nodes always participate in layout (whitespace handled later).
+			// Other text nodes participate in layout (whitespace handled later).
 			rawChildren = append(rawChildren, &LayoutInputNode{
 				DOMNode: child,
 				style:   style, // text inherits parent's style
@@ -734,7 +768,7 @@ func (b *LayoutTreeBuilder) propagateFirstLineToFirstInFlowBlock(block *LayoutIn
 		}
 		// Only the FIRST in-flow block child can carry the ancestor's
 		// first formatted line.
-		if child.FirstLineStyle == nil && isBlockContainerStyle(s) {
+		if child.FirstLineStyle == nil && canHaveFirstLine(child.DOMNode, s) {
 			child.FirstLineStyle = b.resolveFirstLineStyle(origin, s)
 			b.propagateFirstLineToFirstInFlowBlock(child, origin)
 		}
@@ -1523,6 +1557,10 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 	node *html.Node, parentStyle, layoutParentStyle *css.Style, pseudoType string,
 ) *LayoutInputNode {
 	if node.Type != html.ElementNode || parentStyle == nil {
+		return nil
+	}
+	if !canHaveGeneratedChildren(node) {
+		node.ClearPseudoElement(pseudoType)
 		return nil
 	}
 
@@ -2324,7 +2362,7 @@ func tokenizeCounterSet(raw string) []counterNameValue {
 // Used by computeReversedCounterInitial to inspect pseudo-element
 // directives during the reversed-counter scope scan.
 func (b *LayoutTreeBuilder) computePseudoStyleForScan(n *html.Node, parentSt *css.Style, pseudo string) *css.Style {
-	if parentSt == nil {
+	if parentSt == nil || !canHaveGeneratedChildren(n) {
 		return nil
 	}
 	if !css.HasPseudoElementRules(n, pseudo, b.stylesheets, b.viewportWidth, b.viewportHeight) {
@@ -3086,7 +3124,7 @@ func (b *LayoutTreeBuilder) computeFirstLineStyle(lin *LayoutInputNode, node *ht
 	if node == nil || node.Type != html.ElementNode {
 		return
 	}
-	if parentStyle == nil || !isBlockContainerStyle(parentStyle) {
+	if parentStyle == nil || !canHaveFirstLine(node, parentStyle) {
 		return
 	}
 	if !css.HasFirstLineRules(node, b.stylesheets, b.viewportWidth, b.viewportHeight) {
@@ -3121,7 +3159,7 @@ func (b *LayoutTreeBuilder) applyFirstLetterSplit(
 	if node == nil || node.Type != html.ElementNode {
 		return children
 	}
-	if parentStyle == nil || !isFirstLetterContainer(parentStyle.GetDisplay()) {
+	if parentStyle == nil || !isFirstLetterContainer(parentStyle.GetDisplay()) || !canHaveGeneratedChildren(node) {
 		return children
 	}
 	if !css.HasFirstLetterRules(node, b.stylesheets, b.viewportWidth, b.viewportHeight) {
@@ -3633,6 +3671,13 @@ func (b *LayoutTreeBuilder) walkFirstLetter(
 		// skipped, defeating ibi::first-letter on its own content.
 		if child.IsElement() && child.Style() != nil && child.Style().EstablishesNewFormattingContext() {
 			return children, true, firstLetterPunctDisallow // consume the slot without wrapping
+		}
+		// A block-level button does not accept the first-letter
+		// (FirstInFlowInlineDescendantForFirstLetter, core/dom/
+		// first_letter_pseudo_element.cc:200-203 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if child.IsButtonOrInputButton() {
+			return children, true, firstLetterPunctDisallow
 		}
 
 		if child.IsText() {

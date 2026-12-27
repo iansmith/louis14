@@ -148,21 +148,6 @@ func isCheckboxOrRadio(node *html.Node) bool {
 	return inputType == "checkbox" || inputType == "radio"
 }
 
-// hasToggleThemePart reports whether the theme part of a checkbox or radio
-// button draws and sizes it, an EffectiveAppearance of kCheckbox or kRadio
-// (LayoutBox::DefaultIntrinsicContentInlineSize, layout_box.cc:1366-1375 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1275-1284 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). louis14 does not alias the
-// prefixed property, so both are read.
-func hasToggleThemePart(style *css.Style) bool {
-	for _, property := range []string{"appearance", "-webkit-appearance"} {
-		if v, _ := style.Get(property); strings.EqualFold(v, "none") {
-			return false
-		}
-	}
-	return true
-}
-
 // compressesAsReplaced reports whether a percentage inline-size or max
 // inline-size compresses node's min-content contribution as it does a
 // replaced box's. It does for what Blink lays out as LayoutReplaced, which
@@ -176,9 +161,10 @@ func compressesAsReplaced(node *html.Node) bool {
 }
 
 // toggleNaturalDimensions is a checkbox's or radio button's natural size: its
-// theme part's 13x13, without a ratio, and nothing without a theme part
-// (LayoutBox::DefaultIntrinsicContentInlineSize and BlockSize,
-// layout_box.cc:1339-1429 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// theme part's 13x13, without a ratio, and nothing without an appearance, so
+// without a theme part (LayoutBox::DefaultIntrinsicContentInlineSize and
+// BlockSize, layout_box.cc:1339-1429 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
 // :1248-1338 @ feb46ee808abee961e9321277b70b55697d3f8ad). Blink's theme
 // resets the control's border and padding
 // (LayoutTheme::AdjustCheckboxStyle and AdjustRadioStyle,
@@ -188,7 +174,7 @@ func compressesAsReplaced(node *html.Node) bool {
 // border, so the natural content size is what that border and any padding
 // leave of it.
 func toggleNaturalDimensions(style *css.Style) NaturalSizingInfo {
-	if !hasToggleThemePart(style) {
+	if !style.HasAppearance() {
 		return MakeSizeNaturalSizingInfo(geometry.SizeF{})
 	}
 	const themePartSize = 13

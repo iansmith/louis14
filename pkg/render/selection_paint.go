@@ -1035,6 +1035,14 @@ func (r *Renderer) textNodeHasHighlightMarkers(node *html.Node) bool {
 // white space is removed from it), the next rendered text after the line
 // must be selected; on an earlier line the selection must end after
 // (textNode, fragEnd).
+//
+// A text in a user-agent shadow tree, as an input button's label, is selected
+// here when the selection ends after its host. Blink has no such case: it
+// moves both ends of the selection to the flat tree, where that text is
+// (CalcSelectionInFlatTree, layout_selection.cc:138-157, same SHA), and takes
+// every text in between for a leaf, selectable or not
+// (CalcSelectionRangeAndSetSelectionState, :898-918). The range here is on the
+// DOM, which does not reach into the host (nodeLocalBoundary).
 func (r *Renderer) selectsSoftLineBreak(textBox *layout.Box, textNode *html.Node, offsetMap *wtf.TextOffsetMap, fragEnd int) bool {
 	line := containingLineBox(textBox)
 	if line == nil || !isBeforeSoftLineBreak(textBox, line) || blockFlowShouldTruncateOverflowingText(line) {
@@ -1048,12 +1056,18 @@ func (r *Renderer) selectsSoftLineBreak(textBox *layout.Box, textNode *html.Node
 			// never selects the break after an inline-block's last line.
 			return false
 		}
-		next := r.nextRenderedTextAfter(textNode)
-		if next == nil {
-			return false
+		for next := r.nextRenderedTextAfter(textNode); next != nil; next = r.nextRenderedTextAfter(next) {
+			if !next.IsInUserAgentShadowRoot() {
+				_, _, ok := selectionOverlapForTextNode(rng, next, 0, len(next.Text))
+				return ok
+			}
+			_, beforeEnd, endExcluded := nodeLocalBoundary(rng.EndContainer, rng.EndOffset, next.OwnerShadowHost(), false)
+			if beforeEnd || endExcluded {
+				return beforeEnd
+			}
+			// The end is in other text: the text after the host decides.
 		}
-		_, _, ok := selectionOverlapForTextNode(rng, next, 0, len(next.Text))
-		return ok
+		return false
 	}
 	end, ok, excluded := nodeLocalBoundary(rng.EndContainer, rng.EndOffset, textNode, false)
 	if ok && rng.EndContainer == textNode {
