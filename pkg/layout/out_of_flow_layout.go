@@ -908,7 +908,7 @@ func oofAutomaticMinInlineSize(ctx *LayoutContext, node *LayoutInputNode, geom F
 		return 0
 	}
 
-	measured, contentSizes := lazyContentSizes(ctx, node, space, geom, false)
+	measured, contentSizes := lazyContentSizes(ctx, node, space, geom, minMaxSizesInput{})
 	return ratioAutomaticMinInlineSize(ctx, node, wdm, space, geom, measured, contentSizes) +
 		geom.InlineBorderPadding()
 }

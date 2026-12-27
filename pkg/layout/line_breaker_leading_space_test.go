@@ -36,7 +36,7 @@ func TestLeadingSpaceAfterOpenTagFitsMaxContent(t *testing.T) {
 		AvailableSize:    oldLogicalToGeom(LogicalSize{InlineSize: 800, BlockSize: Indefinite}),
 		WritingDirection: wdm,
 	}
-	maxContent := measureInlineMinMax(tree, ctx, space).MaxContent
+	maxContent := measureInlineMinMax(tree, ctx, space, minMaxSizesInput{}).MaxContent
 	if maxContent <= 0 {
 		t.Fatalf("max-content = %v, want > 0", maxContent)
 	}

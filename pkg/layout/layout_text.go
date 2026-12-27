@@ -95,14 +95,6 @@ func (n *LayoutInputNode) previousInPreOrder() *LayoutInputNode {
 	return o
 }
 
-// isAnonymousBlockOfInlineRun reports whether n is the anonymous block that
-// maybeWrapAnonymousBlocks puts around a run of inline-level children of a
-// block container that has block-level children too.
-func (n *LayoutInputNode) isAnonymousBlockOfInlineRun() bool {
-	return n.isAnonymous && n.Style() != nil && n.parent != nil && !n.parent.IsFieldsetContainer() &&
-		isBlockContainerStyle(n.parent.Style()) && n.Style().GetDisplay() == css.DisplayBlock
-}
-
 // isWhiteSpaceOfDOMText reports whether n is a text of the DOM that holds
 // white space and nothing else: a text Blink may have no LayoutText for
 // (textLayoutObjectIsNeeded). Generated content, whose DOM parent is the
@@ -281,10 +273,6 @@ func (data *InlineItemsData) textLayoutObjectIsNeeded(layoutText *LayoutInputNod
 // another inline formatting context, or is not collected yet) is
 // transformed as after a space. That character is not kept here: it need
 // not be the one a text after it is to see (lastTransformedCharacter).
-//
-// It must not look for it either: this is asked on the way to the
-// character before a text, of a text that may be that text or one after it
-// (see previousCharacter).
 func (data *InlineItemsData) endsWithWhitespace(layoutText *LayoutInputNode) bool {
 	if !layoutText.IsText() {
 		return layoutText.DOMNode.TagName == "br"
@@ -302,18 +290,6 @@ func (data *InlineItemsData) hasLayoutObject(n *LayoutInputNode) bool {
 	return !n.IsText() || data.textLayoutObjectIsNeeded(n)
 }
 
-// startsWithInlineLevelChild reports whether the first of children that
-// Blink's tree has (hasLayoutObject) is inline-level: neither a float nor an
-// out-of-flow positioned box.
-func (data *InlineItemsData) startsWithInlineLevelChild(children []*LayoutInputNode) bool {
-	for _, child := range children {
-		if data.hasLayoutObject(child) {
-			return !isOutOfFlowOrFloat(child)
-		}
-	}
-	return false
-}
-
 // lastInBlinkTree is the last of children that Blink's tree has, or nil.
 func (data *InlineItemsData) lastInBlinkTree(children []*LayoutInputNode) *LayoutInputNode {
 	for _, child := range slices.Backward(children) {
@@ -324,125 +300,25 @@ func (data *InlineItemsData) lastInBlinkTree(children []*LayoutInputNode) *Layou
 	return nil
 }
 
-// hasInlineLevelChild reports whether one of children is inline-level in
-// Blink's tree: neither a float, nor an out-of-flow positioned box, nor a
-// text without a LayoutText. It looks from the end, where a run of
-// inline-level children has one.
-func (data *InlineItemsData) hasInlineLevelChild(children []*LayoutInputNode) bool {
-	for _, child := range slices.Backward(children) {
-		if !isOutOfFlowOrFloat(child) && data.hasLayoutObject(child) {
-			return true
-		}
-	}
-	return false
-}
-
-// hasInFlowSiblingBefore reports whether a child that is neither a float
-// nor an out-of-flow positioned box is before siblings[index]: whether the
-// run that such boxes before siblings[index] begin does not start the
-// parent.
-func hasInFlowSiblingBefore(siblings []*LayoutInputNode, index int) bool {
-	for index > 0 && isOutOfFlowOrFloat(siblings[index-1]) {
-		index--
-	}
-	return index > 0
-}
-
-// startsAnonymousBlockOfInlineRun reports whether n, a child of the
-// anonymous block here of a run of inline-level children
-// (isAnonymousBlockOfInlineRun), is the first child that Blink's anonymous
-// block of the run has. Blink's block takes in the floats and out-of-flow
-// positioned boxes before the first inline-level child of the run: every
-// one of them when they start the parent (MakeChildrenNonInline wraps the
-// run GetInlineRun finds, core/layout/layout_block_flow.cc:446-524 @
-// feb46ee808abee961e9321277b70b55697d3f8ad), and after a block only the last
-// one (LayoutBlockFlow::AddChild leaves such a box among the block children,
-// and for the first inline after it moves the boxes before the new
-// anonymous block into it with ReparentPrecedingFloatingOrOutOfFlow, whose
-// loop goes on from the next sibling, the new block, and so ends after one
-// box: :117-125 and :254-276). This is the tree of a document as it is
-// parsed; Blink's depends on the order in which the children came.
-//
-// The block here, which maybeWrapAnonymousBlocks made, begins at the first
-// child that is no such box, white space without a LayoutText included: so
-// those boxes are before it, among the children of its parent
-// (startsAnonymousBlock), or after white space in it.
-//
-// Each case asks the children next to n first, so that a walk through a
-// row of such boxes does not look over the row at every box.
-func (data *InlineItemsData) startsAnonymousBlockOfInlineRun(n *LayoutInputNode) bool {
-	block := n.parent
-	siblings, index := block.parent.children, block.siblingIndex
-	before, after := block.children[:n.siblingIndex], block.children[n.siblingIndex+1:]
-	if !isOutOfFlowOrFloat(n) {
-		// The first inline-level child, where no box is taken in.
-		return data.hasLayoutObject(n) && data.lastInBlinkTree(before) == nil &&
-			(index == 0 || !isOutOfFlowOrFloat(siblings[index-1]))
-	}
-	if index == 0 {
-		// The run starts the parent: the first of the boxes.
-		return data.lastInBlinkTree(before) == nil && data.hasInlineLevelChild(after)
-	}
-	// After a block: the last box before the first inline-level child.
-	// Where the boxes before the block here start the parent, the first of
-	// them starts Blink's.
-	return data.startsWithInlineLevelChild(after) && !data.hasInlineLevelChild(before) &&
-		hasInFlowSiblingBefore(siblings, index)
-}
-
-// startsAnonymousBlock reports whether n is the first child of an anonymous
-// block in Blink's tree:
-//   - the first child of the anonymous block of a run of inline-level
-//     children: a child of the block here (startsAnonymousBlockOfInlineRun),
-//     or a float or an out-of-flow positioned box before it, which is the
-//     first child of the parent when such boxes start it, and after a block
-//     the box just before the block here when that has no such box before
-//     its first inline-level child;
-//   - a text of a flex or grid container after a child that is no text. The
-//     anonymous block of a run of texts there (LayoutBlock::AddChild puts an
-//     inline child in the anonymous block before it or a new one, and every
-//     other child, an out-of-flow positioned one too, is a direct child:
-//     core/layout/layout_block.cc:121-172 and CanBeDirectChild,
-//     layout_block.h:213-216 @ feb46ee808abee961e9321277b70b55697d3f8ad) is
-//     made at layout here (buildFlexChildren, buildGridChildren) and is not
-//     in the tree.
+// startsAnonymousItem reports whether n is the first child of an anonymous
+// item in Blink's tree: a text of a flex or grid container after a child that
+// is no text. The anonymous block of a run of texts there
+// (LayoutBlock::AddChild puts an inline child in the anonymous block before
+// it or a new one, and every other child, an out-of-flow positioned one too,
+// is a direct child: core/layout/layout_block.cc:121-172 and
+// CanBeDirectChild, layout_block.h:213-216 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) is made at layout here
+// (buildFlexChildren, buildGridChildren) and is not in the tree.
 //
 // White space without a LayoutText (textLayoutObjectIsNeeded) is not in
-// Blink's tree: it starts no block, and the text after it does where the
+// Blink's tree: it starts no item, and the text after it does where the
 // child before the white space is no text.
-//
-// A text has the style of the box it is in, so what asks whether a child is
-// a float or out-of-flow positioned is isOutOfFlowOrFloat, which a text
-// never is.
-func (data *InlineItemsData) startsAnonymousBlock(n *LayoutInputNode) bool {
+func (data *InlineItemsData) startsAnonymousItem(n *LayoutInputNode) bool {
 	parent := n.parent
-	if parent == nil || parent.Style() == nil {
+	if parent == nil || parent.Style() == nil || !parent.Style().BlockifiesChildren() || !data.isInTextRun(n) {
 		return false
 	}
-	if parent.isAnonymousBlockOfInlineRun() {
-		return data.startsAnonymousBlockOfInlineRun(n)
-	}
-	siblings := parent.children
-	if isOutOfFlowOrFloat(n) {
-		next := n.siblingIndex + 1
-		if n.siblingIndex == 0 {
-			for next < len(siblings) && isOutOfFlowOrFloat(siblings[next]) {
-				next++
-			}
-		}
-		if next >= len(siblings) || !siblings[next].isAnonymousBlockOfInlineRun() {
-			return false
-		}
-		run := siblings[next].children
-		if n.siblingIndex == 0 {
-			return data.hasInlineLevelChild(run)
-		}
-		return data.startsWithInlineLevelChild(run) && hasInFlowSiblingBefore(siblings, n.siblingIndex)
-	}
-	if !parent.Style().BlockifiesChildren() || !data.isInTextRun(n) {
-		return false
-	}
-	previous := data.lastInBlinkTree(siblings[:n.siblingIndex])
+	previous := data.lastInBlinkTree(parent.children[:n.siblingIndex])
 	return previous == nil || !data.isInTextRun(previous)
 }
 
@@ -456,30 +332,18 @@ func (data *InlineItemsData) isInTextRun(n *LayoutInputNode) bool {
 }
 
 // previousLayoutObject is LayoutObject::PreviousInPreOrder over Blink's
-// tree, for the walk of previousCharacter: previousInPreOrder, but for the
-// anonymous blocks that Blink's tree has otherwise than the tree here. It is
-// nil where the object before n in Blink's tree is such a block, at which
-// that walk ends (startsAnonymousBlock). The first child of an anonymous
-// block here that does not start Blink's is white space without a
-// LayoutText, or Blink's block begins before it: either way what is before
-// it is the end of the box before the block here.
-//
-// White space without a LayoutText is not in Blink's tree: it is passed,
-// and it starts no anonymous block, so that is not asked of it.
+// tree, for the walk of previousCharacter: previousInPreOrder, but white
+// space without a LayoutText is passed, and it is nil where the object before
+// n in Blink's tree is the anonymous item of a flex or grid container, which
+// is not in the tree here and at which that walk ends (startsAnonymousItem).
 func (data *InlineItemsData) previousLayoutObject(n *LayoutInputNode) *LayoutInputNode {
-	if data.startsAnonymousBlock(n) {
+	if data.startsAnonymousItem(n) {
 		return nil
 	}
-	for {
-		if parent := n.parent; parent != nil && n.siblingIndex == 0 && parent.isAnonymousBlockOfInlineRun() {
-			n = parent.previousInPreOrder()
-		} else {
-			n = n.previousInPreOrder()
-		}
-		if n == nil || data.hasLayoutObject(n) {
-			return n
-		}
+	for n = n.previousInPreOrder(); n != nil && !data.hasLayoutObject(n); {
+		n = n.previousInPreOrder()
 	}
+	return n
 }
 
 // isLayoutText reports whether n is a LayoutText in Blink: a text, or a
@@ -555,8 +419,8 @@ func originalText(node *html.Node) string {
 // characters and out-of-flow positioned boxes; it enters every box from its
 // end, so the text of a float or an atomic inline before text counts. It
 // goes over Blink's tree: a text that starts an anonymous block there has a
-// space before it, and white space that has no LayoutText there is not in
-// the way (previousLayoutObject).
+// space before it, as such a block is no text, and white space that has no
+// LayoutText there is not in the way (previousLayoutObject).
 //
 // That this ends: the functions of the walk are in three layers, none
 // calls one of a layer above its own, and only the first comes back to
@@ -566,31 +430,22 @@ func originalText(node *html.Node) string {
 //     lastTransformedCharacter(p) of the text p that it found.
 //     lastTransformedCharacter(p) calls previousCharacter(p), and only when
 //     p is not kept and capitalize makes two ends of it. Every step of
-//     previousLayoutObject is a previousInPreOrder, of the node or of its
-//     parent, and both are before the node in the pre-order of the tree
-//     (its siblingIndex is its place among the children of its parent, as
-//     linkLayoutParents sets it): p is before t, and the texts asked go
-//     backward through a tree that has an end. A row of n texts that
+//     previousLayoutObject is a previousInPreOrder, which is before the
+//     node in the pre-order of the tree (its siblingIndex is its place
+//     among the children of its parent, as linkLayoutParents sets it): p
+//     is before t, and the texts asked go backward through a tree that has
+//     an end. A row of n texts that
 //     capitalize ends in a mark, each alone in an out-of-flow positioned
 //     box, is n calls deep, on a stack that Go grows.
-//  2. previousLayoutObject calls startsAnonymousBlock, which calls
-//     startsAnonymousBlockOfInlineRun and isInTextRun.
-//     startsAnonymousBlock and startsAnonymousBlockOfInlineRun call
-//     hasInlineLevelChild, startsWithInlineLevelChild and lastInBlinkTree,
-//     each of which goes once over the children of one box. Of the walk,
-//     these seven call nothing else but the third layer.
+//  2. previousLayoutObject calls startsAnonymousItem, which calls
+//     isInTextRun and lastInBlinkTree. The latter goes once over the
+//     children of one box. Of the walk, these four call nothing else but the
+//     third layer.
 //  3. hasLayoutObject calls textLayoutObjectIsNeeded, as isInTextRun does.
 //     The loops of textLayoutObjectIsNeeded go from a node to its
 //     previousInFlow, which is before it, and it calls endsWithWhitespace.
 //     That reads the character kept or transforms the text, and calls
 //     nothing of the walk.
-//
-// The second layer looks forward too, over the run after a float or an
-// out-of-flow positioned box, and the third may then be asked of the white
-// space after the very text whose previous character is looked for: were
-// endsWithWhitespace to ask for that text's last character as
-// lastTransformedCharacter does, the walk would come back to where it
-// began.
 func (data *InlineItemsData) previousCharacter(text *LayoutInputNode) rune {
 	previousText := data.previousLayoutObject(text)
 	for ; previousText != nil; previousText = data.previousLayoutObject(previousText) {

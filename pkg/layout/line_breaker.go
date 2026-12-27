@@ -3278,10 +3278,12 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 	}
 
 	// Sizes stop at 0: a line narrower than that takes nothing from the floats
-	// beside it (FloatsMaxSize::ComputeMaxSizeForLine, inline/inline_node.cc:
-	// 2124, :2155 @ a9f50e52, :2104, :2133 @ feb46ee8).
+	// beside it (LineInfo::Width, inline/line_info.h:151-153 @ feb46ee8;
+	// FloatsMaxSize::ComputeMaxSizeForLine, inline/inline_node.cc:2124, :2155 @
+	// a9f50e52, :2104, :2133 @ feb46ee8). The text-indent, which the caller
+	// adds, is part of that size.
 	if lb.mode != LineBreakerContent && lb.parent == nil {
-		line.Width = max(line.Width, 0)
+		line.Width = max(line.Width, 0-lb.appliedTextIndent)
 	}
 }
 

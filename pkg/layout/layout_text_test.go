@@ -400,11 +400,10 @@ func TestCollectInlines_CapitalizePassesWhiteSpaceWithoutALayoutText(t *testing.
 				capitalizeAbsposBox(s, x))
 			return []*html.Node{wide}, x
 		}, "X"},
-		// White space without a LayoutText begins the block here of a run,
-		// and the out-of-flow positioned boxes after it are in that block;
-		// in Blink's tree the white space is not there, and of those boxes
-		// the anonymous block of the run has, after a block, the last one
-		// only, and all of them where they start the parent (GetInlineRun
+		// White space without a LayoutText starts no run. Of the
+		// out-of-flow positioned boxes after it the anonymous block of the
+		// run has, after a block, the last one only, and all of them where
+		// they start the parent (GetInlineRun
 		// and LayoutBlockFlow::AddChild, core/layout/
 		// layout_block_flow.cc:446-494, :117-125 and :254-276 @
 		// feb46ee808abee961e9321277b70b55697d3f8ad). The walk from the text
@@ -521,7 +520,7 @@ func TestPreviousCharacter_DoesNotAskBeforeTheTextBeforeWithoutNeed(t *testing.T
 // others before it.
 func TestTransformAndSecureText_WhiteSpaceDoesNotAskForThePreviousCharacter(t *testing.T) {
 	styles := styleMap{}
-	children := []*html.Node{abcBlock(styles)}
+	children := []*html.Node{makeTextNode("abc")}
 	var last *html.Node
 	for range 6 {
 		last = makeTextNode(" ")
@@ -600,12 +599,9 @@ func runCapitalizeCasesInChildProcesses(t *testing.T, cases []capitalizeCase) {
 // character is asked of only with the character before it known; white
 // space after it asks whether it ends in white space, to know whether the
 // white space has a LayoutText (Text::TextLayoutObjectIsNeeded,
-// core/dom/text.cc:319-362 @ feb46ee808abee961e9321277b70b55697d3f8ad); and
-// an out-of-flow positioned box before the text looks over the run after it
-// for an inline-level child, the white space included, to know whether it
-// starts the run's anonymous block. Whether a text ends in white space does
-// not depend on the character before it, so that question is not one that
-// needs the walk.
+// core/dom/text.cc:319-362 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// Whether a text ends in white space does not depend on the character before
+// it, so that question is not one that needs the walk.
 //
 // In each row the white space after the text is the last of its block and
 // collapses away: it is the empty item at the end.
@@ -652,17 +648,16 @@ func TestCollectInlines_CapitalizeOfATextEndingInAMarkEnds(t *testing.T) {
 		{"U+0390 after an out-of-flow positioned box and before white space", "block", afterBox("\u0390", capitalizeAbsposBox), "\u0399\u0308\u0301|"},
 		{"with white space before the out-of-flow positioned box", "block", after(afterAbspos, textOf(" ")), " |" + titledJCaron + "|"},
 		{"after two out-of-flow positioned boxes", "block", after(afterAbspos, absposBox), titledJCaron + "|"},
-		// The walk ends at a float, which is not asked whether it starts
-		// the anonymous block.
+		// The walk ends at a float.
 		{"after a float and before white space", "block", afterBox(dotlessJCaron, capitalizeFloatBox), titledJCaron + "|"},
-		// The box between is in the run that the box before it looks over,
-		// and is not what the white space comes after: the text is.
+		// The box between is not what the white space comes after: the text
+		// is.
 		{"before a float and white space", "block", afterBox(dotlessJCaron, capitalizeAbsposBox, capitalizeFloatBox), titledJCaron + "|"},
 		{"before an out-of-flow positioned box and white space", "block", afterBox(dotlessJCaron, capitalizeAbsposBox, capitalizeAbsposBox), titledJCaron + "|"},
 		{"in a flex item", "flex", inBlock(afterAbspos), titledJCaron + "|"},
 		{"in a grid item", "grid", inBlock(afterAbspos), titledJCaron + "|"},
 		// The text and the white space are the anonymous item of a run of
-		// texts, which no box before it looks over.
+		// texts.
 		{"among the children of a flex container", "flex", afterAbspos, titledJCaron + "|"},
 		{"among the children of a grid container", "grid", afterAbspos, titledJCaron + "|"},
 		// U+030C, which ends the first text, is no letter: the second is
