@@ -33,12 +33,15 @@ func TestRubyBase_TrailingCollapsibleSpace(t *testing.T) {
 		// 80-64+48.
 		{"collapsed at the line end", `<div style="width:80px;text-align:right">XX <ruby><span id="a">n</span> <rt>n</rt></ruby><ruby>hon<rt>h</rt></ruby></div>`, 64},
 		// The annotation is wider than the base: the column keeps its
-		// size when the base loses its space, and #a is centered in it. The
+		// size when the base loses its space, and the text of #a, centered in
+		// it, has the insets with it (applyLeftAndRightExpansion). The
 		// annotation overhangs "X " by 4px (blink::GetOverhang,
 		// ruby_utils.cc:259-308 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
-		// so the line is 76 wide: it starts at 4, the column at 32, and #a
-		// 16 into it.
-		{"collapsed under a wider annotation", `<div style="width:80px;text-align:right">X <ruby><span id="a">n</span> <rt>nnnnnn</rt></ruby><ruby>hon<rt>h</rt></ruby></div>`, 48},
+		// which the width of the line counts once the space is removed
+		// (LineInfo::ComputeWidth, line_breaker.cc:2643-2645 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad): it is 80 wide, and the
+		// column and #a are at 28, as in Chrome 159.
+		{"collapsed under a wider annotation", `<div style="width:80px;text-align:right">X <ruby><span id="a">n</span> <rt>nnnnnn</rt></ruby><ruby>hon<rt>h</rt></ruby></div>`, 28},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := rubyPageRects(t, tc.body)

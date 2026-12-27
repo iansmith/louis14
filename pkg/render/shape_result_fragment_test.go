@@ -41,7 +41,7 @@ func TestShapeResultToDraw_LayoutFragments(t *testing.T) {
 		{"ligature over tags", "", `of<span>f</span><span>ice</span>`, 3},
 		{"ligature that a tag ends", "", `f<span>i</span>`, 2},
 		{"two fonts", "", `ab人<span>人cd</span>`, 2},
-		{"justified", "width:120px;text-align:justify", `ab cd <span>ef gh</span> ij kl mn`, 10},
+		{"justified", "width:120px;text-align:justify", `ab cd <span>ef gh</span> ij kl mn`, 4},
 		{"ellipsis", "width:50px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis", `abcdefghijk`, 3},
 		{"ruby", "", `<ruby>ab<rt>cd</rt></ruby>`, 2},
 		{"first line of another font", "} #m::first-line { font-size:30px", `ab<span>cd</span><br>ef`, 3},

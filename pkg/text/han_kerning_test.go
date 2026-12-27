@@ -110,6 +110,7 @@ func kernedDotsFontPath(t *testing.T) string {
 func useOwnFontSlots(t *testing.T) {
 	t.Helper()
 	setProvider := func(provider textshape.GlyphProvider, layout textshape.TextLayout) {
+		closeFontInstances()
 		sharedLayoutMu.Lock()
 		sharedProvider = provider
 		sharedLayoutMu.Unlock()

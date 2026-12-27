@@ -305,6 +305,11 @@ type PaintLayer struct {
 	segmentInlineSize    float64
 	hasSegmentInlineSize bool
 
+	// segmentTextOffset is how far along the line from Box the text of a
+	// segment starts whose Box is that of its decorations alone
+	// (highlightPainter.unscaledDecorations).
+	segmentTextOffset float64
+
 	// textStart is where Box.Text starts in the text of
 	// Box.TextShapeResult: 0, but for the layer of a part of a fragment
 	// (textPart), which has the whole fragment's result.
@@ -3201,7 +3206,7 @@ func (layer *PaintLayer) hasOutline() bool {
 //
 // no Blink analog: louis14 keeps no visual overflow, so this is built from
 // border boxes, their layers' self ink overflow and, through scope.textInk,
-// text runs' decoration and shadow ink; glyph ink bounds are left out.
+// text runs' ink (textInkOverflowRect).
 func visualOverflowRect(box *layout.Box, scope overflowScope) geometry.PhysicalRect {
 	border := fragmentRect(box)
 	self := border
@@ -3412,10 +3417,10 @@ func (r *Renderer) textInkOverflowRect(layer *PaintLayer) geometry.PhysicalRect 
 		layoutunit.FromFloat64Ceil(bottom), layoutunit.FromFloat64Ceil(left))
 	if len(layer.AppliedTextDecorations) > 0 && !layer.IsVerticalText && !layer.IsSidewaysRL && !layer.IsSidewaysLR {
 		if fontID := r.openFont(r.fontPathForLayer(layer), layer.FontSize); fontID >= 0 {
-			ascent, descent := r.fontAscentAndDescent(layer, layer.FontSize)
-			info := newTextDecorationInfo(box, box.Width, layer.FontSize, ascent, descent, r.usedFontUnderlineThickness(layer))
+			textInfo := r.textDecorationInfo(layer, box, box.Width)
 			lo, hi := box.Y, box.Y+box.Height
 			for _, td := range layer.AppliedTextDecorations {
+				info, td := r.resolveDecoration(layer, textInfo, td)
 				t := info.computeThickness(td)
 				d := doubleOffsetFromThickness(t)
 				unite := func(top, doubleOffset, wavyOffset float64) {

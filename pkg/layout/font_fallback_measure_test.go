@@ -12,7 +12,7 @@ import "testing"
 // face's family.
 func TestTextMeasuredPerCharacterInUnicodeRangeFace(t *testing.T) {
 	tb, rb := layoutWithFontFace(t, `@font-face { font-family: amp; src: url(Ahem.ttf); unicode-range: U+26; }
-@font-face { font-family: all; src: url(Ahem.ttf); }`, "amp",
+@font-face { font-family: all; src: url(Ahem.ttf); }`,
 		`<!DOCTYPE html><style>div { display: inline-block; font-size: 20px }</style>
 <div id="t" style="font-family: amp, serif">a&amp;b</div><br>
 <div id="r" style="font-family: serif">a<span style="font-family: all">&amp;</span>b</div>`)
@@ -24,7 +24,7 @@ func TestTextMeasuredPerCharacterInUnicodeRangeFace(t *testing.T) {
 // A character the family's font has no glyph for is measured in the next
 // family's font.
 func TestTextMeasuredInNextFamilyForMissingGlyph(t *testing.T) {
-	tb, rb := layoutWithFontFace(t, `@font-face { font-family: all; src: url(Ahem.ttf); }`, "all",
+	tb, rb := layoutWithFontFace(t, `@font-face { font-family: all; src: url(Ahem.ttf); }`,
 		`<!DOCTYPE html><style>div { display: inline-block; font-size: 20px }</style>
 <div id="t" style="font-family: all, serif">X&#x3B1;X</div><br>
 <div id="r"><span style="font-family: all">X</span><span style="font-family: serif">&#x3B1;</span><span style="font-family: all">X</span></div>`)
@@ -36,7 +36,7 @@ func TestTextMeasuredInNextFamilyForMissingGlyph(t *testing.T) {
 // Upright vertical text advances by the vertical advance of each
 // character's own font.
 func TestVerticalTextMeasuredInNextFamilyForMissingGlyph(t *testing.T) {
-	tb, rb := layoutWithFontFace(t, `@font-face { font-family: all; src: url(Ahem.ttf); }`, "all",
+	tb, rb := layoutWithFontFace(t, `@font-face { font-family: all; src: url(Ahem.ttf); }`,
 		`<!DOCTYPE html><style>div { display: inline-block; writing-mode: vertical-rl; text-orientation: upright; font-size: 20px }</style>
 <div id="t" style="font-family: all, serif">X&#x3B1;X</div><br>
 <div id="r"><span style="font-family: all">X</span><span style="font-family: serif">&#x3B1;</span><span style="font-family: all">X</span></div>`)
@@ -50,7 +50,7 @@ func TestVerticalTextMeasuredInNextFamilyForMissingGlyph(t *testing.T) {
 // alpha, and no family after it is named, so the alpha is measured in the
 // script fallback font, serif.
 func TestTextMeasuredInFallbackFontForMissingGlyph(t *testing.T) {
-	tb, rb := layoutWithFontFace(t, `@font-face { font-family: all; src: url(Ahem.ttf); }`, "all",
+	tb, rb := layoutWithFontFace(t, `@font-face { font-family: all; src: url(Ahem.ttf); }`,
 		`<!DOCTYPE html><style>div { display: inline-block; font-size: 20px }</style>
 <div id="t" style="font-family: all">X&#x3B1;X</div><br>
 <div id="r"><span style="font-family: all">X</span><span style="font-family: serif">&#x3B1;</span><span style="font-family: all">X</span></div>`)

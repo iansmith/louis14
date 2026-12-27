@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"louis14/pkg/html"
-
-	"github.com/dop251/goja"
 )
 
 // LOU-1082: script runs in an event loop in virtual time. Timers are tasks
@@ -645,9 +643,11 @@ func executeWithin(t *testing.T, eng *Engine, doc *html.Document, limit time.Dur
 // LOU-1084: a task that does not return is stopped when it has used its
 // wall-clock budget, and reported. The clocks script reads do not move inside
 // a task, so a script that waits for one spins forever; so does any endless
-// loop. The page is given up: no later task runs.
+// loop, and a regular expression that backtracks for longer than anyone waits
+// (LOU-1588). The page is given up: no later task runs.
 func TestTaskThatDoesNotReturnIsStoppedAndReported(t *testing.T) {
 	const spin = `var start = Date.now(); while (Date.now() - start < 20) {}`
+	const backtrack = `try { %s.test("a".repeat(60) + "b"); } catch (e) { document.body.setAttribute("data-later", "caught"); }`
 	for _, tc := range []struct {
 		name    string
 		scripts []string
@@ -657,6 +657,8 @@ func TestTaskThatDoesNotReturnIsStoppedAndReported(t *testing.T) {
 		{"a frame callback", []string{`requestAnimationFrame(function () { ` + spin + ` });`}},
 		{"a load listener", []string{`addEventListener("load", function () { ` + spin + ` });`}},
 		{"microtasks", []string{`(function again() { Promise.resolve().then(again); })();`}},
+		{"a regular expression", []string{fmt.Sprintf(backtrack, `/(a+)+$/`)}},
+		{"a regular expression with a back reference", []string{fmt.Sprintf(backtrack, `/(a+)+\1$/`)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doc := parseHTML(t, `<html class="reftest-wait"><body></body></html>`)
@@ -984,10 +986,7 @@ func TestReadyStateIdiomWaitsForDOMContentLoaded(t *testing.T) {
 func TestExceptionInAToStringOrAGetterIsTheTasksError(t *testing.T) {
 	for how, isReported := range map[string]func(err error) bool{
 		"thrower": func(err error) bool { return err != nil && strings.Contains(err.Error(), "thrown in there") },
-		"endless": func(err error) bool {
-			var overflow *goja.StackOverflowError
-			return errors.As(err, &overflow)
-		},
+		"endless": isStackOverflow,
 	} {
 		for name, script := range map[string]string{
 			"timer handler's toString": `setTimeout({ toString: fail }, 0);`,

@@ -663,7 +663,7 @@ func (f LineFitter) fitLineWithFixedSpacing(perBlockScale ParagraphScale) {
 		flexible := f.itemsData.flexibleInlineSize(r)
 		_, size := r.textSpan()
 		switch {
-		case r.shapeResult == nil:
+		case r.Item.isTab():
 			r.InlineSize = size
 		case fontScale == minimumFontScale:
 			r.InlineSize = max(size-flexible, 0) / fontScale

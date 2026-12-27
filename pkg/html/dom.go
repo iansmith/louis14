@@ -183,6 +183,11 @@ type Node struct {
 	// element's are attributes in no namespace.
 	xmlnsDeclarations bool
 
+	// attributeNamespaces holds, by qualified name, the attribute namespaces
+	// the XML parser and scripts recorded; see AttributeNamespace. Nil when
+	// there are none.
+	attributeNamespaces map[string]string
+
 	// ElementAnimations is the element's running CSS animations, maintained
 	// by style resolution in pkg/css; nil when the element has none. Mirrors
 	// Blink Element::GetElementAnimations (core/dom/element.h:1711 @
@@ -818,6 +823,14 @@ type Range struct {
 	EndContainer   *Node
 	EndOffset      int
 
+	// Static is set for a StaticRange, and nil for a live range. IsValid reports
+	// whether the range's boundary points are, as the tree is now, positions of
+	// one tree, start first; a range that is not valid is not painted
+	// (StaticRange::IsValid, core/dom/static_range.cc:66-88 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is asked through an
+	// interface because what orders two positions in the tree is in pkg/js.
+	Static interface{ IsValid() bool }
+
 	// TextControl is the text control whose inner editor holds the range,
 	// or nil for a range in the document's tree. louis14 has no inner
 	// editor element: a range select() makes covers the control's own
@@ -1335,14 +1348,15 @@ func (n *Node) CloneNode(deep bool) *Node {
 		return nil
 	}
 	clone := &Node{
-		Type:              n.Type,
-		TagName:           n.TagName,
-		Text:              n.Text,
-		RawText:           n.RawText,
-		namespaceURI:      n.namespaceURI,
-		prefix:            n.prefix,
-		xmlnsDeclarations: n.xmlnsDeclarations,
-		LinkStyle:         n.LinkStyle,
+		Type:                n.Type,
+		TagName:             n.TagName,
+		Text:                n.Text,
+		RawText:             n.RawText,
+		namespaceURI:        n.namespaceURI,
+		prefix:              n.prefix,
+		xmlnsDeclarations:   n.xmlnsDeclarations,
+		LinkStyle:           n.LinkStyle,
+		attributeNamespaces: maps.Clone(n.attributeNamespaces),
 		// HTMLInputElement::CloneNonAttributePropertiesFrom
 		// (core/html/forms/html_input_element.cc:1260 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1273 @
@@ -1560,16 +1574,17 @@ func IsReplacedElementTag(tag string) bool {
 }
 
 // IsReplacedElement reports whether the element n is laid out as a replaced
-// element: its tag is replaced (IsReplacedElementTag) and it is neither an
-// <img> showing fallback content nor an input button. A fallback <img> gets a
-// LayoutBlockFlow rather than a LayoutImage (HTMLImageElement::
+// element: its tag is replaced (IsReplacedElementTag) and it is no <img>
+// showing fallback content, no input button and no range input. A fallback
+// <img> gets a LayoutBlockFlow rather than a LayoutImage (HTMLImageElement::
 // CreateLayoutObject, html_image_element.cc:517-543 @
 // d4ecdfed88f962439247c2ad36b8fe47805b1520), so it is an ordinary block
 // container holding its alt text. An <input> of type button, submit or reset
 // (IsTextButton) gets a LayoutBlockFlow holding its label
 // (BaseButtonInputType::CreateLayoutObject, core/html/forms/
-// base_button_input_type.cc:86-89 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// base_button_input_type.cc:86-89), and one of type range a LayoutFlexibleBox
+// holding its slider (RangeInputType::CreateLayoutObject, range_input_type.cc:
+// 293-296, both @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
 // An HTML <audio> is replaced too (a LayoutMedia). Outside HTML only the SVG
 // <svg> is replaced (LayoutSVGRoot): an SVG or MathML element named img is no
@@ -1580,7 +1595,7 @@ func IsReplacedElement(n *Node) bool {
 	}
 	return (IsReplacedElementTag(n.TagName) || n.TagName == "audio") &&
 		!(n.TagName == "img" && n.LayoutDisposition == LayoutDispositionFallbackContent) &&
-		!IsTextButton(n)
+		!IsTextButton(n) && !IsRangeInput(n)
 }
 
 // NeverScrolls reports whether n's box is no scroll container whatever its

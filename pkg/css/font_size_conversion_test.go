@@ -417,10 +417,10 @@ func TestComputedLengths_MixedCalcKeepsPercentOnly(t *testing.T) {
 	styles := cascadeHTML(t, `<style>#p { font-size: 10px; text-indent: calc(10% + 2em); }
 		#c { font-size: 30px; }</style><div id="p"><div id="c"></div></div>`, nil)
 	c := styleByID(t, styles, "c")
-	if got := c.ResolveTextIndent(100); got != 30 {
+	if got := c.ResolveTextIndentLength(100, false); got != 30 {
 		t.Errorf("inherited text-indent calc(10%% + 2em) from 10px at a 100px block = %v, want 30", got)
 	}
-	if got := styleByID(t, styles, "p").ResolveTextIndent(100); got != 30 {
+	if got := styleByID(t, styles, "p").ResolveTextIndentLength(100, false); got != 30 {
 		t.Errorf("text-indent calc(10%% + 2em) at 10px in a 100px block = %v, want 30", got)
 	}
 }

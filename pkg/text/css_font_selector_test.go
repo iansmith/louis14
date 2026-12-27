@@ -450,3 +450,28 @@ func TestCSSFontSelector_FontSizeAdjustIcHeightVmtx(t *testing.T) {
 		}
 	}
 }
+
+// A family may have any character, also those that mean something in a font's
+// path: its face opens, and two families stay two names.
+func TestRegisterFontFace_FamilyWithPathCharacters(t *testing.T) {
+	const file = "NotoSerif-VariableFont_wdth,wght.ttf"
+	plain := registerTestFace(t, NewFontRegistry(), "LOU1024-plain", file, fetchTestFont)
+	want := openFont(plain, 20)
+	paths := map[string]string{}
+	for _, family := range []string{
+		"a\x1eb", "a\x1e\x1eb", "a\x1db", "a\x1d\x1d20b", "a/b", "a%b", "a%1eb", "ab", "c/ab",
+	} {
+		path := registerTestFace(t, NewFontRegistry(), family, file, fetchTestFont)
+		if isVariedFontPath(path) || IsSizedFontPath(path) {
+			t.Errorf("family %q: path %q has a position or a size", family, path)
+			continue
+		}
+		if got := openFont(path, 20); got.FontID < 0 || got.Ascent != want.Ascent {
+			t.Errorf("family %q: font ID %d with ascent %d, want an open font with ascent %d", family, got.FontID, got.Ascent, want.Ascent)
+		}
+		if other, ok := paths[path]; ok {
+			t.Errorf("families %q and %q have one path", other, family)
+		}
+		paths[path] = family
+	}
+}

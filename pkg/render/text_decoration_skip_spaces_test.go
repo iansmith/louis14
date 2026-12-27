@@ -253,9 +253,8 @@ div { white-space: pre }</style><div style="`+tt.style+`">`+tt.body+`</div>`, 40
 }
 
 // An annotation is a line of its own, which the walk over its text stays in:
-// neither the base nor another annotation is before it. Each run starts where
-// Chrome 159's does; Chrome also runs each annotation's underline to its
-// column's end, [0, 60) [90, 160) in the second case, which louis14 does not.
+// neither the base nor another annotation is before it. An annotation's
+// underline runs to its column's end (Chrome 159).
 func TestTextDecorationSkipSpaces_RubyAnnotation(t *testing.T) {
 	tests := []struct {
 		name, body string
@@ -263,7 +262,7 @@ func TestTextDecorationSkipSpaces_RubyAnnotation(t *testing.T) {
 	}{
 		{"beside its base", `<ruby>XXXXXXXX<rt>   XX   </rt></ruby>`, [][2]int{{30, 50}}},
 		{"beside another annotation", `<ruby>XXX<rt>XX</rt></ruby><ruby>XXXXX<rt>   XX</rt></ruby>`,
-			[][2]int{{0, 20}, {90, 110}}},
+			[][2]int{{0, 60}, {90, 160}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

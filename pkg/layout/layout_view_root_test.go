@@ -31,19 +31,32 @@ func layoutRootTestHTML(t *testing.T, src string) *Box {
 	return NewLayoutEngine(800, 600).Layout(doc)[0]
 }
 
-// layoutWithFontFace lays out page with faceCSS's @font-face rule
-// registered (its url() read from the repo's fonts/ directory) and returns
-// the boxes #t and #r, failing t if the face named family does not load or
-// either box is missing.
-func layoutWithFontFace(t *testing.T, faceCSS, family, page string) (tb, rb *Box) {
+// layoutWithFontFace is layoutWithFontFaces for a page with the boxes #t and
+// #r, which it returns, failing t if either is missing.
+func layoutWithFontFace(t *testing.T, faceCSS, page string) (tb, rb *Box) {
+	t.Helper()
+	root := layoutWithFontFaces(t, faceCSS, page)
+	tb, rb = findBoxByID(root, "t"), findBoxByID(root, "r")
+	if tb == nil || rb == nil {
+		t.Fatal("#t or #r not found")
+	}
+	return tb, rb
+}
+
+// layoutWithFontFaces lays out page with faceCSS's @font-face rules
+// registered (each url() read from the repo's fonts/ directory) and returns
+// the root box, failing t if a rule's family does not load.
+func layoutWithFontFaces(t *testing.T, faceCSS, page string) *Box {
 	t.Helper()
 	ss, err := css.ParseStylesheet(faceCSS, css.NewParserContext(""))
 	if err != nil {
 		t.Fatal(err)
 	}
 	fc := text.DefaultFontConfig().WithUserFontFaces(ss.FontFaces, func(url string) ([]byte, error) { return os.ReadFile("../../fonts/" + url) })
-	if fc.Registry.Lookup(family, fontselection.NormalRequest) == "" {
-		t.Fatalf("@font-face %s did not load", family)
+	for _, face := range ss.FontFaces {
+		if fc.Registry.Lookup(face.Family, fontselection.NormalRequest) == "" {
+			t.Fatalf("@font-face %s did not load", face.Family)
+		}
 	}
 	doc, err := html.Parse(page)
 	if err != nil {
@@ -51,12 +64,7 @@ func layoutWithFontFace(t *testing.T, faceCSS, family, page string) (tb, rb *Box
 	}
 	le := NewLayoutEngine(400, 200)
 	le.SetFontConfig(fc)
-	root := le.Layout(doc)[0]
-	tb, rb = findBoxByID(root, "t"), findBoxByID(root, "r")
-	if tb == nil || rb == nil {
-		t.Fatal("#t or #r not found")
-	}
-	return tb, rb
+	return le.Layout(doc)[0]
 }
 
 // findBoxByID returns the first box under b whose DOM node has id.

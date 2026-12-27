@@ -6,55 +6,98 @@ import (
 	"unicode/utf8"
 
 	"louis14/pkg/text"
+	"louis14/pkg/wtf"
 )
 
-// spacedText is a stretch of a text drawn as a string, and the letter-spacing
-// and word-spacing after it.
+// spacedText is a stretch of a text drawn as a string, and the space at its two
+// sides: before it, on its left, what justification puts there, and after it
+// the letter-spacing and word-spacing too.
 type spacedText struct {
 	text    string
 	inputs  fontFeatureInputs // to shape it with
 	first   rune              // its first character in logical order (spacedClusters)
+	before  float64
 	spacing float64
 }
 
 // spacingOf returns str, a text of layer as a string is drawn (visualText), in
-// logical order, and the letter-spacing and word-spacing of the characters from
-// start to end of that. Layout has put the spacing into the shape result, which
-// knows each cluster's (ShapeResult::ApplySpacing): none in a run of a cursive
-// script, whatever the character, and one for a ligature, at its last character.
-//
-// A text that is not the result's has the spacing of its first character as a
-// text of its own would: SVG text, whose layer has no result, and one that
-// ::first-line transforms (LOU-1403).
+// logical order, and the space at both sides of the characters from start to
+// end of that (sidesSpacingOf).
 func (layer *PaintLayer) spacingOf(str string) (logical string, spacing func(start, end int) float64) {
 	logical = layer.logicalText(str)
-	if layer.LetterSpacing == 0 && layer.WordSpacing == 0 {
+	sides := layer.sidesSpacingOf(str, logical)
+	if sides == nil {
 		return logical, func(int, int) float64 { return 0 }
 	}
-	if result := layer.shapeResultOf(str); result != nil {
-		clusters, rtl := result.Clusters(), layer.isRightToLeft()
-		// The spacing is right of the cluster: after its last character, or
-		// its first from right to left.
-		at := func(c text.ShapeResultCluster) int {
-			if rtl {
-				return c.Start - layer.textStart
-			}
-			return c.End - 1 - layer.textStart
+	return logical, func(start, end int) float64 {
+		before, after := sides(start, end)
+		return before + after
+	}
+}
+
+// sidesSpacingOf returns the space on the left and on the right of the
+// characters from start to end of logical, which is str in logical order, or
+// nil if none has any. Layout has put the letter-spacing, the word-spacing and
+// the space of justification into the shape result, which knows each cluster's
+// (ShapeResult::ApplySpacingOrExpansion, platform/fonts/shaping/
+// shape_result.cc:1116-1169 @ feb46ee808abee961e9321277b70b55697d3f8ad): no
+// letter-spacing in a run of a cursive script, whatever the character, and one
+// space for a ligature, at its last character.
+//
+// SVG text, whose layer has no result, has the spacing of its first character as
+// a text of its own would.
+func (layer *PaintLayer) sidesSpacingOf(str, logical string) func(start, end int) (before, after float64) {
+	result, drawnOffset := layer.shapeResultOf(str), func(offset int) int { return offset }
+	if result == nil && layer.HasFirstLineTextTransform && layer.Box.TextShapeResult != nil && str == layer.drawnText() {
+		// The result is that of the text before ::first-line transforms
+		// it (LOU-1403).
+		var offsetMap wtf.TextOffsetMap
+		layer.Box.Style.ApplyTextTransform(layer.Box.Text, ' ', &offsetMap)
+		result, drawnOffset = layer.Box.TextShapeResult, offsetMap.MapOffset
+	}
+	if result == nil {
+		if layer.LetterSpacing == 0 && layer.WordSpacing == 0 {
+			return nil
 		}
-		return logical, func(start, end int) float64 {
-			sum := 0.0
-			first := sort.Search(len(clusters), func(i int) bool { return at(clusters[i]) >= start })
-			for i := first; i < len(clusters) && at(clusters[i]) < end; i++ {
-				sum += clusters[i].Spacing
-			}
-			return sum
+		rules := text.NewShapeResultSpacing(logical, true)
+		rules.SetSpacing(layer.LetterSpacing, layer.WordSpacing)
+		return func(start, _ int) (before, after float64) {
+			c, _ := utf8.DecodeRuneInString(logical[start:])
+			return 0, rules.ComputeSpacing(start, text.IsCursiveScriptCharacter(c))
 		}
 	}
-	rules := text.NewShapeResultSpacing(logical, true)
-	rules.SetSpacing(layer.LetterSpacing, layer.WordSpacing)
-	return logical, func(start, _ int) float64 {
-		c, _ := utf8.DecodeRuneInString(logical[start:])
-		return rules.ComputeSpacing(start, text.IsCursiveScriptCharacter(c))
+	// The clusters with space, each side of one at the character it is beside:
+	// the space on the left at the first character, or from right to left at
+	// the last one, and the space on the right at the other.
+	type space struct {
+		at            int
+		before, after float64
+	}
+	var spaces []space
+	for _, c := range result.Clusters() {
+		if c.SpacingBefore == 0 && c.Spacing == 0 {
+			continue
+		}
+		first := space{at: drawnOffset(c.Start - layer.textStart), before: c.SpacingBefore}
+		last := space{at: drawnOffset(c.End-layer.textStart) - 1, after: c.Spacing}
+		if layer.isRightToLeft() {
+			first.before, first.after = 0, c.Spacing
+			last.before, last.after = c.SpacingBefore, 0
+		}
+		spaces = append(spaces, first, last)
+	}
+	if len(spaces) == 0 {
+		return nil
+	}
+	return func(start, end int) (before, after float64) {
+		first := sort.Search(len(spaces), func(i int) bool { return spaces[i].at >= start })
+		for _, s := range spaces[first:] {
+			if s.at >= end {
+				break
+			}
+			before, after = before+s.before, after+s.after
+		}
+		return before, after
 	}
 }
 
@@ -70,13 +113,18 @@ func (layer *PaintLayer) shapeResultOf(str string) *text.ShapeResult {
 
 // spacedClusters cuts str, the text of layer's fragment or a part of it as a
 // string is drawn (visualText), into its grapheme clusters, from left to right,
-// each with the spacing after it. The string paths have the spacing where the
-// glyphs of a shape result have it: right of each cluster, in right-to-left
-// text too (ShapeResult::ApplySpacingOrExpansion, platform/fonts/shaping/
-// shape_result.cc:1116-1169 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// each with the space at its sides. The string paths have the space where the
+// glyphs of a shape result have it: the letter-spacing right of each cluster, in
+// right-to-left text too (sidesSpacingOf).
 func (layer *PaintLayer) spacedClusters(str string) []spacedText {
+	logical := layer.logicalText(str)
+	return layer.clustersWithSpacing(str, logical, layer.sidesSpacingOf(str, logical))
+}
+
+// clustersWithSpacing is spacedClusters, given str in logical order and the
+// space at the sides of its characters (sidesSpacingOf).
+func (layer *PaintLayer) clustersWithSpacing(str, logical string, sides func(start, end int) (before, after float64)) []spacedText {
 	rtl, inputs := layer.isRightToLeft(), layer.stringInputs(str)
-	logical, spacing := layer.spacingOf(str)
 	ends := text.GraphemeClusterEnds(logical)
 	clusters := make([]spacedText, len(ends))
 	start := 0
@@ -84,7 +132,9 @@ func (layer *PaintLayer) spacedClusters(str string) []spacedText {
 		c := &clusters[i]
 		c.text, c.inputs = logical[start:end], inputs.from(start)
 		c.first, _ = utf8.DecodeRuneInString(c.text)
-		c.spacing = spacing(start, end)
+		if sides != nil {
+			c.before, c.spacing = sides(start, end)
+		}
 		if rtl {
 			c.text, c.inputs = str[len(str)-end:len(str)-start], inputs.from(len(str)-end)
 		}
@@ -96,21 +146,23 @@ func (layer *PaintLayer) spacedClusters(str string) []spacedText {
 	return clusters
 }
 
-// spacedPieces is spacedClusters with the clusters that no spacing parts joined,
+// spacedPieces is spacedClusters with the clusters that no space parts joined,
 // so that they are shaped together.
 func (layer *PaintLayer) spacedPieces(str string) []spacedText {
-	inputs := layer.stringInputs(str)
-	if layer.LetterSpacing == 0 && layer.WordSpacing == 0 {
+	inputs, logical := layer.stringInputs(str), layer.logicalText(str)
+	sides := layer.sidesSpacingOf(str, logical)
+	if sides == nil {
 		return []spacedText{{text: str, inputs: inputs}}
 	}
 	var pieces []spacedText
-	start, end := 0, 0
-	for _, c := range layer.spacedClusters(str) {
-		end += len(c.text)
-		if c.spacing != 0 || end == len(str) {
-			pieces = append(pieces, spacedText{text: str[start:end], inputs: inputs.from(start), spacing: c.spacing})
-			start = end
+	end, pieceStart := 0, 0
+	for _, c := range layer.clustersWithSpacing(str, logical, sides) {
+		if n := len(pieces); n == 0 || pieces[n-1].spacing != 0 || c.before != 0 {
+			pieces, pieceStart = append(pieces, spacedText{inputs: inputs.from(end), before: c.before}), end
 		}
+		end += len(c.text)
+		piece := &pieces[len(pieces)-1]
+		piece.text, piece.spacing = str[pieceStart:end], c.spacing
 	}
 	return pieces
 }

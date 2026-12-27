@@ -143,6 +143,23 @@ func TestUseCycles(t *testing.T) {
 	})
 }
 
+// replaceInstance makes change, checks that an update then replaces the
+// instance of the <use> "u", and returns the new one.
+func replaceInstance(t *testing.T, doc *Document, what string, change func()) *Node {
+	t.Helper()
+	before := instanceRootOf(t, doc, "u")
+	change()
+	doc.UpdateUseShadowTreesIfNeeded()
+	after := instanceRootOf(t, doc, "u")
+	if after == before {
+		t.Errorf("%s: the instance is kept", what)
+	}
+	if n := len(doc.TreeScope().GetElementByID("u").UserAgentShadowRoot().RootNode().Children); n > 1 {
+		t.Errorf("%s: the shadow root has %d children", what, n)
+	}
+	return after
+}
+
 // An update replaces the instance when its target has changed, and keeps it,
 // with its animations and transitions, when not.
 func TestUseUpdates(t *testing.T) {
@@ -154,16 +171,7 @@ func TestUseUpdates(t *testing.T) {
 	}
 	update := func(what string, change func()) {
 		t.Helper()
-		before := instanceRootOf(t, doc, "u")
-		change()
-		doc.UpdateUseShadowTreesIfNeeded()
-		after := instanceRootOf(t, doc, "u")
-		if after == before {
-			t.Errorf("%s: the instance is kept", what)
-		}
-		if n := len(doc.TreeScope().GetElementByID("u").UserAgentShadowRoot().RootNode().Children); n > 1 {
-			t.Errorf("%s: the shadow root has %d children", what, n)
-		}
+		replaceInstance(t, doc, what, change)
 	}
 	rect := doc.TreeScope().GetElementByID("r")
 	update("attribute", func() { rect.Attributes["width"] = "10" })
@@ -199,6 +207,31 @@ func TestUseSizeOfViewport(t *testing.T) {
 		doc.UpdateUseShadowTreesIfNeeded()
 		if instanceRootOf(t, doc, "u") != instance {
 			t.Errorf("%s <use %s>: the instance is replaced without a change", c.target, c.use)
+		}
+	}
+}
+
+// An instance has its original's attribute namespaces, so a change of one
+// alone replaces it, on the copied element and below it, and it is kept when
+// nothing changes.
+func TestUseAttributeNamespaceUpdates(t *testing.T) {
+	doc := useTestDocument(t, `<svg><symbol id="s" data-a="1"><a data-b="2"/></symbol><use id="u" href="#s" width="5" height="6"/></svg>`)
+	symbol := doc.TreeScope().GetElementByID("s")
+	for _, c := range []struct {
+		name     string
+		original *Node
+		copyOf   func(root *Node) *Node
+	}{
+		{"data-a", symbol, func(root *Node) *Node { return root }},
+		{"data-b", symbol.Children[0], func(root *Node) *Node { return root.Children[0] }},
+	} {
+		after := replaceInstance(t, doc, c.name, func() { c.original.SetAttributeNamespace(c.name, "urn:x") })
+		if got := c.copyOf(after).AttributeNamespace(c.name); got != "urn:x" {
+			t.Errorf("%s: the copy's namespace is %q", c.name, got)
+		}
+		doc.UpdateUseShadowTreesIfNeeded()
+		if instanceRootOf(t, doc, "u") != after {
+			t.Errorf("%s: the new instance is replaced without a change", c.name)
 		}
 	}
 }

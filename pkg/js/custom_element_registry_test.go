@@ -1,7 +1,6 @@
 package js
 
 import (
-	"errors"
 	"testing"
 
 	"louis14/pkg/html"
@@ -197,8 +196,7 @@ func TestCustomElementConstructorOverflowsTheStack(t *testing.T) {
 		log.append(document.createElement("x-a").tagName);
 	`)
 	err := New().Execute(doc)
-	var overflow *goja.StackOverflowError
-	if !errors.As(err, &overflow) {
+	if !isStackOverflow(err) {
 		t.Errorf("Execute error = %v, want a stack overflow", err)
 	}
 	if got := getTextContent(doc.Root.ElementByID("log")); got != "X-A,job" {

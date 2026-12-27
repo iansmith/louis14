@@ -573,7 +573,7 @@ func collectInlinesRecursive(
 			(display == css.DisplayInlineListItem && !childStyle.IsInlineBoxListItem()) {
 			// Atomic inline — represented as U+FFFC.
 			offset := text.Len()
-			text.WriteRune(objectReplacementCharacter)
+			text.WriteRune(textpkg.ObjectReplacementCharacter)
 			data.Items = append(data.Items, &InlineItem{
 				Type:        InlineItemAtomicInline,
 				StartOffset: offset,
@@ -592,7 +592,7 @@ func collectInlinesRecursive(
 		// inline-level when inline.
 		if html.IsReplacedOrFormControl(child.DOMNode) {
 			offset := text.Len()
-			text.WriteRune(objectReplacementCharacter)
+			text.WriteRune(textpkg.ObjectReplacementCharacter)
 			data.Items = append(data.Items, &InlineItem{
 				Type:        InlineItemAtomicInline,
 				StartOffset: offset,
@@ -614,7 +614,7 @@ func collectInlinesRecursive(
 			childWDM := NewWritingDirectionMode(childStyle)
 			if childWDM.IsOrthogonalTo(parentWDM) {
 				offset := text.Len()
-				text.WriteRune(objectReplacementCharacter)
+				text.WriteRune(textpkg.ObjectReplacementCharacter)
 				data.Items = append(data.Items, &InlineItem{
 					Type:        InlineItemAtomicInline,
 					StartOffset: offset,
@@ -792,7 +792,7 @@ func appendBlockInInline(wrapper *LayoutInputNode, data *InlineItemsData, text *
 	data.isBisectLineBreakDisabled = true
 	removeTrailingCollapsibleSpace(data, text)
 	offset := text.Len()
-	text.WriteRune(objectReplacementCharacter)
+	text.WriteRune(textpkg.ObjectReplacementCharacter)
 	data.Items = append(data.Items, &InlineItem{
 		Type:        InlineItemBlockInInline,
 		StartOffset: offset,
@@ -1176,8 +1176,6 @@ func collectTextNode(
 }
 
 const (
-	// objectReplacementCharacter stands for an atomic inline in the text.
-	objectReplacementCharacter = '\uFFFC'
 	// The bidi controls LRI, RLI, FSI and PDI.
 	leftToRightIsolate    = '\u2066'
 	rightToLeftIsolate    = '\u2067'

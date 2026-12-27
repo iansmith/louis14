@@ -62,7 +62,7 @@ func TestDrawText_VerticalWritingMode_SegmentAdvancesAlongY(t *testing.T) {
 	r.selectionRange = &html.Range{StartContainer: tn, StartOffset: 1, EndContainer: tn, EndOffset: 2}
 
 	box := &layout.Box{
-		Node: p, Text: "a b",
+		Node: p, Text: "a b", TextNode: tn, TextOffset: layout.TextOffsetRange{End: 3},
 		X: 10, Y: 10,
 		Width:          fontSize,     // block/cross axis (line thickness)
 		Height:         3 * fontSize, // inline/advance axis (grows with text length)

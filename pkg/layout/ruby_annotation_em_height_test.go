@@ -12,7 +12,7 @@ import "testing"
 // a 100px Ahem base: the base sits at y 49, the annotation at y -1, and
 // the div is 149px tall.
 func TestRubyAnnotationEmHeight_RunFontsCappedByPrimary(t *testing.T) {
-	tb, _ := layoutWithFontFace(t, `@font-face { font-family: SpaceOnly; src: url(Ahem.ttf); unicode-range: U+20 }`, "SpaceOnly", `<!doctype html><style>
+	tb, _ := layoutWithFontFace(t, `@font-face { font-family: SpaceOnly; src: url(Ahem.ttf); unicode-range: U+20 }`, `<!doctype html><style>
 body { margin: 0 }
 #t { font: 100px Ahem; line-height: 1 }
 #t rt { font: 50px SpaceOnly, "Liberation Serif" }

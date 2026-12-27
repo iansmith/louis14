@@ -76,15 +76,16 @@ func computeMinMaxSizesOfGeometry(ctx *LayoutContext, node *LayoutInputNode, spa
 		}
 		withScrollbar := contentSizes
 		contentSizes = func() MinMaxSizes { return withoutScrollbar(withScrollbar()) }
-		// A percentage min or max inline-size beside it does not resolve: a
-		// child's contribution has no percentage resolution inline-size
-		// (MinMaxConstraintSpaceBuilder::SetPercentageResolutionBlockSize,
-		// constraint_space_builder.h:743-745 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :764-766, used at
-		// block_layout_algorithm.cc:443-447, @
-		// feb46ee808abee961e9321277b70b55697d3f8ad).
-		space.PercentageResolutionSize.InlineSize = layoutunit.IndefiniteSize
 	}
+
+	// A percentage min or max inline-size does not resolve: a child's
+	// contribution has no percentage resolution inline-size
+	// (MinMaxConstraintSpaceBuilder::SetPercentageResolutionBlockSize,
+	// constraint_space_builder.h:743-745 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :764-766, used at
+	// block_layout_algorithm.cc:443-447, @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	space.PercentageResolutionSize.InlineSize = layoutunit.IndefiniteSize
 
 	// A resolvable main length is the contribution, clamped by the min and
 	// max lengths; content sizes are measured only when a min or max length
@@ -119,8 +120,7 @@ func computeMinMaxSizesOfGeometry(ctx *LayoutContext, node *LayoutInputNode, spa
 	inlineVal, _ := style.Get(logicalInlineSizeProperty(wdm))
 	if css.IsFitContentFunction(inlineVal) && !css.FitContentArgHasPercent(inlineVal) {
 		// Non-cyclic fixed-length argument: apply formula to both min and max contributions.
-		cbInline := space.PercentageResolutionSize.InlineSize.Float64()
-		clamped := ResolveFitContentInlineSize(inlineVal, style, result, cbInline)
+		clamped := ResolveFitContentInlineSize(inlineVal, style, result, Indefinite)
 		result.MinContent = clamped
 		result.MaxContent = clamped
 	}
@@ -581,12 +581,29 @@ func handlesSizeContainmentItself(node *LayoutInputNode, style *css.Style) bool 
 
 // measureNodeContentMinMax measures the content-based min/max intrinsic sizes
 // of a node (ignoring its own declared inline-size, min-width, and max-width).
-// Single dispatch point for the per-display-type measurement, shared by
-// computeMinMaxSizesImpl, computeContentMinMaxSizes, and the fit-content()
-// evaluation. Mirrors Blink's BlockNode::ComputeMinMaxSizes dispatch to the
-// display type's layout algorithm (flex, grid, multicol, block/inline).
+// A range input under a percentage inline-size takes its min-content from
+// contentMinimumInlineSize, whatever the measure, size containment included
+// (BlockNode::ComputeMinMaxSizes, block_node.cc:1070-1081 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // isInColumnBfc: see computeMinMaxSizesImpl.
 func measureNodeContentMinMax(node *LayoutInputNode, ctx *LayoutContext, style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, isInColumnBfc bool) MinMaxSizes {
+	sizes := computeMinMaxSizesWithAlgorithm(node, ctx, style, wdm, space, isInColumnBfc)
+	if node.IsSlider() {
+		if minSize, ok := contentMinimumInlineSize(node, wdm, NodeFragmentGeometry(node, style, wdm)); ok {
+			sizes.MinContent = minSize
+		}
+	}
+	return sizes
+}
+
+// computeMinMaxSizesWithAlgorithm measures node with the algorithm it is laid
+// out with, or ignoring its children where its style says so.
+// Single dispatch point for the per-display-type measurement, shared by
+// computeMinMaxSizesImpl, computeContentMinMaxSizes, and the fit-content()
+// evaluation. Mirrors Blink's ComputeMinMaxSizesWithAlgorithm dispatch to the
+// display type's layout algorithm (flex, grid, multicol, block/inline).
+// isInColumnBfc: see computeMinMaxSizesImpl.
+func computeMinMaxSizesWithAlgorithm(node *LayoutInputNode, ctx *LayoutContext, style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, isInColumnBfc bool) MinMaxSizes {
 	// Size containment: a contain-intrinsic inline length is the intrinsic
 	// size whatever the algorithm (CalculateMinMaxSizesIgnoringChildren,
 	// length_utils.cc:1904-1915; GridLayoutAlgorithm::ComputeMinMaxSizes,
@@ -601,6 +618,11 @@ func measureNodeContentMinMax(node *LayoutInputNode, ctx *LayoutContext, style *
 	override, hasLength, contained := overrideIntrinsicContentInlineSize(style, wdm)
 	if hasLength && !space.GridLayoutSubtree.isBeingSized() {
 		return MinMaxSizes{MinContent: override, MaxContent: override}
+	}
+	// A default size does not come from the children either (length_utils.cc:
+	// 1917-1926 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if size, ok := defaultIntrinsicContentInlineSize(node); ok {
+		return singleMinMaxSize(size)
 	}
 	if contained && !handlesSizeContainmentItself(node, style) {
 		return MinMaxSizes{}
@@ -804,18 +826,19 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	// (orthogonalChildBlockSizes), so an atomic is sized against what it is
 	// laid out against: computed on the first atomic that needs them.
 	orthogonal := newLazyOrthogonalSizes(ctx, node, wdm, space)
-	// CSS Text §7.1: text-indent contributes to the intrinsic inline-size of
-	// the first line. For intrinsic sizing, percentage components resolve to
-	// zero (CSS Values §10.2; LineBreaker::PrepareNextLine, core/layout/inline/
+	// CSS Text §8.1: text-indent contributes to the intrinsic inline-size of
+	// the lines that have it. For intrinsic sizing, percentage components
+	// resolve to zero (LineBreaker::PrepareNextLine, core/layout/inline/
 	// line_breaker.cc:849-856 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
 	// :853-860 @ feb46ee808abee961e9321277b70b55697d3f8ad). Length and calc()
-	// length portions contribute their resolved value. The first line's width
-	// starts with it (LineInfo::ComputeWidth, inline/line_info.cc:418-425 @
-	// same SHAs), and so do the positions of its tabs.
-	indent := node.Style().ResolveTextIndentIntrinsic()
+	// length portions contribute their resolved value. A line's width starts
+	// with it (LineInfo::ComputeWidth, inline/line_info.cc:418-425 @ same
+	// SHAs), and so do the positions of its tabs.
+	indent := textIndentOf(node, 0, true)
 	minSpace := lineSpace(0)
 	minLB := NewLineBreaker(itemsData, ctx, minSpace, fonts, LineBreakerMinContent)
 	minLB.orthogonalSizes = orthogonal
+	minLB.textIndent = indent
 	// Every line is measured in the ::first-line style: one LineBreaker
 	// measures them all, and Blink's keeps the items_data_ it is made with
 	// (PrepareNextLine, inline/line_breaker.cc:810-836 @
@@ -826,12 +849,13 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	var line LineInfo
 	// The max-content of each block-in-inline, measured with its min.
 	blockInInlineMax := map[*InlineItem]float64{}
-	minLB.appliedTextIndent = indent
-	minLB.availableWidth -= indent
-	for minLB.NextLine(&line) {
+	for isFirstLine := true; ; isFirstLine = false {
+		minLB.setLineIndent(isFirstLine)
 		lineIndent := minLB.appliedTextIndent
-		minLB.appliedTextIndent = 0
-		minLB.availableWidth += lineIndent
+		minLB.availableWidth = -lineIndent
+		if !minLB.NextLine(&line) {
+			break
+		}
 		if line.IsBlockInInline {
 			// A block-in-inline line contributes the block's own
 			// min-content (LineBreaker::HandleBlockInInline →
@@ -856,13 +880,16 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	maxSpace := lineSpace(1e9)
 	maxLB := NewLineBreaker(itemsData, ctx, maxSpace, fonts, LineBreakerMaxContent)
 	maxLB.orthogonalSizes = orthogonal
+	maxLB.textIndent = indent
 	maxLB.useFirstLineStyle = minLB.useFirstLineStyle
 	var maxContent float64
 	cbDirection := node.Style().GetDirection()
-	maxLB.appliedTextIndent = indent
-	for maxLB.NextLine(&line) {
+	for isFirstLine := true; ; isFirstLine = false {
+		maxLB.setLineIndent(isFirstLine)
 		lineIndent := maxLB.appliedTextIndent
-		maxLB.appliedTextIndent = 0
+		if !maxLB.NextLine(&line) {
+			break
+		}
 		if line.IsBlockInInline {
 			maxContent = math.Max(maxContent, blockInInlineMax[line.Results[0].Item]+lineIndent)
 			continue

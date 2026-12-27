@@ -94,7 +94,8 @@ func (c *fragmentCase) render(t *testing.T, props map[string]string) (*Renderer,
 	}
 	node := &html.Node{Type: html.ElementNode, TagName: "p"}
 	node.AddChild(textNode(c.text))
-	layer.Box.Node = node
+	layer.Box.Node, layer.Box.TextNode = node, node.Children[0]
+	layer.Box.TextOffset = layout.TextOffsetRange{End: len(c.text)}
 	r.nodeBoxIndex = map[*html.Node]*layout.Box{node: layer.Box}
 	return r, rec, target, layer
 }

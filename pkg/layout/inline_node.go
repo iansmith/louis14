@@ -144,7 +144,7 @@ func (data *InlineItemsData) setSegmentData(d segmentData) {
 // :228 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (data *InlineItemsData) hasNonORC16BitCharacters() bool {
 	return strings.ContainsFunc(data.TextContent, func(c rune) bool {
-		return c >= 0x250 && (c < 0x2010 || c > 0x2027) && c != objectReplacementCharacter
+		return c >= 0x250 && (c < 0x2010 || c > 0x2027) && c != text.ObjectReplacementCharacter
 	})
 }
 

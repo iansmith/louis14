@@ -7,15 +7,10 @@ import (
 	"github.com/iansmith/catherine/jsbinding"
 )
 
-// maxCallStackSize is how deep script's calls may nest. At the limit goja
-// stops the script with a *goja.StackOverflowError, which script cannot catch
-// and which drops the promise jobs of the run: in Chrome it is a RangeError
-// (LOU-1588).
-// So the limit is well above what V8 allows, near 11,000 calls of a small
-// function, and what a page does in Chrome it does here. It is no higher
-// because goja takes a time that grows with the square of the depth to stop
-// calls that re-enter it (a toString, a callback of forEach): 3 s at 10,000,
-// 12 s at 20,000, over defaultTaskBudget at 30,000 (Apple M2 Max).
+// maxCallStackSize is how deep script's calls may nest. At the limit a call
+// throws a RangeError, as in Chrome 159, which takes the goja that go.mod puts
+// in goja's place (LOU-1588). The limit is well above what V8 allows, near 11,000
+// calls of a small function, so what a page does in Chrome it does here.
 const maxCallStackSize = 20_000
 
 // registerBindings defines the generated interfaces (package bindings), and

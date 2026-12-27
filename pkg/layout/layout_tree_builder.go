@@ -266,6 +266,8 @@ func layoutObjectDisplay(node *html.Node, style *css.Style) css.DisplayType {
 		return css.DisplayBlock
 	case html.IsTextButton(node):
 		return css.TextButtonLayoutDisplay(display)
+	case html.IsRangeInput(node):
+		return css.RangeInputLayoutDisplay(display)
 	case !isTableColumnDisplay(display):
 		return display
 	case isThemedFormControl(node, style):
@@ -374,12 +376,12 @@ func isChildAllowed(parentStyle *css.Style, childDisplay css.DisplayType) bool {
 	return canHaveChildren(parentStyle)
 }
 
-// adjustPseudoElementStyle runs StyleAdjuster on a pseudo-element's style and
-// reports whether its layout object can be a child of the one with
-// layoutParentStyle.
-func adjustPseudoElementStyle(pseudoStyle, layoutParentStyle *css.Style) bool {
+// adjustPseudoElementStyle runs StyleAdjuster on a pseudo-element's style, with
+// the computed style of its layout parent, and reports whether its layout
+// object can be a child of the one with layoutParentObjectStyle.
+func adjustPseudoElementStyle(pseudoStyle, layoutParentStyle, layoutParentObjectStyle *css.Style) bool {
 	css.AdjustComputedStyle(nil, pseudoStyle, layoutParentStyle)
-	return isChildAllowed(layoutParentStyle, pseudoStyle.GetDisplay())
+	return isChildAllowed(layoutParentObjectStyle, pseudoStyle.GetDisplay())
 }
 
 // layoutParentObjectStyle returns the style of the layout object, which may
@@ -605,7 +607,7 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 	}
 
 	// CSS 2.1 §12.1: Generate ::before pseudo-element.
-	if beforeNode := b.createPseudoElement(node, style, style, "before"); beforeNode != nil {
+	if beforeNode := b.createPseudoElement(node, style, b.styles[node], style, "before"); beforeNode != nil {
 		rawChildren = append(rawChildren, unboxPseudoIfContents(beforeNode)...)
 	}
 
@@ -684,7 +686,7 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 	}
 
 	// CSS 2.1 §12.1: Generate ::after pseudo-element.
-	if afterNode := b.createPseudoElement(node, style, style, "after"); afterNode != nil {
+	if afterNode := b.createPseudoElement(node, style, b.styles[node], style, "after"); afterNode != nil {
 		rawChildren = append(rawChildren, unboxPseudoIfContents(afterNode)...)
 	}
 
@@ -712,6 +714,13 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 	// layout_fieldset.cc:32-56 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	if IsFieldsetContainerElement(node, style) {
 		lin.children = b.buildFieldsetChildren(lin, rawChildren)
+	} else if html.IsRangeInput(node) {
+		// A flex box, but an inline ::before or ::after is blockified only by
+		// the computed display (createPseudoElement). One left inline gets an
+		// anonymous block (LayoutBlock::AddChild, core/layout/
+		// layout_block.cc:210-226 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		lin.children = b.wrapInlineRuns(rawChildren, style)
 	} else {
 		lin.children = b.maybeWrapAnonymousBlocks(rawChildren, style)
 	}
@@ -862,7 +871,7 @@ func (b *LayoutTreeBuilder) expandContentsChildren(contents *html.Node, layoutPa
 	// CSS 2.1 §12.1 / CSS Display 3 §3: generate ::before for the contents
 	// element. The pseudo-element belongs to the contents element and lives
 	// at the contents element's slot in the effective box tree.
-	if beforeNode := b.createPseudoElement(contents, contentsStyle, layoutParentStyle, "before"); beforeNode != nil {
+	if beforeNode := b.createPseudoElement(contents, contentsStyle, layoutParentStyle, layoutParentStyle, "before"); beforeNode != nil {
 		out = append(out, unboxPseudoIfContents(beforeNode)...)
 	}
 
@@ -894,7 +903,7 @@ func (b *LayoutTreeBuilder) expandContentsChildren(contents *html.Node, layoutPa
 	}
 
 	// CSS 2.1 §12.1: generate ::after for the contents element.
-	if afterNode := b.createPseudoElement(contents, contentsStyle, layoutParentStyle, "after"); afterNode != nil {
+	if afterNode := b.createPseudoElement(contents, contentsStyle, layoutParentStyle, layoutParentStyle, "after"); afterNode != nil {
 		out = append(out, unboxPseudoIfContents(afterNode)...)
 	}
 
@@ -1324,7 +1333,12 @@ func (b *LayoutTreeBuilder) maybeWrapAnonymousBlocks(children []*LayoutInputNode
 	if !isBlockContainerStyle(parentStyle) {
 		return children
 	}
+	return b.wrapInlineRuns(children, parentStyle)
+}
 
+// wrapInlineRuns wraps the inline runs of children in anonymous block boxes
+// if there are block-level children among them.
+func (b *LayoutTreeBuilder) wrapInlineRuns(children []*LayoutInputNode, parentStyle *css.Style) []*LayoutInputNode {
 	// Check if there are any block-level and inline-level children.
 	// Floats and abs-pos are neutral — they don't trigger wrapping.
 	hasBlock := false
@@ -1451,7 +1465,7 @@ func (b *LayoutTreeBuilder) appendElementWithSiblingPseudoElements(nodes []*Layo
 	b.updateBackdrop(child, childStyle, layoutParentStyle)
 	if b.hasScrollButtonRules && css.HasScrollButtonStyle(child, b.stylesheets, b.viewportWidth, b.viewportHeight) {
 		for _, button := range css.ScrollButtonPseudoElements {
-			nodes = append(nodes, unboxPseudoIfContents(b.createPseudoElement(child, childStyle, layoutParentStyle, button))...)
+			nodes = append(nodes, unboxPseudoIfContents(b.createPseudoElement(child, childStyle, layoutParentStyle, layoutParentStyle, button))...)
 		}
 	}
 	if groupPosition == "after" {
@@ -1524,7 +1538,7 @@ func (b *LayoutTreeBuilder) createScrollMarkerGroup(node *html.Node, style, layo
 	if pseudoStyle.GetDisplay() == css.DisplayNone {
 		return nil
 	}
-	if !adjustPseudoElementStyle(pseudoStyle, layoutParentStyle) {
+	if !adjustPseudoElementStyle(pseudoStyle, layoutParentStyle, layoutParentStyle) {
 		return nil
 	}
 	css.AdjustStyleForScrollMarkerGroup(pseudoStyle)
@@ -1547,14 +1561,15 @@ func pseudoElementHasBox(pseudoStyle *css.Style) bool {
 // createPseudoElement creates a LayoutInputNode for a ::before, ::after or
 // ::scroll-button() pseudo-element (one of css.ScrollButtonPseudoElements)
 // if the element has matching CSS rules with content. Returns nil if no
-// pseudo-element should be generated. layoutParentStyle is the style of the
-// box the pseudo-element's box goes in, past any display:contents.
+// pseudo-element should be generated. layoutParentStyle is the computed style
+// of the element whose box the pseudo-element's box goes in, past any display:
+// contents, and layoutParentObjectStyle that of the box (layoutObjectStyle).
 //
 // Handles CSS 2.1 §12.2 content values: text strings, url() images,
 // counter(), attr(), open-quote/close-quote. Also implements CSS 2.1 §9.7
 // display blockification for floated pseudo-elements.
 func (b *LayoutTreeBuilder) createPseudoElement(
-	node *html.Node, parentStyle, layoutParentStyle *css.Style, pseudoType string,
+	node *html.Node, parentStyle, layoutParentStyle, layoutParentObjectStyle *css.Style, pseudoType string,
 ) *LayoutInputNode {
 	if node.Type != html.ElementNode || parentStyle == nil {
 		return nil
@@ -1596,7 +1611,7 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 	// (keeping list-item-ness, so a floated `display: list-item`
 	// ::before/::after still generates its own ::marker below), flex / grid
 	// items blockify, and math values compute to flow values.
-	if !adjustPseudoElementStyle(pseudoStyle, layoutParentStyle) {
+	if !adjustPseudoElementStyle(pseudoStyle, layoutParentStyle, layoutParentObjectStyle) {
 		return nil
 	}
 	if !isChildAllowed(pseudoStyle, css.DisplayInline) {
@@ -2369,7 +2384,7 @@ func (b *LayoutTreeBuilder) computePseudoStyleForScan(n *html.Node, parentSt *cs
 		return nil
 	}
 	style := css.ComputePseudoElementStyle(n, pseudo, b.stylesheets, b.viewportWidth, b.viewportHeight, parentSt)
-	if !adjustPseudoElementStyle(style, b.layoutParentObjectStyle(n)) {
+	if !adjustPseudoElementStyle(style, css.LayoutParentStyle(n, b.styles), b.layoutParentObjectStyle(n)) {
 		return nil
 	}
 	return style

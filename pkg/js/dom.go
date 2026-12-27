@@ -858,6 +858,8 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 			e.removeAttribute(call.Arguments[0].String())
 			return goja.Undefined()
 		})
+	case "getAttributeNS", "setAttributeNS", "hasAttributeNS", "removeAttributeNS":
+		return vm.ToValue(e.attributeNSMethod(key))
 	case "children":
 		var elChildren []*html.Node
 		for _, child := range e.node.Children {
@@ -1625,6 +1627,7 @@ func (e *elementAccessor) Has(key string) bool {
 	case "tagName", "localName", "nodeName", "nodeType", "nodeValue", "id", "className",
 		"textContent", "innerText", "innerHTML", "outerHTML", "dir",
 		"getAttribute", "setAttribute", "hasAttribute", "removeAttribute",
+		"getAttributeNS", "setAttributeNS", "hasAttributeNS", "removeAttributeNS",
 		"children", "childNodes", "parentElement", "parentNode", "style",
 		"appendChild", "removeChild", "insertBefore",
 		"firstChild", "lastChild", "firstElementChild", "lastElementChild",
@@ -1771,14 +1774,134 @@ func (e *elementAccessor) reflectsMedia() bool {
 }
 
 // setAttribute sets a content attribute and reacts to the change
-// (Element::setAttribute → AttributeChanged).
+// (Element::setAttribute → AttributeChanged). An attribute it adds is in no
+// namespace; one the element has keeps its own.
 func (e *elementAccessor) setAttribute(name, value string) {
+	if _, had := e.node.Attributes[name]; !had {
+		e.node.SetAttributeNamespace(name, "")
+	}
+	e.setAttributeValue(name, value)
+}
+
+// setAttributeNS sets the attribute of that namespace and qualified name, ""
+// for no namespace (Element::setAttributeNS, core/dom/element.cc:8461 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). An attribute the element has
+// keeps its prefix (Element::SetAttributeInternal, core/dom/element.cc:14138 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A new one takes the place of an
+// attribute of the same qualified name in another namespace, where Blink has
+// both.
+func (e *elementAccessor) setAttributeNS(namespace, qualifiedName, value string) {
+	localName := e.ctx.parseAttributeName(namespace, qualifiedName)
+	name, has := e.node.AttributeNameNS(namespace, localName)
+	if !has {
+		name = qualifiedName
+		e.node.SetAttributeNamespace(name, namespace)
+	}
+	e.setAttributeValue(name, value)
+}
+
+// setAttributeValue is setAttribute and setAttributeNS once the attribute's
+// name and namespace are settled.
+func (e *elementAccessor) setAttributeValue(name, value string) {
 	if e.node.Attributes == nil {
 		e.node.Attributes = make(map[string]string)
 	}
 	_, had := e.node.Attributes[name]
 	e.node.Attributes[name] = value
-	e.attributeChanged(name, !had)
+	if as, ok := e.reactionName(name); ok {
+		e.attributeChanged(as, !had)
+	}
+}
+
+// reactionName returns the name attributeChanged knows the element's attribute
+// name by: its own name in no namespace, href for XLink's href whatever its
+// prefix. It returns false for any other, whose changes do not concern it.
+func (e *elementAccessor) reactionName(name string) (string, bool) {
+	switch e.node.AttributeNamespace(name) {
+	case "":
+		return name, true
+	case html.XLinkNamespaceURI:
+		_, local := html.SplitQualifiedName(name)
+		return local, local == "href"
+	}
+	return "", false
+}
+
+// parseAttributeName returns the local name of qualifiedName, the name
+// setAttributeNS was given for an attribute in namespace, and throws for a
+// name or a namespace an attribute cannot have (Element::ParseAttributeName,
+// core/dom/element.cc:8437; Document::ParseQualifiedName,
+// core/dom/document.cc:7643-7712; HasValidNamespaceForAttributes, :1906 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The name splits at its first
+// colon.
+func (ctx *domContext) parseAttributeName(namespace, qualifiedName string) string {
+	fail := func(name, message string) {
+		ctx.throwNamedError(name, failedToExecute("setAttributeNS", "Element")+message)
+	}
+	invalid := func(reason string) {
+		fail("InvalidCharacterError", "The qualified name provided ('"+qualifiedName+"') "+reason+".")
+	}
+	// checkCharacters throws for the first character of part that no
+	// attribute's name can have, those of allowed aside.
+	checkCharacters := func(part, allowed string) {
+		for _, r := range part {
+			if !strings.ContainsRune(allowed, r) && !isValidAttributeLocalName(string(r)) {
+				invalid("contains the invalid character '" + string(r) + "'")
+			}
+		}
+	}
+	if qualifiedName == "" {
+		fail("InvalidCharacterError", "The qualified name provided is empty.")
+	}
+	prefix, localName, hasPrefix := strings.Cut(qualifiedName, ":")
+	if !hasPrefix {
+		prefix, localName = "", qualifiedName
+	} else if prefix == "" {
+		invalid("has an empty namespace prefix")
+	}
+	checkCharacters(prefix, "=") // a prefix can have "="
+	if localName == "" {
+		invalid("has an empty local name")
+	}
+	checkCharacters(localName, "")
+	if !html.HasValidNamespaceForElements(prefix, localName, namespace) {
+		fail("NamespaceError", "'"+namespace+"' is an invalid namespace for attributes.")
+	}
+	return localName
+}
+
+// attributeNSMethod returns getAttributeNS, setAttributeNS, hasAttributeNS or
+// removeAttributeNS (core/dom/element.idl:62-72 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (e *elementAccessor) attributeNSMethod(method string) func(goja.FunctionCall) goja.Value {
+	return func(call goja.FunctionCall) goja.Value {
+		vm := e.ctx.vm
+		arity := 2
+		if method == "setAttributeNS" {
+			arity = 3
+		}
+		requireArgumentCount(vm, failedToExecute(method, "Element"), call.Arguments, arity)
+		namespace := nullableString(call.Argument(0))
+		name := call.Argument(1).String()
+		if method == "setAttributeNS" {
+			e.setAttributeNS(namespace, name, call.Argument(2).String())
+			return goja.Undefined()
+		}
+		qualifiedName, has := e.node.AttributeNameNS(namespace, name)
+		switch method {
+		case "getAttributeNS":
+			if !has {
+				return goja.Null()
+			}
+			return vm.ToValue(e.node.Attributes[qualifiedName])
+		case "hasAttributeNS":
+			return vm.ToValue(has)
+		}
+		if has {
+			e.removeAttribute(qualifiedName)
+		}
+		return goja.Undefined()
+	}
 }
 
 // removeAttribute is blink::Element::removeAttribute
@@ -1789,8 +1912,11 @@ func (e *elementAccessor) removeAttribute(name string) {
 	if _, has := e.node.Attributes[name]; !has {
 		return
 	}
-	delete(e.node.Attributes, name)
-	e.attributeChanged(name, false)
+	as, reacts := e.reactionName(name)
+	e.node.RemoveAttribute(name)
+	if reacts {
+		e.attributeChanged(as, false)
+	}
 }
 
 // setBooleanAttribute is blink::Element::SetBooleanAttribute (core/dom/
@@ -1855,7 +1981,7 @@ func (e *elementAccessor) attributeChanged(name string, added bool) {
 			return
 		}
 		switch name {
-		case "href", "xlink:href":
+		case "href":
 			e.ctx.engine.updateImageFromElement(e.ctx, e.node)
 		case "crossorigin":
 			e.ctx.engine.crossOriginAttributeChanged(e.ctx, e.node)
@@ -1932,6 +2058,7 @@ func (e *elementAccessor) Keys() []string {
 		"tagName", "localName", "nodeName", "nodeType", "nodeValue", "id", "className",
 		"textContent", "innerText", "innerHTML", "outerHTML", "dir",
 		"getAttribute", "setAttribute", "hasAttribute", "removeAttribute",
+		"getAttributeNS", "setAttributeNS", "hasAttributeNS", "removeAttributeNS",
 		"children", "childNodes", "parentElement", "parentNode", "style",
 		"appendChild", "removeChild", "insertBefore",
 		"firstChild", "lastChild", "firstElementChild", "lastElementChild",

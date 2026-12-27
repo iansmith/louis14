@@ -131,8 +131,8 @@ func skipInkSegments(start, end, thickness float64, glyphs []glyphExtent) []inkS
 }
 
 // skipInkGlyphs returns the extents along the inline axis of each non-space
-// glyph of str, layer's text, which starts at inlineStart, without the spacing
-// after it, or nil when the text skips no ink. A decoration skips glyphs only:
+// glyph of str, layer's text, which starts at inlineStart, without the space at
+// its sides, or nil when the text skips no ink. A decoration skips glyphs only:
 // the spaces between words are text-decoration-skip-spaces' (CSS Text Decor 4
 // §1.1.5).
 //
@@ -144,14 +144,26 @@ func (r *Renderer) skipInkGlyphs(layer *PaintLayer, str string, fontID int32, in
 	if layer.TextDecorationSkipInk != css.TextDecorationSkipInkAuto || !layer.FontAhem {
 		return nil
 	}
+	inlineStart += layer.segmentTextOffset
 	var out []glyphExtent
 	x := inlineStart
 	for _, c := range layer.spacedClusters(str) {
+		x += c.before
 		cw := r.measureTextStr(c.text, fontID, c.inputs)
 		if !unicode.IsSpace(c.first) {
 			out = append(out, glyphExtent{Start: x, End: x + cw})
 		}
 		x += cw + c.spacing
+	}
+	if fit := layer.Box.TextFitScale; fit != nil {
+		// The intercepts are of the text before it is scaled about its origin
+		// (TextPainter::ClipDecorationLine, core/paint/text_painter.cc:574-622
+		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		factor := fit.Factor()
+		for i := range out {
+			out[i].Start = inlineStart + (out[i].Start-inlineStart)*factor
+			out[i].End = inlineStart + (out[i].End-inlineStart)*factor
+		}
 	}
 	return out
 }

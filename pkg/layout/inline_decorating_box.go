@@ -41,8 +41,12 @@ type onLineDecorator struct {
 	isClone bool
 	// baselineShift is how far vertical-align moves the inline box on this
 	// line, toward the block-end, from the line's baseline
-	// (lineBaselineShifts): where the decorating box sits.
+	// (lineBaselineShifts): where the decorating box sits. On a line that
+	// text-fit scales it is to where the box's baseline is painted
+	// (textFitBaseline).
 	baselineShift float64
+	// ownBoxFragment: as textFitBaseline's.
+	ownBoxFragment bool
 }
 
 // computeDecoratingBoxMetadataPerLine pre-computes per-text-fragment
@@ -120,13 +124,15 @@ func computeDecoratingBoxMetadataPerLine(
 		if item.Style.GetTextDecorationLine().IsNone() {
 			continue
 		}
+		baseline := baselineShifts.paintedEnteringBox(i)
 		d := &onLineDecorator{
 			node:                   item.Node,
 			isClone:                item.Style.GetBoxDecorationBreak() == css.BoxDecorationBreakClone,
 			originX:                math.Inf(1),
 			endX:                   math.Inf(-1),
 			continuedFromPriorLine: true,
-			baselineShift:          baselineShifts.enteringBox(i),
+			baselineShift:          baseline.shift,
+			ownBoxFragment:         baseline.ownBoxFragment,
 		}
 		allDecorators = append(allDecorators, d)
 		stack = append(stack, d)
@@ -143,12 +149,14 @@ func computeDecoratingBoxMetadataPerLine(
 		case InlineItemOpenTag:
 			if r.Item.Style != nil && r.Item.Node != nil &&
 				!r.Item.Style.GetTextDecorationLine().IsNone() {
+				baseline := baselineShifts.paintedResult(i)
 				d := &onLineDecorator{
-					node:          r.Item.Node,
-					isClone:       r.Item.Style.GetBoxDecorationBreak() == css.BoxDecorationBreakClone,
-					originX:       math.Inf(1),
-					endX:          math.Inf(-1),
-					baselineShift: baselineShifts.result(i),
+					node:           r.Item.Node,
+					isClone:        r.Item.Style.GetBoxDecorationBreak() == css.BoxDecorationBreakClone,
+					originX:        math.Inf(1),
+					endX:           math.Inf(-1),
+					baselineShift:  baseline.shift,
+					ownBoxFragment: baseline.ownBoxFragment,
 				}
 				allDecorators = append(allDecorators, d)
 				stack = append(stack, d)
@@ -167,9 +175,9 @@ func computeDecoratingBoxMetadataPerLine(
 			trackX += r.InlineSize
 		case InlineItemText:
 			xStart := trackX
-			xEnd := trackX + r.InlineSize
-			lineFrags = append(lineFrags, lineFrag{item: r.Item, x: xStart, xEnd: xEnd, left: -1, right: -1, baselineShift: baselineShifts.result(i)})
-			trackX += r.InlineSize
+			xEnd := trackX + r.textFitScale.apply(r.InlineSize)
+			lineFrags = append(lineFrags, lineFrag{item: r.Item, x: xStart, xEnd: xEnd, left: -1, right: -1, baselineShift: baselineShifts.paintedResult(i).shift})
+			trackX = xEnd
 		case InlineItemAtomicInline:
 			// Atomic inlines (inline-block, replaced, etc.) are decoration
 			// boundaries per spec: a decoration declared on an ancestor of
@@ -326,11 +334,15 @@ func computeDecoratingBoxMetadataPerLine(
 		if !css.IsVerticalWritingMode(item.Style) {
 			for i := range stamped {
 				stamped[i].OffsetFromDecoratingBox = -lf.baselineShift
+				stamped[i].DecoratingBoxScale = line.decoratingBoxScale(nil)
 			}
 			for i, d := range inlineContribInnerFirst {
 				stamped[nEntries-1-i].OffsetFromDecoratingBox += d.baselineShift
+				stamped[nEntries-1-i].DecoratingBoxScale = line.decoratingBoxScale(d)
 			}
-			stampedAny = slices.ContainsFunc(stamped, func(td css.AppliedTextDecoration) bool { return td.OffsetFromDecoratingBox != 0 })
+			stampedAny = slices.ContainsFunc(stamped, func(td css.AppliedTextDecoration) bool {
+				return td.OffsetFromDecoratingBox != 0 || td.DecoratingBoxScale != 0
+			})
 		}
 
 		// External (block / above-IFC) contributor entries [0..N-K-1].

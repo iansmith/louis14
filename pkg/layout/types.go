@@ -87,6 +87,8 @@ type Box struct {
 	// HasSoftWrapToNextLine is a line box's, copied from its
 	// PhysicalFragment.
 	HasSoftWrapToNextLine bool
+	// HasForcedBreak is a line box's, copied from its PhysicalFragment.
+	HasForcedBreak bool
 	// unshown are a line box's fragments that show nothing, which are no
 	// children of it (FragmentItems).
 	unshown []unshownBox
@@ -223,10 +225,9 @@ type Box struct {
 	// when non-nil. Forwarded from PhysicalFragment.AppliedTextDecorations.
 	AppliedTextDecorations []css.AppliedTextDecoration
 
-	// IsFirstTextOnLine, IsLastTextOnLine and TabStopInterval are forwarded
-	// from PhysicalFragment.
+	// IsFirstTextOnLine and IsLastTextOnLine are forwarded from
+	// PhysicalFragment.
 	IsFirstTextOnLine, IsLastTextOnLine bool
-	TabStopInterval                     float64
 
 	// HasCollapsedBorders is forwarded from PhysicalFragment.HasCollapsedBorders.
 	HasCollapsedBorders bool

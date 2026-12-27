@@ -1,6 +1,7 @@
 package css
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -82,6 +83,48 @@ func TestParseFontFaceRule_FeatureSettingsNormalCaseInsensitive(t *testing.T) {
 	}
 	if ff.FeatureSettings != "" {
 		t.Errorf("FeatureSettings = %q, want none for 'Normal'", ff.FeatureSettings)
+	}
+}
+
+// TestParseFontFaceRule_VariationSettingsDescriptor pins the @font-face
+// font-variation-settings descriptor: the property's grammar, an invalid value
+// is dropped, and the rest of the rule stays. Checked in Chrome 159.
+func TestParseFontFaceRule_VariationSettingsDescriptor(t *testing.T) {
+	wght900 := []FontVariationAxis{{"wght", 900}}
+	for _, tc := range []struct {
+		decl string
+		want []FontVariationAxis
+	}{
+		{``, nil},
+		{`font-variation-settings: normal;`, nil},
+		{`font-variation-settings: 'wght' 900;`, wght900},
+		{`font-variation-settings: "wght" calc(800 + 100);`, wght900},
+		{`font-variation-settings: 'wght' 100, 'wght' 900;`, wght900},
+		{`font-variation-settings: 'wght' 900, 'opsz' 14.5, 'XXXX' -1;`,
+			[]FontVariationAxis{{"XXXX", -1}, {"opsz", 14.5}, {"wght", 900}}},
+		{`font-variation-settings: 'wght' 100; font-variation-settings: 'wght' 900;`, wght900},
+		{`font-variation-settings: 'wght' 900; font-variation-settings: 'wght' foo;`, wght900},
+		{`font-variation-settings: 'wght' 900; font-variation-settings: normal;`, nil},
+		{`font-variation-settings: 'wght' foo;`, nil},
+		{`font-variation-settings: 'wght';`, nil},
+		{`font-variation-settings: 'wghtt' 900;`, nil},
+		{`font-variation-settings: wght 900;`, nil},
+		{`font-variation-settings: 'wght' 900 foo;`, nil},
+		{`font-variation-settings: normal foo;`, nil},
+		{`font-variation-settings: 'wght' 900,;`, nil},
+		{`font-variation-settings: inherit;`, nil},
+		{`font-variation-settings: var(--x);`, nil},
+	} {
+		ff := parseFontFaceRule(`@font-face { font-family: F; src: url(f.ttf); ` + tc.decl + ` font-weight: 700 }`)
+		if ff == nil {
+			t.Fatalf("%q: parseFontFaceRule returned nil", tc.decl)
+		}
+		if !slices.Equal(ff.VariationSettings, tc.want) {
+			t.Errorf("%q: VariationSettings = %v, want %v", tc.decl, ff.VariationSettings, tc.want)
+		}
+		if ff.Family != "F" || len(ff.Src) != 1 || ff.Weight != "700" {
+			t.Errorf("%q: the rest of the rule was not kept: %+v", tc.decl, ff)
+		}
 	}
 }
 

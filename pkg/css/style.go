@@ -7604,6 +7604,16 @@ func (s *Style) GetTextShadowWithCurrentColor(currentColor Color) []TextShadow {
 // (1em) per CSS Text Decor L4 §"text-underline-offset". Returns 0 for `auto`,
 // the initial value, or any unparseable input.
 func (s *Style) GetTextUnderlineOffset() float64 {
+	return s.textUnderlineOffsetAt(s.GetFontSize(), 1)
+}
+
+// textUnderlineOffsetAt is GetTextUnderlineOffset for a used font of the
+// computed size fontSize that text-fit paints at paintScale times it. Only a
+// percentage by itself follows paintScale; the percentages of a calc() are of
+// the computed size: Blink's StyleUnderlineOffsetToPixels
+// (core/layout/text_decoration_offset.cc:125-140 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *Style) textUnderlineOffsetAt(fontSize, paintScale float64) float64 {
 	val, ok := s.Get("text-underline-offset")
 	if !ok {
 		return 0
@@ -7612,7 +7622,11 @@ func (s *Style) GetTextUnderlineOffset() float64 {
 	if v == "" || strings.EqualFold(v, "auto") {
 		return 0
 	}
-	if px, ok := s.resolveLengthOrPercent("text-underline-offset", s.GetFontSize(), false); ok {
+	percentBase := fontSize
+	if _, isPercentage := ParsePercentage(v); isPercentage {
+		percentBase *= paintScale
+	}
+	if px, ok := s.resolveLengthOrPercent("text-underline-offset", percentBase, false); ok {
 		return px
 	}
 	return 0
@@ -8267,38 +8281,14 @@ func (s *Style) GetTextIndent() (float64, bool) {
 	return 0, false
 }
 
-// ResolveTextIndent resolves the first formatted line's text-indent against
-// the containing block's inline-size. Handles length (`5em`), percentage
-// (`50%`), and math functions with percent (`calc(50% - 3px)`, `min(10%,
-// 2ch)`). Returns 0 for unset/auto/invalid values, and with `hanging`, which
-// leaves that line alone (LayoutBlock::TextIndentOffset,
-// core/layout/layout_block.cc:365-377 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-// Mirrors Blink's resolution at use time
-// (third_party/blink/renderer/core/css/properties/longhands/text_indent.cc).
-func (s *Style) ResolveTextIndent(containingWidth float64) float64 {
-	if s.GetTextIndentFlags()&TextIndentHanging != 0 {
-		return 0
-	}
-	return s.ResolveTextIndentLength(containingWidth, false)
-}
-
-// ResolveTextIndentIntrinsic is ResolveTextIndent for intrinsic-sizing
-// (min/max-content) contexts. Percent terms (bare or in a math function) resolve
-// to 0 since the containing block's inline-size is unknown, and the rest of a
-// math function still counts (LineBreaker's HasPercent() check,
+// ResolveTextIndentLength resolves text-indent's length, whatever the keywords,
+// which say what lines take it (GetTextIndentFlags). It handles a length, a
+// percentage of percentBase, the containing block's inline-size, and math
+// functions with both, and returns 0 for unset or invalid values. With
+// percentResolvesToZero, for intrinsic sizing, percentages count as 0 and the
+// rest of a math function still counts (LineBreaker's HasPercent() check,
 // core/layout/inline/line_breaker.cc:849-856 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (s *Style) ResolveTextIndentIntrinsic() float64 {
-	if s.GetTextIndentFlags()&TextIndentHanging != 0 {
-		return 0
-	}
-	return s.ResolveTextIndentLength(0, true)
-}
-
-// ResolveTextIndentLength resolves text-indent's length whatever the keywords,
-// for the lines GetTextIndentFlags says take it. percentResolvesToZero is for
-// intrinsic sizing.
 func (s *Style) ResolveTextIndentLength(percentBase float64, percentResolvesToZero bool) float64 {
 	length, _ := s.textIndent()
 	if length == "" {
@@ -14341,6 +14331,18 @@ type AppliedTextDecoration struct {
 	// HasDecoratingBox; 0 in a vertical writing mode (:201-208).
 	OffsetFromDecoratingBox float64
 
+	// DecoratingBoxScale is what text-fit scales the decorating box's font
+	// by, for a horizontal text it scales: Blink's UsedFont::ScalingFactor of
+	// the DecoratingBox (FragmentItem::GetUsedFont, core/layout/inline/
+	// fragment_item.cc:821-840 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// 0 is the scale of the text itself.
+	DecoratingBoxScale float64
+
+	// declaringStyle is the style whose text-decoration-thickness and
+	// text-underline-offset Thickness and UnderlineOffset are; SourceStyle is
+	// another one for a highlight layer's entry.
+	declaringStyle *Style
+
 	// IsClone caches whether the originating decoration-establishing element
 	// resolved `box-decoration-break: clone`. With clone, every fragment is
 	// its own logical edge for inset trimming — text-decoration-inset
@@ -14352,6 +14354,18 @@ type AppliedTextDecoration struct {
 	// Blink's BoxDecorationData::SidesToInclude returning "all sides" on
 	// every fragment when box-decoration-break: clone is resolved.
 	IsClone bool
+}
+
+// AtTextFitScale is td with the percentages of its thickness and its underline
+// offset taken of a used font whose computed size is fontScale times the
+// decorating element's and that is painted at paintScale times that.
+func (td AppliedTextDecoration) AtTextFitScale(fontScale, paintScale float64) AppliedTextDecoration {
+	if s := td.declaringStyle; s != nil {
+		fontSize := s.GetFontSize() * fontScale
+		td.Thickness = s.textDecorationThicknessAt(fontSize * paintScale)
+		td.UnderlineOffset = s.textUnderlineOffsetAt(fontSize, paintScale)
+	}
+	return td
 }
 
 // GetAppliedTextDecorations returns the accumulated decoration vector for this
@@ -14433,6 +14447,13 @@ func (s *Style) GetTextDecorationLine() TextDecorationLine {
 // returns float64, this preserves the auto/from-font keywords and percentage
 // units that Phase 2 (TextDecorationInfo) needs.
 func (s *Style) GetTextDecorationThicknessResolved() TextDecorationThickness {
+	return s.textDecorationThicknessAt(s.GetFontSize())
+}
+
+// textDecorationThicknessAt is GetTextDecorationThicknessResolved with the
+// percentages, in a calc() too, of usedSize, the size text-fit paints the used
+// font at.
+func (s *Style) textDecorationThicknessAt(usedSize float64) TextDecorationThickness {
 	val, ok := s.Get("text-decoration-thickness")
 	if !ok {
 		return TextDecorationThickness{Kind: TextDecorationThicknessAuto}
@@ -14455,7 +14476,7 @@ func (s *Style) GetTextDecorationThicknessResolved() TextDecorationThickness {
 	// and resolving against `GetUsedFontSize()` at paint time (the post-adjust
 	// size) drifts under CSS Fonts 5 §1.7.3 (test:
 	// text-decoration-thickness-percent-001 with `font-size-adjust: 0.25/1.25`).
-	if l, ok := s.resolveLengthOrPercent("text-decoration-thickness", s.GetFontSize(), false); ok {
+	if l, ok := s.resolveLengthOrPercent("text-decoration-thickness", usedSize, false); ok {
 		return TextDecorationThickness{
 			Kind:  TextDecorationThicknessLength,
 			Value: l,
@@ -14645,6 +14666,7 @@ func (s *Style) OwnTextDecorationContribution() (AppliedTextDecoration, bool) {
 		IsLastFragment:  true,
 		IsClone:         s.GetBoxDecorationBreak() == BoxDecorationBreakClone,
 		SourceStyle:     s,
+		declaringStyle:  s,
 	}
 	if c, ok := s.GetTextDecorationColor(); ok {
 		td.Color = c

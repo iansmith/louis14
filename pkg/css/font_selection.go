@@ -14,6 +14,14 @@ import (
 //	core/css/font_face.cc                        (GetFontSelectionCapabilities)
 //	platform/fonts/font_description.cc           (GetFontSelectionRequest)
 
+// IsFontStyleItalicKeyword reports whether font-style is `italic`, and not the
+// `oblique` that asks for the same slope: whether FontDescription's StyleSyntax
+// is kItalicKeyword.
+func (s *Style) IsFontStyleItalicKeyword() bool {
+	v, _ := s.Get("font-style")
+	return asciiToLower(trimCSSSpace(v)) == "italic"
+}
+
 // GetFontSelectionRequest returns the weight, width and slope s asks its
 // font for: Blink's FontDescription::GetFontSelectionRequest
 // (font_description.cc:201-203), whose three values FontBuilder sets from
@@ -291,7 +299,8 @@ func convertFontStyle(value string) fontselection.FontSelectionValue {
 // orderedRange returns the range between two values, swapped when they
 // decrease: "User agents must swap the computed value of the startpoint and
 // endpoint of the range in order to forbid decreasing ranges"
-// (CSS Fonts 4 §11.1, quoted at font_face.cc:746-748).
+// (CSS Fonts 4 §11.1, quoted at font_face.cc:746-748). The range is one that a
+// descriptor set.
 func orderedRange(from, to float64) fontselection.FontSelectionRange {
 	if to < from {
 		from, to = to, from
@@ -299,7 +308,13 @@ func orderedRange(from, to float64) fontselection.FontSelectionRange {
 	return fontselection.FontSelectionRange{
 		Minimum: fontselection.NewFontSelectionValue(from),
 		Maximum: fontselection.NewFontSelectionValue(to),
+		Type:    fontselection.SetExplicitly,
 	}
+}
+
+// keywordRange returns the range of a descriptor that is a keyword for value.
+func keywordRange(value fontselection.FontSelectionValue) fontselection.FontSelectionRange {
+	return fontselection.FontSelectionRange{Minimum: value, Maximum: value, Type: fontselection.SetExplicitly}
 }
 
 // GetFontSelectionCapabilities returns the width, slope and weight ranges
@@ -308,14 +323,17 @@ func orderedRange(from, to float64) fontselection.FontSelectionRange {
 // A descriptor that is absent, `auto`, or not a value its @font-face
 // grammar accepts (ConsumeFontStretch, ConsumeFontStyle, ConsumeFontWeight
 // in kCSSFontFaceRuleMode, css_parsing_utils.cc:6473-6635 — Blink drops
-// such a descriptor when parsing) leaves its axis normal.
+// such a descriptor when parsing) leaves its axis normal and SetFromAuto; so
+// does `font-stretch: normal`, which Blink's switch has no case for.
 func (ff *FontFaceRule) GetFontSelectionCapabilities() fontselection.FontSelectionCapabilities {
 	capabilities := fontselection.NormalCapabilities
 
 	// font-stretch (font_face.cc:677-775): a keyword, a percentage, or two
 	// percentages.
 	if width, ok := fontStretchKeyword(asciiToLower(strings.TrimSpace(ff.Stretch))); ok {
-		capabilities.Width = fontselection.SingleValueRange(width)
+		if width != fontselection.NormalWidthValue {
+			capabilities.Width = keywordRange(width)
+		}
 	} else if percents, ok := consumeOneOrTwo(ff.Stretch, consumeFontStretchPercent); ok {
 		capabilities.Width = orderedRange(percents[0], percents[len(percents)-1])
 	}
@@ -325,8 +343,10 @@ func (ff *FontFaceRule) GetFontSelectionCapabilities() fontselection.FontSelecti
 	// angle or range.
 	if fields := strings.Fields(asciiToLower(ff.Style)); len(fields) > 0 {
 		switch {
+		case len(fields) == 1 && fields[0] == "normal":
+			capabilities.Slope = keywordRange(fontselection.NormalSlopeValue)
 		case len(fields) == 1 && (fields[0] == "italic" || fields[0] == "oblique"):
-			capabilities.Slope = fontselection.SingleValueRange(fontselection.ItalicSlopeValue)
+			capabilities.Slope = keywordRange(fontselection.ItalicSlopeValue)
 		case fields[0] == "oblique" && len(fields) <= 3:
 			if degrees, ok := obliqueAngles(fields[1:]); ok {
 				capabilities.Slope = orderedRange(degrees[0], degrees[len(degrees)-1])
@@ -335,14 +355,16 @@ func (ff *FontFaceRule) GetFontSelectionCapabilities() fontselection.FontSelecti
 	}
 
 	// font-weight (font_face.cc:861-930): `normal`, `bold`, a number, or
-	// two numbers. A start below 1 or an end above 1000, which only a math
-	// function can compute to, makes the whole face normal (:891-897,
-	// :921-923).
-	if asciiToLower(strings.TrimSpace(ff.Weight)) == "bold" {
-		capabilities.Weight = fontselection.SingleValueRange(fontselection.BoldWeightValue)
+	// two numbers. One outside [1, 1000], which only a math function can
+	// compute to, makes the whole face normal (:929-944 and :978-989 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	if weight := asciiToLower(strings.TrimSpace(ff.Weight)); weight == "normal" {
+		capabilities.Weight = keywordRange(fontselection.NormalWeightValue)
+	} else if weight == "bold" {
+		capabilities.Weight = keywordRange(fontselection.BoldWeightValue)
 	} else if weights, ok := consumeOneOrTwo(ff.Weight, consumeFontWeightNumber); ok {
 		from, to := weights[0], weights[len(weights)-1]
-		if from < 1 || to > 1000 {
+		if min(from, to) < 1 || max(from, to) > 1000 {
 			return fontselection.NormalCapabilities
 		}
 		capabilities.Weight = orderedRange(from, to)

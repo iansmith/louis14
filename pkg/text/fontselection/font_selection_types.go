@@ -94,21 +94,41 @@ func IsItalic(fontStyle FontSelectionValue) bool { return fontStyle >= ItalicThr
 // IsFontWeightBold is isFontWeightBold (:211-213).
 func IsFontWeightBold(fontWeight FontSelectionValue) bool { return fontWeight >= BoldThreshold }
 
+// RangeType is FontSelectionRange::RangeType (:248), which records whether a
+// descriptor gave the range. The range of a face without the descriptor, or
+// with `auto`, gives way to the axis of a variable font.
+type RangeType uint8
+
+const (
+	SetFromAuto RangeType = iota
+	SetExplicitly
+)
+
 // FontSelectionRange is Blink's FontSelectionRange (:247-299): the values
-// of one axis a face can serve, from Minimum to Maximum inclusive.
-//
-// Not ported: RangeType (kSetFromAuto / kSetExplicitly), which records
-// whether a descriptor was `auto` so the range can be read from a variable
-// font's own axes; operator== ignores it (:262-264), and louis14 has no
-// variation axes.
+// of one axis a face can serve, from Minimum to Maximum inclusive. Compare two
+// with Equal, which ignores the Type.
 type FontSelectionRange struct {
 	Minimum, Maximum FontSelectionValue
+	Type             RangeType
 }
 
 // SingleValueRange is FontSelectionRange's constructor from one value
-// (:250-251).
+// (:250-251), of the type SetFromAuto.
 func SingleValueRange(v FontSelectionValue) FontSelectionRange {
 	return FontSelectionRange{Minimum: v, Maximum: v}
+}
+
+// Equal is FontSelectionRange::operator== (:262-264).
+func (r FontSelectionRange) Equal(other FontSelectionRange) bool {
+	return r.Minimum == other.Minimum && r.Maximum == other.Maximum
+}
+
+// IsRangeSetFromAuto is FontSelectionRange::IsRangeSetFromAuto (:270).
+func (r FontSelectionRange) IsRangeSetFromAuto() bool { return r.Type == SetFromAuto }
+
+// Negated is the range of the values of r with the opposite sign.
+func (r FontSelectionRange) Negated() FontSelectionRange {
+	return FontSelectionRange{Minimum: -r.Maximum, Maximum: -r.Minimum, Type: r.Type}
 }
 
 // IsValid is FontSelectionRange::IsValid (:266).
@@ -132,6 +152,11 @@ func (r FontSelectionRange) Includes(target FontSelectionValue) bool {
 	return target >= r.Minimum && target <= r.Maximum
 }
 
+// ClampToRange is FontSelectionRange::ClampToRange (:291-293).
+func (r FontSelectionRange) ClampToRange(value FontSelectionValue) FontSelectionValue {
+	return min(max(value, r.Minimum), r.Maximum)
+}
+
 // FontSelectionRequest is Blink's FontSelectionRequest (:301-321): the
 // weight, width and slope a computed style asks for
 // (FontDescription::GetFontSelectionRequest).
@@ -145,7 +170,8 @@ var NormalRequest = FontSelectionRequest{Weight: NormalWeightValue, Width: Norma
 
 // FontSelectionCapabilities is Blink's FontSelectionCapabilities
 // (:349-387): the width, slope and weight ranges of a face. The zero value
-// is Blink's default-constructed one, every range {0, 0} (:383-385).
+// is Blink's default-constructed one, every range {0, 0} (:383-385). Compare
+// two with Equal.
 type FontSelectionCapabilities struct {
 	Width, Slope, Weight FontSelectionRange
 }
@@ -157,6 +183,11 @@ var NormalCapabilities = FontSelectionCapabilities{
 	Width:  SingleValueRange(NormalWidthValue),
 	Slope:  SingleValueRange(NormalSlopeValue),
 	Weight: SingleValueRange(NormalWeightValue),
+}
+
+// Equal is FontSelectionCapabilities::operator== (:377-381).
+func (c FontSelectionCapabilities) Equal(other FontSelectionCapabilities) bool {
+	return c.Width.Equal(other.Width) && c.Slope.Equal(other.Slope) && c.Weight.Equal(other.Weight)
 }
 
 // Expand is FontSelectionCapabilities::Expand (:362-366).

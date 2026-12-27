@@ -82,16 +82,29 @@ type InlineItemResultRubyColumn struct {
 	// offset and size (logical_line_builder.cc:297-309). louis14's sub-line
 	// emitter skips placeholders, and its line box is laid out from the
 	// results' sizes where Blink moves position_, so the column carries
-	// them: the column's InlineItemResult is resultInlineSize(InlineSize)
-	// wide, and its content starts baseInlineStartMargin before it.
+	// them: the column's InlineItemResult is resultInlineSize wide, and its
+	// content starts baseInlineStartMargin before it.
 	baseInlineStartMargin, baseInlineEndMargin float64
+
+	// lastBaseGlyphSpacing is the space justification left on the right of the
+	// base's last glyph, which the annotation is not centred over
+	// (InlineItemResultRubyColumn::last_base_glyph_spacing, set by
+	// justifyResults).
+	lastBaseGlyphSpacing float64
+	// baseInsets is the space ruby-align leaves on the left and the right of
+	// the base in the column, for expandRubyBases (LogicalRubyColumn::
+	// base_insets, set by PlaceRubyColumn, core/layout/inline/
+	// logical_line_builder.cc:630-633 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	baseInsets struct{ left, right float64 }
 }
 
-// resultInlineSize is the inline size of the InlineItemResult of a column
-// whose base and annotation lines are width wide: less by the overhang
-// applied on each side.
-func (c *InlineItemResultRubyColumn) resultInlineSize(width float64) float64 {
-	return width + c.baseInlineStartMargin + c.baseInlineEndMargin
+// resultInlineSize is the inline size of the InlineItemResult of the column:
+// less than the column's by the overhang applied on each side, and by that of
+// the columns in the base where the base's width counts it (computeWidth).
+func (c *InlineItemResultRubyColumn) resultInlineSize() float64 {
+	counted := c.BaseLine.Width - resultsWidth(c.BaseLine.Results)
+	return c.InlineSize + c.baseInlineStartMargin + c.baseInlineEndMargin - counted
 }
 
 // lineLeftMargin is the overhang margin on the column's line-left side in a

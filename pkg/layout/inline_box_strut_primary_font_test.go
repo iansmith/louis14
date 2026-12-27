@@ -13,7 +13,7 @@ import "testing"
 // "X" beside it (ascent ~33.5, descent ~6.5 at line-height 40px) the line
 // is as tall as with a plain Ahem span.
 func TestInlineBoxStrut_UsesPrimaryFont(t *testing.T) {
-	tb, rb := layoutWithFontFace(t, `@font-face { font-family: XOnly; src: url(LiberationSerif-Regular.ttf); unicode-range: U+58 }`, "XOnly", `<!doctype html><style>
+	tb, rb := layoutWithFontFace(t, `@font-face { font-family: XOnly; src: url(LiberationSerif-Regular.ttf); unicode-range: U+58 }`, `<!doctype html><style>
 body { margin: 0 }
 div { font: 10px/10px Ahem }
 .x { font: 40px/40px "Liberation Serif" }

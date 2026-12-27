@@ -737,6 +737,16 @@ type PhysicalFragment struct {
 	// inline_cursor.cc:298-302 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 	HasSoftWrapToNextLine bool
 
+	// HasForcedBreak is set on a line box with the line feed or <br> that ends
+	// its line, not on one that a block in an inline box ends. It stands in for
+	// the text fragment item that a <br> has in Blink, which is where a painter
+	// sees the break (FragmentItem::IsLineBreak, core/layout/inline/
+	// fragment_item.h:417 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, of the item
+	// LogicalLineBuilder::PlaceControlItem adds, core/layout/inline/
+	// logical_line_builder.cc:409-450 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad): here a <br> has no fragment.
+	HasForcedBreak bool
+
 	// laidText is a text fragment's text as laid out, that of TextOffset:
 	// what it shows and the soft hyphens, which show nothing. Empty if it
 	// shows nothing.
@@ -886,12 +896,6 @@ type PhysicalFragment struct {
 	// spaces is before, or after, a text fragment on its line, as
 	// text-decoration-skip-spaces reads it (markTextOnLineEnds).
 	IsFirstTextOnLine, IsLastTextOnLine bool
-
-	// TabStopInterval is how far apart the stops are that the tabs of a text
-	// fragment of tabs go to, which every tab of it but the leftmost is wide
-	// (tabStops.tabsWidth). It is 0 for other text, and where negative spacing
-	// leaves the tabs no width.
-	TabStopInterval float64
 
 	// itemResult is the item result a text or atomic inline fragment was
 	// placed for, set from its placing to markTextOnLineEnds.

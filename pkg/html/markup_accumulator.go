@@ -36,13 +36,11 @@ func xmlnsDeclarationName(prefix string) string {
 // https://w3c.github.io/DOM-Parsing/#xml-serializing-an-element-node.
 //
 // What html.Node does not model shapes the port: an attribute is a name in a
-// map (attributes are written in name order; a namespaced attribute is
-// recognised by its `xlink:` or `xml:` name on an element not parsed as
-// HTML, as the parser's "adjust foreign attributes" step names them, and an
-// `xmlns:` one is a declaration there), and names are stored in lower case
-// (SVG and MathML names get their case back from the parser's adjustment
-// tables). Comments, doctypes, CDATA sections and processing instructions are
-// not nodes here.
+// map (attributes are written in name order, and AttributeNamespace gives
+// each its namespace), and the tokenizer stores names in lower case (SVG and
+// MathML names get their case back from the parser's adjustment tables).
+// Comments, doctypes, CDATA sections and processing instructions are not
+// nodes here.
 func (n *Node) SerializeXML() string {
 	a := markupAccumulator{}
 	// The xml prefix is always bound (NamespaceContext's constructor adds
@@ -144,24 +142,27 @@ func (a *markupAccumulator) serializeNodeWithNamespaces(node *Node, context name
 	// AppendAttributeAsXmlWithNamespace (:421-471).
 	for _, attr := range attrs {
 		value := node.Attributes[attr]
-		if attr == xmlnsAttribute {
-			// Drop xmlns= only if it's inconsistent with the element's
-			// namespace, and only where it is a declaration: the parsers
+		namespace := node.AttributeNamespace(attr)
+		switch namespace {
+		case "":
+			// The whole name is the local name.
+			a.appendAttribute(xmlAttributeLocalName(node, attr), value)
+			continue
+		case xmlnsNamespaceURI:
+			// A declaration is written as it is named. Drop xmlns= only if
+			// it's inconsistent with the element's namespace: the parsers
 			// put a foreign or XML element's xmlns in the XMLNS namespace
 			// and leave an HTML element's in none
 			// (MatchesDefaultNsDeclaration by kNamespaceUri,
-			// markup_accumulator.cc:67-84 @ a9f50e52).
-			if ignoreNamespaceDefinitionAttribute && node.declaresNamespaces() && value != node.NamespaceURI() {
+			// markup_accumulator.cc:67-84 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			if attr == xmlnsAttribute && ignoreNamespaceDefinitionAttribute && value != node.NamespaceURI() {
 				continue
 			}
 			a.appendAttribute(attr, value)
 			continue
 		}
-		prefix, local, namespace := foreignAttributeName(node, attr)
-		if namespace == "" {
-			a.appendAttribute(xmlAttributeLocalName(node, attr), value)
-			continue
-		}
+		prefix, local := SplitQualifiedName(attr)
 		candidate := context.preferredPrefix(namespace, prefix)
 		if candidate == "" {
 			candidate = a.generatePrefix(&context, namespace)
@@ -194,13 +195,6 @@ func (a *markupAccumulator) serializeNodeWithNamespaces(node *Node, context name
 	a.markup.WriteString("</" + name + ">")
 }
 
-// declaresNamespaces reports whether the element's xmlns and xmlns:*
-// attributes are namespace declarations: the XML parser's elements and
-// foreign ones.
-func (n *Node) declaresNamespaces() bool {
-	return n.xmlnsDeclarations || n.namespaceURI != ""
-}
-
 // appendStartTagOpen writes element's `<name`, with the xmlns attribute it
 // needs, and updates context for the element's attributes and children. It
 // returns the name written, for the end tag, and whether an xmlns attribute
@@ -210,13 +204,13 @@ func (n *Node) declaresNamespaces() bool {
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (a *markupAccumulator) appendStartTagOpen(element *Node, attrs []string, context *namespaceContext) (name string, ignoreNamespaceDefinitionAttribute bool) {
 	// RecordNamespaceInformation (:116-134 @ a9f50e52, :118-136 @ feb46ee8):
-	// the element's xmlns:prefix declarations are in scope for it and its subtree, and its xmlns
-	// attribute is its local default namespace.
-	if element.declaresNamespaces() {
-		for _, attr := range attrs {
-			if prefix, ok := strings.CutPrefix(attr, xmlnsAttribute+":"); ok {
-				context.add(prefix, element.Attributes[attr])
-			}
+	// the element's xmlns:prefix declarations are in scope for it and its
+	// subtree, and its xmlns attribute is its local default namespace. An
+	// attribute named xmlns:prefix in no namespace has no prefix, and
+	// declares nothing.
+	for _, attr := range attrs {
+		if prefix, ok := strings.CutPrefix(attr, xmlnsAttribute+":"); ok && element.AttributeNamespace(attr) == xmlnsNamespaceURI {
+			context.add(prefix, element.Attributes[attr])
 		}
 	}
 	localDefault, hasLocalDefault := element.Attributes[xmlnsAttribute]
@@ -309,36 +303,6 @@ func (a *markupAccumulator) generatePrefix(context *namespaceContext, namespace 
 			return prefix
 		}
 	}
-}
-
-// foreignAttributeName splits an attribute of element that the parser's
-// "adjust foreign attributes" step puts in a namespace into its prefix,
-// local name and namespace (HTML §13.2.6.5; AdjustForeignAttributes,
-// core/html/parser/html_tree_builder.cc @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Any other attribute, and every
-// attribute of an HTML element the HTML parser or a script made, is in no
-// namespace; so is an xmlns: declaration here, which is written as it stands.
-func foreignAttributeName(element *Node, name string) (prefix, local, namespace string) {
-	if !element.declaresNamespaces() {
-		return "", name, ""
-	}
-	prefix, local, ok := strings.Cut(name, ":")
-	if !ok {
-		return "", name, ""
-	}
-	switch prefix {
-	case "xlink":
-		switch local {
-		case "actuate", "arcrole", "href", "role", "show", "title", "type":
-			return prefix, local, XLinkNamespaceURI
-		}
-	case "xml":
-		switch local {
-		case "lang", "space":
-			return prefix, local, xmlNamespaceURI
-		}
-	}
-	return "", name, ""
 }
 
 // xmlAttributeLocalName is the name of element's attribute attr as the

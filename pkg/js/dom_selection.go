@@ -462,11 +462,33 @@ type selectionAccessor struct {
 	ctx *domContext
 }
 
+// documentRange is the range the document's selection reports to script, or
+// nil for none. A range in a text control's inner editor is reported at the
+// control's shadow host in the document's scope, the control itself when it is
+// in the document tree: both ends become (host's parent, host's index)
+// (DomSelection::CreateRangeFromSelectionEditor with ShadowAdjustedNode and
+// ShadowAdjustedOffset, core/editing/dom_selection.cc:684-703, 895-929 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A control that is not under the
+// document has no range (DomSelection::rangeCount, :221-242). The range made
+// for a text control is a copy: changing it does not reach the control.
+func (sa *selectionAccessor) documentRange() *html.Range {
+	selection := sa.ctx.doc.Selection
+	if selection == nil || selection.TextControl == nil {
+		return selection
+	}
+	host := sa.ctx.doc.TreeScope().AncestorInThisScope(selection.TextControl)
+	if host == nil || host.Parent == nil {
+		return nil
+	}
+	at := host.IndexInParent()
+	return &html.Range{StartContainer: host.Parent, StartOffset: at, EndContainer: host.Parent, EndOffset: at}
+}
+
 func (sa *selectionAccessor) Get(key string) goja.Value {
 	vm := sa.ctx.vm
 	switch key {
 	case "rangeCount":
-		if sa.ctx.doc.Selection == nil {
+		if sa.documentRange() == nil {
 			return vm.ToValue(0)
 		}
 		return vm.ToValue(1)
@@ -493,25 +515,12 @@ func (sa *selectionAccessor) Get(key string) goja.Value {
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
 			// rangeCount is always 0 or 1 (single-Range model, see this
 			// type's doc comment), so only index 0 is ever valid.
-			if len(call.Arguments) == 0 ||
-				int(call.Arguments[0].ToInteger()) != 0 ||
-				sa.ctx.doc.Selection == nil {
-				panic(vm.NewTypeError("Failed to execute 'getRangeAt' on 'Selection': index is not in range"))
+			if len(call.Arguments) != 0 && int(call.Arguments[0].ToInteger()) == 0 {
+				if r := sa.documentRange(); r != nil {
+					return vm.NewDynamicObject(&rangeAccessor{ctx: sa.ctx, r: r})
+				}
 			}
-			if host := sa.ctx.doc.Selection.TextControl; host != nil && host.Parent != nil {
-				// A selection in a text control's inner editor is reported
-				// at the host: both ends become (host's parent, host's
-				// index) (DomSelection::CreateRangeFromSelectionEditor with
-				// ShadowAdjustedNode / ShadowAdjustedOffset,
-				// core/editing/dom_selection.cc:692-711, 906-934 @
-				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The range is a
-				// copy: changing it does not reach the control.
-				at := host.IndexInParent()
-				return vm.NewDynamicObject(&rangeAccessor{ctx: sa.ctx, r: &html.Range{
-					StartContainer: host.Parent, StartOffset: at, EndContainer: host.Parent, EndOffset: at,
-				}})
-			}
-			return vm.NewDynamicObject(&rangeAccessor{ctx: sa.ctx, r: sa.ctx.doc.Selection})
+			panic(vm.NewTypeError("Failed to execute 'getRangeAt' on 'Selection': index is not in range"))
 		})
 	case "collapse":
 		// Selection#collapse(node, offset) — Selection API §5.5; mirrors

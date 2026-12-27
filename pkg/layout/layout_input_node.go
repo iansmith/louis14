@@ -395,6 +395,13 @@ func (n *LayoutInputNode) IsReplaced() bool {
 	return n != nil && n.DOMNode != nil && IsReplacedElement(n.DOMNode)
 }
 
+// IsSlider reports whether the node is a range input. Mirrors
+// LayoutInputNode::IsSlider (core/layout/layout_input_node.cc:101-105 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (n *LayoutInputNode) IsSlider() bool {
+	return n != nil && n.DOMNode != nil && html.IsRangeInput(n.DOMNode)
+}
+
 // IsSemiReplaced reports whether the node is an <img> or a form control
 // other than <fieldset>. Mirrors LayoutBox::IsSemiReplaced (layout_box.cc:
 // 3203-3212 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -459,6 +466,30 @@ func isTableDisplay(d css.DisplayType) bool {
 // IsAnonymous returns true for generated anonymous boxes.
 func (n *LayoutInputNode) IsAnonymous() bool {
 	return n.isAnonymous
+}
+
+// canContainFirstFormattedLine reports whether the first line of the block n
+// can be a first formatted line: not for an anonymous block after in-flow
+// content of its parent. An anonymous flex or grid item has no parent here and
+// can. Mirrors LayoutBlockFlow::CanContainFirstFormattedLine
+// (core/layout/layout_block_flow.cc:157-168 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (n *LayoutInputNode) canContainFirstFormattedLine() bool {
+	if !n.IsAnonymous() || n.parent == nil || n.Style() == nil || n.Style().GetDisplay() != css.DisplayBlock {
+		return true
+	}
+	// A details has its first summary apart from the block that holds the
+	// rest of its content (the slots of HTMLDetailsElement).
+	summaryApart := n.parent.DOMNode != nil && n.parent.DOMNode.HasHTMLTagName("details")
+	for _, sibling := range n.parent.children[:n.siblingIndex] {
+		switch {
+		case summaryApart && !sibling.IsAnonymous() && sibling.DOMNode.HasHTMLTagName("summary"):
+			summaryApart = false
+		case !isOutOfFlowOrFloat(sibling):
+			return false
+		}
+	}
+	return true
 }
 
 // ShouldTruncateOverflowingText reports whether lines overflowing this block

@@ -325,8 +325,6 @@ func (r *customElementRegistry) upgrade(element *html.Node) {
 // bindings/core/v8/script_custom_element_definition.cc:122-200). It returns
 // nil when it failed.
 func (r *customElementRegistry) runConstructor(definition *customElementDefinition, want goja.Value) *goja.Object {
-	// Not vm.New, which panics with a stack overflow: in Chrome that is a
-	// RangeError, reported as any other.
 	construct, _ := goja.AssertConstructor(definition.constructor)
 	result, err := construct(nil)
 	if err == nil && want != nil && !result.SameAs(want) {
