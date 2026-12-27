@@ -290,6 +290,86 @@ func TestFlexItemAspectRatioKeywordCrossLimits(t *testing.T) {
 	})
 }
 
+// A flex item is aligned in the final cross size of its line, which the
+// container's limits and size containment have set: wrap-reverse swaps the edges
+// of flex-start, not of an auto margin, a safe alignment stays inside the line,
+// and auto margins share no negative space (FlexLayoutAlgorithm::
+// ResolvedAlignSelf and ::GiveItemsFinalPositionAndSize, core/layout/flex/
+// flex_layout_algorithm.cc:265-337 and :1888-1963 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFlexItemsAlignedInFinalLine(t *testing.T) {
+	const (
+		wrapReverse = "display:flex;flex-wrap:wrap-reverse;width:200px;min-height:100px"
+		contained   = "display:flex;width:200px;contain:size"
+	)
+	runItemSizingCases(t, []itemSizingCase{
+		{container: wrapReverse, style: "height:20px;margin:3px 0 5px", want: "0,75 30x20", wantContainer: "200x100"},
+		{container: wrapReverse, style: "height:20px;align-self:safe flex-start", want: "0,80 30x20", wantContainer: "200x100"},
+		{container: wrapReverse, style: "height:20px;align-self:flex-start", want: "0,80 30x20", wantContainer: "200x100"},
+		{container: wrapReverse, style: "height:20px;align-self:end", want: "0,80 30x20", wantContainer: "200x100"},
+		{container: wrapReverse, style: "height:20px;margin-bottom:auto", want: "0,0 30x20", wantContainer: "200x100"},
+		{container: wrapReverse + ";writing-mode:vertical-lr;height:200px;width:auto;min-width:100px;min-height:0", style: "width:20px;align-self:safe flex-start", want: "80,0 20x10", wantContainer: "100x200"},
+		{container: contained, style: "height:20px;margin:auto 0", want: "0,0 30x20", wantContainer: "200x0"},
+		{container: contained, style: "height:20px;margin-top:auto", want: "0,0 30x20", wantContainer: "200x0"},
+		{container: contained, style: "height:20px;margin-bottom:auto", want: "0,0 30x20", wantContainer: "200x0"},
+		{container: contained, style: "height:20px;align-self:center", want: "0,-10 30x20", wantContainer: "200x0"},
+		{container: contained, style: "height:20px;align-self:safe center", want: "0,0 30x20", wantContainer: "200x0"},
+		{container: contained + ";flex-wrap:wrap-reverse", style: "height:20px;align-self:safe flex-end", want: "0,-20 30x20", wantContainer: "200x0"},
+	})
+}
+
+// A keyword limit of a stretched flex item is the block size its content has in
+// the stretched item: floats count, contained content does not, and a table
+// ignores the limit (ComputeBlockSizeForFragment, core/layout/
+// length_utils.cc:900-927, and TableLayoutAlgorithm::ComputeRows, core/layout/
+// table/table_layout_algorithm.cc:786-808). A flexbox with such a limit takes
+// its line from its content (FlexLayoutAlgorithm::PlaceFlexItems, core/layout/
+// flex/flex_layout_algorithm.cc:1417-1449). All @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+func TestStretchedFlexItemKeywordCrossLimits(t *testing.T) {
+	const (
+		wrap   = "display:flex;flex-wrap:wrap;width:200px;min-height:100px"
+		nowrap = "display:flex;width:200px;min-height:100px"
+	)
+	runItemSizingCases(t, []itemSizingCase{
+		{container: wrap, style: "max-height:min-content", want: "0,0 30x10", wantContainer: "200x100"},
+		{container: wrap, style: "max-height:min-content;padding:3px 0 4px", want: "0,0 30x17", wantContainer: "200x100"},
+		{container: wrap, style: "min-height:min-content;max-height:5px", want: "0,0 30x10", wantContainer: "200x100"},
+		{container: nowrap, style: "max-height:fit-content", want: "0,0 30x10", wantContainer: "200x100"},
+		{container: wrap, style: "max-height:max-content", text: `<b style="display:block;float:left;width:30px;height:10px"></b>`, want: "0,0 30x10", wantContainer: "200x100"},
+		{container: nowrap, style: "max-height:min-content", text: `<b style="display:block;float:left;width:30px;height:10px"></b>`, want: "0,0 30x10", wantContainer: "200x100"},
+		{container: wrap, style: "max-height:min-content;display:flex", want: "0,0 30x10", wantContainer: "200x100"},
+		{container: nowrap, style: "max-height:min-content;display:flex", want: "0,0 30x10", wantContainer: "200x100"},
+		{container: nowrap, style: "max-height:min-content;display:table", want: "0,0 30x100", wantContainer: "200x100"},
+		{container: nowrap, style: "max-height:min-content;display:grid;contain:size", text: `<b style="display:block;width:30px;height:50%;min-height:4px"></b>`, want: "0,0 0x0", wantContainer: "200x100"},
+		{container: nowrap + ";align-items:flex-start", style: "min-height:min-content;contain:size", want: "0,0 0x0", wantContainer: "200x100"},
+		{container: nowrap, style: "min-height:max-content;max-height:5px;display:flex", text: `<b style="display:flex;width:30px"><i style="width:30px;height:10px"></i></b>`, want: "0,0 30x5", wantContainer: "200x100"},
+	})
+}
+
+// The line of a flexbox without a definite block size is no percentage base,
+// neither before nor after its min-height made it larger
+// (FlexLayoutAlgorithm::BuildSpaceForLayout, core/layout/flex/
+// flex_layout_algorithm.cc:720 and :802 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFlexItemPercentageCrossSizesInAutoRow(t *testing.T) {
+	const (
+		wrap      = "display:flex;flex-wrap:wrap;width:200px;min-height:100px"
+		nowrap    = "display:flex;width:200px;min-height:100px"
+		contained = "display:flex;width:200px;contain:size"
+	)
+	runItemSizingCases(t, []itemSizingCase{
+		{container: wrap, style: "min-height:50%;align-self:flex-start;height:10px", want: "0,0 30x10", wantContainer: "200x100"},
+		{container: wrap, style: "min-height:50%;height:40px;margin:2px 0", want: "0,2 30x40", wantContainer: "200x100"},
+		{container: wrap, style: "height:100%;margin:3px 0 5px", want: "0,3 30x10", wantContainer: "200x100"},
+		{container: wrap, style: "max-height:50%", want: "0,0 30x100", wantContainer: "200x100"},
+		{container: nowrap, style: "max-height:50%", want: "0,0 30x100", wantContainer: "200x100"},
+		{container: nowrap, style: "max-height:50%;display:flex", want: "0,0 30x100", wantContainer: "200x100"},
+		{container: contained, style: "max-height:50%;min-height:max-content;overflow:auto", want: "0,0 30x10", wantContainer: "200x0"},
+		{container: contained, style: "height:100%;align-self:flex-start", want: "0,0 30x10", wantContainer: "200x0"},
+	})
+}
+
 // layoutTwoFlexItems lays out a flex container with two items and returns where
 // they are from its corner.
 func layoutTwoFlexItems(t *testing.T, container, first, second string) (a, b PhysicalOffset) {

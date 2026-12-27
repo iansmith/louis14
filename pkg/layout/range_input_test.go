@@ -124,6 +124,12 @@ func TestRangeInputBox(t *testing.T) {
 		{style: "width:50%", container: "width:max-content", want: "2,2 66.5x16"},
 		{style: "writing-mode:vertical-lr;height:50%", container: "writing-mode:vertical-lr;height:min-content", want: "5,2 16x2"},
 
+		// Stretched in a flex row, its limits hold once.
+		{style: "max-height:50%", container: "display:flex;min-height:100px", want: "2,2 129x96"},
+		{style: "max-height:50%", container: "display:flex;height:100px", want: "2,2 129x50"},
+		{style: "max-height:min-content", container: "display:flex;min-height:100px", want: "2,2 129x96"},
+		{style: "min-height:min-content;max-height:5px", container: "display:flex;min-height:100px", want: "2,2 129x5"},
+
 		// The list of tick marks makes it taller.
 		{attributes: "list=marks", before: "xx", want: "42,2 129x22", after: "173,8 20x20"},
 		{attributes: "list=marks", style: "appearance:none", want: "2,2 129x22"},
