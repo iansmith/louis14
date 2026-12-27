@@ -82,8 +82,9 @@ func (e *elementAccessor) viewportScrollElementRoot() *html.Node {
 	return root
 }
 
-// documentBody is Document::body for the document element root: its first
-// body or frameset child.
+// documentBody is Document::body (core/dom/document.cc:4047 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for the document element root:
+// its first body or frameset child.
 func documentBody(root *html.Node) *html.Node {
 	if root == nil || root.TagName != "html" {
 		return nil
@@ -97,7 +98,8 @@ func documentBody(root *html.Node) *html.Node {
 }
 
 // isLayoutBox reports whether an element's box is a LayoutBox: not an inline
-// box (LayoutObject::IsBox).
+// box (LayoutObject::IsBox, core/layout/layout_object.h:841 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func isLayoutBox(box *layout.Box) bool {
 	return box != nil && box.LayoutNode != nil && !layout.IsLayoutInline(box.Style, box.Node)
 }
@@ -142,7 +144,8 @@ func physicalClientRect(box *layout.Box) (left, top, width, height float64) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): split over fragmentainers, the
 // inline size of its first fragment and the block sizes consumed up to end,
 // its last fragment that is not overflow only. end is nil for a box in one
-// piece.
+// piece. Unlike layout.BoxTotalBlockSize, which mirrors another Blink
+// function, this finds that fragment by its break token, not its block size.
 func stitchedSize(box *layout.Box) (width, height float64, end *layout.PhysicalFragment) {
 	results := box.LayoutNode.GetLayoutResults()
 	if len(results) < 2 {

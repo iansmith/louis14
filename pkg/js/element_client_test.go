@@ -9,7 +9,10 @@ import (
 // Element.clientLeft, clientTop, clientWidth and clientHeight mirror
 // Element::clientLeft … clientHeight (dom/element.cc:2537-2750 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). Every expected value here was
-// read from Chrome 159 with 15px scrollbars.
+// read from Chrome 159 with 15px scrollbars. The other Blink names in this
+// file are of that element.cc, and for layout and style of
+// core/layout/layout_box.cc, core/layout/layout_view.cc and
+// core/style/computed_style.h at a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 
 // clientCase is markup with one element #t and what Chrome reads of it:
 // "clientLeft clientTop clientWidth clientHeight".
