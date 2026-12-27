@@ -358,7 +358,9 @@ func DefaultFontsDir() string {
 	return defaultFontsDir()
 }
 
-func defaultFontsDir() string {
+// defaultFontsDir is worked out once: a font family is resolved with it for
+// every style.
+var defaultFontsDir = sync.OnceValue(func() string {
 	if exe, err := os.Executable(); err == nil {
 		dir := filepath.Join(filepath.Dir(exe), "..", "fonts")
 		if info, err := os.Stat(dir); err == nil && info.IsDir() {
@@ -367,7 +369,7 @@ func defaultFontsDir() string {
 	}
 	_, thisFile, _, _ := runtime.Caller(0)
 	return filepath.Join(filepath.Dir(thisFile), "..", "..", "fonts")
-}
+})
 
 // DefaultFontConfig returns a FontConfig using the bundled Atkinson Hyperlegible
 // fonts, and Liberation Mono for monospace (resolveBuiltinFamily).

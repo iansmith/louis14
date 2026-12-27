@@ -98,6 +98,8 @@ type Renderer struct {
 	// fontInstances is what openFont opened of the instances of variable
 	// fonts, which outlive the render. Guarded by fontCacheMu.
 	fontInstances text.FontInstances
+	// usedFonts is what usedFont returned in this render.
+	usedFonts map[usedFontKey]usedFont
 
 	// Custom @counter-style rules, keyed by name.
 	counterStyles map[string]css.CounterStyleRule
@@ -672,6 +674,7 @@ func (r *Renderer) closeTempFonts() {
 		r.fontCache = make(map[fontCacheKey]int32)
 	}
 	r.fontKeys = nil
+	r.usedFonts = nil
 	r.faceFeatureSettings = nil
 	r.hasFaceFeatureSettings.Store(false)
 	r.shapeFeaturesMemo.Store(nil)

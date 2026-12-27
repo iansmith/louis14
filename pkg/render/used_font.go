@@ -23,15 +23,32 @@ type usedFont struct {
 	scalingFactor                         float64
 }
 
+// usedFontKey is what a usedFont is made of, a decorating box's style and the
+// text-fit scales.
+type usedFontKey struct {
+	decoratingBox         *css.Style
+	fontScale, paintScale float64
+}
+
 // usedFont is the primary font of a decorating box's style, at fontScale times
 // its size and painted at paintScale times that. Its metrics are at the size
-// font-size-adjust gives, its size is the computed one.
+// font-size-adjust gives, its size is the computed one. The lines of one
+// decorating box share it for the render (usedFonts), as Blink's share the Font
+// its ComputedStyle holds.
 func (r *Renderer) usedFont(decoratingBox *css.Style, fontScale, paintScale float64) usedFont {
+	key := usedFontKey{decoratingBox, fontScale, paintScale}
+	if font, ok := r.usedFonts[key]; ok {
+		return font
+	}
 	fontPath, fontSize := layout.PrimaryFontPath(decoratingBox, r.fonts), decoratingBox.GetUsedFontSize()*fontScale
 	font := usedFont{size: decoratingBox.GetFontSize() * fontScale, scalingFactor: paintScale}
 	font.ascent = text.FontAscentFromFont(fontSize, fontPath, r.fonts.Registry)
 	_, font.typoDescent = text.NormalizedTypoAscentAndDescent(fontSize, fontPath)
 	font.underlinePosition, font.underlineThickness, font.hasUnderline = text.UnderlineFromFont(fontSize, fontPath)
+	if r.usedFonts == nil {
+		r.usedFonts = make(map[usedFontKey]usedFont)
+	}
+	r.usedFonts[key] = font
 	return font
 }
 
