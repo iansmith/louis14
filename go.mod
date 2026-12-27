@@ -28,4 +28,4 @@ require (
 // RangeError it can catch, a regular expression is stopped by
 // goja.Runtime.Interrupt, matches surrogates and has no groups but
 // ECMAScript's. To go once upstream has them.
-replace github.com/dop251/goja => github.com/iansmith/goja v0.0.0-20261227153459-c913f2194109
+replace github.com/dop251/goja => github.com/iansmith/goja v0.0.0-20261227164527-25ddaeca407c
