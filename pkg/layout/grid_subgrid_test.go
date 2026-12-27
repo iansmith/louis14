@@ -1263,6 +1263,18 @@ func TestSubgridGeometry(t *testing.T) {
 			},
 		},
 		{
+			name: "sizing: percentage width and calc() gap",
+			src: `<div class=grid id=g style="width:min-content">
+					<div class=sr id=s style="width:50%; column-gap:calc(10% + 4px); grid-template-columns:25% 25%">
+					<div id=a><i></i></div><div id=b><i style="width:7px;height:10px"></i></div></div></div>`,
+			want: map[string][]fragRect{
+				"a": {{0, 0, 0, 10}},
+				"b": {{4, 0, 0, 10}},
+				"g": {{0, 0, 4, 10}},
+				"s": {{0, 0, 2, 10}},
+			},
+		},
+		{
 			name: "sizing: percentage width, percentage and auto columns",
 			src: `<div class=grid id=g style="width:min-content">
 					<div class=sr id=s style="width:50%; grid-template-columns:25% auto"><div id=a><i></i></div>
